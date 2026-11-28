@@ -241,8 +241,9 @@ export async function commitAtBoundary(
 		{ queue, source: ctx.source }
 	).finally(() => catalog.unsubscribe());
 	if (!isActionRefusal(outcome)) return outcome;
-	// The coordinator retries an offline boundary on reconnect.
-	if (outcome.deny.reasonKey === STORE_CREDIT_NEEDS_CONNECTION_REASON) return { kind: 'offline' };
+	// The coordinator retries an offline boundary on reconnect; an online refusal defers with a warning.
+	if (outcome.deny.reasonKey === STORE_CREDIT_NEEDS_CONNECTION_REASON && !ctx.closeSale.online())
+		return { kind: 'offline' };
 	logger.warn('settlement.boundary-deferred', {
 		context: { orderId: order.uuid, reason: outcome.deny.reasonKey },
 	});

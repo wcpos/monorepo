@@ -22,6 +22,7 @@ import { createActionContext, registerActionHook } from '../../../../extensions/
 import { refreshOrderRecord } from '../checkout/hooks/reconcile-completed-order';
 import { completeSale, type SaleContext } from '../checkout/sale-completion';
 import { readStoreCreditFacts } from '../checkout/store-credit-facts';
+import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
 import { enqueueCartAction } from '../hooks/enqueue-cart-action';
 import { settleCartWrite } from './settle-cart-write';
@@ -313,7 +314,8 @@ it('an offline boundary returns offline and leaves no completion attempt behind'
 	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
 });
 
-it('B1 a store-credit connection refusal returns offline and leaves no completion attempt', async () => {
+it('B1 a store-credit connection refusal while offline returns offline and leaves no completion attempt', async () => {
+	closeSale.online.mockReturnValueOnce(false).mockReturnValueOnce(false);
 	const order = orderFor();
 	const complete = jest.fn();
 	jest
@@ -335,6 +337,37 @@ it('B1 a store-credit connection refusal returns offline and leaves no completio
 	expect(closeSale.close).not.toHaveBeenCalled();
 	expect(complete).not.toHaveBeenCalled();
 	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+});
+
+it('B1b a store-credit connection refusal while online warns and leaves no completion attempt', async () => {
+	const order = orderFor();
+	const complete = jest.fn();
+	jest
+		.mocked(readStoreCreditFacts)
+		.mockResolvedValueOnce({ needsConnection: true, emptyCodes: [] });
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(
+			{
+				...ctx,
+				configForOrder: () => config,
+				serverOwnsMoney: () => false,
+				bindingStatus: 'bound',
+				complete,
+			},
+			{ order, queue, write: (changes) => write({ document: order, changes }) }
+		)
+	);
+	expect(outcome).toMatchObject({
+		kind: 'refused',
+		retry: false,
+		refusal: { deny: { reasonKey: STORE_CREDIT_NEEDS_CONNECTION_REASON } },
+	});
+	expect(closeSale.close).not.toHaveBeenCalled();
+	expect(complete).not.toHaveBeenCalled();
+	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+	expect(getLogger(['test']).warn).toHaveBeenCalledWith('settlement.boundary-deferred', {
+		context: expect.objectContaining({ reason: STORE_CREDIT_NEEDS_CONNECTION_REASON }),
+	});
 });
 
 it.each(['session', 'register'])(
