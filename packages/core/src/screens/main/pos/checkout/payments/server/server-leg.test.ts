@@ -313,6 +313,45 @@ it('SV11 a locked void stays held until the retry_after void succeeds', async ()
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
 
+it('SV12 an invalid void transition stays held while the status read is unanswered', async () => {
+	const c = vetoedCapture();
+	c.fail('void', refusal(409, 'wcpos_invalid_transition'));
+	const read = deferred<{ data: unknown }>();
+	c.queue('status', () => read.promise);
+	await tick(1);
+	expect(c.count('status')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', outcome: null, veto: { held: true } });
+});
+
+it('SV13 a locked status after an invalid void transition retries the void after retry_after', async () => {
+	const c = vetoedCapture();
+	c.fail('void', refusal(409, 'wcpos_invalid_transition'));
+	c.fail('status', refusal(409, 'wcpos_payment_locked', { retry_after: 1 }));
+	await tick(1);
+	expect(c.count('status')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', outcome: null, veto: { held: true } });
+	c.answer('void', response({ status: 'voided' }));
+	await tick(999);
+	expect(c.count('void')).toBe(1);
+	await tick(1);
+	expect(c.count('void')).toBe(2);
+	expect(c.count('status')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('SV14 a locked status without a veto retries status after retry_after and sends no void', async () => {
+	const c = setup(true);
+	c.fail('status', refusal(409, 'wcpos_payment_locked', { retry_after: 1 }));
+	await tick();
+	expect(c.leg.getState().veto).toBeUndefined();
+	await tick(999);
+	expect(c.count('status')).toBe(1);
+	await tick(1);
+	expect(c.count('status')).toBe(2);
+	expect(c.count('void')).toBe(0);
+	expect(c.leg.getState().veto).toBeUndefined();
+});
+
 function setupRejoin() {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();

@@ -408,11 +408,15 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 							? { phase: 'cancelling', capturing: false, ...held }
 							: { phase: 'polling', capturing: true }
 				);
-			schedule(delay, route);
+			schedule(delay, state.veto && route === 'status' ? 'void' : route);
 			return;
 		}
 		if (code === 'wcpos_invalid_transition' && (route === 'capture' || route === 'void')) {
-			setState({ capturing: false, phase: 'polling' });
+			setState({
+				capturing: false,
+				phase: 'polling',
+				...(state.veto && { veto: { ...state.veto, held: true } }),
+			});
 			schedule(0);
 			return;
 		}
