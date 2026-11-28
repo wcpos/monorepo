@@ -262,6 +262,57 @@ it('SV8 checking a held authorization still re-sends the refused void', async ()
 	expect(c.count('capture')).toBe(1);
 });
 
+it('SV9 a lost status read after an invalid void transition holds and re-sends the void', async () => {
+	const c = vetoedCapture();
+	c.fail('void', refusal(409, 'wcpos_invalid_transition'));
+	c.fail('status');
+	await tick(1);
+	expect(c.count('status')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ outcome: null, veto: { held: true } });
+	c.answer('void', response({ status: 'voided' }));
+	await tick(2000);
+	expect(c.count('void')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.mirror).not.toHaveBeenCalledWith(
+		expect.objectContaining({ payment: expect.objectContaining({ status: 'failed' }) })
+	);
+});
+
+it('SV10 a not-found status after a lost void stays held and re-sends the void', async () => {
+	const c = vetoedCapture();
+	c.fail('void');
+	await tick();
+	expect(c.leg.getState().veto?.held).toBe(true);
+	c.fail('status', refusal(404, 'wcpos_payment_not_found'));
+	await tick(2000);
+	expect(c.count('status')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ outcome: null, veto: { held: true } });
+	c.answer('void', response({ status: 'voided' }));
+	await tick(4000);
+	expect(c.count('void')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.mirror).not.toHaveBeenCalledWith(
+		expect.objectContaining({ payment: expect.objectContaining({ status: 'failed' }) })
+	);
+});
+
+it('SV11 a locked void stays held until the retry_after void succeeds', async () => {
+	const c = vetoedCapture();
+	c.fail('void', refusal(409, 'wcpos_payment_locked', { retry_after: 1 }));
+	await tick();
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'cancelling',
+		outcome: null,
+		veto: { held: true },
+	});
+	await tick(999);
+	expect(c.count('void')).toBe(1);
+	c.answer('void', response({ status: 'voided' }));
+	await tick(1);
+	expect(c.count('void')).toBe(2);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
 function setupRejoin() {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();

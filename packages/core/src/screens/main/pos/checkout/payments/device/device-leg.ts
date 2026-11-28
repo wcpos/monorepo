@@ -163,6 +163,11 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			const body = (error as { response?: { data?: PaymentRefusalBody } })?.response?.data;
 			if (body?.data?.payment) await apply({ payment: body.data.payment, order: body.data.order });
 			else if (body?.code === 'wcpos_invalid_transition' && (await settledOnStore())) return;
+			else if (body?.code === 'wcpos_payment_not_found') {
+				const payment: PaymentRow = { ...state.row, status: 'voided', failure_reason: null };
+				await apply({ payment, order: body.data?.order });
+				return;
+			}
 			if (!active()) return;
 			set({ veto: { ...state.veto, held: true } });
 			const delay = isDefinitiveMoneyRefusal(moneyRefusalOf(error))

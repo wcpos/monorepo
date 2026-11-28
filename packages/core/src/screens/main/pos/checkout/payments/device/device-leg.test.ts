@@ -251,6 +251,18 @@ it('DV8 a void refusal carrying the final row finishes without reading status', 
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
 
+it('DV9 a not-found vetoed void finishes voided without another void post', async () => {
+	const c = refusedCapture('authorized');
+	c.post.mockRejectedValueOnce({
+		response: { status: 404, data: { code: 'wcpos_payment_not_found' } },
+	});
+	await c.leg.start();
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+	await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+});
+
 it('mirrors intent before collect and sends exactly the driver context for server verification', async () => {
 	const c = setup();
 	const start = c.leg.start();

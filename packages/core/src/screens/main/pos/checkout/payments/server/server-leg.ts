@@ -392,6 +392,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		}
 		if (code === 'wcpos_payment_locked') {
 			const delay = (body?.data?.retry_after ?? POLL_CADENCE_MS / 1000) * 1000;
+			const held = state.veto && { veto: { ...state.veto, held: true } };
 			// The lock was held and nothing ran (ADR 0040 §1.3): the money command stays journaled,
 			// and only a re-send of it answers it. A status read cannot: an intent that never ran
 			// reads `not_found`, a capture leaves the row authorized. So the same command goes out
@@ -404,7 +405,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 					route === 'intent'
 						? { phase: 'creating' }
 						: route === 'void'
-							? { phase: 'cancelling', capturing: false }
+							? { phase: 'cancelling', capturing: false, ...held }
 							: { phase: 'polling', capturing: true }
 				);
 			schedule(delay, route);
@@ -477,7 +478,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		setState({
 			capturing: false,
 			consecutiveErrors: count,
-			...(state.veto && route === 'void' && { veto: { ...state.veto, held: true } }),
+			...(state.veto && { veto: { ...state.veto, held: true } }),
 			unstable: count >= UNSTABLE_AFTER,
 			phase: route === 'intent' ? 'creating' : resend ? 'cancelling' : 'polling',
 		});
@@ -487,7 +488,8 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			await cancel('deadline');
 			return;
 		}
-		schedule(BACKOFF_MS[Math.min(count - 1, BACKOFF_MS.length - 1)], resend ? route : 'status');
+		const nextRoute = resend ? route : state.veto && route === 'status' ? 'void' : 'status';
+		schedule(BACKOFF_MS[Math.min(count - 1, BACKOFF_MS.length - 1)], nextRoute);
 	}
 	async function tick() {
 		if (!active()) return;
