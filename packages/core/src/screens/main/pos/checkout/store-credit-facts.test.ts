@@ -141,3 +141,23 @@ it('F11 only the declared line without credit is empty', async () => {
 		emptyCodes: ['sc0'],
 	});
 });
+
+it('F12 a budget timeout alone does not block the next push for the revision', async () => {
+	jest.useFakeTimers();
+	latest.local.dirty = true;
+	let resolveLate!: (value: typeof record) => void;
+	jest.mocked(pushRecord).mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				resolveLate = resolve;
+			})
+	);
+	const result = readStoreCreditFacts(ctx, record, true);
+	await jest.advanceTimersByTimeAsync(STORE_CREDIT_ACK_BUDGET_MS);
+	await expect(result).resolves.toEqual(needsConnection);
+	resolveLate(record);
+	await jest.advanceTimersByTimeAsync(0);
+	jest.mocked(pushRecord).mockResolvedValueOnce(record);
+	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual(needsConnection);
+	expect(pushRecord).toHaveBeenCalledTimes(2);
+});
