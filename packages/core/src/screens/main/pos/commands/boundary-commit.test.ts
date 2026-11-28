@@ -90,6 +90,7 @@ let mockSession = {
 const catalog = new Subject();
 beforeEach(async () => {
 	jest.clearAllMocks();
+	closeSale.online.mockReset().mockReturnValue(true);
 	mockSession = {
 		id: 'session',
 		register_id: 'register',
@@ -359,7 +360,7 @@ it('B1b a store-credit connection refusal while online warns and leaves no compl
 	);
 	expect(outcome).toMatchObject({
 		kind: 'refused',
-		retry: false,
+		retry: true,
 		refusal: { deny: { reasonKey: STORE_CREDIT_NEEDS_CONNECTION_REASON } },
 	});
 	expect(closeSale.close).not.toHaveBeenCalled();
@@ -369,6 +370,41 @@ it('B1b a store-credit connection refusal while online warns and leaves no compl
 		context: expect.objectContaining({ reason: STORE_CREDIT_NEEDS_CONNECTION_REASON }),
 	});
 });
+
+it.each([
+	{ id: 'B1c', start: false, end: true },
+	{ id: 'B1d', start: true, end: false },
+])(
+	'$id a store-credit refusal returns offline when reachability changes from $start to $end',
+	async ({ start, end }) => {
+		closeSale.online.mockReturnValueOnce(start).mockReturnValueOnce(end);
+		const order = orderFor();
+		const complete = jest.fn();
+		jest
+			.mocked(readStoreCreditFacts)
+			.mockResolvedValueOnce({ needsConnection: true, emptyCodes: [] });
+		const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+			commitAtBoundary(
+				{
+					...ctx,
+					configForOrder: () => config,
+					serverOwnsMoney: () => false,
+					bindingStatus: 'bound',
+					complete,
+				},
+				{ order, queue, write: (changes) => write({ document: order, changes }) }
+			)
+		);
+		expect(outcome).toEqual({ kind: 'offline' });
+		expect(closeSale.close).not.toHaveBeenCalled();
+		expect(complete).not.toHaveBeenCalled();
+		expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+		expect(getLogger(['test']).warn).not.toHaveBeenCalledWith(
+			'settlement.boundary-deferred',
+			expect.anything()
+		);
+	}
+);
 
 it.each(['session', 'register'])(
 	'a refused %s leaves money, status and journal untouched',
@@ -1141,6 +1177,7 @@ const RETRY_DECISIONS: Record<BoundaryReason, boolean> = {
 	'pos_products.out_of_stock': true,
 	// No catalog, register or session change lifts a sale above zero: the cashier edits the cart.
 	'pos.checkout_negative_total': false,
+	[STORE_CREDIT_NEEDS_CONNECTION_REASON]: true,
 	'pos_checkout.choose_register_first': false,
 	'pos_checkout.open_register_first': false,
 };
