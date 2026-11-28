@@ -3,7 +3,11 @@ import { pushRecord } from '@wcpos/query/mutations';
 
 import { readCouponContext } from '../hooks/use-coupon-context';
 import { getOrderSaveState } from './checkout-mode';
-import { readStoreCreditFacts, STORE_CREDIT_ACK_BUDGET_MS } from './store-credit-facts';
+import {
+	forgetFailedStoreCreditPushes,
+	readStoreCreditFacts,
+	STORE_CREDIT_ACK_BUDGET_MS,
+} from './store-credit-facts';
 
 jest.mock('@wcpos/query/mutations', () => ({ pushRecord: jest.fn() }));
 jest.mock('../hooks/use-coupon-context', () => ({ readCouponContext: jest.fn() }));
@@ -25,6 +29,7 @@ const pass = { needsConnection: false, emptyCodes: [] };
 const needsConnection = { needsConnection: true, emptyCodes: [] };
 const declared = new Map<string, string>();
 beforeEach(() => {
+	forgetFailedStoreCreditPushes();
 	jest.clearAllMocks();
 	latest.payload.coupon_lines = [line];
 	latest.local.dirty = false;

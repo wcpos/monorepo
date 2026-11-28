@@ -1,4 +1,4 @@
-import type { EngineRecord } from '@wcpos/query';
+import { awaitWriteOutcome, type EngineRecord } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
 import { hasPendingLocalWork, residentRevision } from '@wcpos/sync-engine';
 
@@ -9,6 +9,11 @@ import type { SaleContext } from './sale-completion';
 
 /** Contract T3: a declared line's tender waits this long for a fresh ack, then refuses. */
 export const STORE_CREDIT_ACK_BUDGET_MS = 5_000;
+const failedPushes = new Map<string, string>();
+export function forgetFailedStoreCreditPushes(): void {
+	failedPushes.clear();
+}
+
 export interface StoreCreditFacts {
 	needsConnection: boolean;
 	emptyCodes: string[];
@@ -43,11 +48,19 @@ export async function readStoreCreditFacts(
 		const latest = record.getLatest();
 		return !hasPendingLocalWork(latest) && residentRevision(latest).holdsDocument();
 	};
-	if (save?.kind === 'saving' || !fresh()) {
+	const pending = record.getLatest().local?.pendingMutationIds;
+	if (Array.isArray(pending) && pending.length) {
+		const outcome = await awaitWriteOutcome(ctx.runtime.engine, pending[pending.length - 1], {
+			timeoutMs: STORE_CREDIT_ACK_BUDGET_MS,
+		}).catch(() => null);
+		if (!outcome || !fresh()) return needsConnection;
+	} else if (save?.kind === 'saving' || !fresh()) {
+		const revision = JSON.stringify(record.getLatest().payload);
+		if (failedPushes.get(record.uuid) === revision) return needsConnection;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const push = pushRecord(ctx.runtime, record);
-			void push.catch(() => {});
+			void push.catch(() => failedPushes.set(record.uuid, revision));
 			await Promise.race([
 				push,
 				new Promise<never>((_, reject) => {
