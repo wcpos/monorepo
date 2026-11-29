@@ -336,6 +336,22 @@ it('DV13 a resumed pending row without a hold still ends reader_session_lost', a
 	});
 });
 
+it('DV14 a rejected hold read on a resumed pending row voids, never ends reader_session_lost', async () => {
+	const c = setup(true, undefined, row, undefined, {
+		read: jest.fn().mockRejectedValue(new Error('read failed')),
+		record: jest.fn(),
+		clear: jest.fn(),
+	});
+	await c.leg.start();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.mirror).not.toHaveBeenCalledWith(
+		expect.objectContaining({
+			payment: expect.objectContaining({ failure_reason: 'reader_session_lost' }),
+		})
+	);
+});
+
 it('mirrors intent before collect and sends exactly the driver context for server verification', async () => {
 	const c = setup();
 	const start = c.leg.start();

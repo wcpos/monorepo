@@ -435,6 +435,33 @@ it('SV20 a resumed leg sends nothing until the hold read settles', async () => {
 	expect(c.calls.map(({ route }) => route)).toEqual(['status']);
 });
 
+it('SV21 a veto recorded before a lost void resumes as a void, never a capture', async () => {
+	const holds = new Map<string, { message: string | null }>();
+	const vetoedHolds = {
+		read: async (id: string) => holds.get(id) ?? null,
+		record: async (id: string, message: string | null) => {
+			holds.set(id, { message });
+		},
+		clear: async (id: string) => {
+			holds.delete(id);
+		},
+	};
+	const first = vetoedCapture(undefined, {}, vetoedHolds);
+	first.fail('void', new Error('offline'));
+	await tick();
+	expect(first.count('void')).toBe(1);
+	expect(holds.get(row.id)).toEqual({ message: 'Refused' });
+	first.leg.stop();
+
+	const resumed = setup(true, first.leg.getState().row, { vetoedHolds });
+	resumed.answer('status', response({ status: 'authorized' }));
+	resumed.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(resumed.calls[0]).toMatchObject({ route: 'void', body: { reason: 'vetoed' } });
+	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(resumed.count('capture')).toBe(0);
+});
+
 function setupRejoin() {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();
