@@ -60,7 +60,6 @@ export async function readStoreCreditFacts(
 				timer = setTimeout(reject, STORE_CREDIT_ACK_BUDGET_MS);
 			});
 			const waited = new Set<string>();
-			let pushed = false;
 			// Wait on an explicit row or our push, never the tail: a held hint cannot release itself.
 			while (true) {
 				let wait = inFlightPushes.get(record.uuid);
@@ -87,7 +86,6 @@ export async function readStoreCreditFacts(
 					}
 				}
 				if (!wait) {
-					if (pushed) return needsConnection;
 					const push = pushRecord(ctx.runtime, record);
 					inFlightPushes.set(record.uuid, push);
 					void push
@@ -95,7 +93,6 @@ export async function readStoreCreditFacts(
 						.finally(() => {
 							if (inFlightPushes.get(record.uuid) === push) inFlightPushes.delete(record.uuid);
 						});
-					pushed = true;
 					ownPush = true;
 					wait = push;
 				}
