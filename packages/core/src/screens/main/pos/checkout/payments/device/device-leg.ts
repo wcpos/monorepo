@@ -273,7 +273,19 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				throw new Error('Payment is not final on the store');
 			}
 		} catch (error) {
-			if (!active()) return;
+			if (!active()) {
+				// #3901: the resumed leg voids the hold; the stopped leg sends nothing.
+				if (stopped && capturePost && result?.outcome !== 'captured' && deps.vetoedHolds) {
+					type Body = PaymentRefusalBody & { data: { vetoed?: boolean } };
+					const body = (error as { response?: { data?: Body } })?.response?.data;
+					if (body?.data?.vetoed === true) {
+						await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+							log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+						});
+					}
+				}
+				return;
+			}
 			if (error instanceof LiveTabNotOwnedError) {
 				stop();
 				log.info(error.message, { code: ERROR_CODES.REGISTER_TAB_NOT_OWNED });

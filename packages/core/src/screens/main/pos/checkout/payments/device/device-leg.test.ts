@@ -32,10 +32,12 @@ const approved: CollectResult = {
 };
 function deferred<T>() {
 	let resolve!: (v: T) => void;
-	const promise = new Promise<T>((yes) => {
+	let reject!: (error: unknown) => void;
+	const promise = new Promise<T>((yes, no) => {
 		resolve = yes;
+		reject = no;
 	});
-	return { promise, resolve };
+	return { promise, resolve, reject };
 }
 function setup(
 	resume = false,
@@ -350,6 +352,72 @@ it('DV14 a rejected hold read on a resumed pending row voids, never ends reader_
 			payment: expect.objectContaining({ failure_reason: 'reader_session_lost' }),
 		})
 	);
+});
+
+it('DV15 a device leg stopped mid-capture records a vetoed answer, sends nothing, and the resumed leg voids it', async () => {
+	const records = new Map<string, { message: string | null }>();
+	const holds: VetoedHolds = {
+		read: async (id) => records.get(id) ?? null,
+		record: async (id, message) => {
+			records.set(id, { message });
+		},
+		clear: async (id) => {
+			records.delete(id);
+		},
+	};
+	const first = setup(false, undefined, row, undefined, holds);
+	const capture = deferred<{ data: unknown }>();
+	first.post
+		.mockResolvedValueOnce({ data: { payment: row } })
+		.mockImplementationOnce(() => capture.promise);
+	first.collection.resolve({ ...approved, outcome: 'authorized' });
+	const start = first.leg.start();
+	const routes = () => first.post.mock.calls.map(([url]) => url.split('/').pop());
+	await tick();
+	expect(routes()).toEqual(['intent', 'capture']);
+	first.leg.stop();
+	capture.reject(captureVeto);
+	await start;
+	expect(records.get(row.id)).toEqual({ message: 'Store says no' });
+	expect(routes()).toEqual(['intent', 'capture']);
+	expect(first.get).not.toHaveBeenCalled();
+
+	const resumed = setup(true, undefined, { ...row, status: 'authorized' }, undefined, holds);
+	await resumed.leg.start();
+	expect(resumed.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(resumed.get).not.toHaveBeenCalled();
+});
+
+it.each([
+	{
+		name: 'DV16 a device leg stopped mid-capture records nothing for a non-veto failure',
+		outcome: 'authorized',
+		error: providerRefusal,
+	},
+	{
+		name: 'DV17 a device leg stopped after the reader captured records no hold for a veto',
+		outcome: 'captured',
+		error: captureVeto,
+	},
+] as const)('$name', async ({ outcome, error }) => {
+	const record = jest.fn();
+	const holds = { read: async () => null, record, clear: jest.fn() };
+	const first = setup(false, undefined, row, undefined, holds);
+	const capture = deferred<{ data: unknown }>();
+	first.post
+		.mockResolvedValueOnce({ data: { payment: row } })
+		.mockImplementationOnce(() => capture.promise);
+	first.collection.resolve({ ...approved, outcome });
+	const start = first.leg.start();
+	const routes = () => first.post.mock.calls.map(([url]) => url.split('/').pop());
+	await tick();
+	expect(routes()).toEqual(['intent', 'capture']);
+	first.leg.stop();
+	capture.reject(error);
+	await start;
+	expect(record).not.toHaveBeenCalled();
+	expect(routes()).toEqual(['intent', 'capture']);
+	expect(first.get).not.toHaveBeenCalled();
 });
 
 it('mirrors intent before collect and sends exactly the driver context for server verification', async () => {

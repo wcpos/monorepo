@@ -290,7 +290,17 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			// A failed request moved nothing on the server, so the last mirrored revision still
 			// holds: the flag clears here, and the deadline cancel inside handleError voids at once.
 			if (seq === sequence) inFlight = null;
-			if (current(seq)) await handleError(error, route, seq);
+			if (current(seq)) {
+				await handleError(error, route, seq);
+			} else if (stopped && route === 'capture' && deps.vetoedHolds) {
+				// #3901: the resumed leg voids the hold; the stopped leg sends nothing.
+				const body = errorResponse(error)?.data;
+				if (body?.data?.vetoed === true) {
+					await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+						log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+					});
+				}
+			}
 			return;
 		}
 		// Answered: the poster settles the intent's journal entry with this answer.
