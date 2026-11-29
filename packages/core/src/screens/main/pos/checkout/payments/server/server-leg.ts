@@ -1,4 +1,4 @@
-import { isFinalPaymentStatus } from '@wcpos/order-math';
+import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import { isDefinitiveMoneyRefusal, moneyInMotionOf, moneyRefusalOf } from '@wcpos/sync-core';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
@@ -630,7 +630,14 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	}
 	if (input.resume) {
 		// Don't poll or capture until the durable veto is known (#3893).
-		if (deps.vetoedHolds) void restore(deps.vetoedHolds);
+		const storeVeto = storeCaptureVeto(input.row);
+		if (storeVeto) {
+			// #3904: the store marked this row's capture refused (M18): void it, as a local hold would.
+			voidReason = 'vetoed';
+			restored = true;
+			setState({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
+			schedule(0, 'void');
+		} else if (deps.vetoedHolds) void restore(deps.vetoedHolds);
 		else schedule(0);
 	}
 	return {

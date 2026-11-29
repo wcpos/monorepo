@@ -16,6 +16,7 @@ import {
 	OFFLINE_DEVICE_AUTHORIZATION,
 	partitionVoidableRows,
 	readLedger,
+	storeCaptureVeto,
 	upsertPaymentRow,
 	withLedger,
 } from './ledger';
@@ -359,6 +360,44 @@ it('recognizes only pending and authorized as money in motion', () => {
 			isInMotionPaymentStatus
 		)
 	).toEqual([true, true, false, false, false, false, false]);
+});
+
+const mark = { code: 'wcpos_payment_vetoed', message: 'Store says no', at: '2026-01-01T00:00:00Z' };
+
+it("VM1 a mark on a pending or authorized row is the store's veto", () => {
+	for (const status of ['pending', 'authorized'] as const) {
+		expect(storeCaptureVeto(row({ status, capture_veto: mark }))).toEqual({
+			message: 'Store says no',
+		});
+	}
+});
+
+it('VM2 no field or a null field is no veto', () => {
+	expect(storeCaptureVeto(row())).toBeNull();
+	expect(storeCaptureVeto(row({ capture_veto: null }))).toBeNull();
+});
+
+it("VM3 a final row's mark is ignored, and an empty message falls back", () => {
+	for (const status of ['captured', 'failed', 'voided'] as const) {
+		expect(storeCaptureVeto(row({ status, capture_veto: mark }))).toBeNull();
+	}
+	expect(
+		storeCaptureVeto(row({ status: 'authorized', capture_veto: { ...mark, message: '' } }))
+	).toEqual({ message: null });
+});
+
+it('VM4 a malformed mark is ignored', () => {
+	for (const value of ['vetoed', [], true]) {
+		expect(
+			storeCaptureVeto(row({ status: 'authorized', capture_veto: value as never }))
+		).toBeNull();
+	}
+});
+
+it('VM5 a mark without a message still vetoes', () => {
+	expect(
+		storeCaptureVeto(row({ status: 'authorized', capture_veto: { code: 'x', at: '…' } as never }))
+	).toEqual({ message: null });
 });
 
 // Settled money includes offline authorizations; terminal finality does not.

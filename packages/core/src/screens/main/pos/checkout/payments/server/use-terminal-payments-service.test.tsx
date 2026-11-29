@@ -114,11 +114,13 @@ jest.mock('@wcpos/query', () => ({
 }));
 // Mutable so a test can change the cashier without remounting the hook.
 const mockSession = { wpCredentials: { id: 7, display_name: 'Pat' } };
+const mockStoreDB: { current: object } = { current: { name: 'first-store' } };
 jest.mock('../../../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		store: mockStore,
 		site: mockSite,
 		wpCredentials: mockSession.wpCredentials,
+		storeDB: mockStoreDB.current,
 	}),
 }));
 jest.mock('../../../../hooks/use-rest-http-client', () => ({ useRestHttpClient: () => mockHttp }));
@@ -342,6 +344,68 @@ it('names the cashier at the till when a capture lands, not the one who started 
 		hook.unmount();
 		start.mockRestore();
 		mockSession.wpCredentials = { id: 7, display_name: 'Pat' };
+		mockResident.payload.meta_data = original;
+	}
+});
+
+it('VM16 a leg stopped by a store switch records its vetoed capture in the store it began in', async () => {
+	function deferred<T>() {
+		let reject!: (error: unknown) => void;
+		const promise = new Promise<T>((_resolve, no) => {
+			reject = no;
+		});
+		return { promise, reject };
+	}
+	const original = mockResident.payload.meta_data;
+	mockResident.payload.meta_data = [];
+	const first = mockStoreDB.current;
+	const second = { name: 'second-store' };
+	const serverRow = {
+		...mockRow,
+		capture_mode: 'server' as const,
+		recorded_offline: false,
+		status: 'authorized' as const,
+	};
+	mockHttp.get.mockResolvedValueOnce({ data: { payment: serverRow } });
+	const capture = deferred<never>();
+	mockHttp.post.mockReturnValueOnce(capture.promise as never);
+	const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(serverRow.created_at_gmt));
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		const service = getTerminalPaymentsService()!;
+		service.resume({
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+			row: serverRow,
+		});
+		await waitFor(() =>
+			expect(mockHttp.post).toHaveBeenCalledWith('orders/42/payments/leg/capture', { context: {} })
+		);
+		mockStoreDB.current = second;
+		hook.rerender();
+		expect(getTerminalPaymentsService()).not.toBe(service);
+		capture.reject({
+			response: {
+				status: 409,
+				data: {
+					code: 'wcpos_payment_vetoed',
+					message: 'Store says no',
+					data: { status: 409, vetoed: true },
+				},
+			},
+		});
+		const { recordVetoedHold } = jest.requireMock<{ recordVetoedHold: jest.Mock }>(
+			'@wcpos/query/store-local'
+		);
+		await waitFor(() =>
+			expect(recordVetoedHold).toHaveBeenCalledWith(first, 'leg', 'Store says no')
+		);
+		expect(recordVetoedHold.mock.calls.filter(([db]) => db === second)).toEqual([]);
+	} finally {
+		hook.unmount();
+		clock.mockRestore();
+		mockStoreDB.current = first;
 		mockResident.payload.meta_data = original;
 	}
 });
