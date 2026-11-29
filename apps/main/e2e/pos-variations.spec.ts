@@ -4,6 +4,7 @@ import {
 	becomesVisible,
 	closeOrderSheet,
 	ensureRegisterOpen,
+	getStoreUrl,
 	isWcposRestRoute,
 	openOrderSheet,
 } from './fixtures';
@@ -13,7 +14,8 @@ import {
 	isolatedVariableProductTest as test,
 	variableProductProbe,
 } from './checkout-probe';
-import { unwrapWireBody } from './wire-envelope';
+import { storeRequestOptions } from './probe-credential';
+import { probeGet } from './search-probe';
 import { ensureTableView } from './pos-view-mode';
 
 /**
@@ -306,14 +308,18 @@ test.describe('POS Variations', () => {
 	 * The client read only `image`, and every variation thumbnail on a 1.10.0 store
 	 * went blank (#1577) with both sides individually green — the plugin's
 	 * `Test_Catalog_Proxy_Images` asserts what the server SENDS, and nothing here
-	 * asserted what the client READS. Reading the src out of the live response and
-	 * then out of that variation's row is the only check that spans the seam.
+	 * asserted what the client READS. Reading the src the store serves for the seeded
+	 * variation and then out of that variation's row is the only check that spans the seam.
 	 *
 	 * The probe seeds its variations with a real attachment for exactly this test, so
 	 * "no image to assert on" is an environment shortfall (a store with no product
 	 * imagery to borrow at all), never a quietly green run.
 	 */
-	test('should render the variation image the server sent', async ({ posPage: page }) => {
+	test('should render the variation image the server sent', async ({
+		posPage: page,
+		productProbeRequest,
+		productWriter,
+	}, testInfo) => {
 		const probe = variableProductProbe(page);
 		test.skip(probe === null, 'No product-writer credentials configured — probe has no image');
 		// A store that declared writer credentials and then FAILED the donor read is a broken
@@ -328,55 +334,48 @@ test.describe('POS Variations', () => {
 			`No product in this store carries an image the probe could borrow (${probe!.imageLookupDetail ?? 'no detail'})`
 		);
 
-		await searchForVariableProduct(page);
-
-		// Correlate on the PARENT, not just the route. Search demand and background prefetch pull
-		// /wcpos/v2/variations too, so a route-only predicate can resolve with another product's
-		// documents — whose ids have no row under this expansion, turning a real oracle into a
-		// flake that reports the wrong thing.
-		const expandLink = page.getByTestId('variable-product-expand').first();
-		const [response] = await Promise.all([
-			page.waitForResponse(
-				async (res) => {
-					if (!isWcposRestRoute(res.url(), '/wcpos/v2/variations') || !res.ok()) return false;
-					const parsed = unwrapWireBody(await res.json().catch(() => null)) as {
-						documents?: { parent_id?: number }[];
-					} | null;
-					return (parsed?.documents ?? []).some((doc) => doc.parent_id === probe!.id);
-				},
-				{ timeout: 30_000 }
-			),
-			expandLink.click(),
-		]);
-
-		const body = unwrapWireBody(await response.json()) as {
-			documents?: {
-				id?: number;
-				parent_id?: number;
-				payload?: { images?: { src?: string }[]; image?: { src?: string } };
-			}[];
-		};
-		// The server's answer, read the way the cell reads it. A store on the v1 lane sends
-		// the singular `image`; 1.10.0+ sends `images[]`. Either resolves — neither being
-		// present is the regression, on whichever side introduced it.
-		const withImage = (body.documents ?? [])
-			.filter((doc) => doc.parent_id === probe!.id)
-			.find((doc) => doc.payload?.images?.[0]?.src || doc.payload?.image?.src);
+		// The server's truth, read straight from the store with the writer that seeded it — not
+		// intercepted off the app's traffic, which ties the oracle to whichever pull happens to
+		// carry this parent and to that route's wire shape. A store on the v1 lane serves the
+		// singular `image`; the products-controller shape serves `images[]`. Either resolves —
+		// neither being present is the regression, on whichever side introduced it.
+		const variationsResponse = await probeGet(
+			productProbeRequest,
+			getStoreUrl(testInfo),
+			`products/${probe!.id}/variations`,
+			storeRequestOptions(productWriter)
+		);
+		expect(
+			variationsResponse.ok(),
+			`variation read-back failed (HTTP ${variationsResponse.status()})`
+		).toBe(true);
+		const variations = (await variationsResponse.json()) as {
+			id?: number;
+			images?: { src?: string }[];
+			image?: { src?: string };
+		}[];
+		const withImage = variations.find((doc) => doc.images?.[0]?.src || doc.image?.src);
 		expect(
 			withImage,
-			'the seeded variations came back from /wcpos/v2/variations with no image src'
+			'the seeded variations came back from the server with no image src'
 		).toBeDefined();
+
+		await searchForVariableProduct(page);
+		await page.getByTestId('variable-product-expand').first().click();
 
 		const row = page.getByTestId(`data-table-row-variation-${withImage!.id}`);
 		await expect(row).toBeVisible({ timeout: 30_000 });
 
 		// The cell resolves the URL to a local object URL before painting, so the rendered src
-		// can never be compared to the wire URL — its EMPTINESS is the bug's whole signature.
+		// can never be compared to the wire URL. The bug's signature is the cell painting NO real
+		// image: an empty src, or the inline SVG placeholder the cell falls back to when the
+		// variation reached the app without an image (`ProductVariationImage`: a `data:image/svg+xml`
+		// URI). Either one here means the image the server sent was lost on the way to the row.
 		await expect
 			.poll(async () => (await row.locator('img').first().getAttribute('src')) ?? '', {
 				timeout: 30_000,
 			})
-			.not.toBe('');
+			.toMatch(/^(?!data:image\/svg\+xml).+/);
 	});
 
 	test('should increment quantity when adding same variation twice', async ({ posPage: page }) => {
