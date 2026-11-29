@@ -7,6 +7,7 @@ import { act, render, screen } from '@testing-library/react';
 import { of } from 'rxjs';
 
 import { ExtraDataContext } from '../../../contexts/extra-data/context';
+import { DECLARED_READ_TIMEOUT_MS } from './expected-divergence';
 import {
 	OrderMoneyDivergenceProvider,
 	STORE_LEVEL_DIVERGENCE_THRESHOLD,
@@ -27,7 +28,7 @@ const mockFindEngineResident = jest.fn();
 const mockReadCouponContext = jest.fn();
 let mockCatalog: Record<string, string>;
 jest.mock('@wcpos/query', () => ({ useQueryRuntime: () => ({ engine: mockEngine }) }));
-jest.mock('@wcpos/query/mutations', () => ({
+jest.mock('../../commands/write-order-changes', () => ({
 	findEngineResident: (...args: unknown[]) => mockFindEngineResident(...args),
 }));
 jest.mock('../../hooks/use-coupon-context', () => ({
@@ -267,3 +268,31 @@ it.each(['rejected', 'missing'])(
 		expect(text()).toBe('banner:true:1');
 	}
 );
+
+it('XP13 a resident read that never settles banners and counts after the read timeout', async () => {
+	jest.useFakeTimers();
+	try {
+		mockFindEngineResident.mockReturnValue(new Promise(() => {}));
+		mount();
+		compare();
+		expect(readerRef.current?.('order-a')).toBe(true);
+		await act(async () => {
+			await jest.advanceTimersByTimeAsync(DECLARED_READ_TIMEOUT_MS);
+		});
+		expect(text()).toBe('banner:true:1');
+		compare(real, 'order-a', 'm2');
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(screen.getByTestId('order-a').getAttribute('data-mutation')).toBe('m2');
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+it('XP14 an ack with only the declared line banners and counts', async () => {
+	mount();
+	compare([credit]);
+	await flush();
+	expect(text()).toBe('banner:true:1');
+});

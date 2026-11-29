@@ -62,8 +62,8 @@ it('XD7 includes discount tax in both the line sum and the order discount rise',
 	expect(isExpectedDivergence(fields, declared)).toBe(false);
 });
 
-it('XD8 a declared line alone is expected when no aggregate was compared', () => {
-	expect(isExpectedDivergence([credit], declared)).toBe(true);
+it('XD8 a declared line with no aggregate cannot be checked and banners', () => {
+	expect(isExpectedDivergence([credit], declared)).toBe(false);
 });
 
 it('XD9 a matching aggregate cannot explain an undeclared line', () => {
@@ -84,4 +84,28 @@ it('XD10 an unparseable field rules out classification', () => {
 it('XD11 the coarsest comparison width sets the one-unit tolerance', () => {
 	const fields = [field(credit.field, '0.000000', '50.000000', 6), { ...total, got: '59.99' }];
 	expect(isExpectedDivergence(fields, declared)).toBe(true);
+});
+
+it('XD12 an integer-spelled field cannot loosen the tolerance past one cent', () => {
+	const fields = [
+		field(credit.field, '0', '50', 0),
+		field(discount.field, '0.000000', '50.000000', 6),
+	];
+	const comparedTotal = field('total', '110.000000', '59.500000', 6);
+	expect(isExpectedDivergence([...fields, comparedTotal], declared)).toBe(false);
+	expect(isExpectedDivergence([...fields, { ...comparedTotal, got: '59.990000' }], declared)).toBe(
+		true
+	);
+});
+
+it('XD13 a three-decimal store gets a one-unit tolerance at its own width', () => {
+	const fields = [
+		field(credit.field, '0.000', '50.000', 3),
+		field(discount.field, '0.000', '50.000', 3),
+	];
+	const comparedTotal = field('total', '110.000', '59.998', 3);
+	expect(isExpectedDivergence([...fields, comparedTotal], declared)).toBe(false);
+	expect(isExpectedDivergence([...fields, { ...comparedTotal, got: '59.999' }], declared)).toBe(
+		true
+	);
 });

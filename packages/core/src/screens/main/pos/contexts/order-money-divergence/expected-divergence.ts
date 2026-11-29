@@ -5,6 +5,9 @@ import type { OrderCouponLine, useQueryRuntime } from '@wcpos/query';
 type Field = { field: string; expected: string; got: string; decimals?: number | null };
 const couponField = /^coupon_lines\[([^\]]+)\]\.(discount|discount_tax)$/;
 
+/** A resident/catalog read slower than this classifies as not declared, so the comparison banners (Q2: a silenced overrule is worse than a bannered sale). */
+export const DECLARED_READ_TIMEOUT_MS = 2000;
+
 /** Coupon-line uuids named by `fields`, or null when the shape cannot be an expected divergence. */
 export function declaredLineCandidates(fields: readonly Field[]): ReadonlySet<string> | null {
 	const uuids = new Set<string>();
@@ -26,7 +29,8 @@ export function isExpectedDivergence(
 	if (!candidates || [...candidates].some((uuid) => !declaredUuids.has(uuid))) return false;
 	const widths = fields.map(({ decimals }) => decimals!);
 	const scale = Math.max(...widths);
-	const tolerance = 10 ** (scale - Math.min(...widths));
+	// Cap the coarsest unit at the unknown-currency unit (0.01): an integer spelling would allow 1.00.
+	const tolerance = Math.min(10 ** (scale - 2), 10 ** (scale - Math.min(...widths)));
 	let lineRise = 0;
 	let totalDrop: number | undefined;
 	let discountRise: number | undefined;
@@ -36,7 +40,8 @@ export function isExpectedDivergence(
 		else if (couponField.test(field)) lineRise += delta;
 		else discountRise = (discountRise ?? 0) + delta;
 	}
-	if (totalDrop === undefined && discountRise === undefined) return true;
+	// No aggregate was compared, so the ack cannot be checked against the rule and banners (front desk ruling, 2026-11-29).
+	if (totalDrop === undefined && discountRise === undefined) return false;
 	return (
 		Math.abs((totalDrop ?? 0) - lineRise) <= tolerance &&
 		(discountRise === undefined || Math.abs(discountRise - lineRise) <= tolerance)
@@ -49,9 +54,8 @@ export async function readDeclaredCouponLineUuids(
 	orderId: string,
 	storeCalculatedTypes: ReadonlySet<string>
 ): Promise<ReadonlySet<string>> {
-	try {
-		if (!storeCalculatedTypes.size) return new Set();
-		const { findEngineResident } = await import('@wcpos/query/mutations');
+	const read = async (): Promise<ReadonlySet<string>> => {
+		const { findEngineResident } = await import('../../commands/write-order-changes');
 		const { readCouponContext } = await import('../../hooks/use-coupon-context');
 		const resident = await findEngineResident(runtime, 'orders', orderId);
 		if (!resident) return new Set();
@@ -71,7 +75,17 @@ export async function readDeclaredCouponLineUuids(
 			if (uuid && storeCalculated.has(line.code.toLowerCase())) uuids.add(uuid);
 		}
 		return uuids;
+	};
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		if (!storeCalculatedTypes.size) return new Set();
+		const timeout = new Promise<ReadonlySet<string>>((resolve) => {
+			timer = setTimeout(() => resolve(new Set()), DECLARED_READ_TIMEOUT_MS);
+		});
+		return await Promise.race([read(), timeout]);
 	} catch {
 		return new Set();
+	} finally {
+		clearTimeout(timer);
 	}
 }
