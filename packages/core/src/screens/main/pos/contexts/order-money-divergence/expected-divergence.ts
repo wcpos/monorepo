@@ -1,6 +1,7 @@
 import { toMinor } from '@wcpos/order-math';
 import { getUuidFromLineItemMetaData } from '@wcpos/order-math/internal';
 import type { OrderCouponLine, useQueryRuntime } from '@wcpos/query';
+import { readResidentOrder } from '@wcpos/query/record-readers';
 
 type Field = { field: string; expected: string; got: string; decimals?: number | null };
 const couponField = /^coupon_lines\[([^\]]+)\]\.(discount|discount_tax)$/;
@@ -55,9 +56,8 @@ export async function readDeclaredCouponLineUuids(
 	storeCalculatedTypes: ReadonlySet<string>
 ): Promise<ReadonlySet<string>> {
 	const read = async (): Promise<ReadonlySet<string>> => {
-		const { findEngineResident } = await import('../../commands/write-order-changes');
 		const { readCouponContext } = await import('../../hooks/use-coupon-context');
-		const resident = await findEngineResident(runtime, 'orders', orderId);
+		const resident = await readResidentOrder(runtime, orderId);
 		if (!resident) return new Set();
 		const { payload } = resident.toJSON() as { payload?: { coupon_lines?: OrderCouponLine[] } };
 		const couponLines = (payload?.coupon_lines ?? []).filter(

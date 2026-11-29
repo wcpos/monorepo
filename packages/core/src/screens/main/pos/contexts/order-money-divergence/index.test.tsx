@@ -24,12 +24,12 @@ const mockEngine = {
 		return () => listeners.delete(callback);
 	},
 };
-const mockFindEngineResident = jest.fn();
+const mockReadResidentOrder = jest.fn();
 const mockReadCouponContext = jest.fn();
 let mockCatalog: Record<string, string>;
 jest.mock('@wcpos/query', () => ({ useQueryRuntime: () => ({ engine: mockEngine }) }));
-jest.mock('../../commands/write-order-changes', () => ({
-	findEngineResident: (...args: unknown[]) => mockFindEngineResident(...args),
+jest.mock('@wcpos/query/record-readers', () => ({
+	readResidentOrder: (...args: unknown[]) => mockReadResidentOrder(...args),
 }));
 jest.mock('../../hooks/use-coupon-context', () => ({
 	readCouponContext: (...args: unknown[]) => mockReadCouponContext(...args),
@@ -65,7 +65,7 @@ beforeEach(() => {
 	jest.resetAllMocks();
 	listeners.clear();
 	mockCatalog = { credit: 'acme_credit' };
-	mockFindEngineResident.mockResolvedValue(ack);
+	mockReadResidentOrder.mockResolvedValue(ack);
 	mockReadCouponContext.mockImplementation(async (_runtime, { storeCalculatedTypes }) => ({
 		storeCalculated: new Map(
 			Object.entries(mockCatalog).filter(([, type]) => storeCalculatedTypes.has(type))
@@ -126,7 +126,7 @@ const flush = () =>
 const text = (id = 'order-a') => screen.getByTestId(id).textContent;
 function holdRead() {
 	let release!: (result: typeof ack) => void;
-	mockFindEngineResident.mockReturnValueOnce(
+	mockReadResidentOrder.mockReturnValueOnce(
 		new Promise<typeof ack>((resolve) => {
 			release = resolve;
 		})
@@ -144,9 +144,7 @@ it('XP1 takes ownership immediately and stays quiet for after-tax credit', async
 
 it('XP2 two catalog-declared lines explain the total together', async () => {
 	mockCatalog = { cr1: 'acme_credit', cr2: 'acme_credit' };
-	mockFindEngineResident.mockResolvedValue(
-		resident(['u1', 'CR1', '30.00'], ['u2', 'CR2', '20.00'])
-	);
+	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'CR1', '30.00'], ['u2', 'CR2', '20.00']));
 	mount();
 	compare([
 		{ ...credit, got: '30.00' },
@@ -162,7 +160,7 @@ it('XP3 unrelated line tax shows the banner without reading the resident', () =>
 	mount();
 	compare([...sale, field('line_items[l1].total_tax', '1.00', '1.10')]);
 	expect(text()).toBe('banner:true:1');
-	expect(mockFindEngineResident).not.toHaveBeenCalled();
+	expect(mockReadResidentOrder).not.toHaveBeenCalled();
 });
 
 it('XP4 three expected orders do not reach the store threshold', async () => {
@@ -178,7 +176,7 @@ it('XP4 three expected orders do not reach the store threshold', async () => {
 
 it('XP5 a catalog type outside the declaration shows the banner', async () => {
 	mockCatalog = { gift: 'other_gift' };
-	mockFindEngineResident.mockResolvedValue(resident(['u1', 'GIFT', '50.00']));
+	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'GIFT', '50.00']));
 	mount();
 	compare();
 	await flush();
@@ -187,7 +185,7 @@ it('XP5 a catalog type outside the declaration shows the banner', async () => {
 
 it('XP6 a core percent coupon cannot be declared store-calculated', async () => {
 	mockCatalog = { tenoff: 'percent' };
-	mockFindEngineResident.mockResolvedValue(resident(['u1', 'TENOFF', '50.00']));
+	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'TENOFF', '50.00']));
 	mount({
 		couponTypes: { schema: 1, coupon_types: [pluginType, { ...pluginType, type: 'percent' }] },
 	});
@@ -204,7 +202,7 @@ it.each([
 	mount(slot);
 	compare();
 	expect(text()).toBe('banner:true:1');
-	expect(mockFindEngineResident).not.toHaveBeenCalled();
+	expect(mockReadResidentOrder).not.toHaveBeenCalled();
 });
 
 it('XP8 ownership is visible while the resident read is held open', async () => {
@@ -213,7 +211,7 @@ it('XP8 ownership is visible while the resident read is held open', async () => 
 	compare();
 	expect(readerRef.current?.('order-a')).toBe(true);
 	await flush();
-	expect(mockFindEngineResident).toHaveBeenCalledTimes(1);
+	expect(mockReadResidentOrder).toHaveBeenCalledTimes(1);
 	sample();
 	expect(text()).toBe('none:true:0');
 	release();
@@ -260,8 +258,8 @@ it('XP11 a scope switch discards a pending classification', async () => {
 it.each(['rejected', 'missing'])(
 	'XP12 a %s resident read shows the banner and counts',
 	async (result) => {
-		if (result === 'rejected') mockFindEngineResident.mockRejectedValue(new Error('read failed'));
-		else mockFindEngineResident.mockResolvedValue(null);
+		if (result === 'rejected') mockReadResidentOrder.mockRejectedValue(new Error('read failed'));
+		else mockReadResidentOrder.mockResolvedValue(null);
 		mount();
 		compare();
 		await flush();
@@ -272,7 +270,7 @@ it.each(['rejected', 'missing'])(
 it('XP13 a resident read that never settles banners and counts after the read timeout', async () => {
 	jest.useFakeTimers();
 	try {
-		mockFindEngineResident.mockReturnValue(new Promise(() => {}));
+		mockReadResidentOrder.mockReturnValue(new Promise(() => {}));
 		mount();
 		compare();
 		expect(readerRef.current?.('order-a')).toBe(true);
