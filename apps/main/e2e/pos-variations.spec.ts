@@ -367,12 +367,15 @@ test.describe('POS Variations', () => {
 		await expect(row).toBeVisible({ timeout: 30_000 });
 
 		// The cell resolves the URL to a local object URL before painting, so the rendered src
-		// can never be compared to the wire URL — its EMPTINESS is the bug's whole signature.
+		// can never be compared to the wire URL. The bug's signature is the cell painting NO real
+		// image: an empty src, or the inline SVG placeholder the cell falls back to when the
+		// variation reached the app without an image (`ProductVariationImage`: a `data:image/svg+xml`
+		// URI). Either one here means the image the server sent was lost on the way to the row.
 		await expect
 			.poll(async () => (await row.locator('img').first().getAttribute('src')) ?? '', {
 				timeout: 30_000,
 			})
-			.not.toBe('');
+			.toMatch(/^(?!data:image\/svg\+xml).+/);
 	});
 
 	test('should increment quantity when adding same variation twice', async ({ posPage: page }) => {
