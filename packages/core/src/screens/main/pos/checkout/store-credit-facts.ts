@@ -1,4 +1,3 @@
-import { serverOwnsMoney } from '@wcpos/order-math';
 import { awaitWriteOutcome, type EngineRecord, readVetoAnswer } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
 import { hasPendingLocalWork, residentRevision } from '@wcpos/sync-engine';
@@ -86,7 +85,6 @@ export async function readStoreCreditFacts(
 	const vetoCode =
 		answer &&
 		answer.revision === residentRevision(latest).revision &&
-		serverOwnsMoney(latest.payload.meta_data) &&
 		typeof credit?.code === 'string' &&
 		(typeof amount === 'number' || (typeof amount === 'string' && amount.trim() !== '')) &&
 		Number(amount) === 0
