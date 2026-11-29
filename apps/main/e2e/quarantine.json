@@ -3,18 +3,6 @@
 	"entries": [
 		{
 			"project": "free-authenticated",
-			"file": "pos-variations.spec.ts",
-			"title": "POS Variations › should render the variation image the server sent",
-			"group": "G2"
-		},
-		{
-			"project": "pro-authenticated",
-			"file": "pos-variations.spec.ts",
-			"title": "POS Variations › should render the variation image the server sent",
-			"group": "G2"
-		},
-		{
-			"project": "free-authenticated",
 			"file": "pos-cart.spec.ts",
 			"title": "POS Cart › should add a product to the cart and show checkout button",
 			"group": "G7"
