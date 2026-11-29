@@ -175,20 +175,18 @@ it("SC-E4 a held hint row with Pay's explicit row in flight: the read waits on P
 		explicit: true,
 	});
 	jest.mocked(getOrderSaveState).mockReturnValue({ kind: 'saving' });
-	let unsubscribe: (() => void) | undefined;
-	const count = await new Promise<number | undefined>((resolve, reject) => {
-		unsubscribe = engine.queueRows$(
-			(rows) => resolve(rows?.filter((row) => row.recordId === UUID).length),
-			reject
-		);
-	}).finally(() => unsubscribe?.());
-	process.stdout.write(`SC-E4 pre-read record rows: ${count}\n`);
+	// The engine coalesces Pay's update into the held hint row, so Pay's push sends the hint to the store in one explicit queue row.
 	const record = await readRecord();
 	const facts = await readStoreCreditFacts(ctx, record, true);
 	expect(pushRecord).toHaveBeenCalledTimes(0);
 	expect(facts).toEqual({ needsConnection: false, emptyCodes: [] });
 	expect(server.received.length).toBeGreaterThan(0);
 	for (const entry of server.received) expect(entry.recordId).toBe(UUID);
+	expect(server.received.at(-1)?.payload).toMatchObject({
+		meta_data: expect.arrayContaining([
+			expect.objectContaining({ key: '_wcpos_money_owner_hint', value: 'server' }),
+		]),
+	});
 }, 10_000);
 
 it("SC-E5 only the held hint row while save is 'saving': the read pushes it, never waits on it", async () => {
