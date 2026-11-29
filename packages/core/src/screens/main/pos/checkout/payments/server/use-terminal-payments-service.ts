@@ -4,7 +4,12 @@ import { isOfflineDeviceAuthorization, readLedger } from '@wcpos/order-math';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { type EngineRecord, moneyCommandPoster, useQueryRuntime } from '@wcpos/query';
 import { readResidentOrder } from '@wcpos/query/record-readers';
-import { clearVetoedHold, readVetoedHold, recordVetoedHold } from '@wcpos/query/store-local';
+import {
+	clearVetoedHold,
+	readVetoedHold,
+	recordPaymentAttention,
+	recordVetoedHold,
+} from '@wcpos/query/store-local';
 import { observeOfflineDeviceAuthorizations } from '@wcpos/query/mutations';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
@@ -69,6 +74,18 @@ export function useTerminalPaymentsService(): void {
 				read: (id) => readVetoedHold(storeDB, id),
 				record: (id, message) => recordVetoedHold(storeDB, id, message),
 				clear: (id) => clearVetoedHold(storeDB, id),
+			},
+			onHoldMayRemain: ({ rowId, orderUuid, orderId, orderNumber }) => {
+				const number = orderNumber || orderUuid.slice(0, 8);
+				const message = latest.current.ctx.actionCtx.t('payments.attention.hold_may_remain', {
+					number,
+				});
+				void recordPaymentAttention(storeDB, { rowId, orderUuid, orderId, message }).catch(
+					(error: unknown) =>
+						logger.warn('Could not keep a held card payment for Orders', {
+							context: { paymentId: rowId, error: getErrorMessage(error) },
+						})
+				);
 			},
 			http: {
 				get: (url) => binding.client.get(url),

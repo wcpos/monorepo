@@ -110,6 +110,7 @@ export type SyncEventType =
 	| 'push.error'
 	| 'push.in_progress'
 	| 'push.money-divergence'
+	| 'push.store-calculated-coupon'
 	| 'push.outcome'
 	| 'push.rejected'
 	// queue

@@ -206,6 +206,8 @@ export function translateEventTitle(t: TranslateEvent, type: SyncEventType): str
 			return t('health.logs.event.push_outcome');
 		case 'push.rejected':
 			return t('health.logs.event.push_rejected');
+		case 'push.store-calculated-coupon':
+			return t('health.logs.event.push_store_calculated_coupon');
 		case 'queue.drain.progress':
 			return t('health.logs.event.queue_drain_progress');
 		case 'queue.scheduler.drain':

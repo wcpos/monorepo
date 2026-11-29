@@ -47,10 +47,10 @@ import type {
 import { type WriteAck, writeFacetFor } from '../collections/collection-descriptors';
 import {
 	classifyMoneyDivergence,
-	compareOrderMoney,
 	type MoneyDivergenceField,
 	type MoneyPrecisionMode,
 } from './order-money-divergence';
+import { compareOrderMoneyAtAck, type StoreCalculatedCouponLine } from './store-calculated-coupons';
 import { rejectionSuggestsServerRecord } from './conflict-resolution';
 import { isOpenCartHoldCandidate, OPEN_CART_ORDER_STATUS } from './open-cart-hold';
 import { tillAggregateFor } from './order-till-aggregate';
@@ -171,17 +171,24 @@ function orderMoneyDivergenceEvent(input: {
 	document: Record<string, unknown> | null;
 	tillAggregate: Record<string, unknown> | null;
 	bornTwice: boolean;
-}): Extract<WriteOutcomeEvent, { type: 'order-money-divergence' }> | null {
+	storeCalculatedCouponTypes: WriteDrainLaneDeps['storeCalculatedCouponTypes'];
+}):
+	| Extract<WriteOutcomeEvent, { type: 'order-money-divergence' }>
+	| StoreCalculatedCouponLine[]
+	| null {
 	const { mutation, document, bornTwice } = input;
 	if (mutation.collectionName !== 'orders' || mutation.operation === 'delete') return null;
 	if (bornTwice || document === null) return null;
 	const pushed = mutation.payload;
 	if (typeof pushed !== 'object' || pushed === null || Array.isArray(pushed)) return null;
-	const divergence = compareOrderMoney({
+	const comparison = compareOrderMoneyAtAck({
+		storeCalculatedCouponTypes: input.storeCalculatedCouponTypes?.() ?? null,
 		pushed: { ...(pushed as Record<string, unknown>), ...(input.tillAggregate ?? {}) },
 		acked: document,
 	});
-	if (!divergence) return null;
+	if (comparison.kind === 'clean') return null;
+	if (comparison.kind === 'store-calculated') return comparison.lines;
+	const { divergence } = comparison;
 	return {
 		type: 'order-money-divergence',
 		collection: mutation.collectionName,
@@ -316,6 +323,8 @@ export type WriteDrainLaneDeps = {
 	syncBaseUrl: string;
 	connectivity: () => 'online' | 'offline' | 'degraded';
 	diagnostics: SyncObserver;
+	/** Read the store's declared coupon types at the order ack. */
+	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
 	onActivityChange?: (collection: SyncCollectionName, delta: 1 | -1) => void;
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent) => void;
 	/** Restore server truth for a refused catalogue change (#1082): Store health's discard. */
@@ -456,6 +465,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 				// server dedupes on mutationId) — eventing it early would announce an
 				// acknowledgement the queue does not yet agree with.
 				const ackCandidates: WriteOutcomeEvent[] = [];
+				const calculatedCoupons = new Map<string, StoreCalculatedCouponLine[]>();
 				const emittedAcks = new Set<WriteOutcomeEvent>();
 				// What the till believed each pushed order was worth, captured at PUSH
 				// time (see order-till-aggregate.ts). It cannot be read when the ack
@@ -722,9 +732,12 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										document: pushResult.document ?? null,
 										tillAggregate: tillAggregates.get(mutation.mutationId) ?? null,
 										bornTwice: bornTwiceCreate,
+										storeCalculatedCouponTypes: deps.storeCalculatedCouponTypes,
 									});
 									tillAggregates.delete(mutation.mutationId);
-									if (divergence) ackCandidates.push(divergence);
+									if (Array.isArray(divergence))
+										calculatedCoupons.set(mutation.mutationId, divergence);
+									else if (divergence) ackCandidates.push(divergence);
 									// BORN-TWICE honest reconcile (gate2 #516 item 1): a create the
 									// server answered 200 (not 201) matched an EXISTING document —
 									// the pushed payload was DISCARDED by the born-twice guard.
@@ -802,6 +815,35 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 						function emitAcknowledged(ack: WriteOutcomeEvent): void {
 							if (emittedAcks.has(ack)) return;
 							emittedAcks.add(ack);
+							const lines =
+								ack.type === 'write-acknowledged' && calculatedCoupons.get(ack.mutationId);
+							if (lines) {
+								const codes = lines.map((line) => line.code).join(',');
+								const detail = lines
+									.map(
+										({
+											code,
+											sentDiscount,
+											returnedDiscount,
+											sentDiscountTax,
+											returnedDiscountTax,
+										}) =>
+											`${code}: discount ${sentDiscount} -> ${returnedDiscount}, discount_tax ${sentDiscountTax} -> ${returnedDiscountTax}`
+									)
+									.join('; ');
+								deps.diagnostics({
+									type: 'push.store-calculated-coupon',
+									level: 'info',
+									collection: ack.collection,
+									message: `order ${ack.recordId} — the store calculated coupon ${codes}`,
+									fields: {
+										recordId: ack.recordId,
+										mutationId: ack.mutationId,
+										couponCodes: codes,
+										detail,
+									},
+								});
+							}
 							// A broken money mirror is a TERMINAL anomaly, not a transient step
 							// the arc later settles, so it logs at error (#899's outcome-based
 							// rule) and stamps its own outcome rather than letting the observer

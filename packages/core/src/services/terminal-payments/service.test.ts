@@ -91,6 +91,66 @@ afterEach(() => {
 	jest.clearAllTimers();
 	jest.useRealTimers();
 });
+it('VC14 a released vetoed leg reports that its hold may remain and keeps the hold', async () => {
+	const { options, http } = setup();
+	const clear = jest.fn(async () => {});
+	const onHoldMayRemain = jest.fn();
+	const service = new TerminalPaymentsService({
+		...options,
+		onHoldMayRemain,
+		vetoedHolds: { read: async () => ({ message: null }), record: jest.fn(), clear },
+	});
+	const authorized = { ...row, status: 'authorized' as const };
+	http.post.mockResolvedValueOnce({ data: { payment: authorized } });
+	const leg = service.resume({ ...input, row: authorized });
+	await jest.advanceTimersByTimeAsync(0);
+	await leg?.release();
+	expect(onHoldMayRemain).toHaveBeenCalledTimes(1);
+	expect(onHoldMayRemain).toHaveBeenCalledWith({
+		rowId: row.id,
+		orderUuid: input.orderUuid,
+		orderId: input.orderId,
+		orderNumber: input.orderNumber,
+	});
+	expect(clear).not.toHaveBeenCalled();
+	service.stop();
+});
+
+it('VC15 a released leg without a veto, or a vetoed leg that ends voided, reports nothing', async () => {
+	const { options, http } = setup();
+	const onHoldMayRemain = jest.fn();
+	const service = new TerminalPaymentsService({ ...options, onHoldMayRemain });
+	const authorized = { ...row, status: 'authorized' as const };
+	const leg = service.resume({
+		...input,
+		row: { ...authorized, void_requested_at: '2026-01-01T00:00:00Z' },
+	});
+	await leg?.release();
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
+	expect(onHoldMayRemain).not.toHaveBeenCalled();
+	service.stop();
+
+	const resumed = new TerminalPaymentsService({
+		...options,
+		onHoldMayRemain,
+		vetoedHolds: {
+			read: async () => ({ message: null }),
+			record: jest.fn(),
+			clear: async () => {},
+		},
+	});
+	http.post.mockResolvedValueOnce({ data: { payment: { ...row, status: 'voided' } } });
+	const held = resumed.resume({ ...input, row: authorized });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(held?.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'voided',
+		veto: { held: true },
+	});
+	expect(onHoldMayRemain).not.toHaveBeenCalled();
+	resumed.stop();
+});
+
 it("TS1 legs get the service's vetoedHolds and a final leg clears its row's hold", async () => {
 	const { options, http } = setup();
 	const read = jest.fn(async () => ({ message: null }));

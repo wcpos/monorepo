@@ -2,11 +2,11 @@ import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { isFinalPaymentStatus } from '@wcpos/order-math';
+import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import type { PaymentRefusalBody, PaymentRow } from '@wcpos/order-math';
 
 import { legFinality, RETIRE_RETRY_MS, terminalBeforeSend } from '../leg-finality';
-import { VETO_VOID_RETRY_MS } from '../server/server-leg';
+import { VETO_VOID_MAX_ATTEMPTS, VETO_VOID_RETRY_MS } from '../server/server-leg';
 
 import type {
 	CollectInput,
@@ -77,6 +77,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
+	let vetoVoids = 0;
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
 	let collectHold: (() => void) | undefined;
@@ -151,6 +152,11 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	async function voidVetoed() {
 		if (!active() || !state.veto) return;
 		if (vetoTimer) deps.clearTimeout(vetoTimer);
+		if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
+			set({ veto: { ...state.veto, held: true, stalled: true } });
+			return;
+		}
+		vetoVoids++;
 		inFlight = true;
 		try {
 			const response = await deps.post(url('void'), { reason: 'vetoed' });
@@ -333,6 +339,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				}
 				restored = true;
 			}
+			// #3904: no local entry decided this leg, but the store marked the capture refused (M18).
+			const storeVeto = state.veto ? null : storeCaptureVeto(input.row);
+			if (storeVeto) {
+				cancelReason = 'vetoed';
+				set({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
+			}
 			await confirm();
 			return;
 		}
@@ -474,6 +486,18 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			}
 		}
 	}
+	async function releaseHeld() {
+		if (!active() || !state.veto?.stalled || inFlight) return;
+		const row: PaymentRow = { ...state.row, status: 'voided', failure_reason: 'released' };
+		try {
+			await deps.mirror({ payment: row, order: state.order });
+		} catch (error) {
+			if (active()) errorState(error);
+			return;
+		}
+		if (!active()) return;
+		await finish('released', { row });
+	}
 	function stop() {
 		stopped = true;
 		if (timer) deps.clearTimeout(timer);
@@ -486,7 +510,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		cancel,
 		capture: confirm,
 		checkNow: confirm,
-		release: async () => {},
+		release: releaseHeld,
 		stop,
 		dispose: () => {
 			stop();
