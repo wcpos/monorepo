@@ -1,5 +1,6 @@
-import { type EngineRecord, forgetVetoAnswers, recordVetoAnswer } from '@wcpos/query';
+import type { EngineRecord } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
+import { forgetVetoAnswers, recordVetoAnswer } from '@wcpos/query/testing';
 
 import { readCouponContext } from '../hooks/use-coupon-context';
 import { getOrderSaveState } from './checkout-mode';

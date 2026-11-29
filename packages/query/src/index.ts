@@ -99,7 +99,7 @@ export {
 	type RecoveredOrder,
 	type ResentCommand,
 } from './commands/money-command';
-export * from './commands/veto-answers';
+export { readVetoAnswer } from './commands/veto-answers';
 export { moneyCommandRecovery, RECOVERY_RETRY_DELAYS_MS } from './commands/money-command-recovery';
 export type { OrderApproval } from './store-local/money-commands';
 export { adoptStoreOrderSnapshot } from './commands/adopt-store-order';
