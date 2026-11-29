@@ -65,7 +65,11 @@ import {
 } from '../../../../components/meta-data-form';
 import { useRecordAutosave } from '../../../../components/use-record-autosave';
 import { useOrderFieldsWrite } from '../../../commands/use-order-fields-write';
-import { useSetTaxExempt, useWcVersion } from '../../../commands/use-tax-exempt';
+import {
+	useSetTaxExempt,
+	useStoreCalculatedCodes,
+	useWcVersion,
+} from '../../../commands/use-tax-exempt';
 import { useCheckoutMode } from '../../../checkout/checkout-mode';
 import { useOrderSaveState } from '../../../checkout/use-order-save-state';
 import { useOrderMoneyDivergence } from '../../../contexts/order-money-divergence';
@@ -434,10 +438,19 @@ export function EditOrderMetaForm({
 	// As add-coupon: the store, not just a network (the command waits on its coupon references).
 	const online = useOnlineStatus().status === 'online-website-available';
 	const live = useRecordField(order, (record) => record.payload);
+	const storeCalculated = useStoreCalculatedCodes(live.coupon_lines);
 	const exempt = wooMetaCarrier.vatExempt(live.meta_data);
 	const { dp } = taxReaders.configForOrder(live);
 	const wcVersion = useWcVersion();
-	const taxExempt = taxExemptRowState(live, order, taxReaders, dp, online, wcVersion());
+	const taxExempt = taxExemptRowState(
+		live,
+		order,
+		taxReaders,
+		dp,
+		online,
+		wcVersion(),
+		storeCalculated
+	);
 
 	return (
 		<Form {...form}>
