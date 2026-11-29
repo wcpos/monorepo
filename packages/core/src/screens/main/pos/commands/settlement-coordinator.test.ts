@@ -5,10 +5,11 @@ import { BehaviorSubject, firstValueFrom, Subject } from 'rxjs';
 
 import { type CouponContext, withAwaitingCustomer } from '@wcpos/order-math';
 
+import { type BoundaryOutcome, retryable } from './boundary-commit';
 import { createSettlementCoordinator, needsTaxRepair } from './settlement-coordinator';
+import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
 
-import type { BoundaryOutcome } from './boundary-commit';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 import type { CartConfigInputs, OrderPayload } from './cart-config-for-order';
 
@@ -250,6 +251,41 @@ it('clears per-order memory on rebind and stops every subscription and queued wr
 
 const couponOrder = (payload: OrderPayload = {}) =>
 	order('a', { coupon_lines: [{ code: 'summer' }], ...payload });
+
+it('C1 an online store-credit refusal settles on the push echo', async () => {
+	const record = couponOrder({ status: 'pos-partial', meta_data: ledger('captured', '20') });
+	const h = start([record], false);
+	h.settle
+		.mockResolvedValueOnce({
+			kind: 'refused',
+			refusal: { deny: { reasonKey: STORE_CREDIT_NEEDS_CONNECTION_REASON } },
+			retry: retryable(STORE_CREDIT_NEEDS_CONNECTION_REASON),
+		})
+		.mockResolvedValueOnce({ kind: 'closed' });
+	await emit(h.references$, { ready: true, generation: '0' });
+	await emit(h.ratesReady$, { ready: true, generation: 0 });
+	expect(h.settle).toHaveBeenCalledTimes(1);
+	await emit(h.openOrders$, [record]);
+	expect(h.settle).toHaveBeenCalledTimes(2);
+	await emit(h.openOrders$, [record]);
+	expect(h.settle).toHaveBeenCalledTimes(2);
+});
+
+it('C2 an online store-credit refusal does not re-drain without a new input', async () => {
+	const record = couponOrder({ status: 'pos-partial', meta_data: ledger('captured', '20') });
+	const h = start([record], false);
+	h.settle.mockResolvedValueOnce({
+		kind: 'refused',
+		refusal: { deny: { reasonKey: STORE_CREDIT_NEEDS_CONNECTION_REASON } },
+		retry: retryable(STORE_CREDIT_NEEDS_CONNECTION_REASON),
+	});
+	await emit(h.references$, { ready: true, generation: '0' });
+	await emit(h.ratesReady$, { ready: true, generation: 0 });
+	await flush();
+	await flush();
+	await flush();
+	expect(h.settle).toHaveBeenCalledTimes(1);
+});
 
 it('#963 continuation survives switching tabs and #952 owns demand until the last coupon cart leaves', async () => {
 	const a = couponOrder();

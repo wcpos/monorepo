@@ -9,6 +9,7 @@ import { type CouponReferences, replayContentKey } from './coupon-continuation';
 import { isActionRefusal } from '../../../../extensions/actions';
 import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
 import { readQuickDiscountIntent } from '../hooks/quick-discount';
+import { forgetFailedStoreCreditPushes } from '../checkout/store-credit-facts';
 
 import type { BoundaryOutcome } from './boundary-commit';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
@@ -272,6 +273,7 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 	);
 	subscription.add(
 		deps.reconnected$?.subscribe(() => {
+			forgetFailedStoreCreditPushes();
 			dirty = true;
 			void drain();
 		})
