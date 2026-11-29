@@ -6,6 +6,7 @@ import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import { createEngineHarness } from '@wcpos/sync-engine/testing';
 
+import { findEngineResident, writeOrderChanges } from '../commands/write-order-changes';
 import { readStoreCreditFacts } from './store-credit-facts';
 
 jest.mock('../hooks/use-coupon-context', () => ({
@@ -108,3 +109,32 @@ it('SC-E2 an unheld order with nothing pending sends nothing', async () => {
 	});
 	expect(server.received).toHaveLength(0);
 });
+
+it('SC-E3 the tender read sends the held money-owner hint row', async () => {
+	const manager = { engine } as unknown as Parameters<typeof writeOrderChanges>[0];
+	const document = await findEngineResident(manager, 'orders', UUID);
+	// money-owner-hint-writer.ts adds this hint when the server's money diverges.
+	await writeOrderChanges(manager, {
+		document: document as never,
+		changes: (payload) => ({
+			meta_data: [
+				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
+				{ key: '_wcpos_money_owner_hint', value: 'server' },
+			],
+		}),
+	});
+	await engine.sync('write-drain');
+	expect(server.received).toHaveLength(0);
+	const record = await readRecord();
+	expect(record.local?.pendingMutationIds).toHaveLength(1);
+	const facts = await readStoreCreditFacts(ctx, record, true);
+	expect({ writes: server.received, facts }).toEqual({
+		writes: [expect.objectContaining({ operation: 'update', recordId: UUID })],
+		facts: { needsConnection: false, emptyCodes: [] },
+	});
+	expect(server.received[0].payload).toMatchObject({
+		meta_data: expect.arrayContaining([
+			expect.objectContaining({ key: '_wcpos_money_owner_hint', value: 'server' }),
+		]),
+	});
+}, 10_000);
