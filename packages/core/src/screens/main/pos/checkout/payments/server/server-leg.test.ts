@@ -479,6 +479,60 @@ it("SV22 capture() while the veto's record is pending posts no capture", async (
 	expect(c.count('capture')).toBe(1);
 });
 
+it('SV23 a leg stopped mid-capture records a vetoed answer, sends nothing, and the resumed leg voids it', async () => {
+	const holds = new Map<string, { message: string | null }>();
+	const vetoedHolds = {
+		read: async (id: string) => holds.get(id) ?? null,
+		record: async (id: string, message: string | null) => {
+			holds.set(id, { message });
+		},
+		clear: async (id: string) => {
+			holds.delete(id);
+		},
+	};
+	const first = setup(true, {}, { vetoedHolds });
+	first.answer('status', response({ status: 'authorized' }));
+	const capture = deferred<{ data: unknown }>();
+	first.queue('capture', () => capture.promise);
+	await tick();
+	expect(first.count('capture')).toBe(1);
+	first.leg.stop();
+	capture.reject(
+		refusal(409, 'wcpos_payment_vetoed', {
+			vetoed: true,
+			current: {},
+			currentRevision: '2-x',
+			order,
+		})
+	);
+	await tick();
+	expect(holds.get(row.id)).toEqual({ message: 'Refused' });
+	expect(first.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+
+	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds });
+	resumed.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(resumed.calls[0]).toMatchObject({ route: 'void', body: { reason: 'vetoed' } });
+	expect(resumed.count('capture')).toBe(0);
+	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('SV24 a leg stopped mid-capture records nothing for a non-veto failure', async () => {
+	const record = jest.fn();
+	const vetoedHolds = { read: async () => null, record, clear: jest.fn() };
+	const first = setup(true, {}, { vetoedHolds });
+	first.answer('status', response({ status: 'authorized' }));
+	const capture = deferred<{ data: unknown }>();
+	first.queue('capture', () => capture.promise);
+	await tick();
+	expect(first.count('capture')).toBe(1);
+	first.leg.stop();
+	capture.reject(refusal(502, 'wcpos_provider_error'));
+	await tick();
+	expect(record).not.toHaveBeenCalled();
+	expect(first.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+});
+
 function setupRejoin() {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();
