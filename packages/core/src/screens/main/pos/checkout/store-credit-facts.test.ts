@@ -9,6 +9,7 @@ import {
 	readStoreCreditFacts,
 	STORE_CREDIT_ACK_BUDGET_MS,
 } from './store-credit-facts';
+import { storeCreditGate } from './tender/tender-guards';
 
 jest.mock('@wcpos/query/mutations', () => ({ pushRecord: jest.fn() }));
 jest.mock('../hooks/use-coupon-context', () => ({ readCouponContext: jest.fn() }));
@@ -205,7 +206,7 @@ it.each([
 		detail: { store_credit: { code: 'SC50', applied_now: '20' } },
 		empty: true,
 	},
-	{ name: 'VZ6 the server does not own the money', detail: zero, server: false, empty: true },
+	{ name: 'VZ6 the money-owner hint changes nothing', detail: zero, server: true },
 	{ name: 'VZ7 the resident moved on', detail: zero, revision: 'r2', empty: true },
 	{ name: 'VZ8 the veto detail is malformed', detail: { store_credit: 'x' }, empty: true },
 	{
@@ -223,7 +224,7 @@ it.each([
 		detail: { store_credit: { code: 'SC50', applied_now: '   ' } },
 		empty: true,
 	},
-])('$name', async ({ detail, discount = '0', server = true, revision = 'r1', empty = false }) => {
+])('$name', async ({ detail, discount = '0', server = false, revision = 'r1', empty = false }) => {
 	if (detail !== undefined) recordVetoAnswer(record.uuid, { revision: 'r1', detail });
 	latest.sync = { revision, adopted: { revision, at: 2 } };
 	latest.payload.meta_data = server ? [ownerHint] : [];
@@ -236,7 +237,6 @@ it.each([
 
 it('VZ16 with two declared lines at zero only the vetoed code passes', async () => {
 	declared.set('sc0b', 'smart_coupon');
-	latest.payload.meta_data = [ownerHint];
 	latest.payload.coupon_lines = [
 		{ ...line, discount: '0' },
 		{ code: 'SC0B', discount: '0.000000', discount_tax: '0.000000' },
@@ -249,7 +249,6 @@ it('VZ16 with two declared lines at zero only the vetoed code passes', async () 
 });
 
 it('VZ12 after a reload the veto answer is gone and the zero credit is refused', async () => {
-	latest.payload.meta_data = [ownerHint];
 	latest.payload.coupon_lines = [{ ...line, discount: '0' }];
 	recordVetoAnswer(record.uuid, { revision: 'r1', detail: zero });
 	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual(pass);
@@ -277,4 +276,22 @@ it('VZ12 after a reload the veto answer is gone and the zero credit is refused',
 			},
 		});
 	});
+});
+
+it('VZ17 a store veto to zero without the hint lets another tender through the store-credit gate', async () => {
+	latest.payload.coupon_lines = [{ ...line, discount: '0' }];
+	recordVetoAnswer(record.uuid, { revision: 'r1', detail: zero });
+	const storeCredit = await readStoreCreditFacts(ctx, record, true);
+	expect(storeCredit).toEqual(pass);
+
+	const next = jest.fn(async () => 'next');
+	const result = await storeCreditGate(
+		{} as Parameters<typeof storeCreditGate>[0],
+		{ event: 'checkout.tender.commit', payload: { storeCredit } } as Parameters<
+			typeof storeCreditGate
+		>[1],
+		next as unknown as Parameters<typeof storeCreditGate>[2]
+	);
+	expect(result).toBe('next');
+	expect(next).toHaveBeenCalledTimes(1);
 });

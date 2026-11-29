@@ -2349,6 +2349,7 @@
 	"health.logs.event.push_money_divergence": "Totals from your store differ from the till",
 	"health.logs.event.push_outcome": "Sent a change to your store",
 	"health.logs.event.push_rejected": "Your store rejected a change",
+	"health.logs.event.push_store_calculated_coupon": "Your store calculated a coupon on this order",
 	"health.logs.event.queue_drain_progress": "Still loading records",
 	"health.logs.event.queue_scheduler_drain": "Background sync finished a batch",
 	"health.logs.event.queue_write_ack_failed": "Could not record a sent change on this device",

@@ -1454,6 +1454,22 @@ describe('push.money-divergence is an advisory, not a failed transfer', () => {
 		expect(persisted).toEqual([{ level: 'info', code: undefined }]);
 	});
 
+	it('O1 persists a store-calculated coupon as one info row with no code', () => {
+		const persisted: { level: string; code?: ErrorCode }[] = [];
+		createSyncLogObserver({
+			persist: (level, _message, _context, _terminal, _toast, code) =>
+				persisted.push({ level, code }),
+		}).observe(
+			event({
+				type: 'push.store-calculated-coupon',
+				level: 'info',
+				collection: 'orders',
+				fields: { recordId: 'o-1' },
+			})
+		);
+		expect(persisted).toEqual([{ level: 'info', code: undefined }]);
+	});
+
 	it.each(['cent', 'material'] as const)(
 		'keeps CHECKOUT401 at error for a %s divergence',
 		(cls) => {
