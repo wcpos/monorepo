@@ -1,8 +1,8 @@
 /** @jest-environment node */
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
-import { firstValueFrom, Observable } from 'rxjs';
+import { filter, firstValueFrom, Observable } from 'rxjs';
 
-import type { EngineRecord } from '@wcpos/query';
+import { awaitWriteOutcome, type EngineRecord } from '@wcpos/query';
 import { enqueueRecordWrite, pushRecord } from '@wcpos/query/mutations';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import type { QueueRow, RxdbSyncEngine } from '@wcpos/sync-engine';
@@ -10,7 +10,7 @@ import { createEngineHarness } from '@wcpos/sync-engine/testing';
 
 import { findEngineResident, writeOrderChanges } from '../commands/write-order-changes';
 import { getOrderSaveState } from './checkout-mode';
-import { readStoreCreditFacts } from './store-credit-facts';
+import { readStoreCreditFacts, STORE_CREDIT_ACK_BUDGET_MS } from './store-credit-facts';
 
 jest.mock('../hooks/use-coupon-context', () => ({
 	readCouponContext: async () => ({ storeCalculated: new Map([['sc50', 'smart_coupon']]) }),
@@ -29,6 +29,7 @@ const UUID2 = '88888888-8888-4888-8888-888888888888';
 const line = { code: 'SC50', discount: '50.000000', discount_tax: '0.000000' };
 let engine: RxdbSyncEngine;
 let server: ReturnType<typeof createFakeWriteServer>;
+let gate: Promise<void>;
 let ctx: Parameters<typeof readStoreCreditFacts>[0];
 
 beforeEach(async () => {
@@ -37,6 +38,7 @@ beforeEach(async () => {
 		.mockReset()
 		.mockImplementation(() => null);
 	jest.mocked(pushRecord).mockClear();
+	gate = Promise.resolve();
 	server = createFakeWriteServer({
 		serialize: (payload) => ({
 			total: '50.00',
@@ -52,7 +54,7 @@ beforeEach(async () => {
 		site: SITE,
 		identity: { site: SITE, storeId: 7, cashierId: `store-credit-${Date.now()}` },
 		mode: 'manual',
-		fetch: server.fetch,
+		fetch: (url, init) => gate.then(() => server.fetch(url, init)),
 		intervals: { writeDrainPollMs: 600_000 },
 		awaitReady: false,
 	}).engine;
@@ -266,4 +268,70 @@ it('SC-E7 a dead-lettered explicit row of this order does not make the read wait
 	const facts = await readStoreCreditFacts(ctx, await readRecord(), true);
 	expect(pushRecord).toHaveBeenCalledTimes(1);
 	expect(facts?.needsConnection).toBe(false);
+}, 10_000);
+
+it("SC-E8 Pay's explicit row in flight with the hint row behind it: the read waits on Pay, then pushes the hint once", async () => {
+	let release!: () => void;
+	gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const manager = { engine } as unknown as Parameters<typeof writeOrderChanges>[0];
+	await enqueueRecordWrite(manager as never, (await readRecord()) as never);
+	const drain = engine.sync('write-drain');
+	const orderRows$ = new Observable<readonly QueueRow[]>((subscriber) =>
+		engine.queueRows$(
+			(rows) => subscriber.next(rows?.filter((row) => row.recordId === UUID) ?? []),
+			(error) => subscriber.error(error)
+		)
+	);
+	await firstValueFrom(
+		orderRows$.pipe(filter((rows) => rows.some((row) => row.status === 'claimed')))
+	);
+	const document = await findEngineResident(manager, 'orders', UUID);
+	await writeOrderChanges(manager, {
+		document: document as never,
+		changes: (payload) => ({
+			meta_data: [
+				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
+				{ key: '_wcpos_money_owner_hint', value: 'server' },
+			],
+		}),
+	});
+	const rows = [...(await firstValueFrom(orderRows$))].sort(
+		(left, right) => left.seq! - right.seq!
+	);
+	expect(rows.map((row) => [row.status, row.explicit ?? false])).toEqual([
+		['claimed', true],
+		['pending', false],
+	]);
+	jest.mocked(getOrderSaveState).mockReturnValue({ kind: 'saving' });
+	let payAcked = false;
+	const ack = awaitWriteOutcome(engine, rows[0].mutationId).then(() => {
+		payAcked = true;
+	});
+	const push = jest.mocked(pushRecord).getMockImplementation()!;
+	const ackAtPush: boolean[] = [];
+	const record = await readRecord();
+	await jest.mocked(pushRecord).withImplementation(
+		(...args) => {
+			ackAtPush.push(payAcked);
+			return push(...args);
+		},
+		async () => {
+			setTimeout(release, 200);
+			const started = Date.now();
+			const facts = await readStoreCreditFacts(ctx, record, true);
+			const elapsed = Date.now() - started;
+			await Promise.all([ack, drain]);
+			expect(facts).toEqual({ needsConnection: false, emptyCodes: [] });
+			expect(elapsed).toBeLessThan(STORE_CREDIT_ACK_BUDGET_MS);
+		}
+	);
+	expect(pushRecord).toHaveBeenCalledTimes(1);
+	expect(ackAtPush).toEqual([true]);
+	expect(server.received.filter((entry) => entry.recordId === UUID).at(-1)?.payload).toMatchObject({
+		meta_data: expect.arrayContaining([
+			expect.objectContaining({ key: '_wcpos_money_owner_hint', value: 'server' }),
+		]),
+	});
 }, 10_000);

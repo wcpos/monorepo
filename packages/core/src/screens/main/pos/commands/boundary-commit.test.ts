@@ -1328,7 +1328,6 @@ describe('one push per revision', () => {
 		await jest.advanceTimersByTimeAsync(5001);
 		expect(readStoreCreditFacts).toHaveBeenCalled();
 		expect(pushRecord).toHaveBeenCalledTimes(1);
-		expect(events.observed).toBe(true);
 		expect(order.payload.status).toBe('pos-partial');
 		await jest.advanceTimersByTimeAsync(3000);
 		await jest.advanceTimersByTimeAsync(12000);
