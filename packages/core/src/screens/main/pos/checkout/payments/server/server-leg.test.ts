@@ -462,6 +462,23 @@ it('SV21 a veto recorded before a lost void resumes as a void, never a capture',
 	expect(resumed.count('capture')).toBe(0);
 });
 
+it("SV22 capture() while the veto's record is pending posts no capture", async () => {
+	const pending = deferred<void>();
+	const record = jest.fn(() => pending.promise);
+	const c = vetoedCapture(undefined, {}, { read: async () => null, record, clear: jest.fn() });
+	await tick();
+	expect(record).toHaveBeenCalledWith(row.id, 'Refused');
+	await c.leg.capture();
+	await tick();
+	expect(c.count('capture')).toBe(1);
+	pending.resolve();
+	await tick();
+	expect(c.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })
+	);
+	expect(c.count('capture')).toBe(1);
+});
+
 function setupRejoin() {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();

@@ -154,6 +154,23 @@ it('TS2 a hold is cleared only when the row is final', async () => {
 	resumed.stop();
 });
 
+it('TS3 a released leg keeps its hold', async () => {
+	const { options, http } = setup();
+	const clear = jest.fn(async () => {});
+	const service = new TerminalPaymentsService({
+		...options,
+		vetoedHolds: { read: async () => ({ message: null }), record: jest.fn(), clear },
+	});
+	const authorized = { ...row, status: 'authorized' as const };
+	http.post.mockResolvedValueOnce({ data: { payment: authorized } });
+	const leg = service.resume({ ...input, row: authorized });
+	await jest.advanceTimersByTimeAsync(0);
+	await leg?.release();
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
+	expect(clear).not.toHaveBeenCalled();
+	service.stop();
+});
+
 it('begin starts one intent and refuses another live leg for the order', async () => {
 	const c = setup();
 	const leg = c.service.begin(input);

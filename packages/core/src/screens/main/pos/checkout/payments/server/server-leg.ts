@@ -558,6 +558,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			!active() ||
 			state.phase !== 'polling' ||
 			state.capturing ||
+			state.veto ||
 			state.cancelRequested ||
 			state.row.status !== 'authorized'
 		)

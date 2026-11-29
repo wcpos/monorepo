@@ -487,8 +487,10 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
-				// A final row no longer needs its durable veto (#3893).
-				void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
+				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
+				if (state.outcome !== 'released') {
+					void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
+				}
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
 					void this.flushOffline();
