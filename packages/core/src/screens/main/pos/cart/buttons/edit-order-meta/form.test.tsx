@@ -151,6 +151,7 @@ const mockSetTaxExempt = jest.fn();
 let mockPricesIncludeTax = false;
 jest.mock('../../../commands/use-tax-exempt', () => ({
 	useSetTaxExempt: () => mockSetTaxExempt,
+	useStoreCalculatedCodes: () => new Map(),
 	useWcVersion: () => () => '11.3.0',
 }));
 jest.mock('../../../hooks/use-cart-config', () => ({

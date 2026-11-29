@@ -298,6 +298,35 @@ it.each([true, false])(
 	}
 );
 
+it('T6.13 an owned declared-credit order writes a coupon removal and a line edit as intent only', async () => {
+	const document = record();
+	document.payload.coupon_lines = [{ id: 9, code: 'credit', discount: '5', discount_tax: '0' }];
+	const coupons: CartWriteCoupons = {
+		context: {
+			coupons: new Map([['credit', { code: 'credit', discount_type: 'fixed_cart', amount: '0' }]]),
+			productCategories: new Map(),
+		},
+		missing: { deny: { reasonKey: 'caller_missing' } },
+	};
+	const intents = [
+		{ coupon_lines: [{ id: 9, code: null }] },
+		{ line_items: [{ ...line, quantity: 2 }] },
+	];
+	const writes: object[] = [];
+	for (const data of intents) {
+		await settleCartWrite(
+			{ document, data, coupons, queue: {} as OrderMutationContext },
+			{
+				localPatch: ({ changes }) => writes.push(changes(document.payload)),
+				configForOrder: () => config,
+				serverOwnsMoney: () => true,
+				commitAtBoundary: jest.fn(),
+			}
+		);
+	}
+	expect(writes).toStrictEqual(intents);
+});
+
 describe('a coupon write settles the total it priced', () => {
 	const percent = { code: 'ten', discount_type: 'percent' as const, amount: '10' };
 	const context = (...coupons: CouponInput[]) => ({
