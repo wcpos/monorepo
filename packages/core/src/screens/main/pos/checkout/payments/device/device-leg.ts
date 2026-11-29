@@ -2,7 +2,7 @@ import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { isFinalPaymentStatus } from '@wcpos/order-math';
+import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import type { PaymentRefusalBody, PaymentRow } from '@wcpos/order-math';
 
 import { legFinality, RETIRE_RETRY_MS, terminalBeforeSend } from '../leg-finality';
@@ -332,6 +332,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 					set({ veto: { message: hold.message, held: true }, cancelRequested: true });
 				}
 				restored = true;
+			}
+			// #3904: no local entry decided this leg, but the store marked the capture refused (M18).
+			const storeVeto = state.veto ? null : storeCaptureVeto(input.row);
+			if (storeVeto) {
+				cancelReason = 'vetoed';
+				set({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
 			}
 			await confirm();
 			return;
