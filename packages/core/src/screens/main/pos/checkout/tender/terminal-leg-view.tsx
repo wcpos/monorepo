@@ -89,10 +89,16 @@ export function TerminalLegView({
 	let status = t('pos_checkout.waiting_for_terminal');
 	let action: 'cancel' | 'capture' | 'cancelling' | 'release' | 'final' | 'vetoed' | 'none' =
 		'cancel';
-	if (leg.veto && !final) {
+	if (leg.veto?.unconfirmed && !final) {
+		status = t('pos_checkout.terminal_cancelling');
+		action = 'none';
+	} else if (leg.veto?.unconfirmed && leg.outcome === 'voided' && final) {
+		status = t('pos_checkout.payment_hold_released_unconfirmed');
+		action = 'vetoed';
+	} else if (leg.veto && !final) {
 		status = leg.veto.held ? t('pos_checkout.payment_vetoed_hold') : vetoSentence(leg.veto, t)!;
 		action = 'none';
-	} else if (leg.veto && final && leg.outcome !== 'captured') {
+	} else if (leg.veto && !leg.veto.unconfirmed && final && leg.outcome !== 'captured') {
 		status = vetoSentence(leg.veto, t)!;
 		action = 'vetoed';
 	} else if (final && ['failed', 'voided', 'released'].includes(leg.outcome ?? '')) {

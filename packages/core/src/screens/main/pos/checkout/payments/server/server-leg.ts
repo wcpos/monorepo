@@ -11,6 +11,7 @@ import type {
 } from '@wcpos/order-math';
 
 import { legFinality, refusedBeforeSend, terminalBeforeSend } from '../leg-finality';
+import { readVetoedHoldWithRetry } from '../read-vetoed-hold';
 
 const POLL_CADENCE_MS = 2000; // Wait after each response, not on a fixed interval.
 /** A void the store refused after a veto is re-sent this often: the card hold must be released (M18b). */
@@ -42,7 +43,7 @@ export interface ServerLegState {
 	capturing: boolean;
 	captureFailed: boolean;
 	/** A capture the store vetoed (contract M18): its sentence, and whether the hold is unreleased. */
-	veto?: { message: string | null; held: boolean };
+	veto?: { message: string | null; held: boolean; unconfirmed?: true };
 	error: { code: string; message: string } | null;
 	clientEvents: PaymentEvent[];
 }
@@ -111,6 +112,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	};
 	const listeners = new Set<() => void>();
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let sequence = 0;
 	let stopped = false;
 	let restored = !input.resume || !deps.vetoedHolds;
@@ -615,18 +617,25 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		stopped = true;
 		sequence++;
 		clearTimer();
+		if (readTimer !== undefined) deps.clearTimeout(readTimer);
 		finality.stop();
 	}
 	async function restore(vetoedHolds: VetoedHolds) {
 		// An unreadable veto must never turn into a capture (#3893).
-		const hold = await vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+		const wait = (ms: number) =>
+			new Promise<void>((resolve) => (readTimer = deps.setTimeout(resolve, ms)));
+		const hold = await readVetoedHoldWithRetry(vetoedHolds, input.row.id, wait, active);
 		if (!active()) return;
-		if (hold) {
+		if (hold.kind !== 'none') {
 			voidReason = 'vetoed';
-			setState({ veto: { message: hold.message, held: true }, cancelRequested: true });
+			const veto =
+				hold.kind === 'hold'
+					? { message: hold.message }
+					: { message: null, unconfirmed: true as const };
+			setState({ veto: { ...veto, held: true }, cancelRequested: true });
 		}
 		restored = true;
-		schedule(0, hold ? 'void' : 'status');
+		schedule(0, hold.kind === 'none' ? 'status' : 'void');
 	}
 	if (input.resume) {
 		// Don't poll or capture until the durable veto is known (#3893).

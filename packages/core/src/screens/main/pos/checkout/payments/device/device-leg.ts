@@ -6,6 +6,7 @@ import { isFinalPaymentStatus } from '@wcpos/order-math';
 import type { PaymentRefusalBody, PaymentRow } from '@wcpos/order-math';
 
 import { legFinality, RETIRE_RETRY_MS, terminalBeforeSend } from '../leg-finality';
+import { readVetoedHoldWithRetry } from '../read-vetoed-hold';
 import { VETO_VOID_RETRY_MS } from '../server/server-leg';
 
 import type {
@@ -76,6 +77,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let restored = !input.resume || !deps.vetoedHolds;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
+	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
@@ -325,11 +327,17 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		if (input.resume) {
 			// Restore before confirming: a vetoed pending row still has a hold to void (#3893).
 			if (deps.vetoedHolds) {
-				const hold = await deps.vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+				const wait = (ms: number) =>
+					new Promise<void>((resolve) => (readTimer = deps.setTimeout(resolve, ms)));
+				const hold = await readVetoedHoldWithRetry(deps.vetoedHolds, input.row.id, wait, active);
 				if (!active()) return;
-				if (hold) {
+				if (hold.kind !== 'none') {
 					cancelReason = 'vetoed';
-					set({ veto: { message: hold.message, held: true }, cancelRequested: true });
+					const veto =
+						hold.kind === 'hold'
+							? { message: hold.message }
+							: { message: null, unconfirmed: true as const };
+					set({ veto: { ...veto, held: true }, cancelRequested: true });
 				}
 				restored = true;
 			}
@@ -478,6 +486,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		stopped = true;
 		if (timer) deps.clearTimeout(timer);
 		if (graceTimer) deps.clearTimeout(graceTimer);
+		if (readTimer !== undefined) deps.clearTimeout(readTimer);
 		if (vetoTimer) deps.clearTimeout(vetoTimer);
 		finality.stop();
 	}

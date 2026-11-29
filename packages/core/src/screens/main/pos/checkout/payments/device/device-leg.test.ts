@@ -4,6 +4,7 @@ import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
+import { HOLD_READ_RETRY_MS } from '../read-vetoed-hold';
 import { VETO_VOID_RETRY_MS, type VetoedHolds } from '../server/server-leg';
 import { createDeviceLeg, type DeviceLegState } from './device-leg';
 import { method, row } from './fixtures.test-utils';
@@ -339,12 +340,17 @@ it('DV13 a resumed pending row without a hold still ends reader_session_lost', a
 });
 
 it('DV14 a rejected hold read on a resumed pending row voids, never ends reader_session_lost', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
 	const c = setup(true, undefined, row, undefined, {
-		read: jest.fn().mockRejectedValue(new Error('read failed')),
+		read,
 		record: jest.fn(),
 		clear: jest.fn(),
 	});
-	await c.leg.start();
+	const start = c.leg.start();
+	await jest.advanceTimersByTimeAsync(2 * HOLD_READ_RETRY_MS);
+	await start;
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.leg.getState().veto).toMatchObject({ unconfirmed: true });
 	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 	expect(c.mirror).not.toHaveBeenCalledWith(
@@ -433,6 +439,74 @@ it('DV18 a record that rejects still voids and finishes voided', async () => {
 		context: { rowId: row.id },
 	});
 	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('DV19 a hold read that fails once then finds no hold resumes as before, never voids', async () => {
+	const read = jest.fn().mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(null);
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, undefined, { ...row, status: 'authorized' }, undefined, vetoedHolds);
+	c.get.mockResolvedValue({ data: { payment: { ...row, status: 'captured' } } });
+	const start = c.leg.start();
+	await jest.advanceTimersByTimeAsync(HOLD_READ_RETRY_MS - 1);
+	await c.leg.checkNow();
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post).not.toHaveBeenCalled();
+	await jest.advanceTimersByTimeAsync(1);
+	await start;
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(c.post).not.toHaveBeenCalled();
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'captured' });
+});
+
+it('DV20 three failed hold reads void once, unconfirmed, never capture', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, undefined, { ...row, status: 'authorized' }, undefined, vetoedHolds);
+	const start = c.leg.start();
+	await jest.advanceTimersByTimeAsync(2 * HOLD_READ_RETRY_MS - 1);
+	expect(c.post).not.toHaveBeenCalled();
+	await jest.advanceTimersByTimeAsync(1);
+	await start;
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'voided',
+		veto: { message: null, held: true, unconfirmed: true },
+	});
+});
+
+it('DV21 a leg stopped during the hold read retries reads no more and sends nothing', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, undefined, row, undefined, vetoedHolds);
+	void c.leg.start();
+	await tick();
+	c.leg.stop();
+	expect(jest.getTimerCount()).toBe(0);
+	await jest.advanceTimersByTimeAsync(2 * HOLD_READ_RETRY_MS);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post).not.toHaveBeenCalled();
+});
+
+it('DV22 a cashier cancel during the hold read retries never captures', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, undefined, { ...row, status: 'authorized' }, undefined, vetoedHolds);
+	const start = c.leg.start();
+	await tick();
+	expect(read).toHaveBeenCalledTimes(1);
+	await c.leg.cancel();
+	await jest.advanceTimersByTimeAsync(2 * HOLD_READ_RETRY_MS - 1);
+	expect(c.post).not.toHaveBeenCalled();
+	await jest.advanceTimersByTimeAsync(2002);
+	await start;
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
 

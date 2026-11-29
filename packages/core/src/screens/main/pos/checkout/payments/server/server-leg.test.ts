@@ -5,6 +5,7 @@ import type { OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
 import { MoneyCommandError } from '@wcpos/query';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
+import { HOLD_READ_RETRY_MS } from '../read-vetoed-hold';
 import { createServerLeg, type ServerLegDeps, VETO_VOID_RETRY_MS } from './server-leg';
 
 jest.mock('@wcpos/database/live-tab', () => ({
@@ -414,10 +415,11 @@ it('SV19 a rejected hold read is treated as a hold: void, no capture, message nu
 	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
 	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
 	c.answer('void', response({ status: 'authorized' }));
-	await tick();
+	await tick(2 * HOLD_READ_RETRY_MS + 1);
+	expect(read).toHaveBeenCalledTimes(3);
 	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
 	expect(c.leg.getState()).toMatchObject({
-		veto: { message: null, held: true },
+		veto: { message: null, held: true, unconfirmed: true },
 		cancelRequested: true,
 	});
 });
@@ -531,6 +533,81 @@ it('SV24 a leg stopped mid-capture records nothing for a non-veto failure', asyn
 	await tick();
 	expect(record).not.toHaveBeenCalled();
 	expect(first.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+});
+
+it('SV25 a hold read that fails once then finds no hold resumes as before, never voids', async () => {
+	const read = jest.fn().mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(null);
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('status', response({ status: 'authorized' }));
+	c.answer('capture', response({ status: 'captured' }));
+	await tick(HOLD_READ_RETRY_MS - 1);
+	await c.leg.checkNow();
+	await c.leg.capture();
+	expect(c.calls).toEqual([]);
+	await tick(2);
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(c.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+});
+
+it('SV26 a hold read that fails once then finds a hold voids as a hold', async () => {
+	const read = jest
+		.fn()
+		.mockRejectedValueOnce(new Error('read failed'))
+		.mockResolvedValue({ message: 'Store said no' });
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('void', response({ status: 'voided' }));
+	await tick(HOLD_READ_RETRY_MS + 1);
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(c.leg.getState().veto).toStrictEqual({ message: 'Store said no', held: true });
+	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
+});
+
+it('SV27 three failed hold reads void once, unconfirmed, never capture', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	const voided = deferred<{ data: unknown }>();
+	c.queue('void', () => voided.promise);
+	await tick(2 * HOLD_READ_RETRY_MS - 1);
+	expect(c.calls).toEqual([]);
+	await tick(2);
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
+	expect(c.leg.getState().veto).toEqual({ message: null, held: true, unconfirmed: true });
+	voided.resolve({ data: response({ status: 'voided' }) });
+	await tick(VETO_VOID_RETRY_MS);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.calls.map(({ route }) => route)).toEqual(['void']);
+});
+
+it('SV28 a leg stopped during the hold read retries reads no more and sends nothing', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	await tick();
+	c.leg.stop();
+	expect(jest.getTimerCount()).toBe(0);
+	await tick(2 * HOLD_READ_RETRY_MS + 1);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(c.calls).toEqual([]);
+});
+
+it('SV29 a cashier cancel during the hold read retries voids with reason cashier and never captures', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(read).toHaveBeenCalledTimes(1);
+	await c.leg.cancel();
+	expect(c.calls).toEqual([
+		expect.objectContaining({ route: 'void', body: { reason: 'cashier' } }),
+	]);
+	await tick(2 * HOLD_READ_RETRY_MS + 2001);
+	expect(c.calls.map(({ route }) => route)).toEqual(['void']);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
 
 function setupRejoin() {
