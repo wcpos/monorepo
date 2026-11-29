@@ -1,4 +1,5 @@
-import { awaitWriteOutcome, type EngineRecord } from '@wcpos/query';
+import { serverOwnsMoney } from '@wcpos/order-math';
+import { awaitWriteOutcome, type EngineRecord, readVetoAnswer } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
 import { hasPendingLocalWork, type QueueRow, residentRevision } from '@wcpos/sync-engine';
 
@@ -106,9 +107,27 @@ export async function readStoreCreditFacts(
 			clearTimeout(timer);
 		}
 	}
-	const emptyCodes = (record.getLatest().payload.coupon_lines ?? []).flatMap((line) =>
+	const latest = record.getLatest();
+	const answer = readVetoAnswer(record.uuid);
+	const detail = answer?.detail;
+	const credit =
+		detail && typeof detail === 'object'
+			? (detail as { store_credit?: Record<string, unknown> }).store_credit
+			: undefined;
+	const amount = credit?.applied_now;
+	const vetoCode =
+		answer &&
+		answer.revision === residentRevision(latest).revision &&
+		serverOwnsMoney(latest.payload.meta_data) &&
+		typeof credit?.code === 'string' &&
+		(typeof amount === 'number' || (typeof amount === 'string' && amount.trim() !== '')) &&
+		Number(amount) === 0
+			? credit.code.toLowerCase()
+			: null;
+	const emptyCodes = (latest.payload.coupon_lines ?? []).flatMap((line) =>
 		line.code &&
 		declared.has(line.code.toLowerCase()) &&
+		line.code.toLowerCase() !== vetoCode &&
 		Number(line.discount) + Number(line.discount_tax) === 0
 			? [line.code]
 			: []

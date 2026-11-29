@@ -5,7 +5,7 @@ import type { OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
 import { MoneyCommandError } from '@wcpos/query';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
-import { createServerLeg, VETO_VOID_RETRY_MS } from './server-leg';
+import { createServerLeg, type ServerLegDeps, VETO_VOID_RETRY_MS } from './server-leg';
 
 jest.mock('@wcpos/database/live-tab', () => ({
 	...jest.requireActual('@wcpos/database/live-tab'),
@@ -76,7 +76,7 @@ function deferred<T>() {
 function setup(
 	resume = false,
 	changes: Partial<PaymentRow> = {},
-	extra: { retire?: (kind: 'intent', target: string) => Promise<void> } = {}
+	extra: Pick<ServerLegDeps, 'retire' | 'vetoedHolds'> = {}
 ) {
 	const scripts: Record<string, (() => Promise<{ data: unknown }>)[]> = {};
 	const calls: { route: string; body?: unknown; at: number }[] = [];
@@ -130,8 +130,12 @@ afterEach(() => {
 });
 const tick = (ms = 0) => jest.advanceTimersByTimeAsync(ms);
 
-function vetoedCapture(code = 'wcpos_payment_vetoed', extra = {}) {
-	const c = setup(true);
+function vetoedCapture(
+	code = 'wcpos_payment_vetoed',
+	extra = {},
+	vetoedHolds?: ServerLegDeps['vetoedHolds']
+) {
+	const c = setup(true, {}, { vetoedHolds });
 	c.answer('status', response({ status: 'authorized' }));
 	c.fail(
 		'capture',
@@ -350,6 +354,129 @@ it('SV14 a locked status without a veto retries status after retry_after and sen
 	expect(c.count('status')).toBe(2);
 	expect(c.count('void')).toBe(0);
 	expect(c.leg.getState().veto).toBeUndefined();
+});
+
+it('SV15 a vetoed capture records the hold before the void is sent', async () => {
+	const pending = deferred<void>();
+	const record = jest.fn(() => pending.promise);
+	const c = vetoedCapture(undefined, {}, { read: async () => null, record, clear: jest.fn() });
+	await tick();
+	expect(record).toHaveBeenCalledWith('leg', 'Refused');
+	expect(c.count('void')).toBe(0);
+	pending.resolve();
+	await tick();
+	expect(c.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })
+	);
+});
+
+it('SV16 a record that rejects still voids and finishes voided', async () => {
+	const record = jest.fn().mockRejectedValue(new Error('write failed'));
+	const c = vetoedCapture(undefined, {}, { read: async () => null, record, clear: jest.fn() });
+	c.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(record).toHaveBeenCalledWith('leg', 'Refused');
+	expect(log.warn).toHaveBeenCalledWith('Vetoed hold not persisted', { context: { rowId: 'leg' } });
+	expect(c.count('void')).toBe(1);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('SV17 a resumed leg with a recorded hold voids first and never captures', async () => {
+	const read = jest.fn(async () => ({ message: 'Store said no' }));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('void', response({ status: 'authorized' }));
+	await tick();
+	expect(read).toHaveBeenCalledWith('leg');
+	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
+	expect(c.leg.getState()).toMatchObject({
+		veto: { message: 'Store said no', held: true },
+		cancelRequested: true,
+	});
+	c.answer('void', response({ status: 'voided' }));
+	await tick(VETO_VOID_RETRY_MS);
+	expect(c.count('void')).toBe(2);
+	expect(c.count('capture')).toBe(0);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('SV18 a resumed leg without a hold captures an authorized row as before', async () => {
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('status', response({ status: 'authorized' }));
+	await tick();
+	expect(c.count('capture')).toBe(1);
+	expect(c.count('void')).toBe(0);
+});
+
+it('SV19 a rejected hold read is treated as a hold: void, no capture, message null', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('void', response({ status: 'authorized' }));
+	await tick();
+	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
+	expect(c.leg.getState()).toMatchObject({
+		veto: { message: null, held: true },
+		cancelRequested: true,
+	});
+});
+
+it('SV20 a resumed leg sends nothing until the hold read settles', async () => {
+	const pending = deferred<null>();
+	const vetoedHolds = { read: () => pending.promise, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	await c.leg.checkNow();
+	await c.leg.capture();
+	await tick();
+	expect(c.calls).toEqual([]);
+	pending.resolve(null);
+	await tick();
+	expect(c.calls.map(({ route }) => route)).toEqual(['status']);
+});
+
+it('SV21 a veto recorded before a lost void resumes as a void, never a capture', async () => {
+	const holds = new Map<string, { message: string | null }>();
+	const vetoedHolds = {
+		read: async (id: string) => holds.get(id) ?? null,
+		record: async (id: string, message: string | null) => {
+			holds.set(id, { message });
+		},
+		clear: async (id: string) => {
+			holds.delete(id);
+		},
+	};
+	const first = vetoedCapture(undefined, {}, vetoedHolds);
+	first.fail('void', new Error('offline'));
+	await tick();
+	expect(first.count('void')).toBe(1);
+	expect(holds.get(row.id)).toEqual({ message: 'Refused' });
+	first.leg.stop();
+
+	const resumed = setup(true, first.leg.getState().row, { vetoedHolds });
+	resumed.answer('status', response({ status: 'authorized' }));
+	resumed.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(resumed.calls[0]).toMatchObject({ route: 'void', body: { reason: 'vetoed' } });
+	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(resumed.count('capture')).toBe(0);
+});
+
+it("SV22 capture() while the veto's record is pending posts no capture", async () => {
+	const pending = deferred<void>();
+	const record = jest.fn(() => pending.promise);
+	const c = vetoedCapture(undefined, {}, { read: async () => null, record, clear: jest.fn() });
+	await tick();
+	expect(record).toHaveBeenCalledWith(row.id, 'Refused');
+	await c.leg.capture();
+	await tick();
+	expect(c.count('capture')).toBe(1);
+	pending.resolve();
+	await tick();
+	expect(c.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })
+	);
+	expect(c.count('capture')).toBe(1);
 });
 
 function setupRejoin() {

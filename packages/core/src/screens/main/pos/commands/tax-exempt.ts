@@ -18,6 +18,7 @@ import { type BoundaryCommit, type Deps, settleCartWrite } from './settle-cart-w
 import { needsReferences } from './settlement-coordinator';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
+import type { PosCouponContext } from '../hooks/use-coupon-context';
 import type { OrderPayload } from './cart-config-for-order';
 
 // Below this the server leaves exempt coupon_lines[].discount_tax non-zero (woocommerce/woocommerce#69441).
@@ -34,7 +35,9 @@ export interface TaxExemptDeps extends OrderLockReaders, Deps<unknown> {
 	ctx: ActionContext;
 	actor: ActionActor;
 	commitAtBoundary: BoundaryCommit;
-	readCoupons: (payload: OrderPayload) => Promise<CouponContext>;
+	readCoupons: (
+		payload: OrderPayload
+	) => Promise<CouponContext & Partial<Pick<PosCouponContext, 'storeCalculated'>>>;
 	references: () => Promise<boolean>;
 	/** Key by product/variation id, never object identity: the resolver receives fresh lines. */
 	readTaxStatuses: (
@@ -61,7 +64,7 @@ export async function setTaxExempt(
 ) {
 	const payload = order.getLatest().payload;
 	const readInputs = referenceInputs(payload);
-	let context: CouponContext | undefined;
+	let context: (CouponContext & Partial<Pick<PosCouponContext, 'storeCalculated'>>) | undefined;
 	if (input.exempt && couponed(payload) && !exemptCouponsSupported(deps.wcVersion()))
 		return unsupported;
 	if (needsReferences({ payload })) {
@@ -97,7 +100,12 @@ export async function setTaxExempt(
 						? wooMetaCarrier.vatExempt(currentPayload.meta_data)
 						: input.exempt;
 				// Temporary orders carry the flag into birth; only user toggles may write through the hint.
-				const options = { allowNew: true, allowDurableHint: input.source === 'user' };
+				const options = {
+					allowNew: true,
+					allowDurableHint: input.source === 'user',
+					// Contract T6 (D1): only the cashier's toggle; a repair on an owned order stays the store's.
+					...(input.source === 'user' && { storeCalculated: context?.storeCalculated }),
+				};
 				if (input.valid && !input.valid()) return locked;
 				if (orderLocked(currentPayload, target, deps, dp, options)) return locked;
 				// Inclusive stores are a separate spec (epic §3).

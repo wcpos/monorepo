@@ -1,7 +1,10 @@
 import { settleAggregate, snapshotFromOrderJSON } from '@wcpos/order-math';
 
 import { config } from '../../../../../jest/cart-write';
-import { crossesPaidBalanceBoundary } from './paid-balance-boundary';
+import { crossesPaidBalanceBoundary, orderLocked } from './paid-balance-boundary';
+
+import type { OrderPayload } from './cart-config-for-order';
+import type { CurrentOrderRecord } from '../contexts/current-order';
 
 it.each([
 	['pos-partial', true, '4', '0', 'captured', true],
@@ -50,3 +53,47 @@ function crosses(
 	};
 	return crossesPaidBalanceBoundary({ payload, result, dp: 2 });
 }
+
+const declared = new Map([['credit', 'smart_coupon']]);
+const hint = [{ key: '_wcpos_money_owner_hint', value: 'server' }];
+const payment = (status: string, recorded_offline = false) => ({
+	id: status,
+	status,
+	amount: '4',
+	refunded_amount: '0',
+	recorded_offline,
+});
+const ledger = (...payments: ReturnType<typeof payment>[]) => [
+	{ key: '_wcpos_payments', value: { schema: 1, payments } },
+];
+const captured = { status: 'pos-partial', meta_data: ledger(payment('captured')) };
+const offline = { meta_data: ledger(payment('authorized', true)) };
+const hold = { meta_data: ledger(payment('authorized')) };
+const inactive = { meta_data: ledger(payment('voided'), payment('failed')) };
+
+it.each<
+	[number, string, string | null, typeof declared | undefined, OrderPayload, boolean, boolean]
+>([
+	[1, 'declared credit without payment', 'credit', declared, {}, true, false],
+	[2, 'durable ownership only', 'credit', declared, { meta_data: hint }, false, false],
+	[3, 'captured split leg', 'credit', declared, captured, true, true],
+	[4, 'offline device authorization', 'credit', declared, offline, true, true],
+	[5, 'online authorization hold', 'credit', declared, hold, false, true],
+	[6, 'voided and failed legs', 'credit', declared, inactive, true, false],
+	[7, 'ordinary percent coupon', 'ten', declared, {}, true, true],
+	[8, 'no declaration map', 'credit', undefined, {}, true, true],
+	[8, 'empty declaration map', 'credit', new Map(), {}, true, true],
+	[9, 'removed declared coupon', null, declared, {}, true, true],
+	[12, 'case-insensitive credit code', 'CREDIT', declared, {}, true, false],
+])('T6.%s %s', (_, _name, code, storeCalculated, overrides, owned, expected) => {
+	const payload = { status: 'pos-open', total: '10', coupon_lines: [{ code }], ...overrides };
+	const record = { uuid: 'o' } as CurrentOrderRecord;
+	const deps = {
+		serverOwnsMoney: () => owned,
+		orderSaveState: () => null,
+		inCheckout: () => false,
+	};
+	expect(orderLocked(payload, record, deps, 2, { storeCalculated, allowDurableHint: false })).toBe(
+		expected
+	);
+});

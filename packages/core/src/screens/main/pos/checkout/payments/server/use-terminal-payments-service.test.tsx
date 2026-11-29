@@ -598,6 +598,9 @@ jest.mock('../../hooks/use-sale-context', () => ({
 // Journal storage is exercised against RxDB in the owner/journal suites.
 jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
+	readVetoedHold: jest.fn(async () => null),
+	recordVetoedHold: jest.fn(async () => {}),
+	clearVetoedHold: jest.fn(async () => {}),
 	recordCompletionAttempt: jest.fn(async () => {}),
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),
