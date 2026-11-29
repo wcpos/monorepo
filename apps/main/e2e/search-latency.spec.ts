@@ -43,12 +43,6 @@ function runPayload(fixtureId: number): Record<string, unknown> {
 test('a single-word search meets the latency budgets on a slow host', async ({
 	posPage: page,
 }, testInfo) => {
-	// Quarantined on PR runs (#3298): the shared dev store's load fails this budget on PRs that
-	// touch no search code. Main push runs keep it. A quarantine, not the fix.
-	test.skip(
-		process.env.GITHUB_EVENT_NAME === 'pull_request',
-		'Quarantined on pull_request runs: #3298'
-	);
 	test.setTimeout(120_000);
 	let requests = 0;
 	await page.route(

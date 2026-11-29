@@ -88,15 +88,13 @@
 			"project": "free-authenticated",
 			"file": "search-latency.spec.ts",
 			"title": "a single-word search meets the latency budgets on a slow host",
-			"group": "G8",
-			"trunkOnly": true
+			"group": "G8"
 		},
 		{
 			"project": "pro-authenticated",
 			"file": "search-latency.spec.ts",
 			"title": "a single-word search meets the latency budgets on a slow host",
-			"group": "G8",
-			"trunkOnly": true
+			"group": "G8"
 		},
 		{
 			"project": "free-authenticated",
