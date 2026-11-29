@@ -2,6 +2,10 @@ import * as React from 'react';
 
 import { useQueryRuntime } from '@wcpos/query';
 
+import { ExtraDataContext } from '../../../contexts/extra-data/context';
+import { storeCalculatedCouponTypes } from '../../../hooks/use-coupon-types';
+import * as expected from './expected-divergence';
+
 /**
  * The save-time money mirror, held for the cashier (R1, ADR 0032).
  *
@@ -13,6 +17,9 @@ import { useQueryRuntime } from '@wcpos/query';
  * server's figures stand, and the cashier is told before goods leave the
  * counter.
  * Rename-only comparisons still give the server ownership but add no notice or count.
+ * A comparison whose only difference is what declared store-calculated coupon lines added
+ * (CONTRACT T5) is quiet the same way, and is classified after reading the order and coupon
+ * catalog; ownership is still taken at once.
  * Classification is per comparison, never sticky: a later real divergence shows the notice.
  * A rename-only comparison leaves any earlier real notice and its detail held.
  *
@@ -56,6 +63,8 @@ export type OrderMoneyDivergenceField = {
 	expected: string;
 	/** What the store returned. */
 	got: string;
+	/** Width the engine compared at; null when a value did not parse. */
+	decimals?: number | null;
 };
 
 export type OrderMoneyDivergence = {
@@ -87,6 +96,8 @@ type DivergenceState = {
 	 * detail, not on the fact.
 	 */
 	serverOwnedOrderIds: ReadonlySet<string>;
+	/** Orders already counted toward `divergedOrderCount`; quiet comparisons never enter it. */
+	countedOrderIds: ReadonlySet<string>;
 	/**
 	 * Distinct orders that have diverged since this engine last reset. Counted
 	 * separately from `byOrderId` for the same reason — escalation is about how
@@ -184,6 +195,13 @@ function withinCap(byOrderId: Record<string, OrderMoneyDivergence>) {
 
 export function OrderMoneyDivergenceProvider({ children }: { children: React.ReactNode }) {
 	const runtime = useQueryRuntime();
+	const extraData = React.useContext(ExtraDataContext)?.extraData;
+	const runtimeRef = React.useRef(runtime);
+	const extraDataRef = React.useRef(extraData);
+	React.useEffect(() => {
+		runtimeRef.current = runtime;
+		extraDataRef.current = extraData;
+	}, [runtime, extraData]);
 	const ownership = React.useRef({ engine: runtime.engine, uuids: new Set<string>() });
 	const serverOwnsMoney = React.useCallback(
 		(uuid: string) =>
@@ -198,11 +216,15 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 		engine: runtime.engine,
 		byOrderId: {},
 		serverOwnedOrderIds: NO_SERVER_OWNED,
+		countedOrderIds: NO_SERVER_OWNED,
 		divergedOrderCount: 0,
 	}));
 
 	React.useEffect(() => {
-		return runtime.engine.events((event) => {
+		let disposed = false;
+		let generation = 0;
+		const inFlight = new Map<string, Promise<void>>();
+		const unsubscribe = runtime.engine.events((event) => {
 			const message = event as DivergenceEvent;
 
 			// A SAME-SITE store switch keeps this engine instance and only moves the
@@ -216,10 +238,13 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 			// is a claim about ONE store, and carrying a count across a switch would
 			// escalate the next till for the previous one's misconfiguration.
 			if (message.type === 'scope-switched') {
+				generation += 1;
+				inFlight.clear();
 				ownership.current = { engine: runtime.engine, uuids: new Set() };
 				setState((current) =>
 					Object.keys(current.byOrderId).length === 0 &&
 					current.serverOwnedOrderIds.size === 0 &&
+					current.countedOrderIds.size === 0 &&
 					current.divergedOrderCount === 0 &&
 					current.engine === runtime.engine
 						? current
@@ -227,6 +252,7 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 								engine: runtime.engine,
 								byOrderId: {},
 								serverOwnedOrderIds: NO_SERVER_OWNED,
+								countedOrderIds: NO_SERVER_OWNED,
 								divergedOrderCount: 0,
 							}
 				);
@@ -252,29 +278,51 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 			// reviewing. The COUNT only moves for an order that had not diverged
 			// before — escalation measures how many sales the store disagreed on,
 			// not how many times one sale was saved.
+			const apply = (quiet: boolean) =>
+				setState((current) => {
+					const sameEngine = current.engine === runtime.engine;
+					const counted = sameEngine ? current.countedOrderIds : NO_SERVER_OWNED;
+					const counts = !quiet && !counted.has(orderId);
+					const byOrderId = sameEngine ? current.byOrderId : {};
+					return {
+						engine: runtime.engine,
+						byOrderId: quiet
+							? byOrderId
+							: withinCap({ ...withoutOrder(byOrderId, orderId), [orderId]: held }),
+						serverOwnedOrderIds: new Set(
+							sameEngine ? [...current.serverOwnedOrderIds, orderId] : [orderId]
+						),
+						countedOrderIds: counts ? new Set([...counted, orderId]) : counted,
+						divergedOrderCount: (sameEngine ? current.divergedOrderCount : 0) + (counts ? 1 : 0),
+					};
+				});
 			const renameOnly = message.renameOnly === true;
-			setState((current) => {
-				const sameEngine = current.engine === runtime.engine;
-				const alreadySeen = sameEngine && current.serverOwnedOrderIds.has(orderId);
-				return {
-					engine: runtime.engine,
-					byOrderId: renameOnly
-						? sameEngine
-							? current.byOrderId
-							: {}
-						: withinCap(
-								sameEngine
-									? { ...withoutOrder(current.byOrderId, orderId), [orderId]: held }
-									: { [orderId]: held }
-							),
-					serverOwnedOrderIds: new Set(
-						sameEngine ? [...current.serverOwnedOrderIds, orderId] : [orderId]
-					),
-					divergedOrderCount:
-						(sameEngine ? current.divergedOrderCount : 0) + (alreadySeen || renameOnly ? 0 : 1),
-				};
+			const types = renameOnly
+				? NO_SERVER_OWNED
+				: storeCalculatedCouponTypes(extraDataRef.current?.get('couponTypes'));
+			const { fields } = held;
+			const candidates = types.size > 0 ? expected.declaredLineCandidates(fields) : null;
+			const previous = inFlight.get(orderId);
+			if (!candidates && !previous) return apply(renameOnly);
+			const at = generation;
+			const run = (previous ?? Promise.resolve()).then(async () => {
+				const declared =
+					candidates &&
+					(await expected.readDeclaredCouponLineUuids(runtimeRef.current, orderId, types));
+				const quiet =
+					renameOnly || (declared !== null && expected.isExpectedDivergence(fields, declared));
+				if (disposed || at !== generation) return;
+				apply(quiet);
+			});
+			inFlight.set(orderId, run);
+			void run.finally(() => {
+				if (inFlight.get(orderId) === run) inFlight.delete(orderId);
 			});
 		});
+		return () => {
+			disposed = true;
+			unsubscribe();
+		};
 	}, [runtime.engine]);
 
 	const sameEngine = state.engine === runtime.engine;
