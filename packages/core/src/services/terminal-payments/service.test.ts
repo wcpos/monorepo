@@ -91,6 +91,86 @@ afterEach(() => {
 	jest.clearAllTimers();
 	jest.useRealTimers();
 });
+it("TS1 legs get the service's vetoedHolds and a final leg clears its row's hold", async () => {
+	const { options, http } = setup();
+	const read = jest.fn(async () => ({ message: null }));
+	const clear = jest.fn(async () => {});
+	const service = new TerminalPaymentsService({
+		...options,
+		vetoedHolds: { read, record: jest.fn(), clear },
+	});
+	http.post.mockResolvedValueOnce({ data: { payment: { ...row, status: 'voided' } } });
+	const leg = service.resume({ ...input, row: { ...row, status: 'authorized' } });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(read).toHaveBeenCalledWith(row.id);
+	expect(http.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(clear).toHaveBeenCalledWith(row.id);
+	service.stop();
+});
+
+it('TS2 a hold is cleared only when the row is final', async () => {
+	const { options, http, summary } = setup();
+	const read = jest
+		.fn<Promise<{ message: string | null } | null>, [string]>()
+		.mockResolvedValue({ message: 'Refused' });
+	const clear = jest.fn(async () => {});
+	const deps = { ...options, vetoedHolds: { read, record: jest.fn(), clear } };
+	const live = { ...input, row: { ...row, status: 'authorized' as const } };
+	const service = new TerminalPaymentsService(deps);
+	http.post.mockResolvedValue({ data: { payment: live.row } });
+	const switched = service.resume(live);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(switched?.getState()).toMatchObject({ phase: 'polling', veto: { held: true } });
+	service.scopeSwitched('cashier-b');
+	expect(service.leg(input.orderUuid)).toBeUndefined();
+	expect(clear).not.toHaveBeenCalled();
+	const stopped = service.resume(live);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(stopped?.getState()).toMatchObject({ phase: 'polling', veto: { held: true } });
+	service.stop();
+	expect(clear).not.toHaveBeenCalled();
+
+	const resumed = new TerminalPaymentsService(deps);
+	const paid = { ...row, id: 'paid', status: 'captured' as const };
+	read.mockResolvedValueOnce(null);
+	http.get.mockResolvedValueOnce({ data: { payment: paid, order: summary } });
+	const captured = resumed.resume({ ...input, row: { ...live.row, id: paid.id } });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(captured?.getState()).toMatchObject({ phase: 'final', outcome: 'captured' });
+	expect(clear.mock.calls).toEqual([[paid.id]]);
+
+	http.post.mockRejectedValueOnce({
+		response: {
+			status: 404,
+			data: { code: 'wcpos_payment_not_found', message: 'Refused', data: { status: 404 } },
+		},
+	});
+	const missing = resumed.resume(live);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(http.post).toHaveBeenLastCalledWith('orders/42/payments/leg/void', { reason: 'vetoed' });
+	expect(missing?.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(clear.mock.calls).toEqual([[paid.id], [row.id]]);
+	resumed.stop();
+});
+
+it('TS3 a released leg keeps its hold', async () => {
+	const { options, http } = setup();
+	const clear = jest.fn(async () => {});
+	const service = new TerminalPaymentsService({
+		...options,
+		vetoedHolds: { read: async () => ({ message: null }), record: jest.fn(), clear },
+	});
+	const authorized = { ...row, status: 'authorized' as const };
+	http.post.mockResolvedValueOnce({ data: { payment: authorized } });
+	const leg = service.resume({ ...input, row: authorized });
+	await jest.advanceTimersByTimeAsync(0);
+	await leg?.release();
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
+	expect(clear).not.toHaveBeenCalled();
+	service.stop();
+});
+
 it('begin starts one intent and refuses another live leg for the order', async () => {
 	const c = setup();
 	const leg = c.service.begin(input);

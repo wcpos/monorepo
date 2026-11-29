@@ -73,6 +73,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	};
 	const listeners = new Set<() => void>();
 	let stopped = false;
+	let restored = !input.resume || !deps.vetoedHolds;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -179,7 +180,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		}
 	}
 	async function confirm() {
-		if (!active() || inFlight || (state.phase === 'collecting' && !result)) return;
+		if (!restored || !active() || inFlight || (state.phase === 'collecting' && !result)) return;
 		// Every command is bound to the leg's own scope (4333445290 on #2798): a reader result that
 		// lands in another one stays collecting until the service confirms it there (4343940257).
 		if (deps.outOfScope?.()) return;
@@ -284,6 +285,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				if (result?.outcome === 'captured') await finish('failed', { veto, captureFailed: false });
 				else {
 					set({ veto, captureFailed: false, capturing: false, phase: 'confirming' });
+					// Preserve the reader authorization's veto before sending its void (#3893).
+					if (deps.vetoedHolds) {
+						await deps.vetoedHolds.record(state.row.id, veto.message).catch(() => {
+							log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+						});
+					}
 					await voidVetoed();
 				}
 				return;
@@ -304,6 +311,16 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	async function start() {
 		if (!active() || state.phase !== 'idle') return;
 		if (input.resume) {
+			// Restore before confirming: a vetoed pending row still has a hold to void (#3893).
+			if (deps.vetoedHolds) {
+				const hold = await deps.vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+				if (!active()) return;
+				if (hold) {
+					cancelReason = 'vetoed';
+					set({ veto: { message: hold.message, held: true }, cancelRequested: true });
+				}
+				restored = true;
+			}
 			await confirm();
 			return;
 		}
