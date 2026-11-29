@@ -46,7 +46,14 @@ export interface ServerLegState {
 	error: { code: string; message: string } | null;
 	clientEvents: PaymentEvent[];
 }
+/** The durable record of vetoed holds (#3893): a resumed leg that finds its row here voids, never captures. */
+export interface VetoedHolds {
+	read: (rowId: string) => Promise<{ message: string | null } | null>;
+	record: (rowId: string, message: string | null) => Promise<void>;
+	clear: (rowId: string) => Promise<void>;
+}
 export interface ServerLegDeps {
+	vetoedHolds?: VetoedHolds;
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 	get: (url: string) => Promise<{ data: unknown }>;
 	setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -106,6 +113,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let sequence = 0;
 	let stopped = false;
+	let restored = !input.resume || !deps.vetoedHolds;
 	let captureAttempted = false;
 	let deadlineRead = false;
 	let awaitingRejoinedStatus = false;
@@ -341,6 +349,12 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 				captureFailed: false,
 			});
 			event(body.message ?? 'vetoed', 'error');
+			// Preserve the veto across reloads before sending its void (#3893).
+			if (deps.vetoedHolds) {
+				await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+					log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+				});
+			}
 			await cancel('vetoed');
 			return;
 		}
@@ -540,6 +554,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	}
 	async function capture() {
 		if (
+			!restored ||
 			!active() ||
 			state.phase !== 'polling' ||
 			state.capturing ||
@@ -552,7 +567,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		await request('capture');
 	}
 	async function checkNow() {
-		if (!active() || state.phase !== 'polling' || state.capturing) return;
+		if (!restored || !active() || state.phase !== 'polling' || state.capturing) return;
 		sequence++;
 		clearTimer();
 		await tick();
@@ -591,7 +606,22 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		clearTimer();
 		finality.stop();
 	}
-	if (input.resume) schedule(0);
+	async function restore(vetoedHolds: VetoedHolds) {
+		// An unreadable veto must never turn into a capture (#3893).
+		const hold = await vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+		if (!active()) return;
+		if (hold) {
+			voidReason = 'vetoed';
+			setState({ veto: { message: hold.message, held: true }, cancelRequested: true });
+		}
+		restored = true;
+		schedule(0, hold ? 'void' : 'status');
+	}
+	if (input.resume) {
+		// Don't poll or capture until the durable veto is known (#3893).
+		if (deps.vetoedHolds) void restore(deps.vetoedHolds);
+		else schedule(0);
+	}
 	return {
 		start,
 		cancel,

@@ -4,7 +4,7 @@ import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
-import { VETO_VOID_RETRY_MS } from '../server/server-leg';
+import { VETO_VOID_RETRY_MS, type VetoedHolds } from '../server/server-leg';
 import { createDeviceLeg, type DeviceLegState } from './device-leg';
 import { method, row } from './fixtures.test-utils';
 
@@ -41,7 +41,8 @@ function setup(
 	resume = false,
 	missing?: 'driver' | 'method',
 	pendingRow = row,
-	retire?: (kind: 'intent', target: string) => Promise<void>
+	retire?: (kind: 'intent', target: string) => Promise<void>,
+	vetoedHolds?: VetoedHolds
 ) {
 	const collection = deferred<CollectResult>();
 	const driver: PaymentDriver = {
@@ -81,6 +82,7 @@ function setup(
 			setTimeout,
 			clearTimeout,
 			onFinal,
+			vetoedHolds,
 			...(retire ? { retire } : {}),
 		},
 		{
@@ -126,8 +128,12 @@ const providerRefusal = {
 	},
 };
 
-function refusedCapture(outcome: 'authorized' | 'captured', captureError: unknown = captureVeto) {
-	const c = setup();
+function refusedCapture(
+	outcome: 'authorized' | 'captured',
+	captureError: unknown = captureVeto,
+	vetoedHolds?: VetoedHolds
+) {
+	const c = setup(false, undefined, row, undefined, vetoedHolds);
 	c.post.mockResolvedValueOnce({ data: { payment: row } }).mockRejectedValueOnce(captureError);
 	c.collection.resolve({ ...approved, outcome });
 	const routes = () => c.post.mock.calls.map(([url]) => url.split('/').pop());
@@ -261,6 +267,73 @@ it('DV9 a not-found vetoed void finishes voided without another void post', asyn
 	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
 	await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
 	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+});
+
+it('DV10 a vetoed reader authorization records the hold before the void', async () => {
+	const pending = deferred<void>();
+	const record = jest.fn(() => pending.promise);
+	const c = refusedCapture('authorized', captureVeto, {
+		read: jest.fn(),
+		record,
+		clear: jest.fn(),
+	});
+	const start = c.leg.start();
+	await tick();
+	expect(record).toHaveBeenCalledWith('leg', 'Store says no');
+	expect(c.routes()).toEqual(['intent', 'capture']);
+	pending.resolve();
+	await start;
+	expect(c.post).toHaveBeenLastCalledWith('orders/42/payments/leg/void', { reason: 'vetoed' });
+});
+
+it('DV11 a resumed pending row with a recorded hold voids instead of ending reader_session_lost', async () => {
+	const pending = deferred<{ message: string }>();
+	const read = jest.fn(() => pending.promise);
+	const c = setup(true, undefined, row, undefined, { read, record: jest.fn(), clear: jest.fn() });
+	const start = c.leg.start();
+	await c.leg.checkNow();
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post).not.toHaveBeenCalled();
+	expect(read).toHaveBeenCalledWith(row.id);
+	pending.resolve({ message: 'Store said no' });
+	await start;
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(c.mirror).not.toHaveBeenCalledWith(
+		expect.objectContaining({
+			payment: expect.objectContaining({ failure_reason: 'reader_session_lost' }),
+		})
+	);
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'voided',
+		cancelRequested: true,
+		veto: { message: 'Store said no' },
+	});
+});
+
+it('DV12 a resumed authorized row with a recorded hold voids instead of only reading status', async () => {
+	const vetoedHolds = {
+		read: async () => ({ message: null }),
+		record: jest.fn(),
+		clear: jest.fn(),
+	};
+	const c = setup(true, undefined, { ...row, status: 'authorized' }, undefined, vetoedHolds);
+	await c.leg.start();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('DV13 a resumed pending row without a hold still ends reader_session_lost', async () => {
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, undefined, row, undefined, vetoedHolds);
+	await c.leg.start();
+	expect(c.post).not.toHaveBeenCalled();
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'failed',
+		row: { failure_reason: 'reader_session_lost' },
+	});
 });
 
 it('mirrors intent before collect and sends exactly the driver context for server verification', async () => {

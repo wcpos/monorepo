@@ -91,6 +91,24 @@ afterEach(() => {
 	jest.clearAllTimers();
 	jest.useRealTimers();
 });
+it("TS1 legs get the service's vetoedHolds and a final leg clears its row's hold", async () => {
+	const { options, http } = setup();
+	const read = jest.fn(async () => ({ message: null }));
+	const clear = jest.fn(async () => {});
+	const service = new TerminalPaymentsService({
+		...options,
+		vetoedHolds: { read, record: jest.fn(), clear },
+	});
+	http.post.mockResolvedValueOnce({ data: { payment: { ...row, status: 'voided' } } });
+	const leg = service.resume({ ...input, row: { ...row, status: 'authorized' } });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(read).toHaveBeenCalledWith(row.id);
+	expect(http.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(clear).toHaveBeenCalledWith(row.id);
+	service.stop();
+});
+
 it('begin starts one intent and refuses another live leg for the order', async () => {
 	const c = setup();
 	const leg = c.service.begin(input);

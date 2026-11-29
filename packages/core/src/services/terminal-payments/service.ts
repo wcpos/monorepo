@@ -26,6 +26,7 @@ import type {
 	ServerLegDeps,
 	ServerLegResponse,
 	ServerLegState,
+	VetoedHolds,
 } from '../../screens/main/pos/checkout/payments/server/server-leg';
 
 const logger = getLogger(['wcpos', 'terminal-payments']);
@@ -43,6 +44,7 @@ const hasProviderRefs = (refs: Record<string, unknown>) =>
 	);
 
 export interface TerminalPaymentsServiceOptions {
+	vetoedHolds?: VetoedHolds;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
 	isOnline?: () => boolean;
@@ -462,6 +464,7 @@ export class TerminalPaymentsService {
 			sessionId: input.row.session_id ?? null,
 		});
 		const deps = {
+			vetoedHolds: this.options.vetoedHolds,
 			get: this.options.http.get,
 			post: poster,
 			retire: (kind: 'intent', target: string) => poster.retire(kind, target),
@@ -484,6 +487,8 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
+				// A final row no longer needs its durable veto (#3893).
+				void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
 					void this.flushOffline();

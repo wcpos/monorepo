@@ -4,6 +4,7 @@ import { isOfflineDeviceAuthorization, readLedger } from '@wcpos/order-math';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { type EngineRecord, moneyCommandPoster, useQueryRuntime } from '@wcpos/query';
 import { readResidentOrder } from '@wcpos/query/record-readers';
+import { clearVetoedHold, readVetoedHold, recordVetoedHold } from '@wcpos/query/store-local';
 import { observeOfflineDeviceAuthorizations } from '@wcpos/query/mutations';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
@@ -64,6 +65,11 @@ export function useTerminalPaymentsService(): void {
 		const dp = () => store.getLatest?.()?.price_num_decimals ?? store.price_num_decimals ?? 2;
 		const service = startTerminalPaymentsService({
 			dp,
+			vetoedHolds: {
+				read: (id) => readVetoedHold(storeDB, id),
+				record: (id, message) => recordVetoedHold(storeDB, id, message),
+				clear: (id) => clearVetoedHold(storeDB, id),
+			},
 			http: {
 				get: (url) => binding.client.get(url),
 				post: (url, body) => binding.client.post(url, body),
