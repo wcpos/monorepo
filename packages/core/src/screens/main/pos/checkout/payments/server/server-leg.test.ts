@@ -270,6 +270,21 @@ it('VC8 a failed local write on the way out keeps the leg live and stalled', asy
 	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
 });
 
+it('VC21 a status check on a stalled leg that reads a non-final row sends no further void', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.leg.getState().veto?.stalled).toBe(true);
+	c.answer('status', response({ status: 'authorized' }));
+	await c.leg.checkNow();
+	await tick(VETO_VOID_RETRY_MS);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', veto: { held: true, stalled: true } });
+	expect(c.onFinal).not.toHaveBeenCalled();
+});
+
 it('SV1 voids the vetoed authorization and finishes on the voided row', async () => {
 	const c = vetoedCapture();
 	c.answer('void', response({ status: 'voided' }));
