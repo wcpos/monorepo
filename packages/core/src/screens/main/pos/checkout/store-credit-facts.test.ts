@@ -185,6 +185,21 @@ it.each([
 	{ name: 'VZ6 the server does not own the money', detail: zero, server: false, empty: true },
 	{ name: 'VZ7 the resident moved on', detail: zero, revision: 'r2', empty: true },
 	{ name: 'VZ8 the veto detail is malformed', detail: { store_credit: 'x' }, empty: true },
+	{
+		name: 'VZ13 the veto amount is null',
+		detail: { store_credit: { code: 'SC50', applied_now: null } },
+		empty: true,
+	},
+	{
+		name: 'VZ14 the veto amount is an empty string',
+		detail: { store_credit: { code: 'SC50', applied_now: '' } },
+		empty: true,
+	},
+	{
+		name: 'VZ15 the veto amount is blank',
+		detail: { store_credit: { code: 'SC50', applied_now: '   ' } },
+		empty: true,
+	},
 ])('$name', async ({ detail, discount = '0', server = true, revision = 'r1', empty = false }) => {
 	if (detail !== undefined) recordVetoAnswer(record.uuid, { revision: 'r1', detail });
 	latest.sync = { revision, adopted: { revision, at: 2 } };
@@ -193,6 +208,20 @@ it.each([
 	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual({
 		needsConnection: false,
 		emptyCodes: empty ? ['SC50'] : [],
+	});
+});
+
+it('VZ16 with two declared lines at zero only the vetoed code passes', async () => {
+	declared.set('sc0b', 'smart_coupon');
+	latest.payload.meta_data = [ownerHint];
+	latest.payload.coupon_lines = [
+		{ ...line, discount: '0' },
+		{ code: 'SC0B', discount: '0.000000', discount_tax: '0.000000' },
+	];
+	recordVetoAnswer(record.uuid, { revision: 'r1', detail: zero });
+	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual({
+		needsConnection: false,
+		emptyCodes: ['SC0B'],
 	});
 });
 
