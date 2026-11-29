@@ -32,6 +32,7 @@ import {
 	type RevisionChain,
 	settleCommand,
 } from '../store-local/money-commands';
+import { recordVetoAnswer } from './veto-answers';
 
 import type { QueryRuntime } from '../provider';
 import type { StoreLocalDatabase } from '../reads/store-local';
@@ -342,11 +343,18 @@ export async function sendMoneyCommand(
 			// Every named 4xx refusal is the server's decision (sync-core's money answer rule).
 			if (isDefinitiveMoneyRefusal(failure)) {
 				const current = failure?.data?.current;
-				if (vetoed && current && typeof current === 'object')
-					await runtime.engine.adoptOrderSnapshot({
+				if (vetoed && current && typeof current === 'object') {
+					const currentRevision = failure.data?.currentRevision;
+					const adopted = await runtime.engine.adoptOrderSnapshot({
 						...current,
-						_rxdb_revision: failure.data?.currentRevision,
+						_rxdb_revision: currentRevision,
 					});
+					if (adopted === 'applied' && typeof currentRevision === 'string')
+						recordVetoAnswer(entry.orderUuid, {
+							revision: currentRevision,
+							detail: failure.data?.detail,
+						});
+				}
 				const payment = failure?.data?.payment as PaymentRow | undefined;
 				if (payment)
 					await mirrorMoneyAnswer(runtime, entry.orderUuid, { payment, sentRevision: revision });

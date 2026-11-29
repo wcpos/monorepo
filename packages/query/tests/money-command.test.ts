@@ -19,6 +19,7 @@ import {
 	sendMoneyCommand,
 	settleMoneyCommand,
 } from '../src/commands/money-command';
+import { forgetVetoAnswers, readVetoAnswer } from '../src/commands/veto-answers';
 import { pushRecord } from '../src/mutations/push-record';
 import * as residents from '../src/mutations/resident';
 import {
@@ -415,15 +416,18 @@ describe('sendMoneyCommand: the envelope', () => {
 describe('sendMoneyCommand: store vetoes', () => {
 	const message = 'There is not enough store credit.';
 	const currentRevision = 'sha256:credit';
+	const detail = { store_credit: { code: 'SC50', applied_before: '50', applied_now: '0' } };
 	const order = { status: 'pos-open', total: '80.00', paid: '0.00', balance: '80.00' };
 	function refuse(
 		vetoed = true,
 		sentence = message,
 		code = 'wcpos_store_credit_insufficient',
-		status = 409
+		status = 409,
+		vetoDetail?: unknown
 	) {
 		const refusal = httpError(status, code, {
 			...(vetoed && { vetoed: true }),
+			...(vetoDetail !== undefined && { detail: vetoDetail }),
 			current: { ...store.document(), total: '80.00' },
 			currentRevision,
 			order,
@@ -432,6 +436,8 @@ describe('sendMoneyCommand: store vetoes', () => {
 		store.post.mockRejectedValueOnce(refusal);
 		return refusal;
 	}
+
+	beforeEach(forgetVetoAnswers);
 
 	afterEach(async () => {
 		expect(store.post).toHaveBeenCalledTimes(1);
@@ -522,6 +528,26 @@ describe('sendMoneyCommand: store vetoes', () => {
 		await expect(send('orders/5/close')).rejects.toBe(refusal);
 		expect(runtime.engine.adoptOrderSnapshot).not.toHaveBeenCalled();
 		expect((await residentJSON()).payload.total).toBe('100.00');
+	});
+
+	it('VZ9 an applied veto records its revision and detail for the order', async () => {
+		const refusal = refuse(true, message, 'wcpos_store_credit_insufficient', 409, detail);
+		await expect(send('orders/5/payments', { payment: cash() })).rejects.toBe(refusal);
+		expect(readVetoAnswer('order')).toEqual({ revision: currentRevision, detail });
+	});
+
+	it('VZ10 a definitive non-veto refusal records nothing', async () => {
+		const refusal = refuse(false, message, 'wcpos_store_credit_insufficient', 409, detail);
+		await expect(send('orders/5/payments', { payment: cash() })).rejects.toBe(refusal);
+		expect(readVetoAnswer('order')).toBeUndefined();
+	});
+
+	it('VZ11 a protected adoption records nothing', async () => {
+		adoptionProtected = true;
+		const refusal = refuse(true, message, 'wcpos_store_credit_insufficient', 409, detail);
+		await expect(send('orders/5/payments', { payment: cash() })).rejects.toBe(refusal);
+		expect(runtime.engine.adoptOrderSnapshot).toHaveBeenCalledTimes(1);
+		expect(readVetoAnswer('order')).toBeUndefined();
 	});
 });
 

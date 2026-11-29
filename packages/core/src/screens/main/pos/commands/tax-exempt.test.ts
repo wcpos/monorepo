@@ -209,6 +209,45 @@ it('durable ownership keeps store aggregates but writes the flag and lines', asy
 	expect(h.patches[0]).not.toHaveProperty('total');
 	expect(wooMetaCarrier.vatExempt(h.order.payload.meta_data)).toBe(true);
 });
+
+function ownedCredit(overrides: OrderPayload = {}) {
+	const harness = setup({
+		coupon_lines: [{ code: 'credit', discount: '5', discount_tax: '0' }],
+		...overrides,
+	});
+	harness.deps.serverOwnsMoney = () => true;
+	harness.deps.readCoupons = async () => ({
+		coupons: new Map([['credit', { code: 'credit', discount_type: 'fixed_cart', amount: '0' }]]),
+		productCategories: new Map(),
+		storeCalculated: new Map([['credit', 'smart_coupon']]),
+	});
+	return harness;
+}
+
+it('T6.1 the cashier toggles tax exempt on an owned declared-credit order: flag and lines, no aggregates, the credit line untouched', async () => {
+	const harness = ownedCredit();
+	await toggle(harness);
+	expect(harness.patches).toEqual([
+		{
+			line_items: [expect.objectContaining({ taxes: [] })],
+			fee_lines: [expect.objectContaining({ taxes: [] })],
+			meta_data: harness.order.payload.meta_data,
+		},
+	]);
+	expect(wooMetaCarrier.vatExempt(harness.order.payload.meta_data)).toBe(true);
+});
+
+it('T6.3 a captured row refuses the toggle on an owned declared-credit order', async () => {
+	await expectLocked(ownedCredit({ status: 'pos-partial', meta_data: ledger('captured', '4') }));
+});
+
+it('T6.11 a repair on an owned declared-credit order is refused as before', async () => {
+	const harness = ownedCredit();
+	expect(await toggle(harness, true, 'repair')).toEqual({
+		deny: { reasonKey: 'pos_cart.tax_exempt_locked' },
+	});
+	expect(harness.patches).toEqual([{}]);
+});
 it('reruns from newer resident lines, never the earlier snapshot', async () => {
 	const h = setup();
 	h.rerun();
