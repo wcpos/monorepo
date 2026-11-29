@@ -4,7 +4,7 @@ import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
-import { VETO_VOID_RETRY_MS, type VetoedHolds } from '../server/server-leg';
+import { VETO_VOID_MAX_ATTEMPTS, VETO_VOID_RETRY_MS, type VetoedHolds } from '../server/server-leg';
 import { createDeviceLeg, type DeviceLegState } from './device-leg';
 import { method, row } from './fixtures.test-utils';
 
@@ -141,6 +141,86 @@ function refusedCapture(
 	const routes = () => c.post.mock.calls.map(([url]) => url.split('/').pop());
 	return { ...c, routes };
 }
+
+it('VC9 a device void the store keeps refusing stops after VETO_VOID_MAX_ATTEMPTS posts and stalls', async () => {
+	const c = refusedCapture('authorized');
+	c.post.mockRejectedValue(providerRefusal);
+	await c.leg.start();
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++)
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+	expect(c.routes().filter((route) => route === 'void')).toHaveLength(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.routes().filter((route) => route === 'capture')).toHaveLength(1);
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'confirming',
+		veto: { held: true, stalled: true },
+	});
+});
+
+it('VC10 device voids lost in transport count toward the cap', async () => {
+	const c = refusedCapture('authorized');
+	c.post.mockRejectedValue(new Error('offline'));
+	await c.leg.start();
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++)
+		await jest.advanceTimersByTimeAsync(RETIRE_RETRY_MS);
+	expect(c.routes().filter((route) => route === 'void')).toHaveLength(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.leg.getState().veto?.stalled).toBe(true);
+});
+
+it('VC11 releasing a stalled device leg ends released and keeps the veto', async () => {
+	const c = refusedCapture('authorized');
+	c.post.mockRejectedValue(providerRefusal);
+	await c.leg.start();
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++)
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+	await c.leg.release();
+	expect(c.mirror.mock.lastCall?.[0]).toMatchObject({
+		payment: { status: 'voided', failure_reason: 'released' },
+	});
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'released',
+		veto: { stalled: true },
+	});
+	expect(c.onFinal).toHaveBeenCalledTimes(1);
+	expect(c.routes().filter((route) => route === 'void')).toHaveLength(VETO_VOID_MAX_ATTEMPTS);
+});
+
+it('VC12 device release is a no-op unless the veto is stalled', async () => {
+	const collecting = setup();
+	void collecting.leg.start();
+	await tick();
+	const held = refusedCapture('authorized');
+	held.post.mockRejectedValueOnce(providerRefusal);
+	await held.leg.start();
+	expect(collecting.leg.getState().phase).toBe('collecting');
+	expect(held.leg.getState().veto).toEqual({ message: 'Store says no', held: true });
+	for (const context of [collecting, held]) {
+		const state = context.leg.getState();
+		const mirrors = context.mirror.mock.calls.length;
+		await context.leg.release();
+		expect(context.mirror).toHaveBeenCalledTimes(mirrors);
+		expect(context.leg.getState()).toEqual(state);
+	}
+});
+
+it('VC13 a failed local write on the device way out keeps the leg live and stalled', async () => {
+	const c = refusedCapture('authorized');
+	c.post.mockRejectedValue(providerRefusal);
+	await c.leg.start();
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++)
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+	c.mirror.mockRejectedValueOnce(new Error('disk'));
+	await c.leg.release();
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'confirming',
+		veto: { stalled: true },
+		error: { message: 'disk' },
+	});
+});
 
 it('DV1 voids a vetoed reader authorization and finishes on the answered row', async () => {
 	const c = refusedCapture('authorized');

@@ -146,8 +146,34 @@ const base: TerminalLegState = {
 	reader: 'reader',
 	orderNumber: '42',
 };
-const actions = ['cancel', 'capture-retry', 'release', 'retry', 'another'];
+const actions = ['cancel', 'capture-retry', 'release', 'release-held', 'retry', 'another'];
 const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
+	[
+		{ veto: { message: null, held: true, stalled: true }, cancelRequested: true },
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank drops an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC17',
+	],
+	[
+		{
+			veto: { message: null, held: true, stalled: true },
+			cancelRequested: true,
+			releaseAvailable: true,
+		},
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank drops an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC18',
+	],
+	[
+		{
+			phase: 'final',
+			outcome: 'released',
+			veto: { message: 'Store says no', held: true, stalled: true },
+		},
+		"A card hold may remain. The card was not charged. The card's bank drops an unused hold on its own, usually within a few days.",
+		['another'],
+		'VC19',
+	],
 	[
 		{ veto: { message: 'Store says no', held: false }, phase: 'cancelling' },
 		'Store says no',
@@ -256,6 +282,16 @@ it.each(
 		expect(Boolean(button)).toBe(present.includes(action));
 		if (button) expect((button as HTMLButtonElement).disabled).toBe(changes.phase === 'cancelling');
 	}
+});
+it('VC20 the way-out button releases the leg', () => {
+	const flow = renderLeg({
+		veto: { message: null, held: true, stalled: true },
+		cancelRequested: true,
+	});
+	const button = screen.getByTestId('checkout-terminal-release-held');
+	expect(button.textContent).toBe('Stop and pay another way');
+	fireEvent.click(button);
+	expect(flow.terminal.releaseTerminalLeg).toHaveBeenCalledTimes(1);
 });
 // The wobble is a line in the log, not a second sentence under the status (said once).
 it('reads the connection warning as a log line', () => {

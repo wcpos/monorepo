@@ -45,6 +45,13 @@ const hasProviderRefs = (refs: Record<string, unknown>) =>
 
 export interface TerminalPaymentsServiceOptions {
 	vetoedHolds?: VetoedHolds;
+	/** A vetoed leg the cashier released (#3894): its card hold may remain; Orders shows it. */
+	onHoldMayRemain?: (facts: {
+		rowId: string;
+		orderUuid: string;
+		orderId: number;
+		orderNumber: string;
+	}) => void;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
 	isOnline?: () => boolean;
@@ -491,6 +498,13 @@ export class TerminalPaymentsService {
 				if (state.outcome !== 'released') {
 					void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
 				}
+				if (state.outcome === 'released' && state.veto)
+					this.options.onHoldMayRemain?.({
+						rowId: state.row.id,
+						orderUuid: input.orderUuid,
+						orderId: input.orderId,
+						orderNumber: input.orderNumber,
+					});
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
 					void this.flushOffline();

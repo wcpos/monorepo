@@ -15,6 +15,13 @@ import { legFinality, refusedBeforeSend, terminalBeforeSend } from '../leg-final
 const POLL_CADENCE_MS = 2000; // Wait after each response, not on a fixed interval.
 /** A void the store refused after a veto is re-sent this often: the card hold must be released (M18b). */
 export const VETO_VOID_RETRY_MS = 10000;
+/**
+ * A vetoed hold's void is sent at most this many times, then the leg stops and offers the
+ * cashier a way out (#3894): six sends at VETO_VOID_RETRY_MS is about a minute of a store that
+ * keeps refusing — long enough for a lock or a slow provider to clear, short enough that a
+ * customer is not kept at the counter. The hold record is kept, so a later resume tries again.
+ */
+export const VETO_VOID_MAX_ATTEMPTS = 6;
 const BACKOFF_MS = [2000, 4000, 8000, 15000]; // Bound transport pressure without giving up.
 const UNSTABLE_AFTER = 3; // Surface sustained connection loss to the cashier.
 const DEADLINE_MS = 300_000; // Check finality before requesting cancellation at five minutes.
@@ -41,8 +48,9 @@ export interface ServerLegState {
 	deadlineHandled: boolean;
 	capturing: boolean;
 	captureFailed: boolean;
-	/** A capture the store vetoed (contract M18): its sentence, and whether the hold is unreleased. */
-	veto?: { message: string | null; held: boolean };
+	/** A capture the store vetoed (contract M18): its sentence, and whether the hold is unreleased;
+	 * `stalled` once the capped void attempts are spent (#3894). */
+	veto?: { message: string | null; held: boolean; stalled?: true };
 	error: { code: string; message: string } | null;
 	clientEvents: PaymentEvent[];
 }
@@ -112,6 +120,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	const listeners = new Set<() => void>();
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let sequence = 0;
+	let vetoVoids = 0;
 	let stopped = false;
 	let restored = !input.resume || !deps.vetoedHolds;
 	let captureAttempted = false;
@@ -256,6 +265,18 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	};
 	async function request(route: Route, reason?: string) {
 		if (!active()) return;
+		if (route === 'void' && state.veto) {
+			if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
+				clearTimer();
+				setState({
+					veto: { ...state.veto, held: true, stalled: true },
+					phase: 'polling',
+					capturing: false,
+				});
+				return;
+			}
+			vetoVoids++;
+		}
 		clearTimer();
 		const seq = ++sequence;
 		const url = `orders/${input.orderId}/payments/${state.row.id}/${route}`;
@@ -584,7 +605,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		await tick();
 	}
 	async function release() {
-		if (!active() || !state.releaseAvailable) return;
+		if (!active() || !(state.releaseAvailable || state.veto?.stalled)) return;
 		sequence++;
 		clearTimer();
 		const seq = sequence;
