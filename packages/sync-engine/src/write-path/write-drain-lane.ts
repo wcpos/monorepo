@@ -172,20 +172,17 @@ function orderMoneyDivergenceEvent(input: {
 	tillAggregate: Record<string, unknown> | null;
 	bornTwice: boolean;
 	storeCalculatedCouponTypes: WriteDrainLaneDeps['storeCalculatedCouponTypes'];
-}): Extract<WriteOutcomeEvent, { type: 'order-money-divergence' }> | StoreCalculatedCouponLine[] | null {
+}):
+	| Extract<WriteOutcomeEvent, { type: 'order-money-divergence' }>
+	| StoreCalculatedCouponLine[]
+	| null {
 	const { mutation, document, bornTwice } = input;
 	if (mutation.collectionName !== 'orders' || mutation.operation === 'delete') return null;
 	if (bornTwice || document === null) return null;
 	const pushed = mutation.payload;
 	if (typeof pushed !== 'object' || pushed === null || Array.isArray(pushed)) return null;
-	let types: ReadonlySet<string> | null;
-	try {
-		types = input.storeCalculatedCouponTypes?.() ?? null;
-	} catch {
-		types = null;
-	}
 	const comparison = compareOrderMoneyAtAck({
-		storeCalculatedCouponTypes: types,
+		storeCalculatedCouponTypes: input.storeCalculatedCouponTypes?.() ?? null,
 		pushed: { ...(pushed as Record<string, unknown>), ...(input.tillAggregate ?? {}) },
 		acked: document,
 	});
@@ -738,7 +735,8 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										storeCalculatedCouponTypes: deps.storeCalculatedCouponTypes,
 									});
 									tillAggregates.delete(mutation.mutationId);
-									if (Array.isArray(divergence)) calculatedCoupons.set(mutation.mutationId, divergence);
+									if (Array.isArray(divergence))
+										calculatedCoupons.set(mutation.mutationId, divergence);
 									else if (divergence) ackCandidates.push(divergence);
 									// BORN-TWICE honest reconcile (gate2 #516 item 1): a create the
 									// server answered 200 (not 201) matched an EXISTING document —
@@ -817,16 +815,33 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 						function emitAcknowledged(ack: WriteOutcomeEvent): void {
 							if (emittedAcks.has(ack)) return;
 							emittedAcks.add(ack);
-							const lines = ack.type === 'write-acknowledged' && calculatedCoupons.get(ack.mutationId);
+							const lines =
+								ack.type === 'write-acknowledged' && calculatedCoupons.get(ack.mutationId);
 							if (lines) {
 								const codes = lines.map((line) => line.code).join(',');
-								const detail = lines.map(({ code, sentDiscount, returnedDiscount, sentDiscountTax, returnedDiscountTax }) =>
-									`${code}: discount ${sentDiscount} -> ${returnedDiscount}, discount_tax ${sentDiscountTax} -> ${returnedDiscountTax}`
-								).join('; ');
+								const detail = lines
+									.map(
+										({
+											code,
+											sentDiscount,
+											returnedDiscount,
+											sentDiscountTax,
+											returnedDiscountTax,
+										}) =>
+											`${code}: discount ${sentDiscount} -> ${returnedDiscount}, discount_tax ${sentDiscountTax} -> ${returnedDiscountTax}`
+									)
+									.join('; ');
 								deps.diagnostics({
-									type: 'push.store-calculated-coupon', level: 'info', collection: ack.collection,
+									type: 'push.store-calculated-coupon',
+									level: 'info',
+									collection: ack.collection,
 									message: `order ${ack.recordId} — the store calculated coupon ${codes}`,
-									fields: { recordId: ack.recordId, mutationId: ack.mutationId, couponCodes: codes, detail },
+									fields: {
+										recordId: ack.recordId,
+										mutationId: ack.mutationId,
+										couponCodes: codes,
+										detail,
+									},
 								});
 							}
 							// A broken money mirror is a TERMINAL anomaly, not a transient step
