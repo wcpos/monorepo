@@ -315,6 +315,39 @@ describe('compareOrderMoneyAtAck', () => {
 		});
 	});
 
+	it('SC16b a line moving against the credit leaves the raw divergence even when the gaps sum to the credit', () => {
+		const { pushed, acked } = beforeTax();
+		const secondUuid = '803ad8b0-1111-4111-8111-bbbbbbbbbbbb';
+		const thirdUuid = '803ad8b0-1111-4111-8111-cccccccccccc';
+		pushed.line_items.push(
+			{ ...item('100.000000', '10.000000'), meta_data: [uuidMeta(secondUuid)] },
+			{ ...item('100.000000', '10.000000'), meta_data: [uuidMeta(thirdUuid)] }
+		);
+		pushed.total = '330.00';
+		pushed.total_tax = '30.00';
+		pushed.cart_tax = '30.00';
+		pushed.tax_lines[0]!.tax_total = '30.00';
+		acked.line_items = [
+			item('100.000000', '10.000000', '70.000000', '7.000000'),
+			{
+				...item('100.000000', '10.000000', '70.000000', '7.000000'),
+				meta_data: [uuidMeta(secondUuid)],
+			},
+			{
+				...item('100.000000', '10.000000', '110.000000', '11.000000'),
+				meta_data: [uuidMeta(thirdUuid)],
+			},
+		];
+		acked.total = '275.000000';
+		acked.total_tax = '25.000000';
+		acked.cart_tax = '25.000000';
+		acked.tax_lines[0]!.tax_total = '25.000000';
+		expect(compareOrderMoneyAtAck({ pushed, acked, storeCalculatedCouponTypes: types })).toEqual({
+			kind: 'divergence',
+			divergence: compareOrderMoney({ pushed, acked }),
+		});
+	});
+
 	it('SC17 rate gaps that do not sum to the line tax gap leave the raw divergence', () => {
 		const input = beforeTax();
 		input.acked.line_items[0]!.taxes[0]!.total = '6.000000';
