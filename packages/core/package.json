@@ -37,6 +37,7 @@
 		"./screens/main/customers": "./src/screens/main/customers/index.tsx",
 		"./screens/main/customers/add": "./src/screens/main/customers/add.tsx",
 		"./screens/main/customers/edit": "./src/screens/main/customers/edit/index.tsx",
+		"./screens/main/hooks/use-coupon-types": "./src/screens/main/hooks/use-coupon-types.ts",
 		"./screens/main/hooks/use-default-customer": "./src/screens/main/hooks/use-default-customer.ts",
 		"./screens/main/hooks/use-rest-http-client": "./src/screens/main/hooks/use-rest-http-client/index.ts",
 		"./screens/main/logs": "./src/screens/main/logs/index.tsx",
