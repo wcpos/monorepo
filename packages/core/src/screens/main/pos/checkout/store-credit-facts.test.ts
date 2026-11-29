@@ -194,3 +194,34 @@ it.each([
 		emptyCodes: empty ? ['SC50'] : [],
 	});
 });
+
+it('VZ12 after a reload the veto answer is gone and the zero credit is refused', async () => {
+	latest.payload.meta_data = [ownerHint];
+	latest.payload.coupon_lines = [{ ...line, discount: '0' }];
+	recordVetoAnswer(record.uuid, { revision: 'r1', detail: zero });
+	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual(pass);
+
+	await jest.isolateModulesAsync(async () => {
+		const fresh = jest.requireActual<typeof import('./store-credit-facts')>('./store-credit-facts');
+		const { storeCreditGate, STORE_CREDIT_EMPTY_REASON } =
+			jest.requireActual<typeof import('./tender/tender-guards')>('./tender/tender-guards');
+		const storeCredit = await fresh.readStoreCreditFacts(ctx, record, true);
+		expect(storeCredit).toEqual({ needsConnection: false, emptyCodes: ['SC50'] });
+
+		const event = {
+			event: 'checkout.tender.commit',
+			payload: { storeCredit },
+		} as Parameters<typeof storeCreditGate>[1];
+		const denial = await storeCreditGate(
+			{} as Parameters<typeof storeCreditGate>[0],
+			event,
+			jest.fn()
+		);
+		expect(denial).toEqual({
+			deny: {
+				reasonKey: STORE_CREDIT_EMPTY_REASON,
+				detail: { event: event.event, codes: ['SC50'] },
+			},
+		});
+	});
+});
