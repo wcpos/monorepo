@@ -2,7 +2,7 @@
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
 import type { EngineRecord } from '@wcpos/query';
-import { pushRecord } from '@wcpos/query/mutations';
+import { enqueueRecordWrite, pushRecord } from '@wcpos/query/mutations';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import { createEngineHarness } from '@wcpos/sync-engine/testing';
@@ -167,13 +167,7 @@ it("SC-E4 a held hint row with Pay's explicit row in flight: the read waits on P
 	});
 	await engine.sync('write-drain');
 	expect(server.received).toHaveLength(0);
-	await engine.write({
-		collection: 'orders',
-		operation: 'update',
-		recordId: UUID,
-		payload: { customer_note: 'pay' },
-		explicit: true,
-	});
+	await enqueueRecordWrite(manager as never, (await readRecord()) as never);
 	jest.mocked(getOrderSaveState).mockReturnValue({ kind: 'saving' });
 	// The engine coalesces Pay's update into the held hint row, so Pay's push sends the hint to the store in one explicit queue row.
 	const record = await readRecord();
