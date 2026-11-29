@@ -335,3 +335,52 @@ it("SC-E8 Pay's explicit row in flight with the hint row behind it: the read wai
 		]),
 	});
 }, 10_000);
+
+it('SC-E10 the read waits only once on an explicit row that stays listed after acknowledgement', async () => {
+	const row: QueueRow = {
+		collectionName: 'orders',
+		recordId: UUID,
+		explicit: true,
+		status: 'pending',
+		mutationId: 'm-stuck',
+		operation: 'update',
+		origin: 'existing',
+		payload: { coupon_lines: [line] },
+		baseRevision: 'r1',
+		queuedAt: '2026-11-29T00:00:00Z',
+	};
+	let stuckSubscriptions = 0;
+	const stubEngine = {
+		queueRows$(listener: Parameters<RxdbSyncEngine['queueRows$']>[0]) {
+			listener(stuckSubscriptions < 2 ? [row] : []);
+			return () => {};
+		},
+		events(listener: Parameters<RxdbSyncEngine['events']>[0]) {
+			stuckSubscriptions++;
+			listener({
+				type: 'write-acknowledged',
+				mutationId: row.mutationId,
+				collection: row.collectionName,
+				recordId: UUID,
+				currentRevision: 'r2',
+			});
+			return () => {};
+		},
+		status: () => ({ authRequired: false }),
+		sync: async () => {},
+	};
+	const record = {
+		uuid: UUID,
+		getLatest: () => ({
+			payload: row.payload,
+			local: { dirty: true, pendingMutationIds: [row.mutationId] },
+		}),
+	} as unknown as EngineRecord<'orders'>;
+	const runtime = { engine: stubEngine } as unknown as typeof ctx.runtime;
+	jest.mocked(pushRecord).mockResolvedValueOnce(record);
+	await expect(readStoreCreditFacts({ ...ctx, runtime }, record, true)).resolves.toMatchObject({
+		needsConnection: true,
+	});
+	expect(stuckSubscriptions).toBe(1);
+	expect(pushRecord).toHaveBeenCalledTimes(1);
+});
