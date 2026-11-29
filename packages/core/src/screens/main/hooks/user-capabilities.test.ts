@@ -15,6 +15,7 @@ const ALL_FALSE = {
 	canAcceptReaderTerms: false,
 	canReassignSales: false,
 	canViewReports: false,
+	canViewCosts: false,
 	canManageCash: false,
 	canManageClosures: false,
 	canManagePos: false,
@@ -34,6 +35,7 @@ const ALL_TRUE = {
 	canAcceptReaderTerms: true,
 	canReassignSales: true,
 	canViewReports: true,
+	canViewCosts: true,
 	canManageCash: true,
 	canManageClosures: true,
 	canManagePos: true,
@@ -54,6 +56,7 @@ describe('deriveUserCapabilities', () => {
 
 	it.each([
 		['canViewReports', 'view_woocommerce_pos_reports'],
+		['canViewCosts', 'view_woocommerce_pos_costs'],
 		['canManageCash', 'manage_woocommerce_pos_cash'],
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
@@ -87,6 +90,7 @@ describe('deriveUserCapabilities', () => {
 				'manage_woocommerce',
 				'reassign_woocommerce_pos_sales',
 				'view_woocommerce_pos_reports',
+				'view_woocommerce_pos_costs',
 				'manage_woocommerce_pos_cash',
 				'manage_woocommerce_pos_closures',
 				'manage_woocommerce_pos',

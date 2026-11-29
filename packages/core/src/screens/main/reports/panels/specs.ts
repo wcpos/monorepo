@@ -31,6 +31,8 @@ export type PanelSpec = {
 };
 /** What a panel shows besides the figures: its own rows, names and product joins. */
 type PanelView = {
+	/** The cashier may not see cost: no cost, profit or margin columns (cashier-permissions spec §5). */
+	withholdCosts?: boolean;
 	/** The included orders on the Orders panel; the counted orders on every other. */
 	orders: ReportOrder[];
 	names: ReportsFilterScope['names'];
@@ -142,7 +144,7 @@ export function panelSpec(
 				: id === 'categories' || id === 'brands'
 					? groupParts()
 					: null;
-		if (groups && figures.margin.shownNetOfRefunds(directory)) {
+		if (groups && !view.withholdCosts && figures.margin.shownNetOfRefunds(directory)) {
 			const insert = <T>(values: T[], extra: T[]) => values.splice(3, 0, ...extra);
 			insert(result.keys, ['cost', 'profit', 'margin']);
 			insert(result.head, [col.cost, col.profit, col.margin]);

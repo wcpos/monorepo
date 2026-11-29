@@ -27,6 +27,7 @@ import { ProductTile } from './product-tile';
 import { VariableProductTile } from './variable-product-tile';
 import { useT } from '../../../../../contexts/translations';
 import { useUISettings } from '../../../contexts/ui-settings';
+import { useWithheldFields, withholdGridFields } from '../../../contexts/withheld-fields';
 import { CaptionRowInset, TileGround } from '../../../components/data-table/surface';
 import { ProductsFooter } from '../footer';
 import { narrowedBeyondPlace } from '../browse/level-place';
@@ -167,7 +168,12 @@ export function ProductGrid({
 }: ProductGridProps) {
 	const { uiSettings } = useUISettings('pos-products');
 	const gridColumns = useGridColumns();
-	const gridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const storedGridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const withheld = useWithheldFields();
+	const gridFields = React.useMemo(
+		() => withholdGridFields(storedGridFields, withheld),
+		[storedGridFields, withheld]
+	);
 	const t = useT();
 
 	// Stale-while-loading, React's own way: a changed query is a new handle; while it suspends,

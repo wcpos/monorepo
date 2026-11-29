@@ -10,6 +10,7 @@ import { BehaviorSubject } from 'rxjs';
 import type { FormItemProps } from '@wcpos/components/form';
 
 import { UISettingsForm } from './ui-settings-form';
+import { COST_FIELD, WithheldFieldsContext } from '../../contexts/withheld-fields';
 import { useBrowseCounts } from './browse/use-browse-terms';
 import { SORT_FIELD_VALUES } from './filter-bar/filter-bar-layout';
 
@@ -271,6 +272,17 @@ it('persists a switch change immediately (control)', async () => {
 	await settle();
 	expect(patchSpy).toHaveBeenCalledWith({ showOutOfStock: true });
 	await settle();
+});
+
+it('the cost tile switch is gone when cost is withheld', () => {
+	render(
+		<WithheldFieldsContext.Provider value={new Set([COST_FIELD])}>
+			<UISettingsForm />
+		</WithheldFieldsContext.Provider>
+	);
+	fireEvent.click(screen.getByTestId('view-mode-grid'));
+	expect(screen.getByRole('checkbox', { name: 'price' })).toBeTruthy();
+	expect(screen.queryByRole('checkbox', { name: COST_FIELD })).toBeNull();
 });
 
 it('persists a View Mode selection', async () => {

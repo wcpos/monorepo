@@ -40,6 +40,7 @@ import {
 	useDialogContext,
 } from '../../components/ui-settings';
 import { useUISettings } from '../../contexts/ui-settings';
+import { useWithheldFields } from '../../contexts/withheld-fields';
 
 const gridFieldsSchema = z.object({
 	name: z.boolean(),
@@ -77,6 +78,7 @@ export function UISettingsForm() {
 	const formData = useDocField(uiSettings, (value) => value) as unknown as z.infer<typeof schema>;
 	const { setButtonPressHandler } = useDialogContext();
 	const t = useT();
+	const withheld = useWithheldFields();
 	const router = useRouter();
 	const { close } = useDialog();
 
@@ -242,14 +244,16 @@ export function UISettingsForm() {
 									'stock_quantity',
 									'cost_of_goods_sold',
 								] as const
-							).map((fieldKey) => (
-								<FormField
-									key={fieldKey}
-									control={form.control}
-									name={`gridFields.${fieldKey}`}
-									render={({ field }) => <FormSwitch label={getUILabel(fieldKey)} {...field} />}
-								/>
-							))}
+							)
+								.filter((fieldKey) => !withheld.has(fieldKey))
+								.map((fieldKey) => (
+									<FormField
+										key={fieldKey}
+										control={form.control}
+										name={`gridFields.${fieldKey}`}
+										render={({ field }) => <FormSwitch label={getUILabel(fieldKey)} {...field} />}
+									/>
+								))}
 						</View>
 					) : (
 						<UISettingsColumnsForm getUILabel={getUILabel} getDisplayLabel={getUIDisplayLabel} />

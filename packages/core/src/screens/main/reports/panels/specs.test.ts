@@ -1,5 +1,6 @@
 import { createTestT } from '../../../../../jest/translate';
 import { salesFigures } from '../report/sales-figures';
+import { panelCsv } from './export-csv';
 import { panelSpec } from './specs';
 
 import type { RefundRow, ReportOrder } from '../context';
@@ -156,13 +157,16 @@ it('the categories and brands Total row is the rounded total of the rows, net of
 	}
 });
 
-it('the margin columns appear only when the feature is on', () => {
-	const data = inputs([
+const costInputs = () =>
+	inputs([
 		{
 			uuid: 'a',
 			line_items: [{ product_id: 1, total: '100', quantity: 2, cost_of_goods_sold: { value: 25 } }],
 		},
 	] as ReportOrder[]);
+
+it('the margin columns appear only when the feature is on', () => {
+	const data = costInputs();
 	expect(specOf('products', data).keys).toEqual(['product', 'qty', 'amount']);
 	data.view.orders[0].cost_of_goods_sold = { total_value: 25 };
 	const spec = specOf('products', data);
@@ -171,6 +175,20 @@ it('the margin columns appear only when the feature is on', () => {
 	expect(spec.rows[0].raw.slice(3)).toEqual([25, 75, 75]);
 	expect(spec.types.slice(3)).toEqual(['money', 'money', 'number']);
 	expect(spec.align.slice(3)).toEqual(['right', 'right', 'right']);
+});
+
+it('withholdCosts drops cost, profit and margin from the products, categories and brands panels', () => {
+	const data = costInputs();
+	data.view.orders[0].cost_of_goods_sold = { total_value: 25 };
+	const keys = ['cost', 'profit', 'margin'];
+	expect(specOf('products', data).keys).toEqual(expect.arrayContaining(keys));
+	data.view.withholdCosts = true;
+	for (const id of ['products', 'categories', 'brands'] as const) {
+		const spec = specOf(id, data);
+		for (const key of keys) expect(spec.keys).not.toContain(key);
+		expect(spec.missing).toBeUndefined();
+		expect(panelCsv(spec).split('\r\n')[0]).not.toContain('Cost');
+	}
 });
 it('a row with every cost missing shows dashes', () => {
 	const spec = specOf(
