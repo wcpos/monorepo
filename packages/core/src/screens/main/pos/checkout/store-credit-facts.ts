@@ -55,15 +55,20 @@ export async function readStoreCreditFacts(
 		if (failedPushes.get(record.uuid) === revision) return needsConnection;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
+			const pending = record.getLatest().local?.pendingMutationIds ?? [];
 			const deadline = Date.now() + STORE_CREDIT_ACK_BUDGET_MS;
 			const budget = new Promise<never>((_, reject) => {
 				timer = setTimeout(reject, STORE_CREDIT_ACK_BUDGET_MS);
 			});
 			// Push once per revision. A held hint isn't explicit and never drains by itself.
 			let wait = inFlightPushes.get(record.uuid);
-			if (!wait) {
-				const pending = record.getLatest().local?.pendingMutationIds ?? [];
-				if (pending.length) {
+			if (pending.length) {
+				if (inFlightPushes.has(record.uuid)) {
+					// Our push is an explicit row: it releases the record's whole chain, so the tail settles.
+					wait = awaitWriteOutcome(ctx.runtime.engine, pending[pending.length - 1], {
+						timeoutMs: Math.max(0, deadline - Date.now()),
+					});
+				} else {
 					let unsubscribe: (() => void) | undefined;
 					// Null, onError or a thrown subscribe mean no known explicit row: push instead.
 					const snapshot = new Promise<readonly QueueRow[] | null>((resolve, reject) => {
@@ -82,7 +87,7 @@ export async function readStoreCreditFacts(
 						wait = awaitWriteOutcome(ctx.runtime.engine, pending[pending.length - 1], {
 							timeoutMs: Math.max(0, deadline - Date.now()),
 						});
-					} else wait = inFlightPushes.get(record.uuid);
+					}
 				}
 			}
 			if (!wait) {
