@@ -16,6 +16,8 @@ export interface RefundFailureReport {
 	title: string;
 	/** Already-translated second line, when the code's own hint would mislead. */
 	text2?: string;
+	/** The money went back although the store kept no record: leave the form so no retry is offered. */
+	refunded?: true;
 }
 
 /**
@@ -105,6 +107,26 @@ export function classifyRefundFailure(error: unknown, t: Translate): RefundFailu
 
 	const response = (error as { response?: { status?: number; data?: unknown } } | null)?.response;
 	const status = response?.status;
+	if ((response?.data as { code?: unknown } | undefined)?.code === 'wcpos_refund_record_lost') {
+		return {
+			level: 'error',
+			code: ERROR_CODES.REFUND_RECORD_LOST,
+			title: t('orders.refund_record_lost'),
+			text2: t('orders.refund_record_lost_check'),
+			refunded: true,
+		};
+	}
+	const body = response?.data as { code?: unknown; data?: { reason?: unknown } } | undefined;
+	// The store refused before creating a refund: the provider can't refund a hand-recorded payment.
+	// The cashier can choose another destination without refunding twice (woocommerce-pos#2838).
+	if (body?.code === 'wcpos_refund_unverified_payment' && body.data?.reason === 'unverified') {
+		return {
+			level: 'warn',
+			code: ERROR_CODES.RECORD_INVALID_FIELD,
+			title: t('orders.refund_unverified_payment'),
+			text2: t('orders.refund_unverified_payment_check'),
+		};
+	}
 	if (response && isRefusal(status)) {
 		// The HTTP client's mapped WordPress code (a missing route, a specific auth
 		// refusal) says more than the status does; fall back on the status only.

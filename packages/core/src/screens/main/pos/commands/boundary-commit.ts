@@ -9,7 +9,11 @@ import { type EngineRecord, observeCatalogChanges, readCatalogGeneration } from 
 import { findOpenSession, RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import { resolveCompletionAttempt } from '@wcpos/query/store-local';
 
-import { CHOOSE_REGISTER_REASON, SESSION_REQUIRED_REASON } from '../checkout/tender/tender-guards';
+import {
+	CHOOSE_REGISTER_REASON,
+	SESSION_REQUIRED_REASON,
+	STORE_CREDIT_NEEDS_CONNECTION_REASON,
+} from '../checkout/tender/tender-guards';
 import { conditionRules } from '../conditions/evaluate';
 import { countConditionsInSlot } from '../conditions/snapshot';
 import {
@@ -49,6 +53,7 @@ const RETRY_ON_NEW_INPUTS = {
 	'pos_cart.only_n_available': true,
 	'pos_products.out_of_stock': true,
 	'pos.checkout_negative_total': false,
+	[STORE_CREDIT_NEEDS_CONNECTION_REASON]: true,
 	[CHOOSE_REGISTER_REASON]: false,
 	[SESSION_REQUIRED_REASON]: false,
 } as const satisfies Record<UnmetCondition['reasonKey'], boolean> & Record<string, boolean>;
@@ -97,12 +102,14 @@ export async function commitAtBoundary(
 	}
 ): Promise<BoundaryOutcome> {
 	const catalog = observeCatalogChanges(ctx.runtime.engine).subscribe();
+	const reachable = ctx.closeSale.online();
 	const outcome = await commitSale(
 		ctx,
 		{
 			order,
 			methodId: null,
 			bindingStatus: ctx.bindingStatus,
+			reachable,
 			amounts: { kind: 'retained-captures' },
 		},
 		async (
@@ -236,6 +243,12 @@ export async function commitAtBoundary(
 		{ queue, source: ctx.source }
 	).finally(() => catalog.unsubscribe());
 	if (!isActionRefusal(outcome)) return outcome;
+	// Offline at the start or end retries on reconnect; an online refusal warns and defers until the next new input.
+	if (
+		outcome.deny.reasonKey === STORE_CREDIT_NEEDS_CONNECTION_REASON &&
+		(!reachable || !ctx.closeSale.online())
+	)
+		return { kind: 'offline' };
 	logger.warn('settlement.boundary-deferred', {
 		context: { orderId: order.uuid, reason: outcome.deny.reasonKey },
 	});

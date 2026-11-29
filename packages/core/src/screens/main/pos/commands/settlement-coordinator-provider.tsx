@@ -1,24 +1,27 @@
 import * as React from 'react';
 
-import { useObservableEagerState } from 'observable-hooks';
-import { BehaviorSubject, Subject } from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { observeCatalogChanges, useDocField, useQueryRuntime } from '@wcpos/query';
 import { observeOpenSessionPresence } from '@wcpos/query/register-session';
 import { getLogger } from '@wcpos/utils/logger';
-import { useCoverageGeneration } from '@wcpos/query/query-state';
 
 import { couponReferences } from './coupon-continuation';
 import { useRepairTaxExempt } from './use-tax-exempt';
 import { readCouponContext } from '../hooks/use-coupon-context';
+import { useStoreCalculatedCouponTypes } from '../../hooks/use-coupon-types';
 import { writeOrderChanges } from './write-order-changes';
-import { ratesReady } from './rates-ready';
+import { useRatesReady } from './rates-ready-provider';
 import { settleOpenOrder } from './settle-open-order';
 import { useBoundaryCommitter } from './use-boundary-committer';
 import { useOrderLockReaders } from './use-order-lock-readers';
 import { useSaleContext } from '../checkout/hooks/use-sale-context';
-import { createSettlementCoordinator, type SettlementDiagnostic } from './settlement-coordinator';
+import {
+	createSettlementCoordinator,
+	type RatesReady,
+	type SettlementDiagnostic,
+} from './settlement-coordinator';
 import { useT } from '../../../../contexts/translations';
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useRegisterBinding } from '../../../../services/register/use-register-binding';
@@ -26,7 +29,6 @@ import { subscribeCheckoutMode } from '../checkout/checkout-mode';
 import { useOpenOrdersHandle } from '../contexts/current-order/use-open-orders-handle';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
 import { useCartConfigInputs, useCartConfigReader } from '../hooks/use-cart-config';
-import { useTaxSettings } from '../../contexts/tax-rates';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 
@@ -46,8 +48,7 @@ export function SettlementCoordinatorProvider() {
 	const { storeDB } = useSaleContext();
 	const handle = useOpenOrdersHandle(cashier, storeId, registerId);
 	const inputs = useCartConfigInputs();
-	// Coverage says the lane synced once; only a database read says `allRates` is an answer (#3186).
-	const { ratesRead } = useTaxSettings();
+	const storeCalculatedTypes = useStoreCalculatedCouponTypes();
 	// The save-state and checkout readers are module-stable; only the money reader can change.
 	const { serverOwnsMoney, orderSaveState, inCheckout } = useOrderLockReaders();
 	const configForOrder = useCartConfigReader();
@@ -57,6 +58,7 @@ export function SettlementCoordinatorProvider() {
 	const t = useT();
 	// Read when the coordinator calls: a reader, binding or translation change never restarts it.
 	const latest = React.useEffectEvent(() => ({
+		storeCalculatedTypes,
 		serverOwnsMoney,
 		configForOrder,
 		commit,
@@ -64,10 +66,7 @@ export function SettlementCoordinatorProvider() {
 		report,
 		t,
 	}));
-	const rates = React.useMemo(() => ratesReady(manager.engine), [manager.engine]);
-	const generation = useCoverageGeneration(manager.engine, 'taxRates');
-	const { coverage$ } = rates;
-	const coverage = useObservableEagerState(coverage$);
+	const { subscribe } = useRatesReady();
 	const [inputs$] = React.useState(() => new BehaviorSubject(inputs));
 	// A boundary deferred offline is retried when the till reconnects.
 	const [reconnected$] = React.useState(() => new Subject<void>());
@@ -77,11 +76,8 @@ export function SettlementCoordinatorProvider() {
 		if (online && !wasOnline.current) reconnected$.next();
 		wasOnline.current = online;
 	}, [online, reconnected$]);
-	// Publish readiness only with committed config inputs, never ahead of the rates render.
-	React.useLayoutEffect(() => {
-		inputs$.next(inputs);
-		rates.publish(coverage.complete, generation, ratesRead);
-	}, [inputs, inputs$, rates, coverage, generation, ratesRead]);
+	// A child's layout effect: the inputs land before the provider publishes readiness.
+	React.useLayoutEffect(() => inputs$.next(inputs), [inputs, inputs$]);
 	React.useEffect(() => {
 		const openOrders$ = new BehaviorSubject<CurrentOrderRecord[] | null>(null);
 		const coordinator = createSettlementCoordinator({
@@ -91,12 +87,13 @@ export function SettlementCoordinatorProvider() {
 				? observeOpenSessionPresence(storeDB, { registerId })
 				: undefined,
 			openOrders$,
-			ratesReady$: rates.ready$,
+			ratesReady$: new Observable<RatesReady>((s) => subscribe((r) => s.next(r))),
 			references$: couponReferences(manager.engine),
 			readCoupons: (payload) =>
 				readCouponContext(manager, {
 					lineItems: payload.line_items ?? [],
 					couponLines: payload.coupon_lines ?? [],
+					storeCalculatedTypes: latest().storeCalculatedTypes,
 				}),
 			serverOwnsMoney: (uuid) => latest().serverOwnsMoney(uuid),
 			orderSaveState,
@@ -118,7 +115,6 @@ export function SettlementCoordinatorProvider() {
 			if (event.type === 'scope-switched' || event.type === 'collection-reset')
 				openOrders$.next(null);
 		});
-		const offRates = rates.watch();
 		const orders = handle.observe().subscribe((value) => {
 			if (value.ready && !value.error)
 				openOrders$.next(value.hits.map(({ record }) => record as CurrentOrderRecord));
@@ -130,7 +126,6 @@ export function SettlementCoordinatorProvider() {
 		return () => {
 			coordinator.stop();
 			offEvents();
-			offRates();
 			offCheckout();
 			stock.unsubscribe();
 			orders.unsubscribe();
@@ -142,7 +137,7 @@ export function SettlementCoordinatorProvider() {
 		registerId,
 		inputs$,
 		reconnected$,
-		rates,
+		subscribe,
 		orderSaveState,
 		inCheckout,
 	]);

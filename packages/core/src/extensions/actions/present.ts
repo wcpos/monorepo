@@ -20,12 +20,17 @@ export function refusalText(deny: ActionRefusal['deny'], t: ActionContext['t']):
 	if (deny.reasonKey === 'pos_cart.void_payments_first')
 		return t('pos_cart.void_payments_first', deny.params);
 	if (deny.reasonKey === 'pos_cart.tax_exempt_locked') return t('pos_cart.tax_exempt_locked');
+	if (deny.reasonKey === 'pos_cart.tax_location_locked') return t('pos_cart.tax_location_locked');
 	if (deny.reasonKey === 'pos_cart.tax_exempt_references_unavailable')
 		return t('pos_cart.tax_exempt_references_unavailable');
 	if (deny.reasonKey === 'pos_cart.tax_exempt_wc_version')
 		return t('pos_cart.tax_exempt_wc_version');
 	if (deny.reasonKey === 'pos_cart.tax_exempt_inclusive_store')
 		return t('pos_cart.tax_exempt_inclusive_store');
+	if (deny.reasonKey === 'pos_cart.store_credit_needs_connection')
+		return t('pos_cart.store_credit_needs_connection');
+	if (deny.reasonKey === 'pos_checkout.store_credit_empty')
+		return t('pos_checkout.store_credit_empty');
 	return registrantText(t, deny.reasonKey, deny.params);
 }
 

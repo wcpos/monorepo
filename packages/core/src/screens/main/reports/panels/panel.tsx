@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import { format } from 'date-fns/format';
 
-import { saleMomentOf } from '@wcpos/query/query-state';
+import { rungUpMomentOf, saleMomentOf } from '@wcpos/query/query-state';
 import { Breadcrumb } from '@wcpos/components/breadcrumb';
 import { useIsPhone } from '@wcpos/components/lib/device';
 import { DialogFooter, DialogHeader, DialogTitle } from '@wcpos/components/dialog';
@@ -42,7 +42,7 @@ export function DetailPanel() {
 function DetailPanelContent() {
 	const host = usePageSheetHost();
 	const { detail, setDetail } = useReportsScope(),
-		{ allOrders, selectedOrders, figures, periodRefunds } = useReportsData();
+		{ allOrders, selectedOrders, figures, periodRefunds, cashierNames } = useReportsData();
 	const included = useIncludedStatus();
 	const selection = useReportsSelection();
 	const { unselectedRowIds } = selection;
@@ -107,16 +107,23 @@ function DetailPanelContent() {
 		((detail !== 'refunds' && !grouped) || periodRefunds !== undefined) &&
 		(!grouped || products) &&
 		((detail !== 'categories' && detail !== 'products') || tree) &&
-		(detail !== 'cashiers' && detail !== 'orders' ? true : namesReady.cashier) &&
+		(detail !== 'cashiers' && detail !== 'orders' ? true : cashierNames.ready) &&
 		(detail !== 'registers' || namesReady.register) &&
 		(detail !== 'stores' || namesReady.store);
 	const spec = panelSpec(detail ?? 'orders', figures, formats, t, {
 		orders: detail === 'orders' ? includedOrders : selectedOrders,
-		names,
+		names: { ...names, cashier: cashierNames.names },
 		directory: products,
 		categoryTree: tree,
 		productLines: { orders: filteredOrders, refunds: filteredRefunds },
 		unselectedRowIds,
+		orderLate: (order) => {
+			const sale = saleMomentOf(order),
+				rungUp = rungUpMomentOf(order);
+			const day = (moment: string) =>
+				format(convertUTCStringToLocalDate(moment), 'yyyy-MM-dd', zoneOptions(timezone));
+			return !!sale && !!rungUp && day(sale) < day(rungUp);
+		},
 		orderTime: (order) => {
 			const moment = saleMomentOf(order);
 			return moment

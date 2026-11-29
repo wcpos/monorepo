@@ -499,7 +499,7 @@ type ProbeRequestOptions = {
  * actually has products instead of hard-coding one (see the E2E store-agnostic
  * policy in CLAUDE.md).
  */
-type ProbeRoute = WcRestCollection | 'products/categories';
+type ProbeRoute = WcRestCollection | 'products/categories' | `orders/${number}/refunds`;
 
 /**
  * Issue a wc/v3 request tolerating both permalink styles: try the pretty
@@ -1371,6 +1371,115 @@ export async function sweepOrphanedProbeCategories(
 	} catch {
 		log.warn('[search-probe] orphan category sweep failed');
 	}
+}
+
+export interface TrashOrdersResult {
+	trashed: number;
+	failed: number;
+	skipped: number;
+}
+
+export async function trashOrdersAsWriter(
+	request: APIRequestContext,
+	storeUrl: string,
+	ids: readonly number[],
+	writer?: StoreAuthorization | null
+): Promise<TrashOrdersResult> {
+	const result: TrashOrdersResult = { trashed: 0, failed: 0, skipped: 0 };
+	if (ids.length === 0) return result;
+	if (writer === undefined) {
+		writer = await productWriterAuthorization(request, storeUrl).catch(() => null);
+	}
+	if (writer === null) {
+		result.skipped = ids.length;
+		log.info(`[order-trash] no writer credential; ${ids.length} order(s) left cancelled`);
+		return result;
+	}
+	for (const id of ids) {
+		let failure = 'threw';
+		try {
+			const response = await probeRequest(
+				request,
+				'delete',
+				storeUrl,
+				'orders',
+				id,
+				storeRequestOptions(writer)
+			);
+			if (response.ok()) {
+				const body = (await response.json()) as { status?: unknown } | null;
+				if (body?.status === 'trash') {
+					result.trashed += 1;
+					continue;
+				}
+				failure = `status ${body?.status}`;
+			} else {
+				failure = `HTTP ${response.status()}`;
+			}
+		} catch {
+			// Request errors may contain query-auth tokens.
+		}
+		result.failed += 1;
+		log.warn(`[order-trash] order ${id} not trashed: ${failure}`);
+	}
+	log.info(
+		`[order-trash] trashed=${result.trashed} failed=${result.failed} skipped=${result.skipped}`
+	);
+	return result;
+}
+
+export interface DeleteRefundsResult {
+	deleted: number;
+	failed: number;
+	skipped: number;
+}
+
+export async function deleteOrderRefundsAsWriter(
+	request: APIRequestContext,
+	storeUrl: string,
+	orderId: number,
+	refundIds: readonly number[],
+	writer?: StoreAuthorization | null
+): Promise<DeleteRefundsResult> {
+	const result: DeleteRefundsResult = { deleted: 0, failed: 0, skipped: 0 };
+	if (refundIds.length === 0) return result;
+	if (writer === undefined) {
+		writer = await productWriterAuthorization(request, storeUrl).catch(() => null);
+	}
+	if (writer === null) {
+		result.skipped = refundIds.length;
+		console.log(
+			`[refund-delete] no writer credential; ${refundIds.length} refund(s) left on order ${orderId}`
+		);
+		return result;
+	}
+	const auth = storeRequestOptions(writer);
+	const options = { ...auth, params: { ...auth.params, force: 'true' } };
+	const route = `orders/${orderId}/refunds` as const;
+	for (const id of refundIds) {
+		let failure = 'threw';
+		try {
+			const response = await probeRequest(request, 'delete', storeUrl, route, id, options);
+			if (response.ok()) {
+				const body = asRecord(await response.json());
+				if (body?.id === id || asRecord(body?.previous)?.id === id) {
+					result.deleted += 1;
+					continue;
+				}
+				failure = 'id mismatch';
+			} else {
+				failure = `HTTP ${response.status()}`;
+			}
+		} catch {
+			// Request errors may contain query-auth tokens.
+		}
+		result.failed += 1;
+		log.warn(`[refund-delete] refund ${id} of order ${orderId} not deleted: ${failure}`);
+	}
+	console.log(
+		`[refund-delete] deleted=${result.deleted} failed=${result.failed} skipped=${result.skipped}`
+	);
+	return result;
 }
 
 /** Force-delete a probe without ever turning teardown trouble into a test failure. */

@@ -97,6 +97,8 @@ import {
 	type ProductBrowseWindowOrderby,
 	QUERY_TOTAL_REQUEST_DEADLINE_MS,
 	type QueryTotalWooRequest,
+	REFUND_HISTORY_CHECKPOINT_KEY,
+	type RefundHistoryCheckpointStore,
 	type SchedulerDrainDatabase,
 	seedPosBootstrapLanes,
 	seedTargetedOrderSchedulerTask,
@@ -295,6 +297,8 @@ export type RxdbSyncEnginePorts = {
 	lastUserActivityMs?: () => number;
 	/** Optional host visibility reader for background cadence and lane gating. */
 	hostVisible?: () => boolean;
+	/** Pause automatic pull lanes only; writes and explicit sync() remain available. */
+	pullsPaused?: () => boolean;
 	/**
 	 * The host's authored default product sort (initial-settings), for the work
 	 * the engine does BEFORE any grid declares a window: the boot browse-window
@@ -1147,6 +1151,11 @@ export function createRxdbSyncEngine(
 	};
 	const removeCheckpoint = (scopeId: string, collection: SyncCollectionName): Promise<void> =>
 		removeBlob(scopeId, checkpointKeyFor(collection));
+	const refundHistoryCheckpointFor = (scopeId: string): RefundHistoryCheckpointStore => ({
+		get: () => readBlob(scopeId, REFUND_HISTORY_CHECKPOINT_KEY),
+		set: (value) => writeBlob(scopeId, REFUND_HISTORY_CHECKPOINT_KEY, value),
+		remove: () => removeBlob(scopeId, REFUND_HISTORY_CHECKPOINT_KEY),
+	});
 
 	// Invariant 2: reset clears only per-COLLECTION checkpoint, trickle, manifest,
 	// scheduler-task, and coverage state. The shared change-signal cursor stays:
@@ -1163,6 +1172,12 @@ export function createRxdbSyncEngine(
 	manager.registerCursorInvalidator('products', (scopeId) =>
 		removeBlob(scopeId, PRODUCT_TRICKLE_STATE_KEY)
 	);
+	// Orders too: the orders reset cascade drops unstamped refunds, which only a full walk refills.
+	for (const collection of ['refunds', 'orders'] as const) {
+		manager.registerCursorInvalidator(collection, (scopeId) =>
+			removeBlob(scopeId, REFUND_HISTORY_CHECKPOINT_KEY)
+		);
+	}
 	for (const collection of ['products', 'variations'] as const) {
 		manager.registerCursorInvalidator(collection, (scopeId) =>
 			removeBlob(scopeId, VARIATION_PREFETCH_STATE_KEY)
@@ -1600,6 +1615,7 @@ export function createRxdbSyncEngine(
 		coverageFor: (scopeId) => localCoverageByScopeId.get(scopeId) ?? null,
 		barcodeSelectorsFor,
 		exactSkuLeg: () => exactSkuLegRequired(ports.site.wcposVersion?.()),
+		refundHistoryCheckpointFor,
 		fetcher: (url, init) => transport.request(url, init, { lane: 'require' }),
 		syncBaseUrl: ports.site.syncBaseUrl,
 		diagnostics,
@@ -1714,6 +1730,7 @@ export function createRxdbSyncEngine(
 			get: (key) => readBlob(scopeId, key),
 			set: (key, value) => writeBlob(scopeId, key, value),
 		}),
+		refundHistoryCheckpointFor,
 		productCensusTotal: async () => (await censusPublisher.totals()).products,
 		variationPrefetchStateFor: (scopeId) => ({
 			get: (key) => readBlob(scopeId, key),
@@ -1857,6 +1874,7 @@ export function createRxdbSyncEngine(
 		return report;
 	};
 	const automaticTickGate = createAutomaticTickGate({
+		...(ports.pullsPaused === undefined ? {} : { pullsPaused: ports.pullsPaused }),
 		isGated: () => ports.holdAutomaticTicks?.() === true || pendingLifecycleOps > 0,
 		// Mirror the rebaseline-hold emission below: the gate returns before
 		// tickLaneWithEvents can run, so it must name the skip itself — a gated
@@ -1869,7 +1887,12 @@ export function createRxdbSyncEngine(
 				type: 'lane-finish',
 				lane,
 				status: 'skipped',
-				detail: ports.holdAutomaticTicks?.() === true ? 'auth-required' : 'lifecycle-gated',
+				detail:
+					ports.holdAutomaticTicks?.() === true
+						? 'auth-required'
+						: pendingLifecycleOps > 0
+							? 'lifecycle-gated'
+							: 'pulls-paused',
 			});
 		},
 		connectivity: readConnectivity,

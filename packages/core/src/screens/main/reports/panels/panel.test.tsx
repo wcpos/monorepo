@@ -9,18 +9,21 @@ import { PENDING_USER_DB_READ } from '@wcpos/query/user-db';
 import {
 	mockCategories,
 	mockCredentials,
+	mockCustomers,
 	mockProducts,
 	mockState,
 	mockStores,
 	setOrders,
 } from '../cards/test-utils';
 import {
+	emitSales,
 	mockPrintDocument,
 	mockRefundsHandle,
 	mockSalesHandle,
 	preparePanel,
 	room,
 } from './test-utils';
+import { Reports } from '../reports';
 import { saveOrShareCsv } from '../closures/save-or-share-csv';
 import { useReceiptDocument } from '../../receipt/use-receipt-document';
 
@@ -48,6 +51,7 @@ beforeEach(() => {
 	mockPrintDocument.documentError = null;
 	mockPrintDocument.print.mockReset().mockResolvedValue(true);
 	mockCredentials.next([]);
+	mockCustomers.next([]);
 	mockProducts.next([]);
 	mockState.screenSize = 'lg';
 	mockState.register = 'r';
@@ -171,6 +175,92 @@ it.each(['categories', 'cashiers', 'orders'])(
 		);
 	}
 );
+function salesByCashiers(...keys: string[]) {
+	setOrders(
+		keys.map((key) => ({
+			uuid: key,
+			status: 'completed',
+			total: '10',
+			meta_data: [{ key: '_pos_user', value: key }],
+		})) as Context.ReportOrder[]
+	);
+}
+it('opens the Cashiers panel with Export ready on the names the card already shows', () => {
+	salesByCashiers('12');
+	mockCustomers.next([{ id: 12, first_name: 'Ana', last_name: 'Reis' }]);
+	const exportVisible: boolean[] = [];
+	const record = () => {
+		if (screen.queryByTestId('detail-panel'))
+			exportVisible.push(!!screen.queryByTestId('detail-panel-export'));
+	};
+	room(
+		<React.Profiler id="room" onRender={record}>
+			<Reports date="Sales" />
+		</React.Profiler>
+	);
+	expect(screen.getByTestId('card-cashiers-donut-row-12').textContent).toContain('Ana Reis');
+	// An existing subscriber keeps its answer; a fresh subscriber would have to wait.
+	act(() => mockCustomers.next(undefined));
+	fireEvent.click(screen.getByTestId('card-cashiers-open'));
+	expect(exportVisible[0]).toBe(true);
+	expect(screen.getByTestId('detail-panel-print').hasAttribute('disabled')).toBe(false);
+});
+it('keeps the Cashiers card visible while a new cashier is being looked up', () => {
+	salesByCashiers('12');
+	mockCustomers.next([{ id: 12, first_name: 'Ana', last_name: 'Reis' }]);
+	room();
+	expect(screen.getByTestId('card-cashiers-donut-row-12').textContent).toContain('Ana Reis');
+	act(() => {
+		mockCustomers.next(undefined);
+		salesByCashiers('12', '13');
+		emitSales();
+	});
+	expect(screen.queryByTestId('card-cashiers-loading')).toBeNull();
+	expect(screen.getByTestId('card-cashiers-donut-row-12').textContent).toContain('Ana Reis');
+	expect(screen.getByTestId('card-cashiers-donut-row-13').textContent).toContain('Cashier #13');
+	fireEvent.click(screen.getByTestId('card-cashiers-open'));
+	expect(screen.queryByTestId('detail-panel-export')).toBeNull();
+});
+it('names a cashier from the local customer even without a credentials row', () => {
+	salesByCashiers('12');
+	mockCustomers.next([{ id: 12, first_name: 'Ana', last_name: 'Reis' }]);
+	room();
+	fireEvent.click(screen.getByTestId('card-cashiers-open'));
+	expect(reportDocument().rows.map((row) => row.label)).toEqual(['Ana Reis']);
+	fireEvent.click(screen.getByTestId('detail-panel-close'));
+	expect(screen.getByTestId('card-cashiers-donut-row-12').textContent).toContain('Ana Reis');
+	act(() => mockCredentials.next([{ id: 12, display_name: 'Staff login' }]));
+	expect(screen.getByTestId('card-cashiers-donut-row-12').textContent).toContain('Ana Reis');
+});
+it('keeps unknown numeric cashiers distinguishable on the exported report', () => {
+	salesByCashiers('12', '13', '14');
+	mockCredentials.next([{ id: 14, display_name: '' }]);
+	room();
+	fireEvent.click(screen.getByTestId('card-cashiers-open'));
+	expect(
+		reportDocument()
+			.rows.map((row) => row.label)
+			.sort()
+	).toEqual(['Cashier #12', 'Cashier #13', 'Cashier #14']);
+	fireEvent.click(screen.getByTestId('detail-panel-export'));
+	expect(saveOrShareCsv).toHaveBeenCalledWith(
+		expect.stringContaining('"Cashier #13"'),
+		expect.any(String)
+	);
+});
+it('waits for the local customers before printing or exporting cashier labels', async () => {
+	salesByCashiers('12');
+	mockCustomers.next(undefined);
+	room();
+	fireEvent.click(screen.getByTestId('card-orders-open'));
+	expect(screen.queryByTestId('detail-panel-export')).toBeNull();
+	fireEvent.click(screen.getByTestId('detail-panel-print'));
+	expect(screen.getByTestId('print-sheet-print').hasAttribute('disabled')).toBe(true);
+	await act(async () => mockCustomers.next([{ id: 12, first_name: 'Ana', last_name: 'Reis' }]));
+	expect(screen.getByTestId('print-sheet-print').hasAttribute('disabled')).toBe(false);
+	expect(screen.getByTestId('detail-panel-export')).toBeTruthy();
+	expect(screen.getByTestId('orders-panel-row-12').textContent).toContain('Ana Reis');
+});
 it('the footer names the items missing a cost', () => {
 	setOrders([
 		{
@@ -453,4 +543,102 @@ it('waits for the category tree before exporting or printing Products', async ()
 	await act(async () => mockCategories.next([{ id: 11, name: 'Shirts', parent: 0 }]));
 	expect(screen.getByTestId('detail-panel-export')).toBeTruthy();
 	expect(screen.getByTestId('detail-panel-print').hasAttribute('disabled')).toBe(false);
+});
+
+it('marks only earlier store days, not different UTC days, without changing export or print cells', async () => {
+	const context = jest.requireMock<typeof Context>('../context');
+	const period = context.useReportsPeriod();
+	jest
+		.spyOn(context, 'useReportsPeriod')
+		.mockReturnValue({ ...period, timezone: 'America/New_York' });
+	const correction = (at: string) => [
+		{ key: '_wcpos_sale_day', value: JSON.stringify({ at_gmt: at, reason: 'Late entry' }) },
+	];
+	setOrders([
+		{
+			uuid: 'late',
+			number: '42',
+			total: '10',
+			payment_method: 'cash',
+			status: 'completed',
+			date_paid_gmt: '2026-07-15T05:30:00',
+			meta_data: correction('2026-07-15T03:30:00Z'),
+		},
+		{
+			uuid: 'same',
+			number: '43',
+			total: '20',
+			payment_method: 'cash',
+			status: 'completed',
+			date_paid_gmt: '2026-07-15T01:30:00',
+			meta_data: correction('2026-07-14T23:30:00Z'),
+		},
+		{
+			uuid: 'later',
+			number: '44',
+			total: '30',
+			payment_method: 'cash',
+			status: 'completed',
+			date_paid_gmt: '2026-07-15T03:30:00',
+			meta_data: correction('2026-07-15T05:30:00Z'),
+		},
+	] as Context.ReportOrder[]);
+	room();
+	fireEvent.click(screen.getByTestId('card-orders-open'));
+	expect(screen.getByTestId('orders-panel-row-late').textContent).toContain('Rung up later');
+	expect(screen.getByTestId('orders-panel-row-same').textContent).not.toContain('Rung up later');
+	expect(screen.getByTestId('orders-panel-row-later').textContent).not.toContain('Rung up later');
+	fireEvent.click(screen.getByTestId('detail-panel-export'));
+	await waitFor(() => expect(saveOrShareCsv).toHaveBeenCalled());
+	const csv = jest.mocked(saveOrShareCsv).mock.calls[0][0];
+	expect(csv).toContain('"#42","23:30","Unknown","Cash","£10.00","Yes"');
+	expect(csv).not.toContain('Rung up later');
+	fireEvent.click(screen.getByTestId('detail-panel-print'));
+	const printed = reportDocument().rows.find((row) => row.label === '#42')!;
+	expect(printed.cells.map((cell) => cell.formatted)).toEqual([
+		'#42',
+		'23:30',
+		'Unknown',
+		'Cash',
+		'£10.00',
+		'Yes',
+	]);
+	expect(JSON.stringify(printed)).not.toContain('Rung up later');
+});
+
+it('keeps a long order number on one shrinking line beside a non-shrinking badge on a phone', () => {
+	mockState.screenSize = 'sm';
+	const text = jest.requireMock<typeof import('@wcpos/components/text')>('@wcpos/components/text');
+	const OriginalText = text.Text;
+	const renderText = jest.fn((props: React.ComponentProps<typeof OriginalText>) => (
+		<OriginalText {...props} />
+	));
+	jest.replaceProperty(text, 'Text', renderText);
+	const badge = jest.spyOn(
+		jest.requireActual<typeof import('@wcpos/components/badge')>('@wcpos/components/badge'),
+		'Badge'
+	);
+	setOrders([
+		{
+			uuid: 'long',
+			number: 'WCPOS-2026-000123',
+			total: '10',
+			status: 'completed',
+			date_paid_gmt: '2026-07-15T10:00:00',
+			meta_data: [
+				{ key: '_wcpos_sale_day', value: { at_gmt: '2026-07-14T10:00:00Z', reason: 'Late' } },
+			],
+		},
+	] as Context.ReportOrder[]);
+	room();
+	fireEvent.click(screen.getByTestId('card-orders-open'));
+	expect(
+		renderText.mock.calls.find(([props]) => props.children === '#WCPOS-2026-000123')?.[0]
+	).toMatchObject({ numberOfLines: 1, className: expect.stringContaining('shrink') });
+	const row = screen.getByTestId('orders-panel-row-long');
+	const number = within(row).getByText('#WCPOS-2026-000123');
+	expect(number.nextElementSibling?.textContent).toBe('Rung up later');
+	expect(badge.mock.calls.find(([props]) => props.children === 'Rung up later')?.[0]).toMatchObject(
+		{ className: 'shrink-0' }
+	);
 });
