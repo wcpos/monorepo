@@ -117,7 +117,8 @@ export function compareOrderMoneyAtAck({
 		if (amount === null) return raw;
 		expected[field] = decimal(amount + delta);
 	}
-	if (discount !== 0n || tax !== 0n) {
+	// Without the till aggregate the order total is unchecked, so a line drop cannot be attributed to the credit.
+	if ('total' in pushed && (discount !== 0n || tax !== 0n)) {
 		const items = entries(pushed.line_items);
 		const pairs = pairLinesByUuid(items, entries(acked.line_items));
 		let lineDiscount = 0n;
@@ -138,19 +139,35 @@ export function compareOrderMoneyAtAck({
 		) {
 			const rates = new Map<number, bigint>();
 			for (const { local, server } of pairs) {
+				const lineGap = gap(local.total, server.total);
+				const lineTaxGap = gap(local.total_tax, server.total_tax);
+				if (lineGap === null || lineTaxGap === null) return raw;
+				for (const [delta, credit] of [
+					[lineGap, discount],
+					[lineTaxGap, tax],
+				] as const) {
+					if (delta > 0n && (credit <= 0n || delta > credit + ROUNDING_TIE_MICROUNITS)) return raw;
+					if (delta < 0n && (credit >= 0n || delta < credit - ROUNDING_TIE_MICROUNITS)) return raw;
+				}
 				const copy = expected.line_items[items.indexOf(local)];
 				copy.total = server.total;
 				copy.total_tax = server.total_tax;
 				const localTaxes = entries(local.taxes);
 				const serverTaxes = indexByNumericKey(entries(server.taxes), 'id');
+				let rateSum = 0n;
+				let rateCount = 0n;
 				for (const [id, entry] of indexByNumericKey(localTaxes, 'id')) {
 					const other = serverTaxes.get(id);
 					if (!other) continue;
 					const rateGap = gap(entry.total, other.total);
 					if (rateGap === null) return raw;
+					rateSum += rateGap;
+					rateCount++;
 					rates.set(id, (rates.get(id) ?? 0n) + rateGap);
 					copy.taxes[localTaxes.indexOf(entry)].total = other.total;
 				}
+				const rateTie = (rateCount || 1n) * ROUNDING_TIE_MICROUNITS;
+				if (rateSum < lineTaxGap - rateTie || rateSum > lineTaxGap + rateTie) return raw;
 			}
 			const taxLines = entries(pushed.tax_lines);
 			for (const [id, entry] of indexByNumericKey(taxLines, 'rate_id')) {

@@ -250,4 +250,99 @@ describe('compareOrderMoneyAtAck', () => {
 		const input = afterTax();
 		expect(compareOrderMoneyAtAck({ ...input, acked: input.pushed })).toEqual({ kind: 'clean' });
 	});
+
+	it('SC15a a line drop without a till aggregate remains in the divergence', () => {
+		const input = afterTax();
+		const pushed = {
+			coupon_lines: input.pushed.coupon_lines,
+			line_items: [item('100.000000', '0.000000')],
+		};
+		const acked = {
+			...input.acked,
+			line_items: [item('100.000000', '0.000000', '50.000000', '0.000000')],
+		};
+		expect(compareOrderMoneyAtAck({ ...input, pushed, acked })).toMatchObject({
+			kind: 'divergence',
+			divergence: {
+				fields: expect.arrayContaining([
+					expect.objectContaining({ field: `line_items[${itemUuid}].total` }),
+				]),
+			},
+		});
+	});
+
+	it('SC15b unchanged lines without a till aggregate still exempt the coupon discount', () => {
+		const input = afterTax();
+		const pushed = {
+			coupon_lines: input.pushed.coupon_lines,
+			line_items: [item('100.000000', '0.000000')],
+		};
+		const acked = { ...input.acked, line_items: pushed.line_items };
+		acked.coupon_lines[0]!.meta_data[1] = uuidMeta('sent-rr3m1');
+		expect(compareOrderMoney({ pushed, acked })?.fields).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ field: 'coupon_lines[sent-rr3m1].discount' }),
+			])
+		);
+		expect(compareOrderMoneyAtAck({ ...input, pushed, acked }).kind).toBe('store-calculated');
+	});
+
+	it('SC16 offsetting line moves leave the raw divergence', () => {
+		const { pushed, acked } = beforeTax();
+		const secondUuid = '803ad8b0-1111-4111-8111-bbbbbbbbbbbb';
+		pushed.line_items.push({
+			...item('100.000000', '10.000000'),
+			meta_data: [uuidMeta(secondUuid)],
+		});
+		pushed.total = '220.00';
+		pushed.total_tax = '20.00';
+		pushed.cart_tax = '20.00';
+		pushed.tax_lines[0]!.tax_total = '20.00';
+		acked.line_items = [
+			item('100.000000', '10.000000', '40.000000', '4.000000'),
+			{
+				...item('100.000000', '10.000000', '110.000000', '11.000000'),
+				meta_data: [uuidMeta(secondUuid)],
+			},
+		];
+		acked.total = '165.000000';
+		acked.total_tax = '15.000000';
+		acked.cart_tax = '15.000000';
+		acked.tax_lines[0]!.tax_total = '15.000000';
+		expect(compareOrderMoneyAtAck({ pushed, acked, storeCalculatedCouponTypes: types })).toEqual({
+			kind: 'divergence',
+			divergence: compareOrderMoney({ pushed, acked }),
+		});
+	});
+
+	it('SC17 rate gaps that do not sum to the line tax gap leave the raw divergence', () => {
+		const input = beforeTax();
+		input.acked.line_items[0]!.taxes[0]!.total = '6.000000';
+		expect(compareOrderMoneyAtAck(input)).toEqual({
+			kind: 'divergence',
+			divergence: compareOrderMoney(input),
+		});
+	});
+
+	it('SC18 a coupon discount compared by uuid is store-calculated', () => {
+		const input = afterTax();
+		input.acked.coupon_lines[0]!.meta_data[1] = uuidMeta('sent-rr3m1');
+		expect(compareOrderMoney(input)?.fields).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ field: 'coupon_lines[sent-rr3m1].discount' }),
+			])
+		);
+		expect(compareOrderMoneyAtAck(input)).toEqual({
+			kind: 'store-calculated',
+			lines: [
+				{
+					code: 'rr3m1',
+					sentDiscount: '0',
+					returnedDiscount: '50.000000',
+					sentDiscountTax: '0',
+					returnedDiscountTax: '0.000000',
+				},
+			],
+		});
+	});
 });
