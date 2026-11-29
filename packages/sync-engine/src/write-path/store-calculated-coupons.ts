@@ -30,6 +30,12 @@ function micro(value: unknown): bigint | null {
 	return BigInt(text.replace('.', '') + '0'.repeat(6 - decimals));
 }
 
+function gap(left: unknown, right: unknown): bigint | null {
+	const minuend = micro(left);
+	const subtrahend = micro(right);
+	return minuend === null || subtrahend === null ? null : minuend - subtrahend;
+}
+
 function decimal(value: bigint): string {
 	const digits = (value < 0n ? -value : value).toString().padStart(7, '0');
 	return `${value < 0n ? '-' : ''}${digits.slice(0, -6)}.${digits.slice(-6)}`;
@@ -84,13 +90,11 @@ export function compareOrderMoneyAtAck({
 		if (sent.length !== 1 || acked.coupon_lines.filter(matches).length !== 1) return raw;
 		const local = sent[0];
 		const copy = expected.coupon_lines[pushed.coupon_lines.indexOf(local)];
-		const before = micro(local.discount),
-			after = micro(coupon.discount);
-		const beforeTax = micro(local.discount_tax),
-			afterTax = micro(coupon.discount_tax);
-		if (before === null || after === null || beforeTax === null || afterTax === null) return raw;
-		discount += after - before;
-		tax += afterTax - beforeTax;
+		const discountGap = gap(coupon.discount, local.discount);
+		const taxGap = gap(coupon.discount_tax, local.discount_tax);
+		if (discountGap === null || taxGap === null) return raw;
+		discount += discountGap;
+		tax += taxGap;
 		copy.discount = coupon.discount;
 		copy.discount_tax = coupon.discount_tax;
 		lines.push({
@@ -119,13 +123,11 @@ export function compareOrderMoneyAtAck({
 		let lineDiscount = 0n;
 		let lineTax = 0n;
 		for (const { local, server } of pairs) {
-			const before = micro(local.total),
-				after = micro(server.total);
-			const beforeTax = micro(local.total_tax),
-				afterTax = micro(server.total_tax);
-			if (before === null || after === null || beforeTax === null || afterTax === null) return raw;
-			lineDiscount += before - after;
-			lineTax += beforeTax - afterTax;
+			const discountGap = gap(local.total, server.total);
+			const taxGap = gap(local.total_tax, server.total_tax);
+			if (discountGap === null || taxGap === null) return raw;
+			lineDiscount += discountGap;
+			lineTax += taxGap;
 		}
 		const tie = BigInt(pairs.length) * ROUNDING_TIE_MICROUNITS;
 		const withinTie = (gap: bigint) => gap >= -tie && gap <= tie;
@@ -144,10 +146,9 @@ export function compareOrderMoneyAtAck({
 				for (const [id, entry] of indexByNumericKey(localTaxes, 'id')) {
 					const other = serverTaxes.get(id);
 					if (!other) continue;
-					const before = micro(entry.total),
-						after = micro(other.total);
-					if (before === null || after === null) return raw;
-					rates.set(id, (rates.get(id) ?? 0n) + before - after);
+					const rateGap = gap(entry.total, other.total);
+					if (rateGap === null) return raw;
+					rates.set(id, (rates.get(id) ?? 0n) + rateGap);
 					copy.taxes[localTaxes.indexOf(entry)].total = other.total;
 				}
 			}
