@@ -420,6 +420,22 @@ it.each([
 	expect(first.get).not.toHaveBeenCalled();
 });
 
+it('DV18 a record that rejects still voids and finishes voided', async () => {
+	const record = jest.fn().mockRejectedValue(new Error('write failed'));
+	const c = refusedCapture('authorized', captureVeto, {
+		read: async () => null,
+		record,
+		clear: jest.fn(),
+	});
+	await c.leg.start();
+	expect(record).toHaveBeenCalledWith(row.id, 'Store says no');
+	expect(log.warn).toHaveBeenCalledWith('Vetoed hold not persisted', {
+		context: { rowId: row.id },
+	});
+	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
 it('mirrors intent before collect and sends exactly the driver context for server verification', async () => {
 	const c = setup();
 	const start = c.leg.start();

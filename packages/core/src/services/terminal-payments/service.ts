@@ -19,6 +19,7 @@ import {
 import { getDriver, listDrivers } from '../payment-drivers/registry';
 import { isSaleComplete, type SaleOutcome } from '../../screens/main/pos/checkout/sale-completion';
 import { createServerLeg } from '../../screens/main/pos/checkout/payments/server/server-leg';
+import { createRetryingVetoedHolds } from './retrying-vetoed-holds';
 
 import type { OfflineSettlement } from '../payment-drivers/types';
 import type {
@@ -141,7 +142,14 @@ export class TerminalPaymentsService {
 	private stopped = false;
 	private flushing: Promise<void> | null = null;
 	private pendingFlush = false;
+	private readonly vetoedHolds;
 	constructor(private options: TerminalPaymentsServiceOptions) {
+		this.vetoedHolds = options.vetoedHolds
+			? createRetryingVetoedHolds(options.vetoedHolds, {
+					setTimeout: options.setTimeout ?? ((callback, ms) => setTimeout(callback, ms)),
+					clearTimeout: options.clearTimeout ?? ((timer) => clearTimeout(timer)),
+				})
+			: undefined;
 		for (const driver of listDrivers()) {
 			const unsubscribe = driver.settleOffline$?.subscribe((event) => {
 				const entry = this.offline.get(event.rowId);
@@ -464,7 +472,7 @@ export class TerminalPaymentsService {
 			sessionId: input.row.session_id ?? null,
 		});
 		const deps = {
-			vetoedHolds: this.options.vetoedHolds,
+			vetoedHolds: this.vetoedHolds,
 			get: this.options.http.get,
 			post: poster,
 			retire: (kind: 'intent', target: string) => poster.retire(kind, target),
@@ -489,7 +497,7 @@ export class TerminalPaymentsService {
 			onFinal: (state: ServerLegState | DeviceLegState) => {
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
 				if (state.outcome !== 'released') {
-					void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
+					void this.vetoedHolds?.clear(state.row.id).catch(() => undefined);
 				}
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
@@ -618,6 +626,7 @@ export class TerminalPaymentsService {
 	}
 	stop(): void {
 		this.stopped = true;
+		this.vetoedHolds?.dispose();
 		this.offline.forEach((entry) => {
 			if (entry.timer !== undefined) (this.options.clearTimeout ?? clearTimeout)(entry.timer);
 		});
