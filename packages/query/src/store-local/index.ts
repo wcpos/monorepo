@@ -1,5 +1,5 @@
 export { observeAwaitingStore } from './awaiting-store';
-export { clearVetoedHold, readVetoedHold, recordVetoedHold, type VetoedHold } from './vetoed-holds';
+export { clearVetoedHold, readVetoedHold, recordVetoedHold } from './vetoed-holds';
 export {
 	awaitAdoption,
 	countCompletionStart,
