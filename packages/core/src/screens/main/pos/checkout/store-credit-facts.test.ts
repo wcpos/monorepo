@@ -1,4 +1,4 @@
-import type { EngineRecord } from '@wcpos/query';
+import { type EngineRecord, forgetVetoAnswers, recordVetoAnswer } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
 
 import { readCouponContext } from '../hooks/use-coupon-context';
@@ -18,8 +18,9 @@ const ctx = {
 	storeCalculatedTypes: new Set(['smart_coupon']),
 };
 const line = { code: 'SC50', discount: '50.000000', discount_tax: '0.000000' };
+const ownerHint = { key: '_wcpos_money_owner_hint', value: 'server' };
 const latest = {
-	payload: { coupon_lines: [line] },
+	payload: { coupon_lines: [line], meta_data: [] as (typeof ownerHint)[] },
 	sync: { revision: 'r1', adopted: { revision: 'r1', at: 2 } },
 	local: { dirty: false, pendingMutationIds: [] },
 };
@@ -30,8 +31,11 @@ const needsConnection = { needsConnection: true, emptyCodes: [] };
 const declared = new Map<string, string>();
 beforeEach(() => {
 	forgetFailedStoreCreditPushes();
+	forgetVetoAnswers();
 	jest.clearAllMocks();
 	latest.payload.coupon_lines = [line];
+	latest.payload.meta_data = [];
+	latest.sync = { revision: 'r1', adopted: { revision: 'r1', at: 2 } };
 	latest.local.dirty = false;
 	declared.clear();
 	declared.set('sc50', 'smart_coupon');
@@ -160,4 +164,33 @@ it('F12 a budget timeout alone does not block the next push for the revision', a
 	jest.mocked(pushRecord).mockResolvedValueOnce(record);
 	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual(needsConnection);
 	expect(pushRecord).toHaveBeenCalledTimes(2);
+});
+
+const zero = { store_credit: { code: 'SC50', applied_now: '0' } };
+it.each([
+	{ name: 'VZ1 the store vetoed the credit to zero', detail: zero },
+	{ name: 'VZ2 no veto answer', detail: undefined, empty: true },
+	{ name: 'VZ3 the line still has credit', detail: zero, discount: '50' },
+	{
+		name: 'VZ4 the veto names another code',
+		detail: { store_credit: { code: 'OTHER', applied_now: '0' } },
+		empty: true,
+	},
+	{
+		name: 'VZ5 the veto left credit',
+		detail: { store_credit: { code: 'SC50', applied_now: '20' } },
+		empty: true,
+	},
+	{ name: 'VZ6 the server does not own the money', detail: zero, server: false, empty: true },
+	{ name: 'VZ7 the resident moved on', detail: zero, revision: 'r2', empty: true },
+	{ name: 'VZ8 the veto detail is malformed', detail: { store_credit: 'x' }, empty: true },
+])('$name', async ({ detail, discount = '0', server = true, revision = 'r1', empty = false }) => {
+	if (detail !== undefined) recordVetoAnswer(record.uuid, { revision: 'r1', detail });
+	latest.sync = { revision, adopted: { revision, at: 2 } };
+	latest.payload.meta_data = server ? [ownerHint] : [];
+	latest.payload.coupon_lines = [{ ...line, discount }];
+	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual({
+		needsConnection: false,
+		emptyCodes: empty ? ['SC50'] : [],
+	});
 });
