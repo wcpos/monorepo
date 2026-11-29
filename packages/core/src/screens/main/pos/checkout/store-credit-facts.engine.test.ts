@@ -1,10 +1,11 @@
 /** @jest-environment node */
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
+import { firstValueFrom, Observable } from 'rxjs';
 
 import type { EngineRecord } from '@wcpos/query';
 import { enqueueRecordWrite, pushRecord } from '@wcpos/query/mutations';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
-import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+import type { QueueRow, RxdbSyncEngine } from '@wcpos/sync-engine';
 import { createEngineHarness } from '@wcpos/sync-engine/testing';
 
 import { findEngineResident, writeOrderChanges } from '../commands/write-order-changes';
@@ -24,7 +25,7 @@ setPremiumFlag();
 
 const SITE = 'https://store-credit.example.test';
 const UUID = '77777777-7777-4777-8777-777777777777';
-const revision = 'sha256:77777777-r1';
+const UUID2 = '88888888-8888-4888-8888-888888888888';
 const line = { code: 'SC50', discount: '50.000000', discount_tax: '0.000000' };
 let engine: RxdbSyncEngine;
 let server: ReturnType<typeof createFakeWriteServer>;
@@ -47,7 +48,6 @@ beforeEach(async () => {
 			coupon_lines: [line],
 		}),
 	});
-	server.seed(UUID, { id: 4242, revision });
 	engine = createEngineHarness({
 		site: SITE,
 		identity: { site: SITE, storeId: 7, cashierId: `store-credit-${Date.now()}` },
@@ -57,11 +57,21 @@ beforeEach(async () => {
 		awaitReady: false,
 	}).engine;
 	await engine.ready;
+	await insertOrder(UUID, 4242);
+	ctx = {
+		runtime: { engine } as Parameters<typeof readStoreCreditFacts>[0]['runtime'],
+		storeCalculatedTypes: new Set(['smart_coupon']),
+	};
+});
+
+async function insertOrder(uuid: string, remoteId: number) {
+	const revision = `sha256:${uuid.slice(0, 8)}-r1`;
+	server.seed(uuid, { id: remoteId, revision });
 	await engine.active()!.database.collections.orders.insert({
-		uuid: UUID,
-		remoteId: '4242',
-		remoteKey: '4242',
-		number: '4242',
+		uuid,
+		remoteId: String(remoteId),
+		remoteKey: String(remoteId),
+		number: String(remoteId),
 		posUserId: '',
 		posStoreId: '',
 		dateCreatedGmt: '2026-11-29T00:00:00',
@@ -69,7 +79,7 @@ beforeEach(async () => {
 		status: 'pos-open',
 		total: '50.00',
 		payload: {
-			id: 4242,
+			id: remoteId,
 			status: 'pos-open',
 			total: '50.00',
 			currency: 'USD',
@@ -78,20 +88,16 @@ beforeEach(async () => {
 		sync: { revision, adopted: { revision, at: 1 }, partial: false, source: 'woo-rest' },
 		local: { dirty: false, pendingMutationIds: [] },
 	});
-	ctx = {
-		runtime: { engine } as Parameters<typeof readStoreCreditFacts>[0]['runtime'],
-		storeCalculatedTypes: new Set(['smart_coupon']),
-	};
-});
+}
 
 afterEach(async () => {
 	await engine.dispose();
 });
 
-const readRecord = async () =>
+const readRecord = async (uuid = UUID) =>
 	(await engine
 		.active()!
-		.database.collections.orders.findOne(UUID)
+		.database.collections.orders.findOne(uuid)
 		.exec()) as EngineRecord<'orders'>;
 
 it('SC-E1 the tender read sends the held open-cart edit to the store within the budget', async () => {
@@ -203,4 +209,61 @@ it("SC-E5 only the held hint row while save is 'saving': the read pushes it, nev
 	expect(pushRecord).toHaveBeenCalledTimes(1);
 	expect(facts).toEqual({ needsConnection: false, emptyCodes: [] });
 	expect(server.received).toEqual([expect.objectContaining({ recordId: UUID })]);
+}, 10_000);
+
+it("SC-E6 another order's explicit push in the queue does not make this read wait on its own held row", async () => {
+	await insertOrder(UUID2, 4343);
+	const manager = { engine } as unknown as Parameters<typeof writeOrderChanges>[0];
+	const document = await findEngineResident(manager, 'orders', UUID);
+	await writeOrderChanges(manager, {
+		document: document as never,
+		changes: (payload) => ({
+			meta_data: [
+				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
+				{ key: '_wcpos_money_owner_hint', value: 'server' },
+			],
+		}),
+	});
+	await engine.sync('write-drain');
+	expect(server.received).toHaveLength(0);
+	await enqueueRecordWrite(manager as never, (await readRecord(UUID2)) as never);
+	const facts = await readStoreCreditFacts(ctx, await readRecord(), true);
+	expect(pushRecord).toHaveBeenCalledTimes(1);
+	expect(facts).toEqual({ needsConnection: false, emptyCodes: [] });
+	expect(server.received).toContainEqual(expect.objectContaining({ recordId: UUID }));
+}, 10_000);
+
+it('SC-E7 a dead-lettered explicit row of this order does not make the read wait on its held row', async () => {
+	server.script(() => (server.received.length === 1 ? { kind: 'invalid_param' } : undefined));
+	const manager = { engine } as unknown as Parameters<typeof writeOrderChanges>[0];
+	await enqueueRecordWrite(manager as never, (await readRecord()) as never);
+	await engine.sync('write-drain');
+	const document = await findEngineResident(manager, 'orders', UUID);
+	await writeOrderChanges(manager, {
+		document: document as never,
+		changes: (payload) => ({
+			meta_data: [
+				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
+				{ key: '_wcpos_money_owner_hint', value: 'server' },
+			],
+		}),
+	});
+	await engine.sync('write-drain');
+	const rows = await firstValueFrom(
+		new Observable<readonly QueueRow[] | null>((subscriber) =>
+			engine.queueRows$(
+				(value) => subscriber.next(value),
+				(error) => subscriber.error(error)
+			)
+		)
+	);
+	expect(rows).toContainEqual(
+		expect.objectContaining({ recordId: UUID, status: 'rejected', explicit: true })
+	);
+	expect(rows?.filter((row) => !row.explicit)).toContainEqual(
+		expect.objectContaining({ recordId: UUID, status: 'pending' })
+	);
+	const facts = await readStoreCreditFacts(ctx, await readRecord(), true);
+	expect(pushRecord).toHaveBeenCalledTimes(1);
+	expect(facts?.needsConnection).toBe(false);
 }, 10_000);
