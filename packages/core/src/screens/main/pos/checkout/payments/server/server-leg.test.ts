@@ -5,7 +5,12 @@ import type { OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
 import { MoneyCommandError } from '@wcpos/query';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
-import { createServerLeg, type ServerLegDeps, VETO_VOID_RETRY_MS } from './server-leg';
+import {
+	createServerLeg,
+	type ServerLegDeps,
+	VETO_VOID_MAX_ATTEMPTS,
+	VETO_VOID_RETRY_MS,
+} from './server-leg';
 
 jest.mock('@wcpos/database/live-tab', () => ({
 	...jest.requireActual('@wcpos/database/live-tab'),
@@ -143,6 +148,142 @@ function vetoedCapture(
 	);
 	return c;
 }
+
+it('VC1 a vetoed void the store keeps refusing stops after VETO_VOID_MAX_ATTEMPTS sends and stalls', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.count('capture')).toBe(1);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', veto: { held: true, stalled: true } });
+	expect(c.onFinal).not.toHaveBeenCalled();
+	await tick(VETO_VOID_RETRY_MS * 3);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+});
+
+it('VC2 non-final void answers count toward the cap', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.answer('void', response({ status: 'authorized', void_requested_at: '2026-01-01T00:00:00Z' }));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', veto: { held: true, stalled: true } });
+});
+
+it('VC3 voids lost in transport count toward the cap and status reads do not', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++) c.fail('void');
+	await jest.advanceTimersByTimeAsync(10 * 60_000);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.count('status')).toBeGreaterThan(1);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', veto: { held: true, stalled: true } });
+	expect(c.count('capture')).toBe(1);
+});
+
+it('VC4 releasing a stalled vetoed leg ends released, keeps the veto and sends nothing', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	await c.leg.release();
+	expect(c.mirror.mock.lastCall?.[0]).toMatchObject({
+		payment: { status: 'voided', failure_reason: 'released' },
+	});
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'final',
+		outcome: 'released',
+		veto: { held: true, stalled: true },
+	});
+	expect(c.onFinal).toHaveBeenCalledTimes(1);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.count('capture')).toBe(1);
+});
+
+it('VC5 release before the cap on a held veto with no answered void does nothing', async () => {
+	const c = vetoedCapture();
+	c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	const mirrors = c.mirror.mock.calls.length;
+	await c.leg.release();
+	expect(c.mirror).toHaveBeenCalledTimes(mirrors);
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'polling',
+		releaseAvailable: false,
+		veto: { held: true },
+	});
+	expect(c.leg.getState().veto?.stalled).toBeUndefined();
+});
+
+it('VC6 a status check on a stalled leg that reads a voided row finishes voided without a void', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.leg.getState().veto?.stalled).toBe(true);
+	c.answer('status', response({ status: 'voided' }));
+	await c.leg.checkNow();
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+});
+
+it('VC7 a resumed hold after a way out voids first and has a fresh cap', async () => {
+	const c = setup(
+		true,
+		{ status: 'authorized' },
+		{
+			vetoedHolds: {
+				read: async () => ({ message: null }),
+				record: jest.fn(async () => {}),
+				clear: jest.fn(async () => {}),
+			},
+		}
+	);
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.calls[0].route).toBe('void');
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.count('capture')).toBe(0);
+	expect(c.leg.getState().veto?.stalled).toBe(true);
+});
+
+it('VC8 a failed local write on the way out keeps the leg live and stalled', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	c.mirror.mockRejectedValueOnce(new Error('disk'));
+	await c.leg.release();
+	await tick(5_000);
+	expect(c.leg.getState()).toMatchObject({
+		phase: 'polling',
+		veto: { stalled: true },
+		error: { code: 'mirror_failed' },
+	});
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+});
+
+it('VC21 a status check on a stalled leg that reads a non-final row sends no further void', async () => {
+	const c = vetoedCapture();
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS + 2; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick();
+	for (let retry = 0; retry < VETO_VOID_MAX_ATTEMPTS + 1; retry++) await tick(VETO_VOID_RETRY_MS);
+	expect(c.leg.getState().veto?.stalled).toBe(true);
+	c.answer('status', response({ status: 'authorized' }));
+	await c.leg.checkNow();
+	await tick(VETO_VOID_RETRY_MS);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.leg.getState()).toMatchObject({ phase: 'polling', veto: { held: true, stalled: true } });
+	expect(c.onFinal).not.toHaveBeenCalled();
+});
 
 it('SV1 voids the vetoed authorization and finishes on the voided row', async () => {
 	const c = vetoedCapture();

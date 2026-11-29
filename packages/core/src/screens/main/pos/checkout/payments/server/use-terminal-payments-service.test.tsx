@@ -14,6 +14,8 @@ import { row } from '../device/fixtures.test-utils';
 import { getCheckoutModeSnapshot, resetCheckoutMode } from '../../checkout-mode';
 
 const mockStore = { id: 1, price_num_decimals: 2 };
+const mockStoreDB = {};
+const mockRecordAttention = jest.fn(async (..._args: unknown[]) => {});
 const mockSite = {};
 const mockRow = {
 	...row,
@@ -118,6 +120,7 @@ const mockStoreDB: { current: object } = { current: { name: 'first-store' } };
 jest.mock('../../../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		store: mockStore,
+		storeDB: mockStoreDB,
 		site: mockSite,
 		wpCredentials: mockSession.wpCredentials,
 		storeDB: mockStoreDB.current,
@@ -177,6 +180,31 @@ it('recovers a completed resident offline authorization without any open checkou
 	);
 	expect(mockPatch).not.toHaveBeenCalled(); // Already-persisted refs are not re-enqueued.
 	hook.unmount();
+});
+
+it('VC16 a hold that may remain is kept for the Orders needs-attention list', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		start.mock.calls[0][0].onHoldMayRemain!({
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+		});
+		expect(mockRecordAttention).toHaveBeenCalledWith(expect.anything(), {
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			message: 'payments.attention.hold_may_remain',
+		});
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
 });
 
 // ADR 0040 PR A: an offline authorization is never written locally; PR B queues it.
@@ -665,6 +693,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	readVetoedHold: jest.fn(async () => null),
 	recordVetoedHold: jest.fn(async () => {}),
 	clearVetoedHold: jest.fn(async () => {}),
+	recordPaymentAttention: (...args: unknown[]) => mockRecordAttention(...args),
 	recordCompletionAttempt: jest.fn(async () => {}),
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),
