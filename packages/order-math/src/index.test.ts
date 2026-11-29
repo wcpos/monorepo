@@ -88,6 +88,8 @@ test('public value surface is exactly the spec', () => {
 		'settlesAtRoundedDue',
 		'snapshotFromOrderJSON',
 		'splitPlanMeta',
+		// Added 2026-11-29 (#3914): the store's own capture veto on a resumed leg.
+		'storeCaptureVeto',
 		'tenderCorrectionTargets',
 		'toMinor',
 		'upsertPaymentRow',
