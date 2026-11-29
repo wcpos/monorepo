@@ -167,6 +167,29 @@ it('F12 a budget timeout alone does not block the next push for the revision', a
 	expect(pushRecord).toHaveBeenCalledTimes(2);
 });
 
+it('F13 joining a timed-out push does not push again when the resident stays dirty', async () => {
+	jest.useFakeTimers();
+	latest.local.dirty = true;
+	let resolveLate!: (value: typeof record) => void;
+	jest
+		.mocked(pushRecord)
+		.mockResolvedValue(record)
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveLate = resolve;
+				})
+		);
+	const first = readStoreCreditFacts(ctx, record, true);
+	await jest.advanceTimersByTimeAsync(STORE_CREDIT_ACK_BUDGET_MS);
+	await expect(first).resolves.toEqual(needsConnection);
+	const second = readStoreCreditFacts(ctx, record, true);
+	resolveLate(record);
+	await jest.advanceTimersByTimeAsync(0);
+	await expect(second).resolves.toEqual(needsConnection);
+	expect(pushRecord).toHaveBeenCalledTimes(1);
+});
+
 const zero = { store_credit: { code: 'SC50', applied_now: '0' } };
 it.each([
 	{ name: 'VZ1 the store vetoed the credit to zero', detail: zero },
