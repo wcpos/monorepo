@@ -21,6 +21,8 @@ export interface UserCapabilities {
 	canReassignSales: boolean;
 	/** View reports with `view_woocommerce_pos_reports`. */
 	canViewReports: boolean;
+	/** See cost, profit and margin with `view_woocommerce_pos_costs` (cashier-permissions spec §5). */
+	canViewCosts: boolean;
 	/** Manage cash with `manage_woocommerce_pos_cash`. */
 	canManageCash: boolean;
 	/** Manage closures with `manage_woocommerce_pos_closures`. */
@@ -69,6 +71,7 @@ export function deriveUserCapabilities(
 			canAcceptReaderTerms: has('manage_woocommerce'),
 			canReassignSales: has('reassign_woocommerce_pos_sales'),
 			canViewReports: has('view_woocommerce_pos_reports'),
+			canViewCosts: has('view_woocommerce_pos_costs'),
 			canManageCash: has('manage_woocommerce_pos_cash'),
 			canManageClosures: has('manage_woocommerce_pos_closures'),
 			canManagePos: has('manage_woocommerce_pos'),

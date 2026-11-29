@@ -8,6 +8,7 @@ import { Suspense } from '@wcpos/components/suspense';
 import { useRoomy } from '../../../../hooks/use-roomy';
 import { useT } from '../../../../contexts/translations';
 import { useReportsData } from '../context';
+import { COST_FIELD, useWithheldFields } from '../../contexts/withheld-fields';
 import { LocalProductsContext, useLocalProducts } from './use-local-products';
 import { useReportLinesLoaded, useReportProductDemand } from './use-report-product-demand';
 import { BrandsCard } from './brands';
@@ -37,6 +38,7 @@ const cards: { id: string; name: T; Component: React.ComponentType }[] = [
 const THREE_COLUMNS_MIN_WIDTH = 1000;
 const TWO_COLUMNS_MIN_WIDTH = 600;
 export function PeriodSection() {
+	const withheld = useWithheldFields();
 	const { selectedOrders, periodRefunds, figures } = useReportsData();
 	// The products the period's sale and refund lines name, as the grouped panels read them.
 	const productIds = [...selectedOrders, ...(periodRefunds ?? [])].flatMap((order) =>
@@ -45,7 +47,7 @@ export function PeriodSection() {
 	const products = useLocalProducts(productIds);
 	useReportProductDemand(productIds, products, useReportLinesLoaded());
 	// The Brands slot reads the margin its panel reads: costs on a period refund line count too.
-	const enabled = figures.margin.shownNetOfRefunds(products ?? []);
+	const enabled = !withheld.has(COST_FIELD) && figures.margin.shownNetOfRefunds(products ?? []);
 	// Brands follows the brands, not the costs: a store that labels its products by brand expects
 	// the card whether or not it enters costs; a store with neither sees no empty slot.
 	const branded = (products ?? []).some((product) => product.brands?.length);

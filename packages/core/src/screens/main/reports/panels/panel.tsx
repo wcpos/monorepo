@@ -30,6 +30,7 @@ import { useReportsFilterScope } from '../scope';
 import { brandChoices, categoryChoices, filterLines } from './line-filters';
 import { panelCsv } from './export-csv';
 import { panelSpec } from './specs';
+import { COST_FIELD, useWithheldFields } from '../../contexts/withheld-fields';
 import { useReportPrint } from './use-report-print';
 import { OrdersPanel } from './orders-panel';
 import { PrintSheet, PrintSheetInner } from '../../receipt/print-sheet';
@@ -40,6 +41,7 @@ export function DetailPanel() {
 }
 
 function DetailPanelContent() {
+	const withheld = useWithheldFields();
 	const host = usePageSheetHost();
 	const { detail, setDetail } = useReportsScope(),
 		{ allOrders, selectedOrders, figures, periodRefunds } = useReportsData();
@@ -111,6 +113,7 @@ function DetailPanelContent() {
 		(detail !== 'registers' || namesReady.register) &&
 		(detail !== 'stores' || namesReady.store);
 	const spec = panelSpec(detail ?? 'orders', figures, formats, t, {
+		withholdCosts: withheld.has(COST_FIELD),
 		orders: detail === 'orders' ? includedOrders : selectedOrders,
 		names,
 		directory: products,

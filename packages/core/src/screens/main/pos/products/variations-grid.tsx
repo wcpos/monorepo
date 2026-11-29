@@ -10,6 +10,7 @@ import { type EngineRecord, type QueryHandle, useDocField } from '@wcpos/query';
 import { useQueryHandleFields } from '../../../../query';
 import { matchesStockStatusFilter } from '../../components/product/stock-filter';
 import { useUISettings } from '../../contexts/ui-settings';
+import { useWithheldFields, withholdGridFields } from '../../contexts/withheld-fields';
 import { DealCell, DealFade, FRONT, type Measurable, useAirspace, useDeal } from './deal-stack';
 import { TileGround } from '../../components/data-table/surface';
 import { HandleProductsFooter } from './handle-footer';
@@ -87,7 +88,12 @@ export function VariationsGrid({
 	const ground = useGround();
 	const { uiSettings } = useUISettings('pos-products');
 	const columns = useDocField(uiSettings, (value) => value.gridColumns);
-	const gridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const storedGridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const withheld = useWithheldFields();
+	const gridFields = React.useMemo(
+		() => withholdGridFields(storedGridFields, withheld),
+		[storedGridFields, withheld]
+	);
 	const parentCount = useDocField(parent, (value) => value.payload.variations?.length);
 	// The source filters resident variations with the shared stock resolver, not a query filter.
 	const shown = hits?.filter((hit) => matchesStockStatusFilter(hit.record.payload, stockStatus));

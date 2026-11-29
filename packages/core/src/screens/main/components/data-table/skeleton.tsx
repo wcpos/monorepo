@@ -7,6 +7,7 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from '@wcpos/compo
 import { useDocField } from '@wcpos/query';
 
 import { UISettingID, useUISettings } from '../../contexts/ui-settings';
+import { useWithheldFields } from '../../contexts/withheld-fields';
 import { DataTableHeader } from './header';
 import { getColumnStyle } from './column-style';
 import { CaptionRowInset, TableSurface } from './surface';
@@ -30,8 +31,9 @@ function columnStyle(columns: Column[], index: number) {
  */
 export function DataTableSkeletonRows({ id, rowCount }: { id: UISettingID; rowCount: number }) {
 	const { uiSettings } = useUISettings(id);
+	const withheld = useWithheldFields();
 	const columns: Column[] = useDocField(uiSettings, (value) => value.columns).filter(
-		(column: Column) => column.show
+		(column: Column) => column.show && !withheld.has(column.key)
 	);
 	const pointer = usePointer();
 	const count = Math.min(SKELETON_MAX_ROWS, Math.max(1, rowCount));
@@ -78,8 +80,9 @@ export function DataTableSkeletonRows({ id, rowCount }: { id: UISettingID; rowCo
  */
 export function DataTableSkeleton({ id, rowCount }: { id: UISettingID; rowCount?: number }) {
 	const { uiSettings, getUILabel } = useUISettings(id);
+	const withheld = useWithheldFields();
 	const columns: Column[] = useDocField(uiSettings, (value) => value.columns).filter(
-		(column: Column) => column.show
+		(column: Column) => column.show && !withheld.has(column.key)
 	);
 	const pointer = usePointer();
 	const [height, setHeight] = React.useState(0);

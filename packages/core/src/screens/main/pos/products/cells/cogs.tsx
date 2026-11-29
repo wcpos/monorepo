@@ -18,5 +18,6 @@ export function COGS({
 	const cogs_value = cogs?.total_value ?? 0;
 	const { format } = useCurrencyFormat();
 
+	if (cogs === undefined) return null;
 	return <Text>{format(cogs_value)}</Text>;
 }

@@ -23,6 +23,7 @@ import { PermissionsRefreshBridge } from '@wcpos/core/services/permissions-refre
 import { ReceiptEmailQueueBridge } from '@wcpos/core/screens/main/receipt/email-queue/bridge';
 import { ExtraDataProvider } from '@wcpos/core/screens/main/contexts/extra-data';
 import { UISettingsProvider } from '@wcpos/core/screens/main/contexts/ui-settings';
+import { WithheldFieldsProvider } from '@wcpos/core/screens/main/contexts/withheld-fields-provider';
 import { SaleCompletionBridge } from '@wcpos/core/screens/main/pos/checkout/completion-journal-bridge';
 import { NewCustomerLinkBridge } from '@wcpos/core/screens/main/pos/cart/new-customer-link-bridge';
 import { TerminalPaymentsBridge } from '@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge';
@@ -250,55 +251,58 @@ function AppStack() {
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
 				<UISettingsProvider>
-					<CompatGate site={site}>
-						<UpdateRequiredGate site={wpApiUrl}>
-							<ScanHubProvider>
-								<View
-									className="bg-background flex-1"
-									onStartShouldSetResponderCapture={captureUserActivity}
-								>
-									<Stack
-										screenOptions={{
-											headerShown: false,
-											contentStyle: { backgroundColor: screenBackgroundColor },
-										}}
+					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
+					<WithheldFieldsProvider>
+						<CompatGate site={site}>
+							<UpdateRequiredGate site={wpApiUrl}>
+								<ScanHubProvider>
+									<View
+										className="bg-background flex-1"
+										onStartShouldSetResponderCapture={captureUserActivity}
 									>
-										<Stack.Screen name="(drawer)" />
-										<Stack.Screen
-											name="(modals)/tax-rates"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
+										<Stack
+											screenOptions={{
+												headerShown: false,
+												contentStyle: { backgroundColor: screenBackgroundColor },
 											}}
-										/>
-										<Stack.Screen
-											name="(modals)/filter-bar"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
-											}}
-										/>
-										{/* <Stack.Screen
-							name="(modals)/login"
-							options={{
-								presentation: 'containedTransparentModal',
-								animation: 'fade',
-								contentStyle: { backgroundColor: 'transparent' },
-							}}
-						/> */}
-									</Stack>
-									{/**
-									 * We need to have a PortalHost inside the UISettingsProvider
-									 */}
-									<ErrorBoundary>
-										<PortalHost />
-									</ErrorBoundary>
-								</View>
-							</ScanHubProvider>
-						</UpdateRequiredGate>
-					</CompatGate>
+										>
+											<Stack.Screen name="(drawer)" />
+											<Stack.Screen
+												name="(modals)/tax-rates"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+											<Stack.Screen
+												name="(modals)/filter-bar"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+											{/* <Stack.Screen
+								name="(modals)/login"
+								options={{
+									presentation: 'containedTransparentModal',
+									animation: 'fade',
+									contentStyle: { backgroundColor: 'transparent' },
+								}}
+							/> */}
+										</Stack>
+										{/**
+										 * We need to have a PortalHost inside the UISettingsProvider
+										 */}
+										<ErrorBoundary>
+											<PortalHost />
+										</ErrorBoundary>
+									</View>
+								</ScanHubProvider>
+							</UpdateRequiredGate>
+						</CompatGate>
+					</WithheldFieldsProvider>
 				</UISettingsProvider>
 			</ExtraDataProvider>
 		</QueryProvider>
