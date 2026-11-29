@@ -21,16 +21,17 @@ export function taxExemptRowState(
 	/** The store is reachable (`online-website-available`), as add-coupon reads it. */
 	online: boolean,
 	/** The store's WooCommerce version: coupons on an exempt order need 11.3 (woocommerce#69441). */
-	wcVersion = ''
+	wcVersion = '',
+	storeCalculated?: ReadonlyMap<string, string>
 ) {
 	const hidden = readers.configForOrder(payload).pricesIncludeTax;
 	const couponed = payload.coupon_lines?.some((line) => line.code != null);
+	const options = { allowNew: true, allowDurableHint: true, storeCalculated };
 	let reason: 'reopen' | 'offline' | 'payment' | 'wc_version' | undefined;
 	if (!OPEN_ORDER_STATUSES.some((status) => status === payload.status)) reason = 'reopen';
 	// A quick discount replays locally; only a store coupon needs its references.
 	else if (!online && needsReferences({ payload })) reason = 'offline';
-	else if (orderLocked(payload, record, readers, dp, { allowNew: true, allowDurableHint: true }))
-		reason = 'payment';
+	else if (orderLocked(payload, record, readers, dp, options)) reason = 'payment';
 	// Turning the exemption on; turning it off is always supported.
 	else if (
 		!wooMetaCarrier.vatExempt(payload.meta_data) &&
