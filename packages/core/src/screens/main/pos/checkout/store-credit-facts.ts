@@ -1,4 +1,4 @@
-import { awaitWriteOutcome, type EngineRecord } from '@wcpos/query';
+import type { EngineRecord } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
 import { hasPendingLocalWork, residentRevision } from '@wcpos/sync-engine';
 
@@ -48,13 +48,7 @@ export async function readStoreCreditFacts(
 		const latest = record.getLatest();
 		return !hasPendingLocalWork(latest) && residentRevision(latest).holdsDocument();
 	};
-	const pending = record.getLatest().local?.pendingMutationIds;
-	if (Array.isArray(pending) && pending.length) {
-		const outcome = await awaitWriteOutcome(ctx.runtime.engine, pending[pending.length - 1], {
-			timeoutMs: STORE_CREDIT_ACK_BUDGET_MS,
-		}).catch(() => null);
-		if (!outcome || !fresh()) return needsConnection;
-	} else if (save?.kind === 'saving' || !fresh()) {
+	if (save?.kind === 'saving' || !fresh()) {
 		const revision = JSON.stringify(record.getLatest().payload);
 		if (failedPushes.get(record.uuid) === revision) return needsConnection;
 		let timer: ReturnType<typeof setTimeout> | undefined;

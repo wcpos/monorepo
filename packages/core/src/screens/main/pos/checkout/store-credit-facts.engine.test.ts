@@ -1,0 +1,110 @@
+/** @jest-environment node */
+import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
+
+import type { EngineRecord } from '@wcpos/query';
+import { createFakeWriteServer } from '@wcpos/sync-core/testing';
+import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+import { createEngineHarness } from '@wcpos/sync-engine/testing';
+
+import { readStoreCreditFacts } from './store-credit-facts';
+
+jest.mock('../hooks/use-coupon-context', () => ({
+	readCouponContext: async () => ({ storeCalculated: new Map([['sc50', 'smart_coupon']]) }),
+}));
+jest.mock('./checkout-mode', () => ({ getOrderSaveState: () => null }));
+
+setPremiumFlag();
+
+const SITE = 'https://store-credit.example.test';
+const UUID = '77777777-7777-4777-8777-777777777777';
+const revision = 'sha256:77777777-r1';
+const line = { code: 'SC50', discount: '50.000000', discount_tax: '0.000000' };
+let engine: RxdbSyncEngine;
+let server: ReturnType<typeof createFakeWriteServer>;
+let ctx: Parameters<typeof readStoreCreditFacts>[0];
+
+beforeEach(async () => {
+	server = createFakeWriteServer({
+		serialize: (payload) => ({
+			total: '50.00',
+			currency: 'USD',
+			status: 'pos-open',
+			date_paid: null,
+			payment_method: '',
+			...payload,
+			coupon_lines: [line],
+		}),
+	});
+	server.seed(UUID, { id: 4242, revision });
+	engine = createEngineHarness({
+		site: SITE,
+		identity: { site: SITE, storeId: 7, cashierId: `store-credit-${Date.now()}` },
+		mode: 'manual',
+		fetch: server.fetch,
+		intervals: { writeDrainPollMs: 600_000 },
+		awaitReady: false,
+	}).engine;
+	await engine.ready;
+	await engine.active()!.database.collections.orders.insert({
+		uuid: UUID,
+		remoteId: '4242',
+		remoteKey: '4242',
+		number: '4242',
+		posUserId: '',
+		posStoreId: '',
+		dateCreatedGmt: '2026-11-29T00:00:00',
+		customerId: 0,
+		status: 'pos-open',
+		total: '50.00',
+		payload: {
+			id: 4242,
+			status: 'pos-open',
+			total: '50.00',
+			currency: 'USD',
+			coupon_lines: [line],
+		},
+		sync: { revision, adopted: { revision, at: 1 }, partial: false, source: 'woo-rest' },
+		local: { dirty: false, pendingMutationIds: [] },
+	});
+	ctx = {
+		runtime: { engine } as Parameters<typeof readStoreCreditFacts>[0]['runtime'],
+		storeCalculatedTypes: new Set(['smart_coupon']),
+	};
+});
+
+afterEach(async () => {
+	await engine.dispose();
+});
+
+const readRecord = async () =>
+	(await engine
+		.active()!
+		.database.collections.orders.findOne(UUID)
+		.exec()) as EngineRecord<'orders'>;
+
+it('SC-E1 the tender read sends the held open-cart edit to the store within the budget', async () => {
+	await engine.write({
+		collection: 'orders',
+		operation: 'update',
+		recordId: UUID,
+		payload: { customer_note: 'edited after Pay' },
+	});
+	await engine.sync('write-drain');
+	expect(server.received).toHaveLength(0);
+	const record = await readRecord();
+	expect(record.local?.pendingMutationIds).toHaveLength(1);
+	const facts = await readStoreCreditFacts(ctx, record, true);
+	expect({ writes: server.received, facts }).toEqual({
+		writes: [expect.objectContaining({ operation: 'update', recordId: UUID })],
+		facts: { needsConnection: false, emptyCodes: [] },
+	});
+}, 10_000);
+
+it('SC-E2 an unheld order with nothing pending sends nothing', async () => {
+	const record = await readRecord();
+	await expect(readStoreCreditFacts(ctx, record, true)).resolves.toEqual({
+		needsConnection: false,
+		emptyCodes: [],
+	});
+	expect(server.received).toHaveLength(0);
+});
