@@ -1,6 +1,6 @@
-import type { EngineRecord } from '@wcpos/query';
+import { awaitWriteOutcome, type EngineRecord } from '@wcpos/query';
 import { pushRecord } from '@wcpos/query/mutations';
-import { hasPendingLocalWork, residentRevision } from '@wcpos/sync-engine';
+import { hasPendingLocalWork, type QueueRow, residentRevision } from '@wcpos/sync-engine';
 
 import { readCouponContext } from '../hooks/use-coupon-context';
 import { getOrderSaveState } from './checkout-mode';
@@ -10,8 +10,10 @@ import type { SaleContext } from './sale-completion';
 /** Contract T3: a declared line's tender waits this long for a fresh ack, then refuses. */
 export const STORE_CREDIT_ACK_BUDGET_MS = 5_000;
 const failedPushes = new Map<string, string>();
+const inFlightPushes = new Map<string, Promise<unknown>>();
 export function forgetFailedStoreCreditPushes(): void {
 	failedPushes.clear();
+	inFlightPushes.clear();
 }
 
 export interface StoreCreditFacts {
@@ -53,14 +55,47 @@ export async function readStoreCreditFacts(
 		if (failedPushes.get(record.uuid) === revision) return needsConnection;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			const push = pushRecord(ctx.runtime, record);
-			void push.catch(() => failedPushes.set(record.uuid, revision));
-			await Promise.race([
-				push,
-				new Promise<never>((_, reject) => {
-					timer = setTimeout(reject, STORE_CREDIT_ACK_BUDGET_MS);
-				}),
-			]);
+			const deadline = Date.now() + STORE_CREDIT_ACK_BUDGET_MS;
+			const budget = new Promise<never>((_, reject) => {
+				timer = setTimeout(reject, STORE_CREDIT_ACK_BUDGET_MS);
+			});
+			// Push once per revision. A held hint isn't explicit and never drains by itself.
+			let wait = inFlightPushes.get(record.uuid);
+			if (!wait) {
+				const pending = record.getLatest().local?.pendingMutationIds ?? [];
+				if (pending.length) {
+					let unsubscribe: (() => void) | undefined;
+					// Null, onError or a thrown subscribe mean no known explicit row: push instead.
+					const snapshot = new Promise<readonly QueueRow[] | null>((resolve, reject) => {
+						unsubscribe = ctx.runtime.engine.queueRows$(resolve, reject);
+					}).catch(() => null);
+					const rows = await Promise.race([snapshot, budget]).finally(() => unsubscribe?.());
+					if (
+						rows?.some(
+							(row) =>
+								row.collectionName === 'orders' &&
+								row.recordId === record.uuid &&
+								row.explicit === true &&
+								(row.status === 'pending' || row.status === 'claimed')
+						)
+					) {
+						wait = awaitWriteOutcome(ctx.runtime.engine, pending[pending.length - 1], {
+							timeoutMs: Math.max(0, deadline - Date.now()),
+						});
+					} else wait = inFlightPushes.get(record.uuid);
+				}
+			}
+			if (!wait) {
+				const push = pushRecord(ctx.runtime, record);
+				inFlightPushes.set(record.uuid, push);
+				void push
+					.catch(() => failedPushes.set(record.uuid, revision))
+					.finally(() => {
+						if (inFlightPushes.get(record.uuid) === push) inFlightPushes.delete(record.uuid);
+					});
+				wait = push;
+			}
+			await Promise.race([wait, budget]);
 		} catch {
 			return needsConnection;
 		} finally {
