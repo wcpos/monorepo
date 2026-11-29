@@ -14,7 +14,6 @@ import { row } from '../device/fixtures.test-utils';
 import { getCheckoutModeSnapshot, resetCheckoutMode } from '../../checkout-mode';
 
 const mockStore = { id: 1, price_num_decimals: 2 };
-const mockStoreDB = {};
 const mockRecordAttention = jest.fn(async (..._args: unknown[]) => {});
 const mockSite = {};
 const mockRow = {
@@ -120,7 +119,6 @@ const mockStoreDB: { current: object } = { current: { name: 'first-store' } };
 jest.mock('../../../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		store: mockStore,
-		storeDB: mockStoreDB,
 		site: mockSite,
 		wpCredentials: mockSession.wpCredentials,
 		storeDB: mockStoreDB.current,
