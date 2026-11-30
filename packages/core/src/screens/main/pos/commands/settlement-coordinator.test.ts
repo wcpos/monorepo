@@ -6,6 +6,8 @@ import { BehaviorSubject, firstValueFrom, Subject } from 'rxjs';
 import { type CouponContext, withAwaitingCustomer } from '@wcpos/order-math';
 
 import { type BoundaryOutcome, retryable } from './boundary-commit';
+import { cartConfigForOrder } from './cart-config-for-order';
+import { settlePayload } from './settle-payload';
 import { createSettlementCoordinator, needsTaxRepair } from './settlement-coordinator';
 import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
@@ -47,7 +49,7 @@ function start(records = [order()], ready = true) {
 	const ratesReady$ = new BehaviorSubject({ ready, generation: 0 });
 	const settle = jest.fn<
 		Promise<BoundaryOutcome | undefined>,
-		[string, CurrentOrderRecord, (payload: OrderPayload) => boolean]
+		[string, CurrentOrderRecord, (payload: OrderPayload) => boolean, CouponContext | undefined]
 	>(async () => undefined);
 	const serverOwnsMoney = jest.fn<boolean, [string]>(() => false);
 	const orderSaveState = jest.fn<{ kind: string } | null, [string]>(() => null);
@@ -121,6 +123,55 @@ it.each(
 	expect(h.settle).toHaveBeenCalledTimes(skip ? 0 : 1);
 	if (skip) await emit(h.openOrders$, [order()]);
 	expect(h.settle).toHaveBeenCalledTimes(1);
+});
+
+it('store credit: an adopted ack (coupon 3.00, total 0.00) re-settles once the order leaves checkout', async () => {
+	const record = order('a', {
+		status: 'pos-open',
+		total: '0.00',
+		discount_total: '3.00',
+		line_items: [
+			{ product_id: 1, quantity: 1, subtotal: '3.00', total: '0.00', total_tax: '0', taxes: [] },
+		],
+		coupon_lines: [{ code: 'credit7', discount: '3.00', discount_tax: '0' }],
+	});
+	const h = start([record]);
+	h.readCoupons.mockResolvedValue({
+		coupons: new Map([['credit7', { code: 'credit7', discount_type: 'fixed_cart', amount: '0' }]]),
+		productCategories: new Map(),
+		categoryParents: new Map(),
+		storeCalculated: new Map([['credit7', 'smart_coupon']]),
+	} as CouponContext);
+	let lockAllowed = false;
+	let outcome!: ReturnType<typeof settlePayload>;
+	h.settle.mockImplementation(async (uuid, fresh, allowed, coupons) => {
+		lockAllowed = allowed(fresh.payload);
+		outcome = settlePayload({
+			payload: fresh.payload,
+			config: cartConfigForOrder({ ...inputs, order: fresh.payload }),
+			coupons,
+			owner: { uuid, serverOwnsMoney: h.serverOwnsMoney },
+		});
+		return undefined;
+	});
+
+	h.inCheckout.mockReturnValue(true);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).not.toHaveBeenCalled();
+	h.inCheckout.mockReturnValue(false);
+	await emit(h.openOrders$, [record]);
+
+	expect(h.settle.mock.calls.map(([uuid]) => uuid)).toEqual(['a']);
+	expect(lockAllowed).toBe(true);
+	expect(outcome.kind).toBe('patch');
+	if (outcome.kind === 'patch') {
+		expect(Number(outcome.changes.total)).toBe(3);
+		const credit =
+			'coupon_lines' in outcome.changes
+				? outcome.changes.coupon_lines?.find((line) => line.code === 'credit7')
+				: undefined;
+		expect(Number(credit?.discount)).toBe(0);
+	}
 });
 
 it.each(['rejected', 'conflicted', 'needs-revision', 'checkout', 'server memory', 'temporary'])(
