@@ -28,6 +28,12 @@ export function netPaidForBoundary(payload: OrderPayload, dp: number) {
 	);
 }
 
+/** A held store figure is covered when captured money reaches the store's own total (no re-settle). */
+export function heldCovers(payload: OrderPayload, dp: number): boolean {
+	const netPaid = toMinor(netPaidForBoundary(payload, dp), dp);
+	return payload.status === 'pos-partial' && netPaid > 0 && toMinor(payload.total, dp) <= netPaid;
+}
+
 export function crossesPaidBalanceBoundary({
 	payload,
 	result,

@@ -167,6 +167,31 @@ function orderFor(total = '4') {
 		},
 	} as EngineRecord<'orders'>;
 }
+it.each([
+	['a held boundary closes on the store total without a settle write', true],
+	['a held boundary whose allowed refuses is superseded and sends no close', false],
+] as const)('%s', async (_title, permitted) => {
+	const order = orderFor();
+	order.payload.total = '3';
+	order.payload.coupon_lines = [{ code: 'sc50', discount: '1' }];
+	const [payment] = readLedger(order.payload.meta_data);
+	order.payload.meta_data = withLedger([], [{ ...payment, amount: '3', refunded_amount: '0' }]);
+	const readers = { configForOrder: () => config, serverOwnsMoney: () => false };
+	const guard = { ...ctx, ...readers, bindingStatus: 'bound' as const, complete: jest.fn() };
+	const persist = (changes: PayloadChanges) => write({ document: order, changes });
+	const allowed = () => permitted;
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(guard, { order, queue, held: true, allowed, write: persist })
+	);
+	if (permitted) {
+		expect(order.payload).toMatchObject({ status: 'completed', total: '3' });
+		expect(order.payload.coupon_lines[0].discount).toBe('1');
+	} else {
+		expect(outcome.kind).toBe('superseded');
+		expect(closeSale.close).not.toHaveBeenCalled();
+	}
+});
+
 it.each(['4', '3'])(
 	'completes %s in one stamped write, journals first and audits in the same slot',
 	async (total) => {
@@ -1217,6 +1242,7 @@ describe('one push per revision', () => {
 	});
 	function start(mode: 'slow' | 'rejected' | 'fresh') {
 		const order = orderFor();
+		order.payload.total = '3';
 		const local = { dirty: mode !== 'fresh', pendingMutationIds: [] as string[] };
 		const sync = {
 			revision: 'r1',

@@ -13,8 +13,11 @@ import {
 	holdsStoreFigure,
 	needsTaxRepair,
 } from './settlement-coordinator';
-import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
-import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
+import {
+	STORE_CREDIT_EMPTY_REASON,
+	STORE_CREDIT_NEEDS_CONNECTION_REASON,
+} from '../checkout/tender/tender-guards';
+import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 import type { CartConfigInputs, OrderPayload } from './cart-config-for-order';
@@ -58,6 +61,8 @@ function start(records = [order()], ready = true) {
 			CurrentOrderRecord,
 			(payload: OrderPayload, ignoreCheckout?: boolean) => boolean,
 			CouponContext | undefined,
+			OrderMutationContext,
+			{ held?: boolean }?,
 		]
 	>(async () => undefined);
 	const serverOwnsMoney = jest.fn<boolean, [string]>(() => false);
@@ -291,7 +296,7 @@ it('holdsStoreFigure: a context without declared codes holds nothing', () => {
 	expect(holdsStoreFigure(storeAnswer, heldCreditOrder().payload, emptyContext)).toBe(false);
 });
 
-it('store credit: a part-paid order holding the store figure is not re-settled, so no balance re-opens and no boundary commit runs', async () => {
+function heldPartial(captured = '3') {
 	const record = order('a', {
 		status: 'pos-partial',
 		total: '3.00',
@@ -300,12 +305,18 @@ it('store credit: a part-paid order holding the store figure is not re-settled, 
 			{ product_id: 1, quantity: 1, subtotal: '10.00', total: '3.00', total_tax: '0', taxes: [] },
 		],
 		coupon_lines: [{ code: 'credit7', discount: '7.00', discount_tax: '0' }],
-		meta_data: ledger('captured', '3'),
+		meta_data: ledger('captured', captured),
 	});
 	const h = start([Object.assign(record, storeAnswer)]);
 	h.readCoupons.mockResolvedValue(creditContext);
+	return { h, record, ready: () => emit(h.references$, { ready: true, generation: '0:0' }) };
+}
+
+it('store credit: a covered part-paid order holding the store figure completes as held, never re-settled', async () => {
+	const { h, record } = heldPartial();
 	const passes = jest.fn();
-	h.settle.mockImplementation(async (uuid, fresh, allowed, coupons) => {
+	h.settle.mockImplementation(async (uuid, fresh, allowed, coupons, _queue, options) => {
+		if (options?.held) return undefined;
 		const outcome = settlePayload({
 			payload: fresh.payload,
 			config: cartConfigForOrder({ ...inputs, order: fresh.payload }),
@@ -322,10 +333,14 @@ it('store credit: a part-paid order holding the store figure is not re-settled, 
 	});
 	h.inCheckout.mockReturnValue(true);
 	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).not.toHaveBeenCalled();
 	h.inCheckout.mockReturnValue(false);
 	await emit(h.openOrders$, [record]);
 	expect(passes.mock.calls).toEqual([]);
-	expect(h.settle).not.toHaveBeenCalled();
+	expect(h.settle).toHaveBeenCalledTimes(1);
+	const [, fresh, allowed, , , options] = h.settle.mock.calls[0];
+	expect(options).toEqual({ held: true });
+	expect(allowed(fresh.payload)).toBe(true);
 	expect(record.payload.status).toBe('pos-partial');
 	expect(record.payload.total).toBe('3.00');
 	expect(record.payload.coupon_lines).toEqual([
@@ -333,6 +348,48 @@ it('store credit: a part-paid order holding the store figure is not re-settled, 
 	]);
 	expect(record.payload.meta_data).toEqual(ledger('captured', '3'));
 });
+
+it('store credit: a held part-paid order that captured money does not cover is left alone', async () => {
+	const { h, ready } = heldPartial('2');
+	await ready();
+	expect(h.settle).not.toHaveBeenCalled();
+});
+
+it('store credit: a held completion is refused at write time once a newer resident has local work', async () => {
+	const { h, record, ready } = heldPartial();
+	const passes: boolean[] = [];
+	h.settle.mockImplementation(async (_uuid, fresh, allowed) => {
+		passes.push(allowed(fresh.payload));
+		const newer = {
+			...record,
+			local: { dirty: true },
+			getLatest() {
+				return this;
+			},
+		};
+		Object.assign(record, { getLatest: () => newer });
+		passes.push(allowed(fresh.payload));
+		return undefined;
+	});
+	await ready();
+	expect(passes).toEqual([true, false]);
+});
+
+it.each([STORE_CREDIT_NEEDS_CONNECTION_REASON, STORE_CREDIT_EMPTY_REASON])(
+	'a held T3 refusal (%s) does not spin',
+	async (reasonKey) => {
+		const { h, record, ready } = heldPartial();
+		const refusal = { deny: { reasonKey } };
+		h.settle.mockResolvedValueOnce({ kind: 'refused', refusal, retry: retryable(reasonKey) });
+		await ready();
+		for (let turn = 0; turn < 3; turn++) await flush();
+		expect(h.settle.mock.calls.map((call) => call[5])).toEqual([{ held: true }]);
+		if (reasonKey === STORE_CREDIT_EMPTY_REASON) {
+			await emit(h.openOrders$, [record, order('other')]);
+			expect(h.settle.mock.calls.filter(([uuid]) => uuid === 'a')).toHaveLength(1);
+		}
+	}
+);
 
 it.each(['rejected', 'conflicted', 'needs-revision', 'checkout', 'server memory', 'temporary'])(
 	'defers %s and observes its release',

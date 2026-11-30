@@ -4,7 +4,7 @@ import { isActiveFeeLine, isActiveLineItem, isFixedFeeLine, readLedger } from '@
 import type { CouponContext } from '@wcpos/order-math';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 
-import { orderLocked } from './paid-balance-boundary';
+import { heldCovers, orderLocked } from './paid-balance-boundary';
 import { type CouponReferences, replayContentKey } from './coupon-continuation';
 import { isActionRefusal } from '../../../../extensions/actions';
 import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
@@ -38,7 +38,8 @@ interface Deps {
 		record: CurrentOrderRecord,
 		allowed: (payload: OrderPayload, ignoreCheckout?: boolean) => boolean,
 		coupons: CouponContext | undefined,
-		queue: OrderMutationContext
+		queue: OrderMutationContext,
+		options?: { held?: boolean }
 	) => Promise<BoundaryOutcome | undefined>;
 	now: () => number;
 	observe: (event: SettlementDiagnostic) => void;
@@ -165,7 +166,7 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 			const coupons = await deps.readCoupons(record.payload);
 			await enqueueOrderMutation(uuid, async (slot) => {
 				const fresh = (slot.order ?? record).getLatest();
-				const allowed = (payload: OrderPayload, ignoreCheckout = false) =>
+				const base = (payload: OrderPayload, ignoreCheckout = false) =>
 					!stopped &&
 					pass === epoch &&
 					rates.ready &&
@@ -175,9 +176,17 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					records.some((r) => r.uuid === uuid) &&
 					fingerprint(fresh, ignoreCheckout) === key &&
 					replayContentKey({ uuid, payload }) === content &&
-					!skips(payload, fresh, ignoreCheckout) &&
-					!holdsStoreFigure(fresh, payload, coupons);
+					!skips(payload, fresh, ignoreCheckout);
+				const allowed = (p: OrderPayload, ic = false) =>
+					base(p, ic) && !holdsStoreFigure(fresh, p, coupons);
+				const heldAllowed = (p: OrderPayload, _ignoreCheckout?: boolean) =>
+					base(p) &&
+					holdsStoreFigure((slot.order ?? record).getLatest(), p, coupons) &&
+					heldCovers(p, inputs.settings.priceNumDecimals);
 				if (allowed(fresh.payload)) await settle(uuid, fresh, allowed, coupons, slot);
+				// A held store figure is never re-settled; covered, it completes as the store holds it.
+				else if (heldAllowed(fresh.payload))
+					await settle(uuid, fresh, heldAllowed, coupons, slot, { held: true });
 			});
 		} catch (error) {
 			if (flights.get(uuid) === flight) seen.delete(uuid);
