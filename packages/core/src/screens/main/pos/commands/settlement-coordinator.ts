@@ -9,7 +9,7 @@ import { type CouponReferences, replayContentKey } from './coupon-continuation';
 import { isActionRefusal } from '../../../../extensions/actions';
 import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
 import { readQuickDiscountIntent } from '../hooks/quick-discount';
-import { forgetFailedStoreCreditPushes } from '../checkout/store-credit-facts';
+import { forgetFailedStoreCreditPushes, isStoreAnswer } from '../checkout/store-credit-facts';
 
 import type { BoundaryOutcome } from './boundary-commit';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
@@ -50,11 +50,17 @@ export const needsReferences = (record: { payload: OrderPayload }) =>
 const hasCoupons = (record: { payload: OrderPayload }) =>
 	record.payload.coupon_lines?.some((line) => line.code != null);
 
-/** The till writes declared lines at 0, so a non-zero figure is the store's ack; the coordinator never re-zeroes an unknown figure. */
+/** The till writes declared lines at 0, so a non-zero figure is the store's.
+ * Hold it only while the resident is the store's answer (T3's predicate).
+ * The coordinator never re-zeroes an unknown figure. */
 export function holdsStoreFigure(
+	resident: unknown,
 	payload: Pick<OrderPayload, 'coupon_lines'>,
-	storeCalculated: ReadonlyMap<string, string> | undefined
+	coupons: CouponContext
 ): boolean {
+	if (!isStoreAnswer(resident)) return false;
+	const storeCalculated = (coupons as Partial<Pick<PosCouponContext, 'storeCalculated'>>)
+		.storeCalculated;
 	return !!payload.coupon_lines?.some(
 		(line) =>
 			typeof line.code === 'string' &&
@@ -157,8 +163,6 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 		try {
 			// Collection reads must not hold a per-order mutation slot.
 			const coupons = await deps.readCoupons(record.payload);
-			const declared = (coupons as Partial<Pick<PosCouponContext, 'storeCalculated'>>)
-				.storeCalculated;
 			await enqueueOrderMutation(uuid, async (slot) => {
 				const fresh = (slot.order ?? record).getLatest();
 				const allowed = (payload: OrderPayload, ignoreCheckout = false) =>
@@ -172,7 +176,7 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					fingerprint(fresh, ignoreCheckout) === key &&
 					replayContentKey({ uuid, payload }) === content &&
 					!skips(payload, fresh, ignoreCheckout) &&
-					!holdsStoreFigure(payload, declared);
+					!holdsStoreFigure(fresh, payload, coupons);
 				if (allowed(fresh.payload)) await settle(uuid, fresh, allowed, coupons, slot);
 			});
 		} catch (error) {
@@ -196,7 +200,9 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					const flag = wooMetaCarrier.vatExempt(fresh.payload.meta_data);
 					const key = fingerprint(fresh);
 					const repair =
-						!fresh.payload.refunds?.length && needsTaxRepair(fresh.payload, lastFlag.get(uuid));
+						!fresh.payload.refunds?.length &&
+						needsTaxRepair(fresh.payload, lastFlag.get(uuid)) &&
+						!holdsStoreFigure(fresh, fresh.payload, await deps.readCoupons(fresh.payload));
 					if (!repair) lastFlag.set(uuid, flag);
 					else if (repaired.get(uuid) !== key && (!needsReferences(fresh) || references.ready)) {
 						repaired.set(uuid, key);
