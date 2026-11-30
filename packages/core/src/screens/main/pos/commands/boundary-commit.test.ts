@@ -1242,14 +1242,16 @@ describe('one push per revision', () => {
 	});
 	function start(mode: 'slow' | 'rejected' | 'fresh') {
 		const order = orderFor();
-		order.payload.total = '3';
+		order.payload.total = mode === 'fresh' ? '3' : '4';
 		const local = { dirty: mode !== 'fresh', pendingMutationIds: [] as string[] };
 		const sync = {
 			revision: 'r1',
 			adopted: mode === 'fresh' ? { revision: 'r1', at: 2 } : undefined,
 		};
 		Object.assign(order, { uuid: ctx.storeDB.name, local, sync });
-		order.payload.coupon_lines = [{ code: 'sc50', discount: '1', discount_tax: '0' }];
+		order.payload.coupon_lines = [
+			{ code: 'sc50', discount: mode === 'fresh' ? '1' : '0', discount_tax: '0' },
+		];
 		ctx.storeCalculatedTypes = new Set(['smart_coupon']);
 		jest.mocked(readCouponContext).mockResolvedValue({
 			coupons: new Map([['sc50', { code: 'sc50', discount_type: 'fixed_cart', amount: '0' }]]),
@@ -1285,6 +1287,8 @@ describe('one push per revision', () => {
 							local.pendingMutationIds = [];
 							local.dirty = false;
 							if (mode === 'slow') {
+								order.payload.coupon_lines = [{ code: 'sc50', discount: '1', discount_tax: '0' }];
+								order.payload.total = '3';
 								sync.adopted = { revision: sync.revision, at: Date.now() };
 								events.next({ type: 'write-acknowledged', mutationId: 'm1' });
 								openOrders$.next([order]);
