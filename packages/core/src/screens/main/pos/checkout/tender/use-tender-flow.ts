@@ -53,6 +53,7 @@ import {
 } from '../../../../../services/terminal-payments';
 import { presentSessionRequired } from '../session-required';
 import { presentTenderRefusal } from '../present-tender-refusal';
+import { vetoSentence } from '../veto-sentence';
 import {
 	type CompletionResult,
 	persistSaleProvenance,
@@ -108,6 +109,7 @@ import { rowsSince, splitView, useSplitStore } from './split-view';
 import { restoredPlan, splitCommands } from './split-module';
 import { type RememberedReader, useRememberedReader } from './remembered-readers';
 import { disabledReasonText, failureReasonLabel, providerErrorMessage } from './labels';
+import { invalidParamContext } from './invalid-param-names';
 import {
 	activePlan,
 	initTenderState,
@@ -241,7 +243,8 @@ function closeMessage(
 	t: ReturnType<typeof useT>
 ): string {
 	if (closed.kind === 'refused') return closed.message;
-	if (closed.kind === 'order_changed') return t('pos_checkout.order_changed_retry');
+	if (closed.kind === 'order_changed')
+		return vetoSentence(closed.veto, t) ?? t('pos_checkout.order_changed_retry');
 	if (closed.kind === 'outstanding')
 		return t('pos_checkout.close_balance_outstanding', { balance: closed.order?.balance ?? '' });
 	return t('pos_checkout.close_needs_connection');
@@ -811,9 +814,16 @@ export function useTenderFlow(
 			const inMotion = moneyInMotionOf(refusal);
 			// The store stored nothing and the order moved: the cashier approves it again.
 			if (error instanceof MoneyCommandError && error.reason === 'order_changed')
-				logger.info(t('pos_checkout.order_changed_retry'), {
+				logger.info(vetoSentence(error.veto, t) ?? t('pos_checkout.order_changed_retry'), {
 					showToast: true,
 					context: { ...orderContext, retry: 'order_changed' },
+				});
+			// The first send of this command still holds it (waiting for wake or re-sending): Try again
+			// found nothing unanswered yet, so it says so instead of PAYMENT201 (POS-34W).
+			else if (error instanceof MoneyCommandError && error.reason === 'in_flight')
+				logger.info(t('pos_checkout.payment_still_sending'), {
+					showToast: true,
+					context: { ...orderContext, retry: 'in_flight' },
 				});
 			else if (inMotion?.kind === 'attempt')
 				noteUnanswered(t, { ...orderContext, attemptId: inMotion.id });
@@ -832,6 +842,7 @@ export function useTenderFlow(
 					context: {
 						...orderContext,
 						error: error instanceof Error ? error.message : String(error),
+						...invalidParamContext(error),
 					},
 				});
 		} finally {
@@ -923,7 +934,8 @@ export function useTenderFlow(
 			const patchFees = async (data: ReturnType<typeof withFees>) => {
 				if (!(await recordLedger(target, data))) throw new Error('rounding_fee_failed');
 			};
-			await recordSaleAttempt(ctx, {
+			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
+			const attempt: Parameters<typeof recordSaleAttempt>[1] = {
 				order,
 				source:
 					balanceMinor === 0
@@ -936,7 +948,7 @@ export function useTenderFlow(
 				completing: sale.completing,
 				settledOrderStatus,
 				settledOrderGateway: method?.id,
-			});
+			};
 			const saveProvenance = async (paymentId?: string) => {
 				if (!sale.completing) return;
 				// A stamp the last leg left in flight lands before this leg's own provenance write.
@@ -947,6 +959,7 @@ export function useTenderFlow(
 			};
 			// A cash due rounded to nothing completes here too, its fee in the same write.
 			if (balanceMinor === 0) {
+				await recordSaleAttempt(ctx, attempt);
 				if (blockIfDegraded('process-payment', { orderId: order.uuid })) return;
 				// The close approves the sale the press commits: its rounding fee moves the stored
 				// total by the fee alone, so the approved total is the rounded one.
@@ -1023,6 +1036,7 @@ export function useTenderFlow(
 				});
 				return;
 			}
+			await recordSaleAttempt(ctx, attempt);
 
 			if (method.capture.mode === 'device') {
 				const liveDriver = getDriver(method.capture.provider);
@@ -1259,6 +1273,7 @@ export function useTenderFlow(
 					order,
 					methodId: method?.id ?? null,
 					bindingStatus: bindingStatus === 'unknown' ? 'none' : bindingStatus,
+					reachable,
 					amounts: {
 						kind: 'entry',
 						expectedBalanceMinor: balanceMinor,
@@ -1320,6 +1335,17 @@ export function useTenderFlow(
 				});
 				return;
 			}
+			// The store refused; the new order is already adopted, so the cashier approves the new due.
+			const vetoed = error instanceof MoneyCommandError ? vetoSentence(error.veto, t) : null;
+			if (vetoed) {
+				logger.error(vetoed, {
+					code: ERROR_CODES.PAYMENT_RECORD_REFUSED,
+					showToast: true,
+					toast: { title: vetoed },
+					context: { ...orderContext, method: method?.id ?? null, serverCode: 'vetoed' },
+				});
+				return;
+			}
 			// A pre-flight can adopt a changed order: a leg captured elsewhere is in its latest ledger.
 			const noLiveLeg =
 				liveRows.length === 0 &&
@@ -1342,6 +1368,7 @@ export function useTenderFlow(
 					...orderContext,
 					method: method?.id ?? null,
 					error: error instanceof Error ? error.message : String(error),
+					...invalidParamContext(error),
 				},
 			});
 		} finally {
@@ -1815,6 +1842,7 @@ export function useTenderFlow(
 			online,
 			// A sent, unanswered command offers no tile and no close: only Try again.
 			tiles: unansweredCommand ? [] : tiles,
+			byId,
 			legacyMethods,
 			method,
 			busy,
@@ -1860,6 +1888,7 @@ export function useTenderFlow(
 			retainedRows,
 			online,
 			tiles,
+			byId,
 			legacyMethods,
 			method,
 			busy,

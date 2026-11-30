@@ -25,7 +25,7 @@ import { ToneDisc } from '@wcpos/components/tone-disc';
 import { Text } from '@wcpos/components/text';
 import { Toast } from '@wcpos/components/toast';
 import { getErrorCodeDocURL } from '@wcpos/utils/logger/constants';
-import { isLiveMovement, readCarriedFrom } from '@wcpos/query/register-session';
+import { isLiveMovement, readCarriedFrom, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
 import { credentialsListResource } from '../../../../hooks/user-db-list-resources';
@@ -77,6 +77,7 @@ export function RegisterPanel({
 		movements,
 		refusedMovements,
 		refusedClose,
+		sessionUnreachable,
 		lastClosure,
 		actions,
 		canManageCash,
@@ -145,7 +146,7 @@ export function RegisterPanel({
 			// ×, Escape and an outside tap wait for a close in flight: resuming selling under it
 			// would write `open` over the closed session.
 			if (!next && countBusy) return;
-			if (!next && pane === 'count' && mayAbandonCount(session, refusedClose))
+			if (!next && pane === 'count' && mayAbandonCount(session, refusedClose, sessionUnreachable))
 				await actions.backToSelling();
 			if (!next) {
 				setPane('register');
@@ -165,6 +166,7 @@ export function RegisterPanel({
 	// Money out of the drawer reads as a minus (U+2212), never as a colour: it is not destructive.
 	const minus = (amount: string | number) =>
 		Number(amount) ? `\u2212${format(Math.abs(Number(amount)))}` : format(0);
+	const signed = (amount: string) => (Number(amount) < 0 ? minus(amount) : format(Number(amount)));
 	const attempt = async (action: () => Promise<unknown>) => {
 		try {
 			await action();
@@ -198,6 +200,8 @@ export function RegisterPanel({
 	// the banner survives the close that would otherwise hide the last record of the cash.
 	const refused = refusedMovements;
 	const closeForbidden = session?.sync_error === 'rest_forbidden';
+	// An unreachable session's only action writes on the device, so it is offered to every cashier (#3753, option A).
+	const mayShowRefusedClose = canManageCash || !closeForbidden || sessionUnreachable;
 	// Refused cash alone can open the panel (no session, no closure): then there is no stamp.
 	const stamp = session?.opened_at_gmt ?? lastClosure?.closed_at;
 	const openedDate = stamp ? convertUTCStringToLocalDate(stamp) : undefined;
@@ -216,6 +220,7 @@ export function RegisterPanel({
 	const sessionSales =
 		Number(terms?.cashSales.amount ?? 0) -
 		Number(terms?.cashRefunds.amount ?? 0) +
+		Number(terms?.cashCorrections ?? 0) +
 		others.reduce((sum, [, amount]) => sum + Number(amount), 0);
 	// One scope or no money: an older plugin's baseline carries `server_expected` without
 	// `server_terms`, so the cash terms are this device's while the other tenders are the
@@ -255,7 +260,9 @@ export function RegisterPanel({
 			.join(' · ');
 	const description = <Ticking>{describe}</Ticking>;
 	// Without the cash permission the store refuses every POST, so no action offers one.
-	const retryRefused = canManageCash
+	// A session the store no longer has (#3753) refuses every resend: the set-aside notice is the way.
+	const mayRetry = canManageCash && !sessionUnreachable;
+	const retryRefused = mayRetry
 		? ([
 				{
 					label: t('register.retry'),
@@ -341,10 +348,13 @@ export function RegisterPanel({
 						title={t('register.figures_after_sync')}
 					/>
 				)}
-				{refusedClose && session && (canManageCash || !closeForbidden) && (
+				{(refusedClose || sessionUnreachable) && session && mayShowRefusedClose && (
 					<RefusedCloseNotice
 						className="mx-4"
 						forbidden={closeForbidden}
+						onSetAside={
+							sessionUnreachable ? () => void attempt(actions.setAsideSession) : undefined
+						}
 						onRetry={
 							canManageCash
 								? () =>
@@ -481,6 +491,14 @@ export function RegisterPanel({
 										trailing={trailing(minus(terms.cashRefunds.amount))}
 									/>
 								)}
+								{Number(terms.cashCorrections) !== 0 && (
+									<DerivationStep
+										testID="register-panel-corrections"
+										label={t('register.cash_corrections')}
+										title={t('register.tender_changed')}
+										trailing={trailing(signed(terms.cashCorrections))}
+									/>
+								)}
 								{(['paid_in', 'paid_out', 'no_sale'] as const).map((type) => {
 									const rows = activeMovements.filter((row) => row.type === type);
 									const count =
@@ -598,7 +616,9 @@ export function RegisterPanel({
 							)}
 							{lastClosure.sync_status === 'failed' && (
 								<Text testID="closure-sync-error" variant="key" className="text-bad px-2.5 py-1">
-									{lastClosure.sync_error}
+									{lastClosure.sync_error === SESSION_SET_ASIDE
+										? t('register.set_aside_history')
+										: lastClosure.sync_error}
 								</Text>
 							)}
 						</View>

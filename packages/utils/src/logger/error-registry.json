@@ -807,6 +807,29 @@
 		"introducedIn": "1.11.3"
 	},
 	{
+		"code": "PAYMENT312",
+		"symbol": "REFUND_RECORD_LOST",
+		"domain": "PAYMENT",
+		"severity": "error",
+		"actionHint": "Don't refund again — the money went back. Check the order notes, then ask a store admin to record the refund.",
+		"retryPolicy": "never",
+		"dataSafety": "money-moved",
+		"escalation": "store-admin",
+		"summary": "The refund was returned to the customer, but the store couldn't keep its record.",
+		"docsBody": "The payment provider returned the refund to the customer, but WooCommerce then failed to keep the refund record, so the order does not show it. The money has already gone back: refunding again would refund the customer twice.",
+		"troubleshooting": [
+			"Don't refund this order again from the till.",
+			"Open the order in WooCommerce and read its order notes: they record the refund the provider made.",
+			"Store admin: confirm the refund in the payment provider's dashboard, then record it on the order by hand (WooCommerce → Orders → Refund, with the refund via the gateway turned off) so the order's totals match."
+		],
+		"logSources": [
+			"wp-admin-pos-logs",
+			"payment-provider"
+		],
+		"evidence": "monorepo#3778 (WCPOS Pro #884: wcpos_refund_record_lost)",
+		"introducedIn": "2.0.4"
+	},
+	{
 		"code": "PAYMENT401",
 		"symbol": "TERMINAL_PAIRING_INCOMPLETE",
 		"domain": "PAYMENT",
@@ -1683,6 +1706,24 @@
 		"logSources": [],
 		"evidence": "wcpos/roadmap#385: staging clones report the saved live store's uuid",
 		"introducedIn": "2.0.0"
+	},
+	{
+		"code": "AUTH342",
+		"symbol": "CASHIER_IDENTITY_CLASH",
+		"domain": "AUTH",
+		"severity": "error",
+		"actionHint": "Remove the other saved store from this device, then sign in again.",
+		"retryPolicy": "after-change",
+		"dataSafety": "no-impact",
+		"escalation": "site-admin",
+		"summary": "This account is already saved on this device under another store.",
+		"docsBody": "Two stores give this account the same identity. That happens when one store is a copy of the other, such as a staging clone or a second shop started from a backup, and on a WordPress multisite network, where every site shares one set of accounts. The app keeps one saved account per identity, so it cannot hold both sign-ins at once. Nothing was saved by this sign-in.",
+		"troubleshooting": [
+			"Remove the other saved store from this device, then sign in to this store again."
+		],
+		"logSources": [],
+		"evidence": "wcpos/monorepo#3767: reproduced on two dev stores sharing one user uuid; the second store never opens and the first is signed out",
+		"introducedIn": "2.0.4"
 	},
 	{
 		"code": "AUTH411",

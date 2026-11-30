@@ -72,6 +72,7 @@ import {
 	type ReferenceLaneDescriptor,
 	referenceLaneQueryKey,
 	refundBrowserQueryKey,
+	type RefundHistoryCheckpointStore,
 	refundParentQueryKey,
 	runEngineSchedulerDrain,
 	runEngineSchedulerTask,
@@ -207,6 +208,8 @@ export type OrderBrowseDimensions = {
 	 * Used by Reports, which count on the sale moment.
 	 */
 	modifiedAfterSeconds?: number;
+	/** Server advertises corrected sale-day range filtering for this sales demand. */
+	saleDayCorrection?: boolean;
 	/** Supported orders orderby values. Both orderby and order, or neither. */
 	orderby?: 'date' | 'modified' | 'id' | 'status' | 'customer_id' | 'payment_method' | 'total';
 	order?: 'asc' | 'desc';
@@ -310,6 +313,8 @@ export type RequirePlaneDeps = {
 	/** The per-scope barcode carriers a demand pull materializes products/variations by. */
 	barcodeSelectorsFor?: (scopeId: string) => BarcodeSelectors | null;
 	exactSkuLeg?: () => boolean;
+	/** The scope's refund history walk checkpoint (#3340); absent means every history walk is full. */
+	refundHistoryCheckpointFor?: (scopeId: string) => RefundHistoryCheckpointStore;
 };
 
 /** Rows a `search` requirement walks to when the declarer names no limit. */
@@ -382,7 +387,12 @@ type RequirementSubscriber = {
  */
 type RequirementDrainOverrides = Pick<
 	Parameters<typeof runEngineSchedulerDrain>[0],
-	'taskId' | 'referenceLanes' | 'maxRequestsPerTask' | 'refreshBrowseWindowKey' | 'nowMs'
+	| 'taskId'
+	| 'referenceLanes'
+	| 'refundHistory'
+	| 'maxRequestsPerTask'
+	| 'refreshBrowseWindowKey'
+	| 'nowMs'
 >;
 
 /**
@@ -556,16 +566,23 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 	// first drain, not at construction: a read-only engine may open on a host without Web Crypto.
 	let schedulerOwnerId: string | null = null;
 	let seq = 0;
-	// Three lanes, each one execution at a time. A typed search must not queue behind the
+	// Four lanes, each one execution at a time. A typed search must not queue behind the
 	// boot window or a refresh (live runs: >10 s with no search request on a slow host).
 	// Searches stay serial among themselves, so a newer search still supersedes the older
 	// one through release → abandonIfUnclaimed → abort (#1221). Running a search beside a
 	// durable execution is allowed: the demand plane is uncapped by ruling (#1134 item 2).
-	// Reference refreshes get their own lane so a full walk cannot hold a browse window (#3782).
-	type Lane = 'search' | 'durable' | 'reference';
-	const running: Record<Lane, boolean> = { search: false, durable: false, reference: false };
+	// A refund history refresh runs on its own lane so its walk holds neither a browse window nor a picker refresh (#3782).
+	type Lane = 'search' | 'durable' | 'reference' | 'refunds';
+	const running: Record<Lane, boolean> = {
+		search: false,
+		durable: false,
+		reference: false,
+		refunds: false,
+	};
 	const laneOf = (entry: QueuedRequirement): Lane => {
 		if (entry.requirement.kind === 'search') return 'search';
+		if (entry.requirement.kind === 'refresh' && entry.requirement.collection === 'refunds')
+			return 'refunds';
 		if (
 			entry.requirement.kind === 'refresh' &&
 			descriptorFor(entry.requirement.collection)?.shape === 'greedy-prunable'
@@ -586,6 +603,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 		search: scopeBoundFailureStreak(deps.manager),
 		durable: scopeBoundFailureStreak(deps.manager),
 		reference: scopeBoundFailureStreak(deps.manager),
+		refunds: scopeBoundFailureStreak(deps.manager),
 	};
 	const defaultSearchLimit = DEFAULT_SEARCH_LIMIT;
 	const searchLimitOf = (requirement: InternalRequirement): number =>
@@ -924,6 +942,9 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 					ownerId: (schedulerOwnerId ??= mintSchedulerOwnerId('require-plane', webCryptoUuid)),
 					...(barcodeSelectors !== undefined ? { barcodeSelectors } : {}),
 					...(deps.exactSkuLeg !== undefined ? { exactSkuLeg: deps.exactSkuLeg } : {}),
+					...(deps.refundHistoryCheckpointFor !== undefined
+						? { refundHistoryCheckpoint: deps.refundHistoryCheckpointFor(bound.scopeId) }
+						: {}),
 					fetcher: schedulerFetcher,
 					diagnostics: deps.diagnostics,
 					...(deps.pullBatchSize !== undefined ? { pullBatchSize: deps.pullBatchSize } : {}),
@@ -937,6 +958,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 					signal: item.abortController.signal,
 					onProgress: progressObserver(item.requirement, onProgressActivity),
 					referenceLanes: 'exclude',
+					refundHistory: 'exclude',
 					...overrides,
 				});
 
@@ -1627,7 +1649,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 					type: 'coverage.require.started',
 					level: 'debug',
 					collection: next.requirement.collection,
-					fields: { requirementId: next.requirement.id, kind: next.requirement.kind },
+					fields: { requirementId: next.requirement.id, kind: next.requirement.kind, lane },
 				});
 				let declareStalled!: () => void;
 				const stallBarrier = new Promise<typeof STALLED>((resolve) => {
@@ -1667,6 +1689,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 							fields: {
 								requirementId: next.requirement.id,
 								kind: next.requirement.kind,
+								lane,
 								action: outcome.action,
 								documents: outcome.documents ?? 0,
 								requests: outcome.requests ?? 0,
@@ -1730,6 +1753,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 								fields: {
 									requirementId: next.requirement.id,
 									kind: next.requirement.kind,
+									lane,
 									action: 'released',
 									documents: 0,
 									requests: 0,
@@ -1752,6 +1776,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 								fields: {
 									requirementId: next.requirement.id,
 									kind: next.requirement.kind,
+									lane,
 									durationMs: Date.now() - startedAt,
 									// `message` above is an ALLOW-LIST: it keeps our own
 									// `require: …` text and collapses everything else to
@@ -1787,8 +1812,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 	}
 
 	return {
-		hasPendingWork: () =>
-			running.search || running.durable || running.reference || queue.length > 0,
+		hasPendingWork: () => Object.values(running).some(Boolean) || queue.length > 0,
 		lastProductBrowseQueryKey: productBrowseWindowKeys.read,
 		lastCustomerBrowseQueryKey: customerBrowseWindowKeys.read,
 		liveOrderBrowseQueryKeys: () => {
@@ -1815,8 +1839,8 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 			if (activeScope() === null) return;
 			for (const key of this.liveOrderBrowseQueryKeys()) {
 				const decision = parseOrderBrowserSchedulerDescriptor(key);
-				if (!decision || 'skipReason' in decision || decision.descriptor.complete === true)
-					continue;
+				// Orders have no change feed, so a manual sync re-reads every live window, complete or not.
+				if (!decision || 'skipReason' in decision) continue;
 				const entry = liveOrderKeys.get(activeScope())?.get(key);
 				if (!entry) continue;
 				try {

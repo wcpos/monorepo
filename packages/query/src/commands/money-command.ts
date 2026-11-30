@@ -68,15 +68,17 @@ export type MoneyCommandErrorReason =
 export class MoneyCommandError extends Error {
 	/** The phase before this send: `unsent` = the store holds nothing from it. */
 	public readonly phase: CommandPhase;
+	public readonly veto?: { message: string | null };
 	public constructor(
 		public readonly reason: MoneyCommandErrorReason,
 		entry: MoneyCommandEntry,
 		public readonly order?: OrderPaymentSummary,
-		options?: { cause?: unknown }
+		options?: { cause?: unknown; veto?: { message: string | null } }
 	) {
 		super(`money_command_${reason}`, options);
 		this.name = 'MoneyCommandError';
 		this.phase = phaseOf(entry);
+		this.veto = options?.veto;
 	}
 }
 export type MoneyCommandPoster = Post & {
@@ -291,7 +293,8 @@ export async function sendMoneyCommand(
 			return { data: data as Record<string, unknown>, sentRevision: revision };
 		} catch (error) {
 			const failure = moneyRefusalOf(error);
-			const stalled = failure?.code === MONEY_ANSWER_CODES.revisionStale && !stale;
+			const vetoed = failure?.data?.vetoed === true;
+			const stalled = !vetoed && failure?.code === MONEY_ANSWER_CODES.revisionStale && !stale;
 			// A sender whose lease lapsed while its answer was on the way, and whose command another
 			// poster has claimed since, leaves it to that poster: no adoption, re-send or settle.
 			const claimant = entry.claimedBy ?? null;
@@ -305,7 +308,12 @@ export async function sendMoneyCommand(
 			// dispatch, its attempt left `sent`. Re-sent once, a stored `sent` replays; a refused attempt
 			// is answered `wcpos_payment_conflict`, and the gateway's own refusal then stands. An
 			// attempt still in flight (409 `wcpos_payment_in_flight`) is the truer answer: it is thrown.
-			if (failure?.code === 'wcpos_provider_error' && entry.kind === 'submit' && !stale) {
+			if (
+				!vetoed &&
+				failure?.code === 'wcpos_provider_error' &&
+				entry.kind === 'submit' &&
+				!stale
+			) {
 				refusal = error;
 				continue;
 			}
@@ -333,10 +341,23 @@ export async function sendMoneyCommand(
 			}
 			// Every named 4xx refusal is the server's decision (sync-core's money answer rule).
 			if (isDefinitiveMoneyRefusal(failure)) {
+				const current = failure?.data?.current;
+				if (vetoed && current && typeof current === 'object')
+					await runtime.engine.adoptOrderSnapshot({
+						...current,
+						_rxdb_revision: failure.data?.currentRevision,
+					});
 				const payment = failure?.data?.payment as PaymentRow | undefined;
 				if (payment)
 					await mirrorMoneyAnswer(runtime, entry.orderUuid, { payment, sentRevision: revision });
 				await settleCommand(storeDB, entry.orderUuid, entry.id, undefined, claimant);
+				if (vetoed && APPROVED_KINDS.has(entry.kind))
+					throw new MoneyCommandError(
+						'order_changed',
+						entry,
+						failure.data?.order as OrderPaymentSummary,
+						{ cause: error, veto: { message: failure.message || null } }
+					);
 				throw failure?.code === MONEY_ANSWER_CODES.paymentInFlight ? error : (refusal ?? error);
 			}
 			throw error;
@@ -367,8 +388,9 @@ export async function settleMoneyCommand(
 /**
  * Whether a well-formed answer is about THIS command: the row it carries is the record's own
  * row, the leg the route names, or, for a recorded submit, the submitted attempt (whose id the
- * row takes). A proxy, a filter or a wrong handler answering with another payment's row never
- * settles the command, so its retry is never lost.
+ * row takes), or, for a correct, the NEW row (R+) that names the leg it `corrects` (#3647). A
+ * proxy, a filter or a wrong handler answering with another payment's row never settles the
+ * command, so its retry is never lost.
  */
 function answersCommand(entry: MoneyCommandEntry, data: Record<string, unknown>): boolean {
 	const row = (data.payment as { id?: unknown } | null | undefined)?.id;
@@ -382,6 +404,14 @@ function answersCommand(entry: MoneyCommandEntry, data: Record<string, unknown>)
 		case 'void':
 		case 'refund':
 			return is(entry.target);
+		case 'correct': {
+			const corrects = (data.payment as { corrects?: unknown } | null | undefined)?.corrects;
+			return (
+				typeof corrects === 'string' &&
+				typeof entry.target === 'string' &&
+				samePaymentId(corrects, entry.target)
+			);
+		}
 		case 'submit':
 			return data.outcome !== 'recorded' || is(entry.body.attempt_id);
 		default:
@@ -466,8 +496,10 @@ export async function resendOpenCommands(
 			await poster.abandon();
 			throw new Error('money_command_unconfirmed');
 		}
+		// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
+		// the summary is mirrored and the refresh brings the pair together (#3647).
 		await poster.mirror({
-			payment: data.payment as PaymentRow | undefined,
+			payment: entry.kind === 'correct' ? undefined : (data.payment as PaymentRow | undefined),
 			order: data.order as OrderPaymentSummary | undefined,
 		});
 		answers.push({ kind: entry.kind, data });
