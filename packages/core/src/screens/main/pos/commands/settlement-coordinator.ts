@@ -4,15 +4,16 @@ import { isActiveFeeLine, isActiveLineItem, isFixedFeeLine, readLedger } from '@
 import type { CouponContext } from '@wcpos/order-math';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 
-import { orderLocked } from './paid-balance-boundary';
+import { heldCovers, orderLocked } from './paid-balance-boundary';
 import { type CouponReferences, replayContentKey } from './coupon-continuation';
 import { isActionRefusal } from '../../../../extensions/actions';
 import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
 import { readQuickDiscountIntent } from '../hooks/quick-discount';
-import { forgetFailedStoreCreditPushes } from '../checkout/store-credit-facts';
+import { forgetFailedStoreCreditPushes, isStoreAnswer } from '../checkout/store-credit-facts';
 
 import type { BoundaryOutcome } from './boundary-commit';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
+import type { PosCouponContext } from '../hooks/use-coupon-context';
 import type { CartConfigInputs, OrderPayload } from './cart-config-for-order';
 
 export type RatesReady = { ready: boolean; generation: number };
@@ -37,7 +38,8 @@ interface Deps {
 		record: CurrentOrderRecord,
 		allowed: (payload: OrderPayload, ignoreCheckout?: boolean) => boolean,
 		coupons: CouponContext | undefined,
-		queue: OrderMutationContext
+		queue: OrderMutationContext,
+		options?: { held?: boolean }
 	) => Promise<BoundaryOutcome | undefined>;
 	now: () => number;
 	observe: (event: SettlementDiagnostic) => void;
@@ -48,6 +50,25 @@ export const needsReferences = (record: { payload: OrderPayload }) =>
 
 const hasCoupons = (record: { payload: OrderPayload }) =>
 	record.payload.coupon_lines?.some((line) => line.code != null);
+
+/** The till writes declared lines at 0, so a non-zero figure is the store's.
+ * Hold it only while the resident is the store's answer (T3's predicate).
+ * The coordinator never re-zeroes an unknown figure. */
+export function holdsStoreFigure(
+	resident: unknown,
+	payload: Pick<OrderPayload, 'coupon_lines'>,
+	coupons: CouponContext
+): boolean {
+	if (!isStoreAnswer(resident)) return false;
+	const storeCalculated = (coupons as Partial<Pick<PosCouponContext, 'storeCalculated'>>)
+		.storeCalculated;
+	return !!payload.coupon_lines?.some(
+		(line) =>
+			typeof line.code === 'string' &&
+			storeCalculated?.has(line.code.toLowerCase()) &&
+			Number(line.discount ?? 0) + Number(line.discount_tax ?? 0) !== 0
+	);
+}
 
 export function needsTaxRepair(payload: OrderPayload, lastFlag: boolean | undefined): boolean {
 	const flag = wooMetaCarrier.vatExempt(payload.meta_data);
@@ -145,7 +166,7 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 			const coupons = await deps.readCoupons(record.payload);
 			await enqueueOrderMutation(uuid, async (slot) => {
 				const fresh = (slot.order ?? record).getLatest();
-				const allowed = (payload: OrderPayload, ignoreCheckout = false) =>
+				const base = (payload: OrderPayload, ignoreCheckout = false) =>
 					!stopped &&
 					pass === epoch &&
 					rates.ready &&
@@ -156,7 +177,16 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					fingerprint(fresh, ignoreCheckout) === key &&
 					replayContentKey({ uuid, payload }) === content &&
 					!skips(payload, fresh, ignoreCheckout);
+				const allowed = (p: OrderPayload, ic = false) =>
+					base(p, ic) && !holdsStoreFigure(fresh, p, coupons);
+				const heldAllowed = (p: OrderPayload, _ignoreCheckout?: boolean) =>
+					base(p) &&
+					holdsStoreFigure((slot.order ?? record).getLatest(), p, coupons) &&
+					heldCovers(p, inputs.settings.priceNumDecimals);
 				if (allowed(fresh.payload)) await settle(uuid, fresh, allowed, coupons, slot);
+				// A held store figure is never re-settled; covered, it completes as the store holds it.
+				else if (heldAllowed(fresh.payload))
+					await settle(uuid, fresh, heldAllowed, coupons, slot, { held: true });
 			});
 		} catch (error) {
 			if (flights.get(uuid) === flight) seen.delete(uuid);
@@ -178,14 +208,24 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					const fresh = record.getLatest();
 					const flag = wooMetaCarrier.vatExempt(fresh.payload.meta_data);
 					const key = fingerprint(fresh);
+					let coupons: CouponContext | undefined;
+					const holds = (latest: CurrentOrderRecord) =>
+						!!coupons && holdsStoreFigure(latest, latest.payload, coupons);
+					const fail = (error: unknown) =>
+						void deps.observe({ type: 'settlement.failed', uuid, at: deps.now(), error });
 					const repair =
-						!fresh.payload.refunds?.length && needsTaxRepair(fresh.payload, lastFlag.get(uuid));
+						!fresh.payload.refunds?.length &&
+						needsTaxRepair(fresh.payload, lastFlag.get(uuid)) &&
+						(!hasCoupons(fresh) || (coupons = await deps.readCoupons(fresh.payload).catch(fail))) &&
+						!holds(fresh);
+					if (repair === undefined) continue;
+					const valid = () => current() && !holds(record.getLatest());
 					if (!repair) lastFlag.set(uuid, flag);
 					else if (repaired.get(uuid) !== key && (!needsReferences(fresh) || references.ready)) {
 						repaired.set(uuid, key);
 						try {
 							// The till's own toggle also trips this rule; equal meta and clean lines write nothing.
-							if (!isActionRefusal(await deps.repairTaxExempt(fresh, flag, current)))
+							if (!isActionRefusal(await deps.repairTaxExempt(fresh, flag, valid)))
 								lastFlag.set(uuid, flag);
 						} catch (error) {
 							deps.observe({ type: 'settlement.failed', uuid, at: deps.now(), error });

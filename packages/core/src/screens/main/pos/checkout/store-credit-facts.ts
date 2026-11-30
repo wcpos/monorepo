@@ -21,6 +21,10 @@ export interface StoreCreditFacts {
 	emptyCodes: string[];
 }
 
+/** T3's freshness: no pending local work, and the resident is adopted whole under its revision. */
+export const isStoreAnswer = (latest: unknown) =>
+	!hasPendingLocalWork(latest) && residentRevision(latest as { sync?: unknown }).holdsDocument();
+
 export async function readStoreCreditFacts(
 	ctx: { runtime: SaleContext['runtime']; storeCalculatedTypes: ReadonlySet<string> | undefined },
 	record: EngineRecord<'orders'>,
@@ -48,7 +52,7 @@ export async function readStoreCreditFacts(
 		return needsConnection;
 	const fresh = () => {
 		const latest = record.getLatest();
-		return !hasPendingLocalWork(latest) && residentRevision(latest).holdsDocument();
+		return isStoreAnswer(latest);
 	};
 	if (save?.kind === 'saving' || !fresh()) {
 		const revision = JSON.stringify(record.getLatest().payload);

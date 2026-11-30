@@ -3,14 +3,21 @@ import { setImmediate } from 'node:timers';
 
 import { BehaviorSubject, firstValueFrom, Subject } from 'rxjs';
 
-import { type CouponContext, withAwaitingCustomer } from '@wcpos/order-math';
+import { type CouponContext, type CouponInput, withAwaitingCustomer } from '@wcpos/order-math';
 
 import { type BoundaryOutcome, retryable } from './boundary-commit';
 import { cartConfigForOrder } from './cart-config-for-order';
 import { settlePayload } from './settle-payload';
-import { createSettlementCoordinator, needsTaxRepair } from './settlement-coordinator';
-import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
-import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
+import {
+	createSettlementCoordinator,
+	holdsStoreFigure,
+	needsTaxRepair,
+} from './settlement-coordinator';
+import {
+	STORE_CREDIT_EMPTY_REASON,
+	STORE_CREDIT_NEEDS_CONNECTION_REASON,
+} from '../checkout/tender/tender-guards';
+import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 import type { CartConfigInputs, OrderPayload } from './cart-config-for-order';
@@ -49,7 +56,14 @@ function start(records = [order()], ready = true) {
 	const ratesReady$ = new BehaviorSubject({ ready, generation: 0 });
 	const settle = jest.fn<
 		Promise<BoundaryOutcome | undefined>,
-		[string, CurrentOrderRecord, (payload: OrderPayload) => boolean, CouponContext | undefined]
+		[
+			string,
+			CurrentOrderRecord,
+			(payload: OrderPayload, ignoreCheckout?: boolean) => boolean,
+			CouponContext | undefined,
+			OrderMutationContext,
+			{ held?: boolean }?,
+		]
 	>(async () => undefined);
 	const serverOwnsMoney = jest.fn<boolean, [string]>(() => false);
 	const orderSaveState = jest.fn<{ kind: string } | null, [string]>(() => null);
@@ -125,7 +139,8 @@ it.each(
 	expect(h.settle).toHaveBeenCalledTimes(1);
 });
 
-it('store credit: an adopted ack (coupon 3.00, total 0.00) re-settles once the order leaves checkout', async () => {
+const storeAnswer = { sync: { revision: 'r1', adopted: { revision: 'r1', at: 1 } } };
+const heldCreditOrder = () => {
 	const record = order('a', {
 		status: 'pos-open',
 		total: '0.00',
@@ -135,23 +150,29 @@ it('store credit: an adopted ack (coupon 3.00, total 0.00) re-settles once the o
 		],
 		coupon_lines: [{ code: 'credit7', discount: '3.00', discount_tax: '0' }],
 	});
+	return Object.assign(record, storeAnswer);
+};
+
+const creditContext = {
+	...emptyContext,
+	coupons: new Map<string, CouponInput>([
+		['credit7', { code: 'credit7', discount_type: 'fixed_cart', amount: '0' }],
+	]),
+	storeCalculated: new Map([['credit7', 'smart_coupon']]),
+};
+
+it('store credit: an adopted ack (coupon 3.00, total 0.00) is kept once the order leaves checkout', async () => {
+	const record = heldCreditOrder();
 	const h = start([record]);
-	h.readCoupons.mockResolvedValue({
-		coupons: new Map([['credit7', { code: 'credit7', discount_type: 'fixed_cart', amount: '0' }]]),
-		productCategories: new Map(),
-		categoryParents: new Map(),
-		storeCalculated: new Map([['credit7', 'smart_coupon']]),
-	} as CouponContext);
-	let lockAllowed = false;
-	let outcome!: ReturnType<typeof settlePayload>;
-	h.settle.mockImplementation(async (uuid, fresh, allowed, coupons) => {
-		lockAllowed = allowed(fresh.payload);
-		outcome = settlePayload({
+	h.readCoupons.mockResolvedValue(creditContext);
+	h.settle.mockImplementation(async (uuid, fresh, _allowed, coupons) => {
+		const outcome = settlePayload({
 			payload: fresh.payload,
 			config: cartConfigForOrder({ ...inputs, order: fresh.payload }),
 			coupons,
 			owner: { uuid, serverOwnsMoney: h.serverOwnsMoney },
 		});
+		if (outcome.kind === 'patch') Object.assign(record.payload, outcome.changes);
 		return undefined;
 	});
 
@@ -161,18 +182,214 @@ it('store credit: an adopted ack (coupon 3.00, total 0.00) re-settles once the o
 	h.inCheckout.mockReturnValue(false);
 	await emit(h.openOrders$, [record]);
 
-	expect(h.settle.mock.calls.map(([uuid]) => uuid)).toEqual(['a']);
-	expect(lockAllowed).toBe(true);
-	expect(outcome.kind).toBe('patch');
-	if (outcome.kind === 'patch') {
-		expect(Number(outcome.changes.total)).toBe(3);
-		const credit =
-			'coupon_lines' in outcome.changes
-				? outcome.changes.coupon_lines?.find((line) => line.code === 'credit7')
-				: undefined;
-		expect(Number(credit?.discount)).toBe(0);
-	}
+	expect(h.readCoupons).toHaveBeenCalled();
+	expect(h.settle).not.toHaveBeenCalled();
+	expect(record.payload.total).toBe('0.00');
+	expect(record.payload.coupon_lines?.find((line) => line.code === 'credit7')?.discount).toBe(
+		'3.00'
+	);
 });
+
+it('store credit: a line add on a held order leaves local work, and the coordinator re-settles as today', async () => {
+	const record = heldCreditOrder();
+	const h = start([record]);
+	h.readCoupons.mockResolvedValue(creditContext);
+	h.inCheckout.mockReturnValue(true);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	h.inCheckout.mockReturnValue(false);
+	await emit(h.openOrders$, [record]);
+	expect(h.settle).not.toHaveBeenCalled();
+	const changed = Object.assign(heldCreditOrder(), { local: { dirty: true } });
+	changed.payload.line_items = [
+		...(record.payload.line_items ?? []),
+		{ product_id: 2, quantity: 1, subtotal: '10.00', total: '10.00', total_tax: '0', taxes: [] },
+	];
+	await emit(h.openOrders$, [changed]);
+	expect(h.settle.mock.calls.map(([uuid]) => uuid)).toEqual(['a']);
+	const [, fresh, allowed] = h.settle.mock.calls[0];
+	expect(allowed(fresh.payload)).toBe(true);
+});
+
+it('store credit: a re-adopted ack with a store line id is kept', async () => {
+	const record = heldCreditOrder();
+	const h = start([record]);
+	h.readCoupons.mockResolvedValue(creditContext);
+	h.inCheckout.mockReturnValue(true);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	h.inCheckout.mockReturnValue(false);
+	await emit(h.openOrders$, [record]);
+	const adopted = order('a', {
+		...record.payload,
+		coupon_lines: [{ id: 9, code: 'credit7', discount: '3.00', discount_tax: '0' }],
+	});
+	await emit(h.openOrders$, [Object.assign(adopted, storeAnswer)]);
+	expect(h.readCoupons).toHaveBeenCalledTimes(2);
+	expect(h.settle).not.toHaveBeenCalled();
+});
+
+it('store credit: a declared line re-zeroed by the cart or vetoed to zero settles', async () => {
+	const record = heldCreditOrder();
+	record.payload.total = '3.00';
+	record.payload.coupon_lines = [{ code: 'credit7', discount: '0', discount_tax: '0' }];
+	const h = start([record]);
+	h.readCoupons.mockResolvedValue(creditContext);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).toHaveBeenCalledTimes(1);
+	const [uuid, fresh, allowed] = h.settle.mock.calls[0];
+	expect(uuid).toBe('a');
+	expect(allowed(fresh.payload)).toBe(true);
+});
+
+it('store credit: an ordinary fixed-cart coupon settles when no codes are declared', async () => {
+	const h = start([heldCreditOrder()]);
+	const context = {
+		...emptyContext,
+		coupons: new Map<string, CouponInput>([
+			['credit7', { code: 'credit7', discount_type: 'fixed_cart', amount: '3' }],
+		]),
+		storeCalculated: new Map<string, string>(),
+	};
+	h.readCoupons.mockResolvedValue(context);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).toHaveBeenCalledTimes(1);
+});
+
+it('store credit: a held figure keeps the whole order even with a percent coupon', async () => {
+	const record = heldCreditOrder();
+	record.payload.coupon_lines = [
+		...(record.payload.coupon_lines ?? []),
+		{ code: 'ten', discount: '0.30', discount_tax: '0' },
+	];
+	const h = start([record]);
+	h.readCoupons.mockResolvedValue({
+		...creditContext,
+		coupons: new Map(creditContext.coupons).set('ten', {
+			code: 'ten',
+			discount_type: 'percent',
+			amount: '10',
+		}),
+	});
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).not.toHaveBeenCalled();
+});
+
+it.each<[NonNullable<OrderPayload['coupon_lines']>[number], boolean]>([
+	[{ code: 'Credit7', discount: '3.00', discount_tax: '0' }, true],
+	[{ code: 'credit7', discount: '0', discount_tax: '0' }, false],
+	[{ code: 'credit7', discount: '0', discount_tax: '0.30' }, true],
+	[{ code: 'ten', discount: '3.00', discount_tax: '0' }, false],
+	[{ code: 'credit7', discount: 'abc', discount_tax: '0' }, true],
+])('holdsStoreFigure: %j gives %s', (line, expected) => {
+	expect(holdsStoreFigure(storeAnswer, { coupon_lines: [line] }, creditContext)).toBe(expected);
+});
+
+it.each([
+	{},
+	{ ...storeAnswer, local: { dirty: true } },
+	{ ...storeAnswer, local: { pendingMutationIds: ['m1'] } },
+])('holdsStoreFigure: resident %j does not hold credit', (resident) => {
+	const line = { code: 'Credit7', discount: '3.00', discount_tax: '0' };
+	expect(holdsStoreFigure(resident, { coupon_lines: [line] }, creditContext)).toBe(false);
+});
+
+it('holdsStoreFigure: a context without declared codes holds nothing', () => {
+	expect(holdsStoreFigure(storeAnswer, heldCreditOrder().payload, emptyContext)).toBe(false);
+});
+
+function heldPartial(captured = '3') {
+	const record = order('a', {
+		status: 'pos-partial',
+		total: '3.00',
+		discount_total: '7.00',
+		line_items: [
+			{ product_id: 1, quantity: 1, subtotal: '10.00', total: '3.00', total_tax: '0', taxes: [] },
+		],
+		coupon_lines: [{ code: 'credit7', discount: '7.00', discount_tax: '0' }],
+		meta_data: ledger('captured', captured),
+	});
+	const h = start([Object.assign(record, storeAnswer)]);
+	h.readCoupons.mockResolvedValue(creditContext);
+	return { h, record, ready: () => emit(h.references$, { ready: true, generation: '0:0' }) };
+}
+
+it('store credit: a covered part-paid order holding the store figure completes as held, never re-settled', async () => {
+	const { h, record } = heldPartial();
+	const passes = jest.fn();
+	h.settle.mockImplementation(async (uuid, fresh, allowed, coupons, _queue, options) => {
+		if (options?.held) return undefined;
+		const outcome = settlePayload({
+			payload: fresh.payload,
+			config: cartConfigForOrder({ ...inputs, order: fresh.payload }),
+			coupons,
+			owner: { uuid, serverOwnsMoney: h.serverOwnsMoney },
+		});
+		passes({
+			allowed: allowed(fresh.payload),
+			allowedIgnoringCheckout: allowed(fresh.payload, true),
+			outcome,
+		});
+		if (outcome.kind === 'patch') Object.assign(record.payload, outcome.changes);
+		return undefined;
+	});
+	h.inCheckout.mockReturnValue(true);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.settle).not.toHaveBeenCalled();
+	h.inCheckout.mockReturnValue(false);
+	await emit(h.openOrders$, [record]);
+	expect(passes.mock.calls).toEqual([]);
+	expect(h.settle).toHaveBeenCalledTimes(1);
+	const [, fresh, allowed, , , options] = h.settle.mock.calls[0];
+	expect(options).toEqual({ held: true });
+	expect(allowed(fresh.payload)).toBe(true);
+	expect(record.payload.status).toBe('pos-partial');
+	expect(record.payload.total).toBe('3.00');
+	expect(record.payload.coupon_lines).toEqual([
+		{ code: 'credit7', discount: '7.00', discount_tax: '0' },
+	]);
+	expect(record.payload.meta_data).toEqual(ledger('captured', '3'));
+});
+
+it('store credit: a held part-paid order that captured money does not cover is left alone', async () => {
+	const { h, ready } = heldPartial('2');
+	await ready();
+	expect(h.settle).not.toHaveBeenCalled();
+});
+
+it('store credit: a held completion is refused at write time once a newer resident has local work', async () => {
+	const { h, record, ready } = heldPartial();
+	const passes: boolean[] = [];
+	h.settle.mockImplementation(async (_uuid, fresh, allowed) => {
+		passes.push(allowed(fresh.payload));
+		const newer = {
+			...record,
+			local: { dirty: true },
+			getLatest() {
+				return this;
+			},
+		};
+		Object.assign(record, { getLatest: () => newer });
+		passes.push(allowed(fresh.payload));
+		return undefined;
+	});
+	await ready();
+	expect(passes).toEqual([true, false]);
+});
+
+it.each([STORE_CREDIT_NEEDS_CONNECTION_REASON, STORE_CREDIT_EMPTY_REASON])(
+	'a held T3 refusal (%s) does not spin',
+	async (reasonKey) => {
+		const { h, record, ready } = heldPartial();
+		const refusal = { deny: { reasonKey } };
+		h.settle.mockResolvedValueOnce({ kind: 'refused', refusal, retry: retryable(reasonKey) });
+		await ready();
+		for (let turn = 0; turn < 3; turn++) await flush();
+		expect(h.settle.mock.calls.map((call) => call[5])).toEqual([{ held: true }]);
+		if (reasonKey === STORE_CREDIT_EMPTY_REASON) {
+			await emit(h.openOrders$, [record, order('other')]);
+			expect(h.settle.mock.calls.filter(([uuid]) => uuid === 'a')).toHaveLength(1);
+		}
+	}
+);
 
 it.each(['rejected', 'conflicted', 'needs-revision', 'checkout', 'server memory', 'temporary'])(
 	'defers %s and observes its release',
@@ -711,6 +928,53 @@ it.each<BoundaryOutcome>([
 });
 
 const exemptMeta = (value = 'yes') => [{ key: 'is_vat_exempt', value }];
+it('store credit: the tax-exempt repair skips a held figure and runs once local work is pending', async () => {
+	const record = heldCreditOrder();
+	record.payload.meta_data = exemptMeta('yes');
+	Object.assign(record.payload.line_items![0], { total_tax: '1', taxes: [{ total: '1' }] });
+	const h = start([]);
+	h.readCoupons.mockResolvedValue(creditContext);
+	h.openOrders$.next([record]);
+	await emit(h.references$, { ready: true, generation: '0:0' });
+	expect(h.repairTaxExempt).not.toHaveBeenCalled();
+	expect(h.settle).not.toHaveBeenCalled();
+	const dirty = Object.assign(order('a', record.payload), storeAnswer, { local: { dirty: true } });
+	await emit(h.openOrders$, [dirty]);
+	expect(h.repairTaxExempt).toHaveBeenCalledTimes(1);
+});
+
+it('store credit: a failed coupon read in the tax-exempt repair is observed and does not stop the pass', async () => {
+	const credit = heldCreditOrder();
+	credit.payload.meta_data = exemptMeta('yes');
+	Object.assign(credit.payload.line_items![0], { total_tax: '1', taxes: [{ total: '1' }] });
+	const plain = order('b', { meta_data: exemptMeta(), line_items: [{ total_tax: '1' }] });
+	const harness = start([]);
+	harness.readCoupons.mockRejectedValue(new Error('read failed'));
+	harness.openOrders$.next([credit, plain]);
+	await emit(harness.references$, { ready: true, generation: '0:0' });
+	expect(harness.observe).toHaveBeenCalledWith(
+		expect.objectContaining({ type: 'settlement.failed', uuid: 'a' })
+	);
+	expect(harness.repairTaxExempt.mock.calls.map(([record]) => record.uuid)).toEqual(['b']);
+});
+
+it('store credit: a repair dispatched on local work is refused at write time once the store figure is adopted', async () => {
+	const record = Object.assign(heldCreditOrder(), { local: { dirty: true } });
+	record.payload.meta_data = exemptMeta('yes');
+	Object.assign(record.payload.line_items![0], { total_tax: '1', taxes: [{ total: '1' }] });
+	const harness = start([]);
+	harness.readCoupons.mockResolvedValue(creditContext);
+	const validity: boolean[] = [];
+	harness.repairTaxExempt.mockImplementationOnce(async (_record, _exempt, valid) => {
+		validity.push(valid());
+		Object.assign(record, { local: undefined });
+		validity.push(valid());
+	});
+	harness.openOrders$.next([record]);
+	await emit(harness.references$, { ready: true, generation: '0:0' });
+	expect(validity).toEqual([true, false]);
+});
+
 it.each([
 	['no', 'yes', true],
 	['yes', 'no', false],
