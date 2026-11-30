@@ -886,6 +886,38 @@ it('store credit: the tax-exempt repair skips a held figure and runs once local 
 	expect(h.repairTaxExempt).toHaveBeenCalledTimes(1);
 });
 
+it('store credit: a failed coupon read in the tax-exempt repair is observed and does not stop the pass', async () => {
+	const credit = heldCreditOrder();
+	credit.payload.meta_data = exemptMeta('yes');
+	Object.assign(credit.payload.line_items![0], { total_tax: '1', taxes: [{ total: '1' }] });
+	const plain = order('b', { meta_data: exemptMeta(), line_items: [{ total_tax: '1' }] });
+	const harness = start([]);
+	harness.readCoupons.mockRejectedValue(new Error('read failed'));
+	harness.openOrders$.next([credit, plain]);
+	await emit(harness.references$, { ready: true, generation: '0:0' });
+	expect(harness.observe).toHaveBeenCalledWith(
+		expect.objectContaining({ type: 'settlement.failed', uuid: 'a' })
+	);
+	expect(harness.repairTaxExempt.mock.calls.map(([record]) => record.uuid)).toEqual(['b']);
+});
+
+it('store credit: a repair dispatched on local work is refused at write time once the store figure is adopted', async () => {
+	const record = Object.assign(heldCreditOrder(), { local: { dirty: true } });
+	record.payload.meta_data = exemptMeta('yes');
+	Object.assign(record.payload.line_items![0], { total_tax: '1', taxes: [{ total: '1' }] });
+	const harness = start([]);
+	harness.readCoupons.mockResolvedValue(creditContext);
+	const validity: boolean[] = [];
+	harness.repairTaxExempt.mockImplementationOnce(async (_record, _exempt, valid) => {
+		validity.push(valid());
+		Object.assign(record, { local: undefined });
+		validity.push(valid());
+	});
+	harness.openOrders$.next([record]);
+	await emit(harness.references$, { ready: true, generation: '0:0' });
+	expect(validity).toEqual([true, false]);
+});
+
 it.each([
 	['no', 'yes', true],
 	['yes', 'no', false],

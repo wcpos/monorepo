@@ -199,16 +199,24 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					const fresh = record.getLatest();
 					const flag = wooMetaCarrier.vatExempt(fresh.payload.meta_data);
 					const key = fingerprint(fresh);
+					let coupons: CouponContext | undefined;
+					const holds = (latest: CurrentOrderRecord) =>
+						!!coupons && holdsStoreFigure(latest, latest.payload, coupons);
+					const fail = (error: unknown) =>
+						void deps.observe({ type: 'settlement.failed', uuid, at: deps.now(), error });
 					const repair =
 						!fresh.payload.refunds?.length &&
 						needsTaxRepair(fresh.payload, lastFlag.get(uuid)) &&
-						!holdsStoreFigure(fresh, fresh.payload, await deps.readCoupons(fresh.payload));
+						(!hasCoupons(fresh) || (coupons = await deps.readCoupons(fresh.payload).catch(fail))) &&
+						!holds(fresh);
+					if (repair === undefined) continue;
+					const valid = () => current() && !holds(record.getLatest());
 					if (!repair) lastFlag.set(uuid, flag);
 					else if (repaired.get(uuid) !== key && (!needsReferences(fresh) || references.ready)) {
 						repaired.set(uuid, key);
 						try {
 							// The till's own toggle also trips this rule; equal meta and clean lines write nothing.
-							if (!isActionRefusal(await deps.repairTaxExempt(fresh, flag, current)))
+							if (!isActionRefusal(await deps.repairTaxExempt(fresh, flag, valid)))
 								lastFlag.set(uuid, flag);
 						} catch (error) {
 							deps.observe({ type: 'settlement.failed', uuid, at: deps.now(), error });
