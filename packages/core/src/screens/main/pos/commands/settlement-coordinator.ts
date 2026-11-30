@@ -13,6 +13,7 @@ import { forgetFailedStoreCreditPushes } from '../checkout/store-credit-facts';
 
 import type { BoundaryOutcome } from './boundary-commit';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
+import type { PosCouponContext } from '../hooks/use-coupon-context';
 import type { CartConfigInputs, OrderPayload } from './cart-config-for-order';
 
 export type RatesReady = { ready: boolean; generation: number };
@@ -48,6 +49,19 @@ export const needsReferences = (record: { payload: OrderPayload }) =>
 
 const hasCoupons = (record: { payload: OrderPayload }) =>
 	record.payload.coupon_lines?.some((line) => line.code != null);
+
+/** The till writes declared lines at 0, so a non-zero figure is the store's ack; the coordinator never re-zeroes an unknown figure. */
+export function holdsStoreFigure(
+	payload: Pick<OrderPayload, 'coupon_lines'>,
+	storeCalculated: ReadonlyMap<string, string> | undefined
+): boolean {
+	return !!payload.coupon_lines?.some(
+		(line) =>
+			typeof line.code === 'string' &&
+			storeCalculated?.has(line.code.toLowerCase()) &&
+			Number(line.discount ?? 0) + Number(line.discount_tax ?? 0) !== 0
+	);
+}
 
 export function needsTaxRepair(payload: OrderPayload, lastFlag: boolean | undefined): boolean {
 	const flag = wooMetaCarrier.vatExempt(payload.meta_data);
@@ -143,6 +157,8 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 		try {
 			// Collection reads must not hold a per-order mutation slot.
 			const coupons = await deps.readCoupons(record.payload);
+			const declared = (coupons as Partial<Pick<PosCouponContext, 'storeCalculated'>>)
+				.storeCalculated;
 			await enqueueOrderMutation(uuid, async (slot) => {
 				const fresh = (slot.order ?? record).getLatest();
 				const allowed = (payload: OrderPayload, ignoreCheckout = false) =>
@@ -155,7 +171,8 @@ export function createSettlementCoordinator(deps: Deps): { stop(): void } {
 					records.some((r) => r.uuid === uuid) &&
 					fingerprint(fresh, ignoreCheckout) === key &&
 					replayContentKey({ uuid, payload }) === content &&
-					!skips(payload, fresh, ignoreCheckout);
+					!skips(payload, fresh, ignoreCheckout) &&
+					!holdsStoreFigure(payload, declared);
 				if (allowed(fresh.payload)) await settle(uuid, fresh, allowed, coupons, slot);
 			});
 		} catch (error) {
