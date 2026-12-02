@@ -96,6 +96,9 @@ interface Props {
 	side?: 'left' | 'right';
 }
 
+// E2E-only trace for #3886.
+const isE2E = () => process.env.EXPO_PUBLIC_WCPOS_E2E === '1';
+
 /**
  * The one chrome for display settings: a side panel with the form in a scrolling body and
  * Close + Restore defaults in its footer. The POS forms and the pages' columns-only form both
@@ -115,6 +118,16 @@ function UISettingsDialog({
 	const t = useT();
 	const buttonPressHandlerRef = React.useRef<(() => void) | null>(null);
 
+	const openSettings = () => {
+		if (isE2E()) console.warn(`WCPOS_E2E ui-settings press ${triggerTestID ?? title}`);
+		setOpenDialog(true);
+	};
+
+	React.useEffect(() => {
+		if (openDialog && isE2E())
+			console.warn(`WCPOS_E2E ui-settings open committed ${triggerTestID ?? title}`);
+	}, [openDialog, triggerTestID, title]);
+
 	const setButtonPressHandler = React.useCallback((handler: (() => void) | null) => {
 		buttonPressHandlerRef.current = handler;
 	}, []);
@@ -131,7 +144,7 @@ function UISettingsDialog({
 		<ErrorBoundary>
 			<Dialog open={openDialog} onOpenChange={setOpenDialog}>
 				<Tooltip>
-					<TooltipTrigger asChild onPress={() => setOpenDialog(true)}>
+					<TooltipTrigger asChild onPress={openSettings}>
 						<IconButton
 							name="filters"
 							testID={triggerTestID}
