@@ -3346,6 +3346,182 @@ test('a watchdog kill is never retried, even when the log carries the startup-fl
 	}
 });
 
+test('iOS batch mode runs the whole suite in one maestro invocation', () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-batch-'));
+	try {
+		const flows = path.join(dir, 'apps/main/.maestro/flows');
+		mkdirSync(flows, { recursive: true });
+		writeFileSync(path.join(flows, '01-fake.yml'), '');
+		writeFileSync(path.join(flows, '02-fake.yml'), '');
+		mkdirSync(path.join(dir, 'bin'));
+		const first = '[Passed] 01-fake (0m 01s)';
+		const second = '[Passed] 02-fake (0m 01s)';
+		writeFileSync(
+			path.join(dir, 'bin/maestro'),
+			`#!/bin/sh\necho "$*" >> "$HOME/calls"\necho '${first}'\necho '${second}'\nexit 0\n`,
+			{ mode: 0o755 }
+		);
+		const result = runShell(step.run, {
+			cwd: dir,
+			env: {
+				PATH: `${dir}/bin:${process.env.PATH}`,
+				HOME: dir,
+				MAESTRO_UDID: 'fake',
+				IOS_SUITE_MODE: 'batch',
+			},
+		});
+		assert.equal(result.status, 0, result.stdout + result.stderr);
+		const calls = readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n');
+		assert.equal(calls.length, 1);
+		assert.match(calls[0], / apps\/main\/\.maestro$/);
+		const lines = readFileSync(path.join(dir, '.maestro/tests/suite.log'), 'utf8').split('\n');
+		assert.ok(lines.includes(first));
+		assert.ok(lines.includes(second));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('iOS batch mode fails the job when maestro fails', () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-batch-exit-'));
+	try {
+		const flows = path.join(dir, 'apps/main/.maestro/flows');
+		mkdirSync(flows, { recursive: true });
+		writeFileSync(path.join(flows, '01-fake.yml'), '');
+		writeFileSync(path.join(flows, '02-fake.yml'), '');
+		mkdirSync(path.join(dir, 'bin'));
+		writeFileSync(
+			path.join(dir, 'bin/maestro'),
+			'#!/bin/sh\necho "$*" >> "$HOME/calls"\necho "Assertion is false"\nexit 1\n',
+			{ mode: 0o755 }
+		);
+		const result = runShell(step.run, {
+			cwd: dir,
+			env: {
+				PATH: `${dir}/bin:${process.env.PATH}`,
+				HOME: dir,
+				MAESTRO_UDID: 'fake',
+				IOS_SUITE_MODE: 'batch',
+			},
+		});
+		assert.notEqual(result.status, 0, result.stdout + result.stderr);
+		assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, 1);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('iOS batch mode retries a driver-startup flake only before any flow ran', () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	for (const flowRan of [false, true]) {
+		const dir = mkdtempSync(path.join(tmpdir(), 'maestro-batch-retry-'));
+		try {
+			const flows = path.join(dir, 'apps/main/.maestro/flows');
+			mkdirSync(flows, { recursive: true });
+			writeFileSync(path.join(flows, '01-fake.yml'), '');
+			writeFileSync(path.join(flows, '02-fake.yml'), '');
+			mkdirSync(path.join(dir, 'bin'));
+			writeFileSync(
+				path.join(dir, 'bin/maestro'),
+				[
+					'#!/bin/sh',
+					'echo "$*" >> "$HOME/calls"',
+					'if [ "$(wc -l < "$HOME/calls")" -gt 1 ]; then exit 0; fi',
+					flowRan ? 'echo "[Passed] 01-fake (0m 01s)"' : '',
+					'echo "iOS driver not ready in time"',
+					'exit 1',
+				].join('\n'),
+				{ mode: 0o755 }
+			);
+			const result = runShell(step.run, {
+				cwd: dir,
+				env: {
+					PATH: `${dir}/bin:${process.env.PATH}`,
+					HOME: dir,
+					MAESTRO_UDID: 'fake',
+					IOS_SUITE_MODE: 'batch',
+				},
+			});
+			assert.equal(result.status, flowRan ? 1 : 0, result.stdout + result.stderr);
+			const calls = readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n');
+			assert.equal(calls.length, flowRan ? 1 : 2);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("iOS batch mode's suite watchdog kills a hung run and does not retry it", () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	assert.ok(step.run.includes('SUITE_DEADLINE_SECONDS=2700'));
+	const script = step.run.replace('SUITE_DEADLINE_SECONDS=2700', 'SUITE_DEADLINE_SECONDS=2');
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-batch-watchdog-'));
+	try {
+		const flows = path.join(dir, 'apps/main/.maestro/flows');
+		mkdirSync(flows, { recursive: true });
+		writeFileSync(path.join(flows, '01-fake.yml'), '');
+		writeFileSync(path.join(flows, '02-fake.yml'), '');
+		mkdirSync(path.join(dir, 'bin'));
+		writeFileSync(
+			path.join(dir, 'bin/maestro'),
+			'#!/bin/sh\necho "$*" >> "$HOME/calls"\necho "iOS driver not ready in time"\nsleep 60\n',
+			{ mode: 0o755 }
+		);
+		const started = Date.now();
+		const result = runShell(script, {
+			cwd: dir,
+			env: {
+				PATH: `${dir}/bin:${process.env.PATH}`,
+				HOME: dir,
+				MAESTRO_UDID: 'fake',
+				IOS_SUITE_MODE: 'batch',
+			},
+		});
+		const elapsed = (Date.now() - started) / 1000;
+		const output = result.stdout + result.stderr;
+		assert.notEqual(result.status, 0, output);
+		assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').length, 1);
+		assert.match(output, /exceeded 2s/);
+		assert.ok(elapsed < 30, `the step did not end promptly after the kill (${elapsed}s)`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('the iOS suite mode defaults to batch and per-flow stays one input away', () => {
+	const workflow = readWorkflow('e2e-native.yml');
+	const input = workflow.on.workflow_dispatch.inputs.ios_suite_mode;
+	assert.equal(input.type, 'choice');
+	assert.equal(input.default, 'batch');
+	assert.deepEqual(input.options, ['batch', 'per-flow']);
+	const step = findStep(workflow, 'ios', '📱 Run Maestro suite on simulator');
+	assert.equal(step.env.IOS_SUITE_MODE, "${{ inputs.ios_suite_mode || 'batch' }}");
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-batch-mode-'));
+	try {
+		const flows = path.join(dir, 'apps/main/.maestro/flows');
+		mkdirSync(flows, { recursive: true });
+		writeFileSync(path.join(flows, '01-fake.yml'), '');
+		writeFileSync(path.join(flows, '02-fake.yml'), '');
+		mkdirSync(path.join(dir, 'bin'));
+		writeFileSync(path.join(dir, 'bin/maestro'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+		const result = runShell(step.run, {
+			cwd: dir,
+			env: {
+				PATH: `${dir}/bin:${process.env.PATH}`,
+				HOME: dir,
+				MAESTRO_UDID: 'fake',
+				IOS_SUITE_MODE: 'nonsense',
+			},
+		});
+		assert.notEqual(result.status, 0);
+		assert.match(result.stdout + result.stderr, /unknown IOS_SUITE_MODE/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('both native platforms upload Maestro artifacts unconditionally', () => {
 	// iOS uploaded on failure() while Android uploaded on always(). Combined
 	// with the pipe bug above — a job that could not report failure —

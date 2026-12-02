@@ -69,6 +69,15 @@ on:
           - all
           - ios
           - android
+      # C4 (native E2E report, 2 Dec 2026): per-flow restarts the driver on every flow.
+      # Batch is on trial on the 18.6 pin; per-flow is the one-input fallback.
+      ios_suite_mode:
+        description: 'iOS: one maestro invocation for the whole suite (batch) or one per flow (per-flow, the iOS 26.x driver workaround)'
+        type: choice
+        default: batch
+        options:
+          - batch
+          - per-flow
 
 # LATEST HEAD WINS (owner ruling 2026-09-01): ~10 queued 1-2h runs blocked the
 # 1.10.5 release — "I only really care about the last PR; that's more important
@@ -1247,7 +1256,8 @@ jobs:
           nohup xcrun simctl io "$UDID" recordVideo --codec h264 --force \
             ~/.maestro/tests/screen.mp4 > /dev/null 2>&1 &
 
-      # One `maestro test` per flow, NOT batch mode: on iOS 26.x the XCUITest
+      # Since the iOS 18.6 pin (#1613), C4 trials one batch invocation by default.
+      # Select `ios_suite_mode: per-flow` for the workaround: on iOS 26.x the XCUITest
       # driver socket can die mid-suite with no recovery (maestro#3318; both
       # simulators in run 33074068139 lost the driver ~4 min in). Per-flow
       # invocation is the issue's confirmed workaround — each flow gets a
@@ -1286,6 +1296,9 @@ jobs:
           # threshold in the triage step below: no flow does twenty minutes of
           # real work, so past it the process is hung, not slow.
           FLOW_DEADLINE_SECONDS=1200
+          # Whole-suite watchdog for batch mode: 45 min is the experiment's target
+          # and leaves time to upload artifacts before the 60-minute job limit.
+          SUITE_DEADLINE_SECONDS=2700
           with_deadline() {
             local marker
             marker=$(mktemp)
@@ -1368,7 +1381,7 @@ jobs:
           }
           # Record a per-flow verdict AND duration, because nothing else does.
           # Android gets these lines free from a whole-directory `maestro test`;
-          # the iOS job runs one invocation per flow (see above) and a
+          # iOS per-flow mode runs one invocation per flow and a
           # single-flow invocation prints its steps and NO
           # `[Passed] <flow> (<duration>)` summary line. So iOS had no timing
           # signal of any kind — a flow could take 45 minutes and pass without
@@ -1387,6 +1400,30 @@ jobs:
               "$verdict" "$name" "$((seconds / 60))" "$((seconds % 60))" \
               | tee -a "$SUITE_LOG"
           }
+          run_suite() {
+            local log rc count
+            log=$(mktemp)
+            FLOW_DEADLINE_SECONDS="$SUITE_DEADLINE_SECONDS" with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro 2>&1 | tee -a "$SUITE_LOG" "$log"
+            rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && grep -q 'driver not ready in time' "$log" && ! grep -Eq '\[(Passed|Failed)\]' "$log"; then
+              echo "↻ driver startup flake before any flow — retrying the suite once"
+              FLOW_DEADLINE_SECONDS="$SUITE_DEADLINE_SECONDS" with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro 2>&1 | tee -a "$SUITE_LOG"
+              rc=${PIPESTATUS[0]}
+            fi
+            rm -f "$log"
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+              count=$(cat "$HOME/.maestro/tests"/*/maestro.log 2>/dev/null | grep -Fc 'xcTestDriverStatusCheck: [Failed]' || true)
+              echo "::warning title=iOS batch failure::driver status-check refusals: ${count} — if this is the driver dying mid-suite, record this run id; per-flow (ios_suite_mode) is the fallback"
+            fi
+            return "$rc"
+          }
+          mode="${IOS_SUITE_MODE:-per-flow}"
+          echo "::notice title=iOS suite mode::${mode}"
+          case "$mode" in
+            batch) run_suite || exit $?; exit 0 ;;
+            per-flow) ;;
+            *) echo "::error::unknown IOS_SUITE_MODE '${mode}' (batch or per-flow)"; exit 1 ;;
+          esac
           for flow in apps/main/.maestro/flows/*.yml; do
             echo "▶ ${flow}"
             started=$SECONDS
@@ -1398,6 +1435,7 @@ jobs:
             fi
           done
         env:
+          IOS_SUITE_MODE: ${{ inputs.ios_suite_mode || 'batch' }}
           # Maestro's XCUITest driver compiles and installs its runner on
           # first launch; macOS runners routinely exceed the 15s default —
           # every nightly since the 2026-08-06 promotion died here with
