@@ -7,6 +7,7 @@ import { DialogLabelsProvider } from '@wcpos/components/dialog';
 import { PropertyRowLabelsProvider } from '@wcpos/components/property-row';
 
 import { Splash, SplashProgressProvider } from '../screens/splash';
+import { HideNativeSplash } from '../screens/splash/hide-native-splash';
 import { AppStateProvider } from './app-state';
 import { NovuProvider } from './novu';
 import { TranslationProvider, useT } from './translations';
@@ -49,6 +50,7 @@ export function HydrationProviders({ children }: HydrationProvidersProps) {
 				 */
 				fallback={<Splash />}
 			>
+				<HideNativeSplash />
 				<AppStateProvider>
 					{/* Around the whole app: a throw here replaces it, so the fallback is the gate. */}
 					<ErrorBoundary FallbackComponent={FallbackScreen}>
