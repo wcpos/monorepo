@@ -1,7 +1,7 @@
 import { settleAggregate, snapshotFromOrderJSON } from '@wcpos/order-math';
 
 import { config } from '../../../../../jest/cart-write';
-import { crossesPaidBalanceBoundary, orderLocked } from './paid-balance-boundary';
+import { coveredPaidSale, crossesPaidBalanceBoundary, orderLocked } from './paid-balance-boundary';
 
 import type { OrderPayload } from './cart-config-for-order';
 import type { CurrentOrderRecord } from '../contexts/current-order';
@@ -70,6 +70,14 @@ const captured = { status: 'pos-partial', meta_data: ledger(payment('captured'))
 const offline = { meta_data: ledger(payment('authorized', true)) };
 const hold = { meta_data: ledger(payment('authorized')) };
 const inactive = { meta_data: ledger(payment('voided'), payment('failed')) };
+
+it.each([
+	['pos-open', '4.00', true],
+	['pos-open', '4.01', false],
+	['pos-partial', '4.00', false],
+] as const)('coveredPaidSale: %s with 4.00 captured against %s → %s', (status, total, expected) => {
+	expect(coveredPaidSale({ ...captured, status, total }, 2)).toBe(expected);
+});
 
 it.each<
 	[number, string, string | null, typeof declared | undefined, OrderPayload, boolean, boolean]
