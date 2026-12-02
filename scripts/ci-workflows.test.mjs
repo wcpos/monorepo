@@ -3244,6 +3244,47 @@ test('a failing Maestro flow fails the iOS job', () => {
 	}
 });
 
+test("the iOS step traces each flow's tail without changing its verdict", () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-tail-'));
+	try {
+		const flows = ['01-fake', '02-fake'];
+		const flowDir = path.join(dir, 'apps/main/.maestro/flows');
+		mkdirSync(flowDir, { recursive: true });
+		for (const flow of flows) {
+			writeFileSync(path.join(flowDir, `${flow}.yml`), '');
+		}
+		const bin = path.join(dir, 'bin');
+		mkdirSync(bin);
+		const maestro = path.join(bin, 'maestro');
+		writeFileSync(maestro, '#!/bin/sh\necho "Flow complete"\nexit 0\n', { mode: 0o755 });
+		const options = {
+			cwd: dir,
+			env: { HOME: dir, PATH: `${bin}:${process.env.PATH}`, MAESTRO_UDID: 'fake' },
+		};
+		const passed = runShell(step.run, options);
+		assert.equal(passed.status, 0, `${passed.stdout}${passed.stderr}`);
+		const traceFile = path.join(dir, '.maestro/tests/tail-trace.log');
+		assert.ok(existsSync(traceFile));
+		const trace = readFileSync(traceFile, 'utf8');
+		const timestamp = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`;
+		for (const flow of flows) {
+			for (const event of ['maestro-exited', 'pipeline-ended']) {
+				const line = new RegExp(`^${timestamp} ${event} ${flow} rc=0$`, 'gm');
+				assert.equal(trace.match(line)?.length, 1, `expected one ${event} for ${flow}: ${trace}`);
+			}
+		}
+		assert.doesNotMatch(passed.stdout, /^  (?:ps|lsof) /m);
+
+		writeFileSync(maestro, '#!/bin/sh\necho "Assertion is false"\nexit 1\n');
+		const failed = runShell(step.run, options);
+		assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
+		assert.match(readFileSync(traceFile, 'utf8'), /^.* maestro-exited 01-fake rc=1$/m);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('the iOS step still retries the driver-startup flake', () => {
 	// The pipefail fix must not turn the ONE retryable failure into a hard
 	// one. A maestro that fails the first call with the driver-startup text

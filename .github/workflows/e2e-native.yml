@@ -1286,6 +1286,23 @@ jobs:
           # threshold in the triage step below: no flow does twenty minutes of
           # real work, so past it the process is hung, not slow.
           FLOW_DEADLINE_SECONDS=1200
+          # C4 diagnostic (native E2E report, 2 Dec 2026): the unexplained gap from
+          # the last command to [Passed] is 6–91 s per flow. Distinguish maestro's
+          # exit from a process holding tee's pipe; remove once the cause is named.
+          trace_tail() {
+            {
+              local candidates xcode_pid
+              printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "${TRACE_FLOW:--}" "$2"
+              candidates=$(ps -A -o pid,ppid,pgid,etime,command)
+              candidates=$(grep -E 'xcodebuild|XCTRunner|maestro-driver|[m]aestro|java' <<< "$candidates")
+              {
+                sed '/^$/d; s/^/  ps /' <<< "$candidates"
+                for xcode_pid in $(awk '/xcodebuild/ {print $1}' <<< "$candidates"); do
+                  lsof -a -p "$xcode_pid" -d 0,1,2 | sed 's/^/  lsof /'
+                done
+              } | head -40
+            } 2>/dev/null >> "$HOME/.maestro/tests/tail-trace.log" || true
+          }
           with_deadline() {
             local marker
             marker=$(mktemp)
@@ -1310,6 +1327,9 @@ jobs:
             local watchdog=$!
             local rc=0
             wait "$pid" || rc=$?
+            if [[ -n "${TRACE_FLOW:-}" ]]; then
+              trace_tail maestro-exited "rc=$rc" || true
+            fi
             pkill -TERM -P "$watchdog" 2>/dev/null || true
             kill -TERM "$watchdog" 2>/dev/null || true
             wait "$watchdog" 2>/dev/null || true
@@ -1322,11 +1342,15 @@ jobs:
           }
           run_flow() {
             local flow="$1" log rc
+            local TRACE_FLOW="${flow##*/}"
+            TRACE_FLOW=${TRACE_FLOW%.yml}
             log=$(mktemp)
             # PIPESTATUS[0] is with_deadline's own status (pipefail would also
             # surface it, but the retry decision below needs the exact code).
             with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow" 2>&1 | tee "$log"
             rc=${PIPESTATUS[0]}
+            trace_tail pipeline-ended "rc=$rc" || true
+            TRACE_FLOW=
             if [ "$rc" -eq 0 ]; then
               return 0
             fi
