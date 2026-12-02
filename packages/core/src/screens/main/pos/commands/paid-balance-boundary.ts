@@ -52,6 +52,15 @@ export function crossesPaidBalanceBoundary({
 	);
 }
 
+export function coveredPaidSale(payload: OrderPayload, dp: number): boolean {
+	const netPaid = netPaidForBoundary(payload, dp);
+	return (
+		payload.status !== 'pos-partial' &&
+		netPaid > 0 &&
+		toMinor(payload.total, dp) <= toMinor(netPaid, dp)
+	);
+}
+
 export type OrderLockReaders = {
 	serverOwnsMoney: (uuid: string) => boolean;
 	orderSaveState: (uuid: string) => { kind: string } | null;
@@ -70,7 +79,6 @@ export function orderLocked(
 		storeCalculated?: ReadonlyMap<string, string>;
 	} = {}
 ) {
-	const netPaid = netPaidForBoundary(payload, dp);
 	const declared = options.storeCalculated;
 	// Contract T6 (D1): a store-credit line must never strand the cashier before money is settled.
 	const creditBeforePayment =
@@ -84,9 +92,7 @@ export function orderLocked(
 		(!options.allowNew && (record as { isNew?: boolean }).isNew) ||
 		hasLiveSettlementLeg(payload.meta_data) ||
 		activeAwaitingCustomer(payload.meta_data) ||
-		(payload.status !== 'pos-partial' &&
-			netPaid > 0 &&
-			toMinor(payload.total, dp) <= toMinor(netPaid, dp)) ||
+		coveredPaidSale(payload, dp) ||
 		['rejected', 'conflicted', 'needs-revision'].includes(
 			deps.orderSaveState(record.uuid)?.kind ?? ''
 		) ||

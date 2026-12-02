@@ -5,8 +5,11 @@ import { act, renderHook } from '@testing-library/react';
 
 import { barcodeLookupErrorCode, useBarcode } from './use-barcode';
 
+import type { OrderPayload } from '../commands/cart-config-for-order';
+
 const mockAddProduct = jest.fn();
 const mockAddVariation = jest.fn();
+let mockOrderPayload: OrderPayload;
 const mockReadCounting = jest.fn(async () => false);
 const mockShowCountingNotice = jest.fn();
 const mockReadPriceCheck = jest.fn(async (): Promise<false | 'closed' | 'unbound'> => false);
@@ -131,6 +134,13 @@ jest.mock('../hooks/use-action-context', () => ({
 jest.mock('../hooks/use-add-variation', () => ({
 	useAddVariation: () => ({ addVariation: mockAddVariation }),
 }));
+
+jest.mock('../contexts/current-order', () => ({
+	useCurrentOrderActions: () => ({
+		getCurrentOrderRecord: () => ({ getLatest: () => ({ payload: mockOrderPayload }) }),
+	}),
+}));
+jest.mock('../hooks/use-cart-config', () => ({ useCartConfigReader: () => () => ({ dp: 2 }) }));
 
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({
@@ -279,6 +289,7 @@ function renderBarcodeHook() {
 
 describe('useBarcode online escalation', () => {
 	beforeEach(() => {
+		mockOrderPayload = { status: 'pos-open', total: '10.00', meta_data: [] };
 		setSelectors('products', ['barcode']);
 		setSelectors('variations', ['barcode']);
 		mockShowOutOfStock = true;
@@ -352,6 +363,36 @@ describe('useBarcode online escalation', () => {
 		mockShowCountingNotice.mockReset();
 		mockReadPriceCheck.mockReset().mockResolvedValue(false);
 		mockShowPriceCheckNotice.mockReset();
+	});
+
+	const capturedCash = (amount: string) => {
+		const row = { id: 'leg', method_id: 'cash', amount, currency: 'USD', status: 'captured' };
+		return [{ key: '_wcpos_payments', value: { schema: 1, payments: [row] } }];
+	};
+
+	it('refuses a scan into a sale its payments already cover', async () => {
+		engineProducts.push(productDocument());
+		renderBarcodeHook();
+		mockOrderPayload = { ...mockOrderPayload, meta_data: capturedCash('10.00') };
+		await act(async () => scan());
+		expect(mockFindEngineProducts).not.toHaveBeenCalled();
+		expect(mockFetcher).not.toHaveBeenCalled();
+		expect(mockAddProduct).not.toHaveBeenCalled();
+		expect(mockToastShow).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'pos-paid-sale-scan-refused' })
+		);
+	});
+
+	it('a part-paid sale still takes a scan', async () => {
+		mockOrderPayload = {
+			...mockOrderPayload,
+			status: 'pos-partial',
+			meta_data: capturedCash('5.00'),
+		};
+		engineProducts.push(productDocument());
+		renderBarcodeHook();
+		await act(async () => scan());
+		expect(mockAddProduct).toHaveBeenCalledTimes(1);
 	});
 
 	it('refuses a scan while the drawer is counted, with the notice and no "not found"', async () => {
