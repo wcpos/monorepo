@@ -4311,6 +4311,93 @@ test('the blind-driver retry never touches a stateful later flow', () => {
 	}
 });
 
+test("the iOS retry stops leg 1's driver xcodebuild before it relaunches", () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+	for (const signature of ['startup', 'blind']) {
+		const dir = mkdtempSync(path.join(tmpdir(), `maestro-leftover-${signature}-`));
+		const pidFile = path.join(dir, 'leftover.pid');
+		try {
+			mkdirSync(path.join(dir, 'apps/main/.maestro/flows'), { recursive: true });
+			writeFileSync(path.join(dir, 'apps/main/.maestro/flows/01-clean-launch-connect.yml'), '');
+			mkdirSync(path.join(dir, 'bin'));
+			const failure =
+				signature === 'startup'
+					? ['echo "iOS driver not ready in time"']
+					: [
+							'mkdir -p "$HOME/.maestro/tests/run1"',
+							'for i in $(seq 1 12); do echo "[ INFO] xcuitest.installer.LocalXCTestInstaller.xcTestDriverStatusCheck: [Failed] Perform XCUITest driver status check" >> "$HOME/.maestro/tests/run1/maestro.log"; done',
+							'echo "Assertion is false: id: store-url-input is visible"',
+						];
+			writeFileSync(
+				path.join(dir, 'bin/maestro'),
+				[
+					'#!/bin/sh',
+					'if [ -f "$LEFTOVER_PID_FILE" ]; then',
+					'  if kill -0 "$(cat "$LEFTOVER_PID_FILE")" 2>/dev/null; then',
+					'    echo "leg 1 driver still alive"; exit 1',
+					'  fi',
+					'  exit 0',
+					'fi',
+					'sleep 300 </dev/null >/dev/null 2>&1 &',
+					'echo "$!" > "$LEFTOVER_PID_FILE"',
+					...failure,
+					'exit 1',
+				].join('\n'),
+				{ mode: 0o755 }
+			);
+			writeFileSync(
+				path.join(dir, 'bin/pgrep'),
+				[
+					'#!/bin/sh',
+					'case "$*" in',
+					'  *"xcodebuild test-without-building"*"id=fake"*)',
+					'    pid=$(cat "$LEFTOVER_PID_FILE")',
+					'    if kill -0 "$pid" 2>/dev/null; then echo "$pid"; fi',
+					'    exit 0 ;;',
+					'esac',
+					'exit 1',
+				].join('\n'),
+				{ mode: 0o755 }
+			);
+			const result = runShell(step.run, {
+				cwd: dir,
+				env: {
+					PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`,
+					HOME: dir,
+					MAESTRO_UDID: 'fake',
+					LEFTOVER_PID_FILE: pidFile,
+				},
+			});
+			assert.equal(result.status, 0, `${signature}: ${result.stdout}${result.stderr}`);
+			assert.match(result.stdout, /stopping leftover driver xcodebuild before the retry: \d+/);
+			assert.doesNotMatch(result.stdout, /leg 1 driver still alive/);
+		} finally {
+			if (existsSync(pidFile)) {
+				try {
+					process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
+				} catch (error) {
+					if (error.code !== 'ESRCH') throw error;
+				}
+			}
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test('the iOS boot step streams SpringBoard, PosterBoard and testmanagerd to their own log', () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Boot simulator and install app');
+	const script = step.run.replaceAll('\\\n', '');
+	assert.match(
+		script,
+		/log stream --style compact +--predicate 'process == "SpringBoard" OR process == "PosterBoard" OR process == "testmanagerd"' +> ~\/\.maestro\/tests\/system-console\.log/
+	);
+	assert.match(
+		script,
+		/log stream --style compact --level info +--predicate 'processImagePath CONTAINS "WCPOS"' +> ~\/\.maestro\/tests\/app-console\.log/
+	);
+	assert.match(script, /simctl bootstatus "\$UDID" -b[\s\S]*simctl install/);
+});
+
 test('the offline retry never re-runs into a transport that will not stabilise', () => {
 	// Codex on #1724: after the poll bound the old line re-ran unconditionally —
 	// a second confusing openLink red instead of "transport never stabilised".
