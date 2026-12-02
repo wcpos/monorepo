@@ -23,6 +23,19 @@ it('an unpaid on-hold order is not paid', () => {
 	expect(isPaidSale({ status: 'on-hold' })).toBe(false);
 });
 
+it('an on-hold order re-opens even with captured money', () => {
+	const cheque = { ...cash, method_id: 'cheque', amount: '10.00' };
+	expect(isPaidSale({ status: 'on-hold', meta_data: ledger(cheque) })).toBe(false);
+	expect(isPaidSale({ status: 'on-hold', date_paid_gmt: '2026-11-01T10:00:00' })).toBe(false);
+});
+
+it('an offline device authorization is paid', () => {
+	const card = { ...cash, method_id: 'card', capture_mode: 'device', status: 'authorized' };
+	const offline = { ...card, recorded_offline: true };
+	expect(isPaidSale({ status: 'completed', meta_data: ledger(offline) })).toBe(true);
+	expect(isPaidSale({ status: 'completed', meta_data: ledger(card) })).toBe(false);
+});
+
 it('a sale still being paid is never a paid sale', () => {
 	expect(isPaidSale({ status: 'failed', meta_data: ledger(cash) })).toBe(false);
 });

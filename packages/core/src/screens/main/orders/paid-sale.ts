@@ -1,4 +1,9 @@
-import { countsTowardPaid, effectiveRows, isCompletingStatus, readLedger } from '@wcpos/order-math';
+import {
+	effectiveRows,
+	isCompletingStatus,
+	isSettledPaymentRow,
+	readLedger,
+} from '@wcpos/order-math';
 
 /** #3184 ruling (Paul, 2026-11-01), carried to 2.0 (#3949): Re-open refuses a sale already paid. */
 export function isPaidSale(payload: {
@@ -7,10 +12,12 @@ export function isPaidSale(payload: {
 	transaction_id?: string | null;
 	meta_data?: Parameters<typeof readLedger>[0];
 }): boolean {
+	// On-hold means the money has not arrived (tender/store-settled.ts); the owner kept Re-open available (#3949).
+	if (payload.status === 'on-hold') return false;
 	if (!isCompletingStatus(payload.status ?? '')) return false;
 	return Boolean(
 		payload.date_paid_gmt ||
 		payload.transaction_id ||
-		effectiveRows(readLedger(payload.meta_data)).some(countsTowardPaid)
+		effectiveRows(readLedger(payload.meta_data)).some(isSettledPaymentRow)
 	);
 }

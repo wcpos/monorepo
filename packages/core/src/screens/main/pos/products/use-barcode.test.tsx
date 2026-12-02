@@ -387,7 +387,7 @@ describe('useBarcode online escalation', () => {
 		mockOrderPayload = {
 			...mockOrderPayload,
 			status: 'pos-partial',
-			meta_data: capturedCash('5.00'),
+			meta_data: capturedCash('10.00'),
 		};
 		engineProducts.push(productDocument());
 		renderBarcodeHook();
