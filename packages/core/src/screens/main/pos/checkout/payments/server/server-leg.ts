@@ -1,4 +1,4 @@
-import { isFinalPaymentStatus } from '@wcpos/order-math';
+import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import { isDefinitiveMoneyRefusal, moneyInMotionOf, moneyRefusalOf } from '@wcpos/sync-core';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
@@ -13,6 +13,15 @@ import type {
 import { legFinality, refusedBeforeSend, terminalBeforeSend } from '../leg-finality';
 
 const POLL_CADENCE_MS = 2000; // Wait after each response, not on a fixed interval.
+/** A void the store refused after a veto is re-sent this often: the card hold must be released (M18b). */
+export const VETO_VOID_RETRY_MS = 10000;
+/**
+ * A vetoed hold's void is sent at most this many times, then the leg stops and offers the
+ * cashier a way out (#3894): six sends at VETO_VOID_RETRY_MS is about a minute of a store that
+ * keeps refusing — long enough for a lock or a slow provider to clear, short enough that a
+ * customer is not kept at the counter. The hold record is kept, so a later resume tries again.
+ */
+export const VETO_VOID_MAX_ATTEMPTS = 6;
 const BACKOFF_MS = [2000, 4000, 8000, 15000]; // Bound transport pressure without giving up.
 const UNSTABLE_AFTER = 3; // Surface sustained connection loss to the cashier.
 const DEADLINE_MS = 300_000; // Check finality before requesting cancellation at five minutes.
@@ -39,10 +48,20 @@ export interface ServerLegState {
 	deadlineHandled: boolean;
 	capturing: boolean;
 	captureFailed: boolean;
+	/** A capture the store vetoed (contract M18): its sentence, and whether the hold is unreleased;
+	 * `stalled` once the capped void attempts are spent (#3894). */
+	veto?: { message: string | null; held: boolean; stalled?: true };
 	error: { code: string; message: string } | null;
 	clientEvents: PaymentEvent[];
 }
+/** The durable record of vetoed holds (#3893): a resumed leg that finds its row here voids, never captures. */
+export interface VetoedHolds {
+	read: (rowId: string) => Promise<{ message: string | null } | null>;
+	record: (rowId: string, message: string | null) => Promise<void>;
+	clear: (rowId: string) => Promise<void>;
+}
 export interface ServerLegDeps {
+	vetoedHolds?: VetoedHolds;
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 	get: (url: string) => Promise<{ data: unknown }>;
 	setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -67,7 +86,7 @@ function errorResponse(error: unknown) {
 		? (response as {
 				status?: number;
 				data?: PaymentRefusalBody & {
-					data: PaymentRefusalBody['data'] & { payment_id?: unknown };
+					data: PaymentRefusalBody['data'] & { payment_id?: unknown; vetoed?: boolean };
 				};
 			})
 		: undefined;
@@ -101,7 +120,9 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	const listeners = new Set<() => void>();
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let sequence = 0;
+	let vetoVoids = 0;
 	let stopped = false;
+	let restored = !input.resume || !deps.vetoedHolds;
 	let captureAttempted = false;
 	let deadlineRead = false;
 	let awaitingRejoinedStatus = false;
@@ -190,6 +211,12 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		return current(seq);
 	};
 	const afterResponse = async (route: Route) => {
+		// A vetoed leg ends only on a final row the store answered (M18b): until then it is held and re-sends its void.
+		if (state.veto && !isFinalPaymentStatus(state.row.status)) {
+			setState({ veto: { ...state.veto, held: true }, phase: 'polling', capturing: false });
+			schedule(VETO_VOID_RETRY_MS, 'void');
+			return;
+		}
 		if (deadlineRead && route === 'status') {
 			deadlineRead = false;
 			if (!state.cancelRequested) {
@@ -238,6 +265,18 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	};
 	async function request(route: Route, reason?: string) {
 		if (!active()) return;
+		if (route === 'void' && state.veto) {
+			if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
+				clearTimer();
+				setState({
+					veto: { ...state.veto, held: true, stalled: true },
+					phase: 'polling',
+					capturing: false,
+				});
+				return;
+			}
+			vetoVoids++;
+		}
 		clearTimer();
 		const seq = ++sequence;
 		const url = `orders/${input.orderId}/payments/${state.row.id}/${route}`;
@@ -272,7 +311,17 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			// A failed request moved nothing on the server, so the last mirrored revision still
 			// holds: the flag clears here, and the deadline cancel inside handleError voids at once.
 			if (seq === sequence) inFlight = null;
-			if (current(seq)) await handleError(error, route, seq);
+			if (current(seq)) {
+				await handleError(error, route, seq);
+			} else if (stopped && route === 'capture' && deps.vetoedHolds) {
+				// #3901: the resumed leg voids the hold; the stopped leg sends nothing.
+				const body = errorResponse(error)?.data;
+				if (body?.data?.vetoed === true) {
+					await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+						log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+					});
+				}
+			}
 			return;
 		}
 		// Answered: the poster settles the intent's journal entry with this answer.
@@ -323,6 +372,23 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			};
 		}
 
+		if (route === 'capture' && body?.data?.vetoed === true) {
+			setState({
+				veto: { message: body.message ?? null, held: false },
+				error: changes.error ?? null,
+				capturing: false,
+				captureFailed: false,
+			});
+			event(body.message ?? 'vetoed', 'error');
+			// Preserve the veto across reloads before sending its void (#3893).
+			if (deps.vetoedHolds) {
+				await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+					log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+				});
+			}
+			await cancel('vetoed');
+			return;
+		}
 		if (
 			body?.data?.payment &&
 			!(await applyResponse(
@@ -336,6 +402,19 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		if (!current(seq)) return;
 		// A poll that failed while a cancel waited on it: the void answers either way.
 		if (route === 'status' && (await voidAfterAnswer())) return;
+		const definitive = route === 'status' || isDefinitiveMoneyRefusal(moneyRefusalOf(error));
+		if (
+			state.veto &&
+			route === 'void' &&
+			definitive &&
+			code !== 'wcpos_payment_not_found' &&
+			code !== 'wcpos_invalid_transition'
+		) {
+			const veto = { ...state.veto, held: true };
+			setState({ ...changes, veto, phase: 'polling', capturing: false });
+			schedule(VETO_VOID_RETRY_MS, 'void');
+			return;
+		}
 		const inMotion = moneyInMotionOf(moneyRefusalOf(error));
 		if (route === 'intent' && inMotion?.kind === 'payment') {
 			// A definitive answer (the poster settled this intent): the leg follows the live one.
@@ -358,6 +437,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		}
 		if (code === 'wcpos_payment_locked') {
 			const delay = (body?.data?.retry_after ?? POLL_CADENCE_MS / 1000) * 1000;
+			const held = state.veto && { veto: { ...state.veto, held: true } };
 			// The lock was held and nothing ran (ADR 0040 §1.3): the money command stays journaled,
 			// and only a re-send of it answers it. A status read cannot: an intent that never ran
 			// reads `not_found`, a capture leaves the row authorized. So the same command goes out
@@ -370,14 +450,18 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 					route === 'intent'
 						? { phase: 'creating' }
 						: route === 'void'
-							? { phase: 'cancelling', capturing: false }
+							? { phase: 'cancelling', capturing: false, ...held }
 							: { phase: 'polling', capturing: true }
 				);
-			schedule(delay, route);
+			schedule(delay, state.veto && route === 'status' ? 'void' : route);
 			return;
 		}
 		if (code === 'wcpos_invalid_transition' && (route === 'capture' || route === 'void')) {
-			setState({ capturing: false, phase: 'polling' });
+			setState({
+				capturing: false,
+				phase: 'polling',
+				...(state.veto && { veto: { ...state.veto, held: true } }),
+			});
 			schedule(0);
 			return;
 		}
@@ -402,9 +486,9 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		// the rule its journal uses (sync-core `isDefinitiveMoneyRefusal`): an answer the journal
 		// keeps for a re-send (a 426, a proxy's bare 4xx) must not end the leg, or a later re-send
 		// could authorize after the cashier was told it failed. A status read is no command.
-		const definitive = route === 'status' || isDefinitiveMoneyRefusal(moneyRefusalOf(error));
 		if (
 			definitive &&
+			!(state.veto && route === 'status') &&
 			(code?.startsWith('wcpos_') || refusedIntent) &&
 			response?.status !== undefined &&
 			response.status >= 400 &&
@@ -443,6 +527,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		setState({
 			capturing: false,
 			consecutiveErrors: count,
+			...(state.veto && { veto: { ...state.veto, held: true } }),
 			unstable: count >= UNSTABLE_AFTER,
 			phase: route === 'intent' ? 'creating' : resend ? 'cancelling' : 'polling',
 		});
@@ -452,7 +537,8 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			await cancel('deadline');
 			return;
 		}
-		schedule(BACKOFF_MS[Math.min(count - 1, BACKOFF_MS.length - 1)], resend ? route : 'status');
+		const nextRoute = resend ? route : state.veto && route === 'status' ? 'void' : 'status';
+		schedule(BACKOFF_MS[Math.min(count - 1, BACKOFF_MS.length - 1)], nextRoute);
 	}
 	async function tick() {
 		if (!active()) return;
@@ -499,9 +585,11 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	}
 	async function capture() {
 		if (
+			!restored ||
 			!active() ||
 			state.phase !== 'polling' ||
 			state.capturing ||
+			state.veto ||
 			state.cancelRequested ||
 			state.row.status !== 'authorized'
 		)
@@ -511,13 +599,13 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		await request('capture');
 	}
 	async function checkNow() {
-		if (!active() || state.phase !== 'polling' || state.capturing) return;
+		if (!restored || !active() || state.phase !== 'polling' || state.capturing) return;
 		sequence++;
 		clearTimer();
 		await tick();
 	}
 	async function release() {
-		if (!active() || !state.releaseAvailable) return;
+		if (!active() || !(state.releaseAvailable || state.veto?.stalled)) return;
 		sequence++;
 		clearTimer();
 		const seq = sequence;
@@ -550,7 +638,29 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		clearTimer();
 		finality.stop();
 	}
-	if (input.resume) schedule(0);
+	async function restore(vetoedHolds: VetoedHolds) {
+		// An unreadable veto must never turn into a capture (#3893).
+		const hold = await vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+		if (!active()) return;
+		if (hold) {
+			voidReason = 'vetoed';
+			setState({ veto: { message: hold.message, held: true }, cancelRequested: true });
+		}
+		restored = true;
+		schedule(0, hold ? 'void' : 'status');
+	}
+	if (input.resume) {
+		// Don't poll or capture until the durable veto is known (#3893).
+		const storeVeto = storeCaptureVeto(input.row);
+		if (storeVeto) {
+			// #3904: the store marked this row's capture refused (M18): void it, as a local hold would.
+			voidReason = 'vetoed';
+			restored = true;
+			setState({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
+			schedule(0, 'void');
+		} else if (deps.vetoedHolds) void restore(deps.vetoedHolds);
+		else schedule(0);
+	}
 	return {
 		start,
 		cancel,

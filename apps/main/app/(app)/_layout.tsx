@@ -27,6 +27,7 @@ import { NewCustomerLinkBridge } from '@wcpos/core/screens/main/pos/cart/new-cus
 import { TaxLocationLockedBridge } from '@wcpos/core/screens/main/orders/tax-location-locked-bridge';
 import { TerminalPaymentsBridge } from '@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge';
 import { ScanHubProvider } from '@wcpos/core/screens/main/hooks/barcodes/scan-hub-context';
+import { useStoreCalculatedCouponTypes } from '@wcpos/core/screens/main/hooks/use-coupon-types';
 import { UpdateRequired } from '@wcpos/core/screens/main/update-required';
 import { CompatGate } from '@wcpos/core/screens/main/compat-gate';
 import { OnlineStatusProvider, useOnlineStatus } from '@wcpos/hooks/use-online-status';
@@ -43,6 +44,7 @@ import { SyncConfigBridge } from '../../components/sync-config-bridge';
 import { useNavigationBackground } from '../../components/use-navigation-background';
 import { setAppOnlineStatus } from '../../lib/connectivity';
 import { setPullsPaused } from '../../lib/pulls-paused';
+import { setStoreCalculatedCouponTypes } from '../../lib/store-calculated-coupon-types';
 import {
 	createAppSyncEngine,
 	createSessionFetcherOptions,
@@ -77,6 +79,15 @@ export const unstable_settings = {
 	// Ensure that reloading on `/modal` keeps a back button present.
 	anchor: '(drawer)',
 };
+
+function StoreCalculatedCouponTypesBridge() {
+	const types = useStoreCalculatedCouponTypes();
+	React.useEffect(() => {
+		setStoreCalculatedCouponTypes(types);
+		return () => setStoreCalculatedCouponTypes(null);
+	}, [types]);
+	return null;
+}
 
 function AppStack() {
 	// Signing out unmounts this stack, but the cached engine must keep sending sales.
@@ -215,6 +226,7 @@ function AppStack() {
 	return (
 		<QueryProvider localDB={storeDB} engine={engine} locale={locale}>
 			<ExtraDataProvider>
+				<StoreCalculatedCouponTypesBridge />
 				<SyncConfigBridge />
 				{/* Under BOTH providers on purpose. The online-status provider: a REST client
 				    rendered above it reads the context default ("offline") and sets the

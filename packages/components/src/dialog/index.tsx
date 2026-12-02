@@ -140,6 +140,26 @@ export function DialogContent(allProps: DialogContentProps): React.JSX.Element |
 		</DialogPrimitive.Portal>
 	);
 }
+function DescribedByGuard({
+	panel,
+}: {
+	panel: React.RefObject<DialogPrimitive.ContentRef | null>;
+}) {
+	const describedBy = React.useRef<string | null>(null);
+	// Radix always names its description id, and rn-primitives has no prop to override it.
+	// Without a DialogDescription the reference dangles and Radix warns (#3511).
+	// This effect runs inside the content, before Radix's own mount check.
+	React.useEffect(() => {
+		const dialog = (panel.current as unknown as HTMLElement | null)?.closest?.('[role="dialog"]');
+		if (!dialog) return;
+		const id = dialog.getAttribute('aria-describedby') ?? describedBy.current;
+		if (!id) return;
+		describedBy.current = id;
+		if (document.getElementById(id)) dialog.setAttribute('aria-describedby', id);
+		else dialog.removeAttribute('aria-describedby');
+	});
+	return null;
+}
 function DialogPanel(allProps: DialogContentProps) {
 	const labels = useDialogLabels();
 	const { size = 'md', className, children, ...rest } = allProps;
@@ -160,9 +180,11 @@ function DialogPanel(allProps: DialogContentProps) {
 		...closeProps
 	} = closeButtonProps ?? {};
 	const { presentation, deferAutoFocus, onPanelNode, fill, insetTop } = useOverlay();
+	const panelRef = React.useRef<DialogPrimitive.ContentRef>(null);
 	const composedRef = useComposedRefs(
 		ref,
-		onPanelNode as unknown as React.Ref<DialogPrimitive.ContentRef>
+		onPanelNode as unknown as React.Ref<DialogPrimitive.ContentRef>,
+		panelRef
 	);
 	const { open } = DialogPrimitive.useRootContext();
 	// The sheet and a native full-height panel paint their own insets; 4 units keep the `py-4` the class gives.
@@ -209,6 +231,7 @@ function DialogPanel(allProps: DialogContentProps) {
 			{...EXIT_MARK}
 			{...props}
 		>
+			{isWeb ? <DescribedByGuard panel={panelRef} /> : null}
 			{children}
 			<View
 				className={cn(

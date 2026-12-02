@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { useObservableState } from 'observable-hooks';
+import { catchError, from, map, of } from 'rxjs';
+
 import { type EngineRecord, useDocField, useQueryRuntime } from '@wcpos/query';
 
 import { setTaxExempt, type TaxExemptDeps } from './tax-exempt';
@@ -10,6 +13,7 @@ import { useOrderLockReaders } from './use-order-lock-readers';
 import { orderLocked } from './paid-balance-boundary';
 import { writeOrderChanges } from './write-order-changes';
 import { useLocalMutation } from '../../hooks/mutations/use-local-mutation';
+import { useStoreCalculatedCouponTypes } from '../../hooks/use-coupon-types';
 import { useCartConfigReader } from '../hooks/use-cart-config';
 import { useActionContext } from '../hooks/use-action-context';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
@@ -19,6 +23,31 @@ import { presentActionRefusal } from '../../../../extensions/actions/present';
 import { useStoreSession } from '../../../../contexts/app-state';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
+import type { OrderPayload } from './cart-config-for-order';
+
+const NO_STORE_CALCULATED: ReadonlyMap<string, string> = new Map();
+/** Contract T6 (D1): the store-calculated codes the Tax exempt row locks by, read as `setTaxExempt` reads them. */
+export function useStoreCalculatedCodes(
+	couponLines: OrderPayload['coupon_lines']
+): ReadonlyMap<string, string> {
+	const runtime = useQueryRuntime();
+	const storeCalculatedTypes = useStoreCalculatedCouponTypes();
+	const key = JSON.stringify(
+		couponLines?.flatMap(({ code }) => (code != null ? [code] : [])) ?? []
+	);
+	const observable = React.useMemo(() => {
+		const codes: string[] = JSON.parse(key);
+		if (!storeCalculatedTypes.size || !codes.length) return of(NO_STORE_CALCULATED);
+		const lines = codes.map((code) => ({ code }));
+		return from(
+			readCouponContext(runtime, { lineItems: [], couponLines: lines, storeCalculatedTypes })
+		).pipe(
+			map(({ storeCalculated }) => storeCalculated),
+			catchError(() => of(NO_STORE_CALCULATED))
+		);
+	}, [runtime, storeCalculatedTypes, key]);
+	return useObservableState(observable, NO_STORE_CALCULATED);
+}
 
 export function useWcVersion() {
 	const { site } = useStoreSession();
@@ -32,6 +61,7 @@ export function useWcVersion() {
 }
 
 export function useTaxExemptDeps(): TaxExemptDeps {
+	const storeCalculatedTypes = useStoreCalculatedCouponTypes();
 	const { localPatch } = useLocalMutation();
 	const commitAtBoundary = useBoundaryCommit(localPatch);
 	const configForOrder = useCartConfigReader();
@@ -54,6 +84,7 @@ export function useTaxExemptDeps(): TaxExemptDeps {
 				readCouponContext(runtime, {
 					lineItems: payload.line_items ?? [],
 					couponLines: payload.coupon_lines ?? [],
+					storeCalculatedTypes,
 				}),
 			references: () => waitForCouponReferences(runtime.engine),
 			readTaxStatuses: (lines) => readCatalogTaxStatuses(runtime.engine, lines),
@@ -67,6 +98,7 @@ export function useTaxExemptDeps(): TaxExemptDeps {
 			actor,
 			reportEngineWarnings,
 			runtime,
+			storeCalculatedTypes,
 			wcVersion,
 		]
 	);

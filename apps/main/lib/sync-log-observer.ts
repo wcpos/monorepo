@@ -618,6 +618,15 @@ export const CONFORMANCE_TABLE = {
 		level: (_event, fields) => (fields.roundingClass === 'sub-cent' ? 'info' : 'error'),
 		message: recordMessage('server totals differ from the till'),
 	},
+	// Calculating a declared store-calculated coupon is the store doing its job.
+	// Log it at info with no error code.
+	'push.store-calculated-coupon': {
+		operationType: 'sync.money',
+		outcome: 'ok',
+		code: null,
+		level: 'info',
+		message: recordMessage('store calculated a coupon'),
+	},
 	// The store demanded a revision the till could not obtain, and the row parks
 	// for the same Store health resolution as a conflict. There is no field to
 	// fix, so SYNC211 sent the cashier looking for one.

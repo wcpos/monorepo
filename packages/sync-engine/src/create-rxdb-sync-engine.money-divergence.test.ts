@@ -27,7 +27,11 @@ import {
 import type { StoreScopeIdentity, SyncEvent, SyncObserver } from '@wcpos/sync-core';
 
 import { createEngineHarness, remoteId } from './testing';
-import { type EngineEvent, type RxdbSyncEngine } from './create-rxdb-sync-engine';
+import {
+	type EngineEvent,
+	type RxdbSyncEngine,
+	type RxdbSyncEnginePorts,
+} from './create-rxdb-sync-engine';
 
 setPremiumFlag();
 
@@ -77,7 +81,11 @@ type Serialize = (payload: Record<string, unknown>) => Record<string, unknown>;
 /** Render the stored payload the way the live server does (six-decimal strings). */
 const toSixDecimals: Serialize = () => serverPayload();
 
-function engineWith(input: { serialize?: Serialize; diagnostics?: SyncObserver }): {
+function engineWith(input: {
+	serialize?: Serialize;
+	diagnostics?: SyncObserver;
+	ports?: Partial<RxdbSyncEnginePorts>;
+}): {
 	engine: RxdbSyncEngine;
 	server: ReturnType<typeof createFakeWriteServer>;
 } {
@@ -90,6 +98,7 @@ function engineWith(input: { serialize?: Serialize; diagnostics?: SyncObserver }
 		mode: 'manual',
 		fetch: (url, init) => server.fetch(url, init as never),
 		diagnostics: input.diagnostics,
+		ports: input.ports,
 		awaitReady: false,
 	}).engine;
 	return { engine, server };
@@ -164,6 +173,7 @@ async function pendingMutationCount(engine: RxdbSyncEngine): Promise<number> {
 async function saveOracleOrder(input: {
 	serialize?: Serialize;
 	payload?: Record<string, unknown>;
+	ports?: Partial<RxdbSyncEnginePorts>;
 }): Promise<{
 	engine: RxdbSyncEngine;
 	server: ReturnType<typeof createFakeWriteServer>;
@@ -174,6 +184,7 @@ async function saveOracleOrder(input: {
 	const diagnostics: SyncEvent[] = [];
 	const { engine, server } = engineWith({
 		...(input.serialize ? { serialize: input.serialize } : {}),
+		ports: input.ports,
 		diagnostics: (event) => diagnostics.push(event),
 	});
 	await engine.ready;
@@ -201,6 +212,104 @@ async function saveOracleOrder(input: {
 function divergenceEvents(events: EngineEvent[]) {
 	return events.filter((event) => event.type === 'order-money-divergence');
 }
+
+describe('store-calculated coupon at the durable order ack', () => {
+	function saveCreditOrder(types: ReadonlySet<string> | null, storeTotal = '50.000000') {
+		const coupon = {
+			code: 'rr3m1',
+			discount: '0',
+			discount_tax: '0',
+			meta_data: [{ key: '_woocommerce_pos_uuid', value: '7725aa76-1111-4111-8111-aaaaaaaaaaaa' }],
+		};
+		return saveOracleOrder({
+			ports: { storeCalculatedCouponTypes: () => types },
+			payload: {
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: ORDER_UUID }],
+				line_items: [
+					{
+						product_id: 1,
+						quantity: 1,
+						subtotal: '100.000000',
+						total: '100.000000',
+						meta_data: [{ key: '_woocommerce_pos_uuid', value: ORDER_MONEY_ORACLE_LINE_UUID }],
+					},
+				],
+				coupon_lines: [coupon],
+				total: '100.00',
+				total_tax: '0.00',
+				discount_total: '0.00',
+				discount_tax: '0.00',
+			},
+			serialize: (payload) => ({
+				...payload,
+				total: storeTotal,
+				total_tax: '0.000000',
+				discount_total: '50.000000',
+				discount_tax: '0.000000',
+				coupon_lines: [
+					{
+						id: 18,
+						code: 'rr3m1',
+						discount: '50.000000',
+						discount_tax: '0.000000',
+						meta_data: [
+							{ key: 'coupon_info', value: [27, 'rr3m1', 'smart_coupon', 50] },
+							{ key: '_woocommerce_pos_uuid', value: '720fcf39-1111-4111-8111-aaaaaaaaaaaa' },
+						],
+					},
+				],
+			}),
+		});
+	}
+
+	it('E1 logs the declared store credit once at info instead of emitting a divergence', async () => {
+		const run = await saveCreditOrder(new Set(['smart_coupon']));
+		try {
+			expect(divergenceEvents(run.events)).toEqual([]);
+			expect(run.diagnostics.filter(({ type }) => type === 'push.money-divergence')).toEqual([]);
+			expect(
+				run.diagnostics.filter(({ type }) => type === 'push.store-calculated-coupon')
+			).toMatchObject([
+				{
+					level: 'info',
+					fields: {
+						couponCodes: 'rr3m1',
+						detail: expect.stringContaining('discount 0 -> 50.000000'),
+					},
+				},
+			]);
+		} finally {
+			await run.dispose();
+		}
+	});
+
+	it('E2 keeps the error and divergence event when the catalogue is unknown', async () => {
+		const run = await saveCreditOrder(null);
+		try {
+			expect(divergenceEvents(run.events)).toHaveLength(1);
+			expect(run.diagnostics.filter(({ type }) => type === 'push.money-divergence')).toMatchObject([
+				{ level: 'error' },
+			]);
+			expect(run.diagnostics.filter(({ type }) => type === 'push.store-calculated-coupon')).toEqual(
+				[]
+			);
+		} finally {
+			await run.dispose();
+		}
+	});
+
+	it('E3 emits and logs only the unexplained order total', async () => {
+		const run = await saveCreditOrder(new Set(['smart_coupon']), '49.000000');
+		try {
+			expect(divergenceEvents(run.events)).toMatchObject([{ fields: [{ field: 'total' }] }]);
+			expect(run.diagnostics.filter(({ type }) => type === 'push.money-divergence')).toMatchObject([
+				{ level: 'error', fields: { divergentFields: 'total' } },
+			]);
+		} finally {
+			await run.dispose();
+		}
+	});
+});
 
 describe('(a) precision preservation — an ack that only RE-SPELLS money must not touch the resident', () => {
 	it('keeps the POS spelling against the live six-decimal ack', async () => {

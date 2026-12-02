@@ -146,8 +146,64 @@ const base: TerminalLegState = {
 	reader: 'reader',
 	orderNumber: '42',
 };
-const actions = ['cancel', 'capture-retry', 'release', 'retry', 'another'];
-const cases: [Partial<TerminalLegState>, string, string[]][] = [
+const actions = ['cancel', 'capture-retry', 'release', 'release-held', 'retry', 'another'];
+const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
+	[
+		{ veto: { message: null, held: true, stalled: true }, cancelRequested: true },
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC17',
+	],
+	[
+		{
+			veto: { message: null, held: true, stalled: true },
+			cancelRequested: true,
+			releaseAvailable: true,
+		},
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC18',
+	],
+	[
+		{
+			phase: 'final',
+			outcome: 'released',
+			veto: { message: 'Store says no', held: true, stalled: true },
+		},
+		"A card hold may remain. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['another'],
+		'VC19',
+	],
+	[
+		{ veto: { message: 'Store says no', held: false }, phase: 'cancelling' },
+		'Store says no',
+		[],
+		'V1',
+	],
+	[
+		{ veto: { message: null, held: true }, cancelRequested: true },
+		'The store refused this payment. The card was not charged, but the hold is still on it. The till keeps trying to release it.',
+		[],
+		'V2',
+	],
+	[
+		{ phase: 'final', outcome: 'voided', veto: { message: 'Store says no', held: false } },
+		'Store says no',
+		['another'],
+		'V3',
+	],
+	[
+		{ phase: 'final', outcome: 'failed', veto: { message: null, held: false } },
+		'The store refused this payment. Check the new total and try again.',
+		['another'],
+		'V4',
+	],
+	[
+		{ phase: 'final', outcome: 'captured', veto: { message: 'Store says no', held: false } },
+		'',
+		[],
+		'V5',
+	],
 	[{ phase: 'creating' }, 'Starting the terminal…', ['cancel']],
 	[{}, 'Waiting for the customer on the terminal', ['cancel']],
 	[{ unstable: true }, 'Waiting for the customer on the terminal', ['cancel']],
@@ -216,7 +272,9 @@ function renderLeg(changes: Partial<TerminalLegState> = {}, extra: Partial<Tende
 		},
 	});
 }
-it.each(cases)('renders the terminal state %j', (changes, status, present) => {
+it.each(
+	cases.map(([changes, status, present, id]) => ({ changes, status, present, id: id ?? '' }))
+)('$id renders the terminal state $changes', ({ changes, status, present }) => {
 	renderLeg(changes);
 	expect(screen.queryByTestId('checkout-terminal-status')?.textContent ?? '').toBe(status);
 	for (const action of actions) {
@@ -224,6 +282,16 @@ it.each(cases)('renders the terminal state %j', (changes, status, present) => {
 		expect(Boolean(button)).toBe(present.includes(action));
 		if (button) expect((button as HTMLButtonElement).disabled).toBe(changes.phase === 'cancelling');
 	}
+});
+it('VC20 the way-out button releases the leg', () => {
+	const flow = renderLeg({
+		veto: { message: null, held: true, stalled: true },
+		cancelRequested: true,
+	});
+	const button = screen.getByTestId('checkout-terminal-release-held');
+	expect(button.textContent).toBe('Stop and pay another way');
+	fireEvent.click(button);
+	expect(flow.terminal.releaseTerminalLeg).toHaveBeenCalledTimes(1);
 });
 // The wobble is a line in the log, not a second sentence under the status (said once).
 it('reads the connection warning as a log line', () => {

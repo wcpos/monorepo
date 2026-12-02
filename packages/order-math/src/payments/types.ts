@@ -161,6 +161,15 @@ export interface PaymentRefundEntry {
 	provider_ref: string | null;
 }
 
+/** #3904: the store's mark on a row whose capture it refused; replicated, absent on older stores. */
+export interface PaymentCaptureVeto {
+	code: string;
+	message: string;
+	/** ISO-8601 GMT. */
+	at: string;
+	detail?: unknown;
+}
+
 export interface PaymentRow {
 	id: string;
 	version?: string;
@@ -181,6 +190,7 @@ export interface PaymentRow {
 	expires_at?: string | null;
 	events?: PaymentEvent[];
 	void_requested_at?: string | null;
+	capture_veto?: PaymentCaptureVeto | null;
 	failure_reason: string | null;
 	refunded_amount: string;
 	refunds: PaymentRefundEntry[];
