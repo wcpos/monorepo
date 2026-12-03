@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { HStack } from '@wcpos/components/hstack';
+import type { MetaDataInput } from '@wcpos/order-math';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import type { CellContext } from '@wcpos/core/table-types';
@@ -63,20 +63,33 @@ export function FeeName({ row }: CellContext<Props, 'name'>) {
 			</View>
 
 			{metaData.length > 0 && (
-				<VStack space="xs">
-					{metaData.map((meta) => (
-						// The product cell's meta layout: a key and a value on one wrapping line, not the
-						// old cell's CSS grid (a v2 file carries no Uniwind allowlist entry).
-						<HStack key={meta.id || meta.key} className="flex-wrap gap-0">
+				/* The product cell's subline ends clear of an open strip (strip-clear). */
+				<Text
+					variant="key"
+					className="leading-tight"
+					numberOfLines={clear.lines('meta', 2)}
+					testID="cart-fee-meta"
+					{...clear.box('meta')}
+				>
+					{metaData.map((meta: MetaDataInput, index) => (
+						<React.Fragment key={meta.id || meta.key || meta.display_key}>
+							{index > 0 && ' · '}
 							{/* Same meta the line-item cell decodes next door — a fee's meta is
 							    no less server-supplied than a product's. */}
-							<Text variant="help" decodeHtml>{`${meta.key}: `}</Text>
-							<Text className="text-xs" decodeHtml>
-								{formatMetaDataValue(meta.value)}
+							<Text variant="key" className="leading-tight" decodeHtml>
+								{`${meta.display_key || meta.key}: `}
 							</Text>
-						</HStack>
+							<Text
+								variant="key"
+								className="leading-tight"
+								decodeHtml
+								testID={`cart-fee-meta-${meta.display_key || meta.key}`}
+							>
+								{formatMetaDataValue(meta.display_value || meta.value)}
+							</Text>
+						</React.Fragment>
 					))}
-				</VStack>
+				</Text>
 			)}
 		</VStack>
 	);
