@@ -1198,6 +1198,27 @@ it('TS6 a successful void clears the hold and cancels its retry, even across a r
 	restarted.stop();
 });
 
+it('TS8 the default session map preserves and retries an unwritten veto on restart', async () => {
+	const { deps, live, http, vetoedHolds } = vetoedAuthorization();
+	const { sessionVetoedHolds: _sessionVetoedHolds, ...options } = deps;
+	const first = new TerminalPaymentsService(options);
+	const leg = first.resume(live);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(leg?.getState()).toMatchObject({ veto: { held: true } });
+	expect(vetoedHolds.record).toHaveBeenCalledTimes(1);
+	expect(options.onHoldMayRemain).toHaveBeenCalledTimes(1);
+	first.stop();
+	const restarted = new TerminalPaymentsService(options);
+	http.post.mockClear().mockResolvedValue({ data: { payment: { ...row, status: 'voided' } } });
+	const resumed = restarted.resume(live);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(http.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(vetoedHolds.record).toHaveBeenCalledTimes(2);
+	expect(resumed?.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+	expect(vetoedHolds.clear).toHaveBeenCalledWith(row.id);
+	restarted.stop();
+});
+
 it.each(['success', 'rejection'])(
 	'holds background external capture through %s',
 	async (outcome) => {

@@ -54,7 +54,7 @@ export interface TerminalPaymentsServiceOptions {
 		orderUuid: string;
 		orderId: number;
 		orderNumber: string;
-	}) => void;
+	}) => void | Promise<unknown>;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
 	isOnline?: () => boolean;
@@ -164,7 +164,7 @@ export class TerminalPaymentsService {
 				holds: options.sessionVetoedHolds,
 				onUnpersisted: (rowId) => {
 					const facts = this.holdFacts.get(rowId);
-					if (facts) this.options.onHoldMayRemain?.({ rowId, ...facts });
+					return facts && this.options.onHoldMayRemain?.({ rowId, ...facts });
 				},
 			});
 		}
@@ -515,17 +515,20 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
+				this.holdFacts.delete(state.row.id);
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
 				if (state.outcome !== 'released') {
 					void this.vetoedHolds?.clear(state.row.id).catch(() => undefined);
 				}
-				if (state.outcome === 'released' && state.veto)
-					this.options.onHoldMayRemain?.({
+				if (state.outcome === 'released' && state.veto) {
+					const attention = this.options.onHoldMayRemain?.({
 						rowId: state.row.id,
 						orderUuid: input.orderUuid,
 						orderId: input.orderId,
 						orderNumber: input.orderNumber,
 					});
+					void Promise.resolve(attention).catch(() => undefined);
+				}
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
 					void this.flushOffline();
