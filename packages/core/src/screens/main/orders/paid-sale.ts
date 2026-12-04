@@ -1,4 +1,4 @@
-import { isCompletingStatus, readLedger, readOrderPayments } from '@wcpos/order-math';
+import { isCompletingStatus, readLedger, takenLegs } from '@wcpos/order-math';
 
 /** #3184 ruling (Paul, 2026-11-01), carried to 2.0 (#3949): Re-open refuses a sale already paid. */
 export function isPaidSale(payload: {
@@ -11,6 +11,8 @@ export function isPaidSale(payload: {
 	if (payload.status === 'on-hold') return false;
 	if (!isCompletingStatus(payload.status ?? '')) return false;
 	return Boolean(
-		payload.date_paid_gmt || payload.transaction_id || readOrderPayments(payload).taken.length > 0
+		payload.date_paid_gmt ||
+		payload.transaction_id ||
+		takenLegs(readLedger(payload.meta_data)).length > 0
 	);
 }

@@ -25,6 +25,14 @@ export interface OrderPayments extends DerivedOrderView {
 	balanceMinor: number;
 }
 
+/**
+ * The one definition of a leg that took money (see `OrderPayments.taken`), over rows the caller
+ * already read: reports read thousands of orders and need the rows too, without the order view.
+ */
+export function takenLegs(rows: readonly PaymentRow[]): PaymentRow[] {
+	return effectiveRows(rows).filter(isSettledPaymentRow);
+}
+
 export function readOrderPayments(
 	order: { total?: string | number | null; meta_data?: readonly MetaDataEntry[] | null },
 	options?: {
@@ -39,7 +47,7 @@ export function readOrderPayments(
 	return {
 		...view,
 		rows,
-		taken: effectiveRows(rows).filter(isSettledPaymentRow),
+		taken: takenLegs(rows),
 		paidMinor: toMinor(view.paid, dp),
 		balanceMinor: toMinor(view.balance, dp),
 	};

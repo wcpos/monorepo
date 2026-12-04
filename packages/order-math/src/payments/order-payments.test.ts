@@ -3,8 +3,8 @@
  */
 
 import { derive } from './derive';
-import { withLedger } from './ledger';
-import { readOrderPayments } from './order-payments';
+import { readLedger, withLedger } from './ledger';
+import { readOrderPayments, takenLegs } from './order-payments';
 
 import type { PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -122,5 +122,47 @@ describe('readOrderPayments', () => {
 		expect(full.status).toBe('processing');
 		expect(full.paid).toBe('1000');
 		expect(full.balanceMinor).toBe(0);
+	});
+});
+
+describe('takenLegs', () => {
+	const shapes: [string, PaymentRow[] | null][] = [
+		['no ledger', null],
+		['one leg', [row()]],
+		[
+			'a split',
+			[
+				row({ amount: '4.00', tendered: '5.00' }),
+				row({ id: 'card', method_id: 'pos_card', kind: 'card', amount: '6.00', tendered: null }),
+			],
+		],
+		[
+			'a corrected leg',
+			[
+				row(),
+				row({
+					id: 'rminus',
+					amount: '-10.00',
+					tendered: '-10.00',
+					entry: 'tender_correction',
+					reverses: 'orig',
+				}),
+				row({
+					id: 'rplus',
+					method_id: 'pos_card',
+					kind: 'card',
+					entry: 'tender_correction',
+					corrects: 'orig',
+				}),
+			],
+		],
+	];
+
+	it.each(shapes)('is the legs readOrderPayments takes (%s)', (_, ledger) => {
+		const meta_data = ledger ? withLedger([], ledger) : [];
+
+		expect(takenLegs(readLedger(meta_data))).toEqual(
+			readOrderPayments({ total: '10.00', meta_data }).taken
+		);
 	});
 });

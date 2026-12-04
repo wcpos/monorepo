@@ -84,6 +84,7 @@ export {
 	withMetaReplaced,
 	readLedger,
 	readOrderPayments,
+	takenLegs,
 	withLedger,
 	upsertPaymentRow,
 	samePaymentId,

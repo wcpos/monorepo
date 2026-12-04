@@ -92,6 +92,8 @@ test('public value surface is exactly the spec', () => {
 		'splitPlanMeta',
 		// Added 2026-11-29 (#3914): the store's own capture veto on a resumed leg.
 		'storeCaptureVeto',
+		// Added 2026-12-05: the legs that took money over rows already read; reports skip the order view.
+		'takenLegs',
 		'tenderCorrectionTargets',
 		'toMinor',
 		'upsertPaymentRow',
