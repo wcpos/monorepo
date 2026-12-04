@@ -77,29 +77,37 @@ const PHONE =
 	/(^|[^\w+.-])(\+?\(?\d{1,15}(?:[ .()\u00a0\u202f-]{1,3}\d{1,15}){0,14})(?![\w-]|[.:]\d)/g;
 const PHONE_FIELD =
 	/(^|[^a-z_])([a-z_]{0,32}(?:phone|tel|mobile)[a-z_]{0,32}["']?\s{0,3}[:=]\s{0,3}["']?)([^\s"'&,;}]{1,64})/gi;
+// A date-shaped lead (`dddd-dd-dd`) is split from the run so a phone beside a date is still caught.
+const DATE_SHAPED_PREFIX = /^\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)[ .()\-\u00a0\u202f]{0,3}/;
 // Only a real calendar date (year 19xx/20xx, month 1-12, day 1-31) is spared;
 // `0201-23-45-678` is a phone, not a date.
-const PHONE_DATE_PREFIX =
-	/^(?:19|20)\d{2}[-.](?:0?[1-9]|1[0-2])[-.](?:0?[1-9]|[12]\d|3[01])(?!\d)[ .()\-\u00a0\u202f]{0,3}/;
+const REAL_DATE = /^(?:19|20)\d{2}[-.](?:0?[1-9]|1[0-2])[-.](?:0?[1-9]|[12]\d|3[01])(?!\d)/;
 const IPV4 =
 	/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\.?\d)/;
 
-// Phones beside dates or other phones used to escape when the whole run was rejected.
-function maskPhoneRun(phone: string): string {
-	const datePrefix = phone.match(PHONE_DATE_PREFIX)?.[0];
-	if (datePrefix) {
-		const rest = phone.slice(datePrefix.length);
-		return rest ? datePrefix + maskPhoneRun(rest) : phone;
-	}
-	if (IPV4.test(phone)) return phone;
+function isPhoneRun(phone: string): boolean {
 	const digits = phone.replace(/\D/g, '').length;
 	const groups = phone.split(/\D+/).filter(Boolean);
-	return (digits >= 7 &&
-		digits <= 15 &&
-		(phone.startsWith('+') || groups.length >= (/[ ()\u00a0\u202f-]/.test(phone) ? 2 : 3))) ||
+	return (
+		(digits >= 7 &&
+			digits <= 15 &&
+			(phone.startsWith('+') || groups.length >= (/[ ()\u00a0\u202f-]/.test(phone) ? 2 : 3))) ||
 		(digits > 15 && /[ \u00a0\u202f]/.test(phone) && groups.every((group) => group.length <= 4))
-		? '[PHONE]'
-		: phone;
+	);
+}
+
+// Phones beside dates or other phones used to escape when the whole run was rejected.
+// A real date is always kept; a date-shaped lead that is not a date is masked with the
+// run when the run is a phone, and otherwise kept so the digits after it are still tried.
+function maskPhoneRun(phone: string): string {
+	const shaped = phone.match(DATE_SHAPED_PREFIX)?.[0];
+	if (!shaped || !REAL_DATE.test(shaped)) {
+		if (IPV4.test(phone)) return phone;
+		if (isPhoneRun(phone)) return '[PHONE]';
+	}
+	if (!shaped) return phone;
+	const rest = phone.slice(shaped.length);
+	return rest ? shaped + maskPhoneRun(rest) : phone;
 }
 
 export function redactPersonalData(value: string): string {

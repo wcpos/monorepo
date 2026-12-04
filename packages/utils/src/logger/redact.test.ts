@@ -27,6 +27,8 @@ describe('redactPersonalData', () => {
 		// A plausible year alone does not make it a date: month 23, then day 45.
 		['2026-23-15-678', '[PHONE]'],
 		['2026-12-45-678', '[PHONE]'],
+		// A rejected date-shaped lead on a run too long to be one phone: the digits after it are still masked.
+		['0201-23-45-612-345-678', '0201-23-45-[PHONE]'],
 		['call 612 345 678 699 111 222', 'call [PHONE]'],
 		['+34\u00a0612\u00a0345\u00a0678', '[PHONE]'],
 		['+34\u202f612\u202f345\u202f678', '[PHONE]'],
