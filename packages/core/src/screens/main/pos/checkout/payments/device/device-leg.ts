@@ -6,6 +6,7 @@ import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import type { PaymentRefusalBody, PaymentRow } from '@wcpos/order-math';
 
 import { legFinality, RETIRE_RETRY_MS, terminalBeforeSend } from '../leg-finality';
+import { readVetoedHoldWithRetry } from '../read-vetoed-hold';
 import { VETO_VOID_MAX_ATTEMPTS, VETO_VOID_RETRY_MS } from '../server/server-leg';
 
 import type {
@@ -77,6 +78,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
+	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoVoids = 0;
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
@@ -331,11 +333,19 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		if (input.resume) {
 			// Restore before confirming: a vetoed pending row still has a hold to void (#3893).
 			if (deps.vetoedHolds) {
-				const hold = await deps.vetoedHolds.read(input.row.id).catch(() => ({ message: null }));
+				const wait = (ms: number) =>
+					new Promise<void>((resolve) => {
+						readTimer = deps.setTimeout(resolve, ms);
+					});
+				const hold = await readVetoedHoldWithRetry(deps.vetoedHolds, input.row.id, wait, active);
 				if (!active()) return;
-				if (hold) {
+				if (hold.kind === 'hold' || (hold.kind === 'unreadable' && !storeCaptureVeto(input.row))) {
 					cancelReason = 'vetoed';
-					set({ veto: { message: hold.message, held: true }, cancelRequested: true });
+					const veto =
+						hold.kind === 'hold'
+							? { message: hold.message, held: true }
+							: { message: null, held: true, unconfirmed: true as const };
+					set({ veto, cancelRequested: true });
 				}
 				restored = true;
 			}
@@ -500,6 +510,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	}
 	function stop() {
 		stopped = true;
+		if (readTimer !== undefined) deps.clearTimeout(readTimer);
 		if (timer) deps.clearTimeout(timer);
 		if (graceTimer) deps.clearTimeout(graceTimer);
 		if (vetoTimer) deps.clearTimeout(vetoTimer);

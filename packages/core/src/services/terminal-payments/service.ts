@@ -51,6 +51,7 @@ export interface TerminalPaymentsServiceOptions {
 		orderUuid: string;
 		orderId: number;
 		orderNumber: string;
+		unconfirmed?: true;
 	}) => void;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
@@ -504,6 +505,7 @@ export class TerminalPaymentsService {
 						orderUuid: input.orderUuid,
 						orderId: input.orderId,
 						orderNumber: input.orderNumber,
+						...(state.veto.unconfirmed && { unconfirmed: true as const }),
 					});
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
