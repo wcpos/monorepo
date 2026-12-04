@@ -19,6 +19,7 @@ import {
 import { getDriver, listDrivers } from '../payment-drivers/registry';
 import { isSaleComplete, type SaleOutcome } from '../../screens/main/pos/checkout/sale-completion';
 import { createServerLeg } from '../../screens/main/pos/checkout/payments/server/server-leg';
+import { createRetryingVetoedHolds, type SessionVetoedHolds } from './retrying-vetoed-holds';
 
 import type { OfflineSettlement } from '../payment-drivers/types';
 import type {
@@ -45,14 +46,16 @@ const hasProviderRefs = (refs: Record<string, unknown>) =>
 
 export interface TerminalPaymentsServiceOptions {
 	vetoedHolds?: VetoedHolds;
-	/** A vetoed leg the cashier released (#3894): its card hold may remain; Orders shows it. */
+	/** The app session's memory of vetoed holds, defaulting to the module's map; tests pass their own. */
+	sessionVetoedHolds?: SessionVetoedHolds;
+	/** Orders shows a vetoed leg the cashier released (#3894) or a vetoed hold the till could not write durably (#3902). */
 	onHoldMayRemain?: (facts: {
 		rowId: string;
 		orderUuid: string;
 		orderId: number;
 		orderNumber: string;
 		unconfirmed?: true;
-	}) => void;
+	}) => void | Promise<unknown>;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
 	isOnline?: () => boolean;
@@ -149,7 +152,23 @@ export class TerminalPaymentsService {
 	private stopped = false;
 	private flushing: Promise<void> | null = null;
 	private pendingFlush = false;
+	private readonly vetoedHolds: (VetoedHolds & { dispose(): void }) | undefined;
+	private holdFacts = new Map<
+		string,
+		{ orderUuid: string; orderId: number; orderNumber: string }
+	>();
 	constructor(private options: TerminalPaymentsServiceOptions) {
+		if (options.vetoedHolds) {
+			this.vetoedHolds = createRetryingVetoedHolds(options.vetoedHolds, {
+				setTimeout: options.setTimeout ?? ((callback, ms) => setTimeout(callback, ms)),
+				clearTimeout: options.clearTimeout ?? ((timer) => clearTimeout(timer)),
+				holds: options.sessionVetoedHolds,
+				onUnpersisted: (rowId) => {
+					const facts = this.holdFacts.get(rowId);
+					return facts ? this.options.onHoldMayRemain?.({ rowId, ...facts }) : false;
+				},
+			});
+		}
 		for (const driver of listDrivers()) {
 			const unsubscribe = driver.settleOffline$?.subscribe((event) => {
 				const entry = this.offline.get(event.rowId);
@@ -471,8 +490,10 @@ export class TerminalPaymentsService {
 			approval: input.approval,
 			sessionId: input.row.session_id ?? null,
 		});
+		const { orderUuid, orderId, orderNumber } = input;
+		this.holdFacts.set(input.row.id, { orderUuid, orderId, orderNumber });
 		const deps = {
-			vetoedHolds: this.options.vetoedHolds,
+			vetoedHolds: this.vetoedHolds,
 			get: this.options.http.get,
 			post: poster,
 			retire: (kind: 'intent', target: string) => poster.retire(kind, target),
@@ -495,18 +516,22 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
+				// A released vetoed hold may still be unpersisted; its retries need these facts for the Orders attention (#3902).
+				if (!(state.outcome === 'released' && state.veto)) this.holdFacts.delete(state.row.id);
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
 				if (state.outcome !== 'released') {
-					void this.options.vetoedHolds?.clear(state.row.id).catch(() => undefined);
+					void this.vetoedHolds?.clear(state.row.id).catch(() => undefined);
 				}
-				if (state.outcome === 'released' && state.veto)
-					this.options.onHoldMayRemain?.({
+				if (state.outcome === 'released' && state.veto) {
+					const attention = this.options.onHoldMayRemain?.({
 						rowId: state.row.id,
 						orderUuid: input.orderUuid,
 						orderId: input.orderId,
 						orderNumber: input.orderNumber,
 						...(state.veto.unconfirmed && { unconfirmed: true as const }),
 					});
+					void Promise.resolve(attention).catch(() => undefined);
+				}
 				if (isOfflineDeviceAuthorization(state.row)) {
 					this.trackOffline({ ...input, row: state.row });
 					void this.flushOffline();
@@ -554,6 +579,9 @@ export class TerminalPaymentsService {
 		leg.subscribe(() => {
 			const state = leg.getState();
 			if (state.row.id !== entry.lastRowId) {
+				// An adopted payment records its hold under the new id; its attention needs the facts there (#3902).
+				this.holdFacts.delete(entry.lastRowId);
+				this.holdFacts.set(state.row.id, { orderUuid, orderId, orderNumber });
 				entry.lastRowId = state.row.id;
 				const settlement = this.settlements.get(state.row.id);
 				if (state.row.id !== state.intentId && settlement && settlement.outcome !== 'captured')
@@ -634,6 +662,7 @@ export class TerminalPaymentsService {
 	}
 	stop(): void {
 		this.stopped = true;
+		this.vetoedHolds?.dispose();
 		this.offline.forEach((entry) => {
 			if (entry.timer !== undefined) (this.options.clearTimeout ?? clearTimeout)(entry.timer);
 		});

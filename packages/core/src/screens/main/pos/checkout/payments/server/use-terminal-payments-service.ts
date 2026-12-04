@@ -81,11 +81,13 @@ export function useTerminalPaymentsService(): void {
 				const message = unconfirmed
 					? t('payments.attention.hold_unconfirmed', { number })
 					: t('payments.attention.hold_may_remain', { number });
-				void recordPaymentAttention(storeDB, { rowId, orderUuid, orderId, message }).catch(
-					(error: unknown) =>
+				return recordPaymentAttention(storeDB, { rowId, orderUuid, orderId, message }).catch(
+					(error: unknown) => {
 						logger.warn('Could not keep a held card payment for Orders', {
 							context: { paymentId: rowId, error: getErrorMessage(error) },
-						})
+						});
+						throw error;
+					}
 				);
 			},
 			http: {
