@@ -27,14 +27,17 @@ const mockStart = jest.fn((_options: unknown) => {
 	return mockService;
 });
 const mockGetDeviceId = jest.fn(async () => 'device-1');
+const mockKey = 'k'.repeat(43);
+const mockGetDisplayPosKey = jest.fn(async () => mockKey);
 
 jest.mock('../../../../services/customer-display', () => ({
 	getCustomerDisplayService: () => mockCurrentService,
 	getDeviceId: () => mockGetDeviceId(),
+	getDisplayPosKey: () => mockGetDisplayPosKey(),
 	isSupportedDisplayAdvertisement: (
 		display: { contract?: unknown; signaling?: unknown } | undefined
 	) =>
-		display?.contract === 1 &&
+		(display?.contract === 1 || display?.contract === 2) &&
 		typeof display.signaling === 'string' &&
 		display.signaling.startsWith('/wcpos/v2/'),
 	startCustomerDisplayService: (options: unknown) => mockStart(options),
@@ -180,6 +183,20 @@ test('adapts the REST client to the service HttpFunction contract', async () => 
 	expect(mockGet).toHaveBeenCalledWith('displays', { params: { device_id: 'device-1' } });
 	expect(mockPost).toHaveBeenCalledWith('pairings', { store_id: 7 });
 	expect(mockDelete).toHaveBeenCalledWith('displays/1', { params: undefined });
+});
+
+test('forwards request headers on GET, POST and DELETE', async () => {
+	renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	const { http } = mockStart.mock.calls[0][0] as { http: (request: any) => Promise<unknown> };
+	const headers = { 'X-WCPOS-Display-Key': mockKey };
+	const params = { device_id: 'device-1' };
+	await http({ method: 'GET', url: 'displays', params, headers });
+	await http({ method: 'POST', url: 'pairings', data: params, headers });
+	await http({ method: 'DELETE', url: 'displays/1', params, headers });
+	expect(mockGet).toHaveBeenCalledWith('displays', { params, headers });
+	expect(mockPost).toHaveBeenCalledWith('pairings', params, { headers });
+	expect(mockDelete).toHaveBeenCalledWith('displays/1', { params, headers });
 });
 
 test('forwards DELETE params so a display forget carries device_id', async () => {
@@ -346,14 +363,52 @@ test('silently ignores a store without a display advertisement', async () => {
 });
 
 test('does not start for an unsupported advertised contract', async () => {
-	mockStore = { ...mockStore, display: { contract: 2, signaling: '/wcpos/v2/display' } };
+	mockStore = { ...mockStore, display: { contract: 3, signaling: '/wcpos/v2/display' } };
 	renderHook(() => useCustomerDisplayService());
 	await flushEffects();
 
 	expect(mockStart).not.toHaveBeenCalled();
 	expect(mockLoggerWarn).toHaveBeenCalledWith('Unsupported customer display advertisement', {
-		context: { contract: 2 },
+		context: { contract: 3 },
 	});
+});
+
+test('contract 1 starts without reading a display key', async () => {
+	renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	expect(mockGetDisplayPosKey).not.toHaveBeenCalled();
+	expect(mockStart).toHaveBeenCalledWith(expect.objectContaining({ posKey: null }));
+});
+
+test('contract 2 reads the display key and starts with it', async () => {
+	mockStore.display = { contract: 2, signaling: '/wcpos/v2/display' };
+	renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	expect(mockGetDisplayPosKey).toHaveBeenCalledTimes(1);
+	expect(mockStart).toHaveBeenCalledWith(expect.objectContaining({ posKey: mockKey }));
+});
+
+test('contract 2 does not start when the display key cannot be read', async () => {
+	mockStore.display = { contract: 2, signaling: '/wcpos/v2/display' };
+	const message = 'Customer display key could not be stored';
+	mockGetDisplayPosKey.mockRejectedValueOnce(new Error(message));
+	renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	expect(mockStart).not.toHaveBeenCalled();
+	expect(mockLoggerWarn).toHaveBeenCalledWith('Customer display service failed to start', {
+		context: { error: message },
+	});
+	expect(JSON.stringify(mockLoggerWarn.mock.calls)).not.toContain(mockKey);
+});
+
+test('a store that moves from contract 1 to 2 starts sending the key', async () => {
+	const { rerender } = renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	expect(mockStart).toHaveBeenLastCalledWith(expect.objectContaining({ posKey: null }));
+	(mockStore.display as { contract: number }).contract = 2;
+	rerender();
+	await flushEffects();
+	expect(mockStart).toHaveBeenLastCalledWith(expect.objectContaining({ posKey: mockKey }));
 });
 
 test('cleanup does not stop a newer singleton service', async () => {
