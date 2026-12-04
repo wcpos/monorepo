@@ -37,12 +37,17 @@ export async function settleOpenOrder(
 	document: CurrentOrderRecord,
 	allowed: (payload: OrderPayload, ignoreCheckout?: boolean) => boolean,
 	coupons: CouponContext | undefined,
-	queue: OrderMutationContext
+	queue: OrderMutationContext,
+	options?: { held?: boolean }
 ): Promise<BoundaryOutcome | undefined> {
 	let warnings: readonly EngineWarning[] = [];
 	let boundary = false;
 	let failure: SettleError | undefined;
 	const write = (changes: PayloadChanges) => deps.write(document, changes);
+	if (options?.held) {
+		const order = document as EngineRecord<'orders'>;
+		return deps.commit({ order, queue, write, coupons, allowed, held: true });
+	}
 	await write((payload) => {
 		boundary = false;
 		if (!allowed(payload as OrderPayload)) return {};

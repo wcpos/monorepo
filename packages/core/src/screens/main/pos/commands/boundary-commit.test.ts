@@ -1,4 +1,4 @@
-import { BehaviorSubject, of, Subject } from 'rxjs';
+import { BehaviorSubject, of, Subject, tap } from 'rxjs';
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
@@ -14,6 +14,7 @@ import {
 import { getLogger } from '@wcpos/utils/logger';
 import type { OrderPaymentSummary } from '@wcpos/order-math';
 import type { EngineRecord, ReadonlyEngineRecord } from '@wcpos/query';
+import { pushRecord } from '@wcpos/query/mutations';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import { pendingCompletions } from '@wcpos/query/store-local';
 
@@ -21,8 +22,12 @@ import { config } from '../../../../../jest/cart-write';
 import { createActionContext, registerActionHook } from '../../../../extensions/actions';
 import { refreshOrderRecord } from '../checkout/hooks/reconcile-completed-order';
 import { completeSale, type SaleContext } from '../checkout/sale-completion';
+import { readStoreCreditFacts } from '../checkout/store-credit-facts';
+import { STORE_CREDIT_NEEDS_CONNECTION_REASON } from '../checkout/tender/tender-guards';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
 import { enqueueCartAction } from '../hooks/enqueue-cart-action';
+import { readCouponContext } from '../hooks/use-coupon-context';
+import { settleOpenOrder, type SettleOpenOrderDeps } from './settle-open-order';
 import { settleCartWrite } from './settle-cart-write';
 import { type BoundaryReason, commitAtBoundary, retryable } from './boundary-commit';
 import { createSettlementCoordinator } from './settlement-coordinator';
@@ -43,6 +48,18 @@ jest.mock('../checkout/hooks/reconcile-completed-order', () => ({
 	refreshOrderRecord: jest.fn(async () => 'refreshed'),
 }));
 jest.mock('../checkout/provenance/provenance-gap', () => ({ reportProvenanceGap: jest.fn() }));
+jest.mock('@wcpos/query/mutations', () => {
+	const actual = jest.requireActual('@wcpos/query/mutations');
+	return { ...actual, pushRecord: jest.fn(actual.pushRecord) };
+});
+jest.mock('../hooks/use-coupon-context', () => {
+	const actual = jest.requireActual('../hooks/use-coupon-context');
+	return { ...actual, readCouponContext: jest.fn(actual.readCouponContext) };
+});
+jest.mock('../checkout/store-credit-facts', () => {
+	const actual = jest.requireActual('../checkout/store-credit-facts');
+	return { ...actual, readStoreCreditFacts: jest.fn(actual.readStoreCreditFacts) };
+});
 addRxPlugin(RxDBLocalDocumentsPlugin);
 let ctx: SaleContext & { closeSale: typeof closeSale };
 // The server completes a covered sale through close (ADR 0040 D2); its mirror lands the status.
@@ -84,6 +101,7 @@ let mockSession = {
 const catalog = new Subject();
 beforeEach(async () => {
 	jest.clearAllMocks();
+	closeSale.online.mockReset().mockReturnValue(true);
 	mockSession = {
 		id: 'session',
 		register_id: 'register',
@@ -149,6 +167,31 @@ function orderFor(total = '4') {
 		},
 	} as EngineRecord<'orders'>;
 }
+it.each([
+	['a held boundary closes on the store total without a settle write', true],
+	['a held boundary whose allowed refuses is superseded and sends no close', false],
+] as const)('%s', async (_title, permitted) => {
+	const order = orderFor();
+	order.payload.total = '3';
+	order.payload.coupon_lines = [{ code: 'sc50', discount: '1' }];
+	const [payment] = readLedger(order.payload.meta_data);
+	order.payload.meta_data = withLedger([], [{ ...payment, amount: '3', refunded_amount: '0' }]);
+	const readers = { configForOrder: () => config, serverOwnsMoney: () => false };
+	const guard = { ...ctx, ...readers, bindingStatus: 'bound' as const, complete: jest.fn() };
+	const persist = (changes: PayloadChanges) => write({ document: order, changes });
+	const allowed = () => permitted;
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(guard, { order, queue, held: true, allowed, write: persist })
+	);
+	if (permitted) {
+		expect(order.payload).toMatchObject({ status: 'completed', total: '3' });
+		expect(order.payload.coupon_lines[0].discount).toBe('1');
+	} else {
+		expect(outcome.kind).toBe('superseded');
+		expect(closeSale.close).not.toHaveBeenCalled();
+	}
+});
+
 it.each(['4', '3'])(
 	'completes %s in one stamped write, journals first and audits in the same slot',
 	async (total) => {
@@ -284,7 +327,7 @@ describe('an answered close', () => {
 // the offline outcome is what the coordinator retries on reconnect.
 it('an offline boundary returns offline and leaves no completion attempt behind', async () => {
 	const order = orderFor();
-	closeSale.online.mockReturnValueOnce(false);
+	closeSale.online.mockReturnValueOnce(false).mockReturnValueOnce(false);
 	const complete = jest.fn();
 	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
 		commitAtBoundary(
@@ -307,6 +350,97 @@ it('an offline boundary returns offline and leaves no completion attempt behind'
 	expect(complete).not.toHaveBeenCalled();
 	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
 });
+
+it('B1 a store-credit connection refusal while offline returns offline and leaves no completion attempt', async () => {
+	closeSale.online.mockReturnValueOnce(false).mockReturnValueOnce(false);
+	const order = orderFor();
+	const complete = jest.fn();
+	jest
+		.mocked(readStoreCreditFacts)
+		.mockResolvedValueOnce({ needsConnection: true, emptyCodes: [] });
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(
+			{
+				...ctx,
+				configForOrder: () => config,
+				serverOwnsMoney: () => false,
+				bindingStatus: 'bound',
+				complete,
+			},
+			{ order, queue, write: (changes) => write({ document: order, changes }) }
+		)
+	);
+	expect(outcome).toEqual({ kind: 'offline' });
+	expect(closeSale.close).not.toHaveBeenCalled();
+	expect(complete).not.toHaveBeenCalled();
+	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+});
+
+it('B1b a store-credit connection refusal while online warns and leaves no completion attempt', async () => {
+	const order = orderFor();
+	const complete = jest.fn();
+	jest
+		.mocked(readStoreCreditFacts)
+		.mockResolvedValueOnce({ needsConnection: true, emptyCodes: [] });
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(
+			{
+				...ctx,
+				configForOrder: () => config,
+				serverOwnsMoney: () => false,
+				bindingStatus: 'bound',
+				complete,
+			},
+			{ order, queue, write: (changes) => write({ document: order, changes }) }
+		)
+	);
+	expect(outcome).toMatchObject({
+		kind: 'refused',
+		retry: true,
+		refusal: { deny: { reasonKey: STORE_CREDIT_NEEDS_CONNECTION_REASON } },
+	});
+	expect(closeSale.close).not.toHaveBeenCalled();
+	expect(complete).not.toHaveBeenCalled();
+	expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+	expect(getLogger(['test']).warn).toHaveBeenCalledWith('settlement.boundary-deferred', {
+		context: expect.objectContaining({ reason: STORE_CREDIT_NEEDS_CONNECTION_REASON }),
+	});
+});
+
+it.each([
+	{ id: 'B1c', start: false, end: true },
+	{ id: 'B1d', start: true, end: false },
+])(
+	'$id a store-credit refusal returns offline when reachability changes from $start to $end',
+	async ({ start, end }) => {
+		closeSale.online.mockReturnValueOnce(start).mockReturnValueOnce(end);
+		const order = orderFor();
+		const complete = jest.fn();
+		jest
+			.mocked(readStoreCreditFacts)
+			.mockResolvedValueOnce({ needsConnection: true, emptyCodes: [] });
+		const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+			commitAtBoundary(
+				{
+					...ctx,
+					configForOrder: () => config,
+					serverOwnsMoney: () => false,
+					bindingStatus: 'bound',
+					complete,
+				},
+				{ order, queue, write: (changes) => write({ document: order, changes }) }
+			)
+		);
+		expect(outcome).toEqual({ kind: 'offline' });
+		expect(closeSale.close).not.toHaveBeenCalled();
+		expect(complete).not.toHaveBeenCalled();
+		expect(await pendingCompletions(ctx.storeDB)).toEqual({});
+		expect(getLogger(['test']).warn).not.toHaveBeenCalledWith(
+			'settlement.boundary-deferred',
+			expect.anything()
+		);
+	}
+);
 
 it.each(['session', 'register'])(
 	'a refused %s leaves money, status and journal untouched',
@@ -1079,6 +1213,7 @@ const RETRY_DECISIONS: Record<BoundaryReason, boolean> = {
 	'pos_products.out_of_stock': true,
 	// No catalog, register or session change lifts a sale above zero: the cashier edits the cart.
 	'pos.checkout_negative_total': false,
+	[STORE_CREDIT_NEEDS_CONNECTION_REASON]: true,
 	'pos_checkout.choose_register_first': false,
 	'pos_checkout.open_register_first': false,
 };
@@ -1089,3 +1224,179 @@ it.each(['actions.hook_failed', 'pos_checkout.order_changed_retry', 'toString'])
 	'a refusal reason the table does not name (%s) is never retried',
 	(reason) => expect(retryable(reason)).toBe(false)
 );
+
+describe('one push per revision', () => {
+	let coordinator: ReturnType<typeof createSettlementCoordinator>;
+	beforeEach(() => {
+		jest.useFakeTimers();
+	});
+	afterEach(() => {
+		coordinator.stop();
+		jest.useRealTimers();
+		jest
+			.mocked(pushRecord)
+			.mockImplementation(jest.requireActual('@wcpos/query/mutations').pushRecord);
+		jest
+			.mocked(readCouponContext)
+			.mockImplementation(jest.requireActual('../hooks/use-coupon-context').readCouponContext);
+	});
+	function start(mode: 'slow' | 'rejected' | 'fresh') {
+		const order = orderFor();
+		order.payload.total = mode === 'fresh' ? '3' : '4';
+		const local = { dirty: mode !== 'fresh', pendingMutationIds: [] as string[] };
+		const sync = {
+			revision: 'r1',
+			adopted: mode === 'fresh' ? { revision: 'r1', at: 2 } : undefined,
+		};
+		Object.assign(order, { uuid: ctx.storeDB.name, local, sync });
+		order.payload.coupon_lines = [
+			{ code: 'sc50', discount: mode === 'fresh' ? '1' : '0', discount_tax: '0' },
+		];
+		ctx.storeCalculatedTypes = new Set(['smart_coupon']);
+		jest.mocked(readCouponContext).mockResolvedValue({
+			coupons: new Map([['sc50', { code: 'sc50', discount_type: 'fixed_cart', amount: '0' }]]),
+			productCategories: new Map(),
+			unsupportedTypes: new Map(),
+			storeCalculated: new Map([['sc50', 'smart_coupon']]),
+		});
+		const openOrders$ = new BehaviorSubject([order]);
+		const reconnected$ = new Subject<void>();
+		const emissions = jest.fn();
+		type WriteEvent = {
+			type: 'write-acknowledged' | 'write-rejected';
+			mutationId: string;
+			status?: number;
+		};
+		const events = new Subject<WriteEvent>();
+		Object.assign(ctx.runtime.engine, {
+			events: (listener: (event: WriteEvent) => void) => {
+				const sub = events.subscribe(listener);
+				return () => sub.unsubscribe();
+			},
+			status: () => ({ authRequired: false, lanes: { 'write-drain': {} } }),
+			sync: async () => {},
+		});
+		jest.mocked(pushRecord).mockImplementation(
+			() =>
+				new Promise((resolve, reject) => {
+					local.pendingMutationIds = ['m1'];
+					local.dirty = true;
+					openOrders$.next([order]);
+					setTimeout(
+						() => {
+							local.pendingMutationIds = [];
+							local.dirty = false;
+							if (mode === 'slow') {
+								order.payload.coupon_lines = [{ code: 'sc50', discount: '1', discount_tax: '0' }];
+								order.payload.total = '3';
+								sync.adopted = { revision: sync.revision, at: Date.now() };
+								events.next({ type: 'write-acknowledged', mutationId: 'm1' });
+								openOrders$.next([order]);
+								resolve(order);
+							} else {
+								events.next({ type: 'write-rejected', mutationId: 'm1', status: 400 });
+								openOrders$.next([order]);
+								reject(new Error('rejected'));
+							}
+						},
+						mode === 'slow' ? 8000 : 100
+					);
+				})
+		);
+		const write = async ({
+			document,
+			changes,
+		}: {
+			document: Parameters<SettleOpenOrderDeps['write']>[0];
+			changes: PayloadChanges;
+		}) => {
+			Object.assign(document.payload, changes(document.payload));
+			return document;
+		};
+		const configForOrder = () => config;
+		const serverOwnsMoney = () => false;
+		const complete = jest.fn();
+		coordinator = createSettlementCoordinator({
+			inputs$: of({ settings: { priceNumDecimals: 2 } } as CartConfigInputs),
+			openOrders$: openOrders$.pipe(tap(emissions)),
+			reconnected$,
+			ratesReady$: of({ ready: true, generation: 0 }),
+			references$: of({ ready: true, generation: '0' }),
+			readCoupons: (payload) =>
+				readCouponContext(ctx.runtime, {
+					lineItems: payload.line_items ?? [],
+					couponLines: payload.coupon_lines ?? [],
+					storeCalculatedTypes: ctx.storeCalculatedTypes,
+				}),
+			serverOwnsMoney,
+			orderSaveState: () => null,
+			inCheckout: () => false,
+			repairTaxExempt: jest.fn(),
+			settle: (...args) =>
+				settleOpenOrder(
+					{
+						write: (document, changes) => write({ document, changes }),
+						configForOrder,
+						serverOwnsMoney,
+						commit: (target) =>
+							commitAtBoundary(
+								{ ...ctx, bindingStatus: 'bound', configForOrder, serverOwnsMoney, complete },
+								target
+							),
+						report: jest.fn(),
+						t: ((key: string) => key) as SettleOpenOrderDeps['t'],
+					},
+					...args
+				),
+			now: Date.now,
+			observe: jest.fn(),
+		});
+		return { order, reconnected$, emissions, events };
+	}
+	it('a slow store gets exactly one push', async () => {
+		const { order, emissions } = start('slow');
+		await jest.advanceTimersByTimeAsync(5001);
+		expect(readStoreCreditFacts).toHaveBeenCalled();
+		expect(pushRecord).toHaveBeenCalledTimes(1);
+		expect(order.payload.status).toBe('pos-partial');
+		await jest.advanceTimersByTimeAsync(3000);
+		await jest.advanceTimersByTimeAsync(12000);
+		const results = await Promise.all(
+			jest.mocked(readStoreCreditFacts).mock.results.map(({ value }) => value)
+		);
+		expect(results[1]).toMatchObject({ needsConnection: false });
+		expect(order.payload.status).toBe('completed');
+		expect(pushRecord).toHaveBeenCalledTimes(1);
+		const warnings = jest
+			.mocked(getLogger(['test']).warn)
+			.mock.calls.filter(([message]) => message === 'settlement.boundary-deferred');
+		expect(warnings.length).toBeLessThanOrEqual(emissions.mock.calls.length);
+	});
+	it('a rejected push is not re-sent for the same revision', async () => {
+		const { order } = start('rejected');
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(readStoreCreditFacts).toHaveBeenCalled();
+		expect(pushRecord).toHaveBeenCalledTimes(1);
+		const passes = jest.mocked(readStoreCreditFacts).mock.calls.length;
+		await jest.advanceTimersByTimeAsync(30000);
+		expect(readStoreCreditFacts).toHaveBeenCalledTimes(passes);
+		expect(pushRecord).toHaveBeenCalledTimes(1);
+		expect(order.payload.status).toBe('pos-partial');
+	});
+	it('a fresh order is not pushed', async () => {
+		const { order } = start('fresh');
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(readStoreCreditFacts).toHaveBeenCalled();
+		expect(pushRecord).not.toHaveBeenCalled();
+		expect(order.payload.status).toBe('completed');
+	});
+	it('a reconnect allows one more push', async () => {
+		const { reconnected$ } = start('rejected');
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(readStoreCreditFacts).toHaveBeenCalled();
+		expect(pushRecord).toHaveBeenCalledTimes(1);
+		reconnected$.next();
+		await jest.advanceTimersByTimeAsync(30000);
+		expect(pushRecord).toHaveBeenCalledTimes(2);
+	});
+});

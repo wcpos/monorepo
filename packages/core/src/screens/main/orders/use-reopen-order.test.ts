@@ -140,6 +140,49 @@ const moneyInMotion = (serverMessage?: string, reason = 'wcpos_money_in_motion')
 const reportedToast = () =>
 	jest.mocked(log.debug).mock.calls.find(([message]) => message === 'Reopen refused')?.[1]?.toast;
 
+const captured = { ...leg, status: 'captured' };
+const meta_data = [{ key: '_wcpos_payments', value: { schema: 1, payments: [captured] } }];
+it.each([
+	['refuses a paid sale with the refund toast and writes nothing', false, { meta_data }],
+	['refuses a paid sale on a phone too', true, { meta_data }],
+	[
+		'refuses a sale the store marked paid with no till payment record',
+		false,
+		{ date_paid_gmt: '2026-11-01T10:00:00' },
+	],
+] as const)('%s', async (_name, phone, paidFields) => {
+	mockPhone = phone;
+	mockCanDismiss.mockReturnValue(true);
+	const latest = { ...order, payload: { ...order.payload, ...paidFields } };
+	const { result } = renderHook(() => useReopenOrder({ ...order, getLatest: () => latest }));
+	await act(async () => result.current.reopen());
+	expect(log.debug).toHaveBeenCalledWith('Reopen refused: the sale is already paid', {
+		showToast: true,
+		toast: { title: 'orders.reopen_paid_refund_instead', type: 'warning' },
+		context: { orderId: order.uuid },
+	});
+	expect(applyLocalPatch).not.toHaveBeenCalled();
+	expect(mockDismiss).not.toHaveBeenCalled();
+	expect(mockNavigate).not.toHaveBeenCalled();
+	expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('re-opens an unpaid on-hold order to the cart', async () => {
+	const onHold = { ...order, payload: { ...order.payload, status: 'on-hold' } };
+	jest.mocked(applyLocalPatch).mockResolvedValueOnce({ document: onHold } as never);
+	const { result } = renderHook(() => useReopenOrder(onHold));
+	await act(async () => result.current.reopen());
+	expect(applyLocalPatch).toHaveBeenCalledWith(
+		expect.anything(),
+		expect.objectContaining({ data: expect.objectContaining({ status: 'pos-open' }) }),
+		expect.anything()
+	);
+	expect(mockNavigate).toHaveBeenCalledWith({
+		pathname: '/cart/[...orderId]',
+		params: { orderId: [order.uuid] },
+	});
+});
+
 it('a reopen refused with wcpos_money_in_motion names the leg and offers Cancel payments', async () => {
 	jest
 		.mocked(applyLocalPatch)

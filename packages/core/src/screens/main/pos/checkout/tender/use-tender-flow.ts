@@ -53,6 +53,7 @@ import {
 } from '../../../../../services/terminal-payments';
 import { presentSessionRequired } from '../session-required';
 import { presentTenderRefusal } from '../present-tender-refusal';
+import { vetoSentence } from '../veto-sentence';
 import {
 	type CompletionResult,
 	persistSaleProvenance,
@@ -242,7 +243,8 @@ function closeMessage(
 	t: ReturnType<typeof useT>
 ): string {
 	if (closed.kind === 'refused') return closed.message;
-	if (closed.kind === 'order_changed') return t('pos_checkout.order_changed_retry');
+	if (closed.kind === 'order_changed')
+		return vetoSentence(closed.veto, t) ?? t('pos_checkout.order_changed_retry');
 	if (closed.kind === 'outstanding')
 		return t('pos_checkout.close_balance_outstanding', { balance: closed.order?.balance ?? '' });
 	return t('pos_checkout.close_needs_connection');
@@ -812,7 +814,7 @@ export function useTenderFlow(
 			const inMotion = moneyInMotionOf(refusal);
 			// The store stored nothing and the order moved: the cashier approves it again.
 			if (error instanceof MoneyCommandError && error.reason === 'order_changed')
-				logger.info(t('pos_checkout.order_changed_retry'), {
+				logger.info(vetoSentence(error.veto, t) ?? t('pos_checkout.order_changed_retry'), {
 					showToast: true,
 					context: { ...orderContext, retry: 'order_changed' },
 				});
@@ -1271,6 +1273,7 @@ export function useTenderFlow(
 					order,
 					methodId: method?.id ?? null,
 					bindingStatus: bindingStatus === 'unknown' ? 'none' : bindingStatus,
+					reachable,
 					amounts: {
 						kind: 'entry',
 						expectedBalanceMinor: balanceMinor,
@@ -1329,6 +1332,17 @@ export function useTenderFlow(
 						status: error.status ?? null,
 						error: error.message,
 					},
+				});
+				return;
+			}
+			// The store refused; the new order is already adopted, so the cashier approves the new due.
+			const vetoed = error instanceof MoneyCommandError ? vetoSentence(error.veto, t) : null;
+			if (vetoed) {
+				logger.error(vetoed, {
+					code: ERROR_CODES.PAYMENT_RECORD_REFUSED,
+					showToast: true,
+					toast: { title: vetoed },
+					context: { ...orderContext, method: method?.id ?? null, serverCode: 'vetoed' },
 				});
 				return;
 			}

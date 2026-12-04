@@ -110,6 +110,7 @@ export type SyncEventType =
 	| 'push.error'
 	| 'push.in_progress'
 	| 'push.money-divergence'
+	| 'push.store-calculated-coupon'
 	| 'push.outcome'
 	| 'push.rejected'
 	// queue
@@ -211,6 +212,7 @@ export type SyncEventFieldsByType = {
 	'coverage.require.outcome': {
 		readonly requirementId?: string;
 		readonly kind?: string;
+		readonly lane?: string;
 		readonly action?: string;
 		readonly documents: number;
 		readonly requests: number;

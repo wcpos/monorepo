@@ -53,6 +53,7 @@ type WritePlaneDeps = {
 	mintUuid: () => string;
 	now: () => number;
 	diagnostics: SyncObserver;
+	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
 	onStatusChanged: () => void;
 	connectivity: () => 'online' | 'offline' | 'degraded';
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent | WriteSupersededEvent) => void;
@@ -106,6 +107,7 @@ export function createWritePlane(deps: WritePlaneDeps): WritePlane {
 		syncBaseUrl: deps.syncBaseUrl,
 		connectivity: deps.connectivity,
 		diagnostics: deps.diagnostics,
+		storeCalculatedCouponTypes: deps.storeCalculatedCouponTypes,
 		emitWriteEvent: deps.emitWriteEvent,
 		revert: (mutationId) => conflictResolution.resolveConflict(mutationId, 'discard'),
 		mintUuid: deps.mintUuid,

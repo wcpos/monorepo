@@ -23,7 +23,8 @@ const state = (
 	payload: OrderPayload,
 	overrides = {},
 	storeReachable = true,
-	wcVersion = '11.3.0'
+	wcVersion = '11.3.0',
+	storeCalculated?: ReadonlyMap<string, string>
 ) =>
 	taxExemptRowState(
 		{ status: 'pos-open', total: '10', ...payload },
@@ -31,9 +32,43 @@ const state = (
 		readers(overrides),
 		2,
 		storeReachable,
-		wcVersion
+		wcVersion,
+		storeCalculated
 	);
 const couponed = { coupon_lines: [{ code: 'save10' }] } as OrderPayload;
+
+const credit = { coupon_lines: [{ code: 'credit' }] };
+const declared = new Map([['credit', 'smart_coupon']]);
+const owned = { serverOwnsMoney: () => true };
+const paymentLock = { disabled: true, reason: 'payment' };
+
+it('T6.1 a declared credit under in-memory ownership leaves the row enabled', () => {
+	expect(state(credit, owned, true, '11.3.0', declared).disabled).toBe(false);
+});
+
+it('T6.3 a captured payment locks a declared-credit order as any server-owned order', () => {
+	const partial = { ...credit, status: 'pos-partial', meta_data: ledger('captured'), total: '20' };
+	expect(state(partial, owned, true, '11.3.0', declared)).toMatchObject(paymentLock);
+});
+
+it('T6.7 a core coupon under ownership still asks to finish the payment', () => {
+	expect(state(couponed, owned, true, '11.3.0', declared)).toMatchObject(paymentLock);
+});
+
+it.each([undefined, new Map()])(
+	'T6.8 with no declaration the row locks exactly as before',
+	(map) => {
+		expect(state(credit, owned, true, '11.3.0', map)).toMatchObject(paymentLock);
+	}
+);
+
+it('T6.10 checkout locks a declared-credit order; backing out of Pay enables it', () => {
+	let inCheckout = true;
+	const locks = { ...owned, inCheckout: () => inCheckout };
+	expect(state(credit, locks, true, '11.3.0', declared)).toMatchObject(paymentLock);
+	inCheckout = false;
+	expect(state(credit, locks, true, '11.3.0', declared).disabled).toBe(false);
+});
 
 it('hides the row on a store whose prices include tax', () => {
 	expect(state({}, { configForOrder: () => ({ pricesIncludeTax: true }) as never }).hidden).toBe(

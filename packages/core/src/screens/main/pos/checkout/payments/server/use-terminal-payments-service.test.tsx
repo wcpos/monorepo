@@ -14,6 +14,7 @@ import { row } from '../device/fixtures.test-utils';
 import { getCheckoutModeSnapshot, resetCheckoutMode } from '../../checkout-mode';
 
 const mockStore = { id: 1, price_num_decimals: 2 };
+const mockRecordAttention = jest.fn(async (..._args: unknown[]) => {});
 const mockSite = {};
 const mockRow = {
 	...row,
@@ -114,11 +115,13 @@ jest.mock('@wcpos/query', () => ({
 }));
 // Mutable so a test can change the cashier without remounting the hook.
 const mockSession = { wpCredentials: { id: 7, display_name: 'Pat' } };
+const mockStoreDB: { current: object } = { current: { name: 'first-store' } };
 jest.mock('../../../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		store: mockStore,
 		site: mockSite,
 		wpCredentials: mockSession.wpCredentials,
+		storeDB: mockStoreDB.current,
 	}),
 }));
 jest.mock('../../../../hooks/use-rest-http-client', () => ({ useRestHttpClient: () => mockHttp }));
@@ -175,6 +178,79 @@ it('recovers a completed resident offline authorization without any open checkou
 	);
 	expect(mockPatch).not.toHaveBeenCalled(); // Already-persisted refs are not re-enqueued.
 	hook.unmount();
+});
+
+it('VC16 a hold that may remain is kept for the Orders needs-attention list', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		start.mock.calls[0][0].onHoldMayRemain!({
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+		});
+		expect(mockRecordAttention).toHaveBeenCalledWith(expect.anything(), {
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			message: 'payments.attention.hold_may_remain',
+		});
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
+});
+
+it('VC22 a released unconfirmed hold has its own Orders attention message', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		start.mock.calls[0][0].onHoldMayRemain!({
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+			unconfirmed: true,
+		});
+		expect(mockRecordAttention).toHaveBeenCalledWith(expect.anything(), {
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			message: 'payments.attention.hold_unconfirmed',
+		});
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
+});
+
+it('VC23 a failed hold attention write logs and rejects, and a successful write resolves', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		const raise = start.mock.calls[0][0].onHoldMayRemain!;
+		const facts = { rowId: 'row-1', orderUuid: 'completed-order', orderId: 42, orderNumber: '42' };
+		const failure = new Error('write failed');
+		mockRecordAttention.mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
+		await expect(raise(facts)).rejects.toBe(failure);
+		expect(mockWarn).toHaveBeenCalledWith('Could not keep a held card payment for Orders', {
+			context: { paymentId: facts.rowId, error: String(failure) },
+		});
+		await expect(raise(facts)).resolves.toBeUndefined();
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
 });
 
 // ADR 0040 PR A: an offline authorization is never written locally; PR B queues it.
@@ -342,6 +418,68 @@ it('names the cashier at the till when a capture lands, not the one who started 
 		hook.unmount();
 		start.mockRestore();
 		mockSession.wpCredentials = { id: 7, display_name: 'Pat' };
+		mockResident.payload.meta_data = original;
+	}
+});
+
+it('VM16 a leg stopped by a store switch records its vetoed capture in the store it began in', async () => {
+	function deferred<T>() {
+		let reject!: (error: unknown) => void;
+		const promise = new Promise<T>((_resolve, no) => {
+			reject = no;
+		});
+		return { promise, reject };
+	}
+	const original = mockResident.payload.meta_data;
+	mockResident.payload.meta_data = [];
+	const first = mockStoreDB.current;
+	const second = { name: 'second-store' };
+	const serverRow = {
+		...mockRow,
+		capture_mode: 'server' as const,
+		recorded_offline: false,
+		status: 'authorized' as const,
+	};
+	mockHttp.get.mockResolvedValueOnce({ data: { payment: serverRow } });
+	const capture = deferred<never>();
+	mockHttp.post.mockReturnValueOnce(capture.promise as never);
+	const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(serverRow.created_at_gmt));
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		const service = getTerminalPaymentsService()!;
+		service.resume({
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+			row: serverRow,
+		});
+		await waitFor(() =>
+			expect(mockHttp.post).toHaveBeenCalledWith('orders/42/payments/leg/capture', { context: {} })
+		);
+		mockStoreDB.current = second;
+		hook.rerender();
+		expect(getTerminalPaymentsService()).not.toBe(service);
+		capture.reject({
+			response: {
+				status: 409,
+				data: {
+					code: 'wcpos_payment_vetoed',
+					message: 'Store says no',
+					data: { status: 409, vetoed: true },
+				},
+			},
+		});
+		const { recordVetoedHold } = jest.requireMock<{ recordVetoedHold: jest.Mock }>(
+			'@wcpos/query/store-local'
+		);
+		await waitFor(() =>
+			expect(recordVetoedHold).toHaveBeenCalledWith(first, 'leg', 'Store says no')
+		);
+		expect(recordVetoedHold.mock.calls.filter(([db]) => db === second)).toEqual([]);
+	} finally {
+		hook.unmount();
+		clock.mockRestore();
+		mockStoreDB.current = first;
 		mockResident.payload.meta_data = original;
 	}
 });
@@ -598,6 +736,10 @@ jest.mock('../../hooks/use-sale-context', () => ({
 // Journal storage is exercised against RxDB in the owner/journal suites.
 jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
+	readVetoedHold: jest.fn(async () => null),
+	recordVetoedHold: jest.fn(async () => {}),
+	clearVetoedHold: jest.fn(async () => {}),
+	recordPaymentAttention: (...args: unknown[]) => mockRecordAttention(...args),
 	recordCompletionAttempt: jest.fn(async () => {}),
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),
