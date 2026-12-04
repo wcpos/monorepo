@@ -435,6 +435,12 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			});
 			event('Joined the payment already in progress', 'info');
 			if (await voidAfterAnswer()) return;
+			if (deps.vetoedHolds) {
+				// A row this till saw vetoed is voided, never captured, by a leg that joins it (#3962 follow-up).
+				restored = false;
+				void restore(deps.vetoedHolds, inMotion.id, true);
+				return;
+			}
 			schedule(0);
 			return;
 		}
@@ -642,14 +648,19 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		if (readTimer !== undefined) deps.clearTimeout(readTimer);
 		finality.stop();
 	}
-	async function restore(vetoedHolds: VetoedHolds) {
+	async function restore(vetoedHolds: VetoedHolds, rowId: string, joined = false) {
 		// An unreadable veto must never turn into a capture (#3893).
 		const wait = (ms: number) =>
 			new Promise<void>((resolve) => {
 				readTimer = deps.setTimeout(resolve, ms);
 			});
-		const hold = await readVetoedHoldWithRetry(vetoedHolds, input.row.id, wait, active);
+		const hold = await readVetoedHoldWithRetry(vetoedHolds, rowId, wait, active);
 		if (!active()) return;
+		// A cashier cancel during a join's read already sent its void: the read changes nothing then.
+		if (joined && state.cancelRequested) {
+			restored = true;
+			return;
+		}
 		if (hold.kind !== 'none') {
 			voidReason = 'vetoed';
 			const veto =
@@ -670,7 +681,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			restored = true;
 			setState({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
 			schedule(0, 'void');
-		} else if (deps.vetoedHolds) void restore(deps.vetoedHolds);
+		} else if (deps.vetoedHolds) void restore(deps.vetoedHolds, input.row.id);
 		else schedule(0);
 	}
 	return {

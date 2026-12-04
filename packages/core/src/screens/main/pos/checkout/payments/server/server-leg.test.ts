@@ -10,6 +10,7 @@ import {
 	type ServerLegDeps,
 	VETO_VOID_MAX_ATTEMPTS,
 	VETO_VOID_RETRY_MS,
+	type VetoedHolds,
 } from './server-leg';
 
 jest.mock('@wcpos/database/live-tab', () => ({
@@ -847,12 +848,20 @@ it("VM11 a till that did not record the veto voids on the store's refusal and ne
 	}
 });
 
-function setupRejoin() {
+function setupRejoin(vetoedHolds?: VetoedHolds) {
 	const get = jest.fn<Promise<{ data: unknown }>, [string]>();
 	const post = jest.fn<Promise<{ data: unknown }>, [string, unknown]>();
 	const mirror = jest.fn(async () => {});
 	const leg = createServerLeg(
-		{ get, post, mirror, now: Date.now, setTimeout, clearTimeout },
+		{
+			get,
+			post,
+			mirror,
+			now: Date.now,
+			setTimeout,
+			clearTimeout,
+			...(vetoedHolds && { vetoedHolds }),
+		},
 		{ orderId: 42, row, reader: 'reader', resume: false }
 	);
 	return { leg, get, post, mirror };
@@ -1032,6 +1041,123 @@ it('a first-status not-found after rejoin fails without mirroring the adopted id
 	expect(c.mirror).not.toHaveBeenCalled();
 	expect(jest.getTimerCount()).toBe(0);
 });
+
+it('VJ1 a leg that joins a row with a recorded hold voids it and never captures', async () => {
+	const read = jest.fn(async () => ({ message: 'Store said no' }));
+	const c = setupRejoin({ read, record: jest.fn(), clear: jest.fn() });
+	const intent = deferred<{ data: unknown }>();
+	c.post.mockReturnValueOnce(intent.promise);
+	c.post.mockResolvedValueOnce({ data: response({ id: 'live-1', status: 'voided' }) });
+	const started = c.leg.start();
+	await tick(5000);
+	intent.reject(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-1' }));
+	await started;
+	await tick();
+	expect(read).toHaveBeenCalledWith('live-1');
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([
+		['orders/42/payments/leg/intent', expect.anything()],
+		['orders/42/payments/live-1/void', { reason: 'vetoed' }],
+	]);
+	expect(c.leg.getState()).toMatchObject({
+		veto: { message: 'Store said no', held: true },
+		cancelRequested: true,
+		phase: 'final',
+		outcome: 'voided',
+	});
+});
+
+it('VJ2 a leg that joins a row without a hold reads status and captures as before', async () => {
+	const read = jest.fn(async () => null);
+	const c = setupRejoin({ read, record: jest.fn(), clear: jest.fn() });
+	const intent = deferred<{ data: unknown }>();
+	c.post.mockReturnValueOnce(intent.promise);
+	c.get.mockResolvedValueOnce({ data: response({ id: 'live-1', status: 'authorized' }) });
+	c.post.mockResolvedValueOnce({ data: response({ id: 'live-1', status: 'captured' }) });
+	const started = c.leg.start();
+	await tick(5000);
+	intent.reject(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-1' }));
+	await started;
+	await tick();
+	expect(read).toHaveBeenCalledWith('live-1');
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/live-1/status']]);
+	expect(read.mock.invocationCallOrder[0]).toBeLessThan(c.get.mock.invocationCallOrder[0]);
+	expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[1]);
+	expect(c.post.mock.calls).toEqual([
+		['orders/42/payments/leg/intent', expect.anything()],
+		['orders/42/payments/live-1/capture', { context: {} }],
+	]);
+	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'captured' });
+});
+
+it('VJ3 a joining leg sends nothing until the hold read settles', async () => {
+	const pending = deferred<null>();
+	const c = setupRejoin({ read: () => pending.promise, record: jest.fn(), clear: jest.fn() });
+	const intent = deferred<{ data: unknown }>();
+	c.post.mockReturnValueOnce(intent.promise);
+	c.get.mockResolvedValueOnce({ data: response({ id: 'live-1' }) });
+	const started = c.leg.start();
+	await tick(5000);
+	intent.reject(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-1' }));
+	await started;
+	await c.leg.checkNow();
+	await c.leg.capture();
+	await tick(5000);
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/intent', expect.anything()]]);
+	pending.resolve(null);
+	await tick();
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/live-1/status']]);
+});
+
+it('VJ4 three rejected hold reads on a join lead to an unconfirmed void, no capture', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const c = setupRejoin({ read, record: jest.fn(), clear: jest.fn() });
+	const intent = deferred<{ data: unknown }>();
+	c.post.mockReturnValueOnce(intent.promise);
+	c.post.mockResolvedValueOnce({ data: response({ id: 'live-1', status: 'voided' }) });
+	const started = c.leg.start();
+	await tick(5000);
+	intent.reject(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-1' }));
+	await started;
+	await tick(5001);
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([
+		['orders/42/payments/leg/intent', expect.anything()],
+		['orders/42/payments/live-1/void', { reason: 'vetoed' }],
+	]);
+	expect(c.leg.getState()).toMatchObject({
+		veto: { message: null, held: true, unconfirmed: true },
+		cancelRequested: true,
+	});
+});
+
+it.each([null, { message: 'Store said no' }])(
+	"VJ5 a cashier cancel during a join's hold read sends one void and nothing after it (%s)",
+	async (result) => {
+		const pending = deferred<typeof result>();
+		const c = setupRejoin({ read: () => pending.promise, record: jest.fn(), clear: jest.fn() });
+		const intent = deferred<{ data: unknown }>();
+		c.post.mockReturnValueOnce(intent.promise);
+		c.post.mockReturnValueOnce(deferred<{ data: unknown }>().promise);
+		const started = c.leg.start();
+		await tick(5000);
+		intent.reject(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-1' }));
+		await started;
+		void c.leg.cancel();
+		expect(c.post).toHaveBeenNthCalledWith(2, 'orders/42/payments/live-1/void', {
+			reason: 'cashier',
+		});
+		pending.resolve(result);
+		await tick(5000);
+		expect(c.get).not.toHaveBeenCalled();
+		expect(c.post.mock.calls).toEqual([
+			['orders/42/payments/leg/intent', expect.anything()],
+			['orders/42/payments/live-1/void', { reason: 'cashier' }],
+		]);
+	}
+);
 
 it('starts once, mirrors intent before polling and reads immediately on a timer', async () => {
 	const c = setup();
