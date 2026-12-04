@@ -468,6 +468,22 @@ it('DV15 a device leg stopped mid-capture records a vetoed answer, sends nothing
 	expect(resumed.get).not.toHaveBeenCalled();
 });
 
+it('DV18 a rejected hold write logs the failure and the device leg still voids', async () => {
+	const record = jest.fn().mockRejectedValue(new Error('write failed'));
+	const device = refusedCapture('authorized', captureVeto, {
+		read: jest.fn(),
+		record,
+		clear: jest.fn(),
+	});
+	await device.leg.start();
+	expect(record).toHaveBeenCalledWith(row.id, 'Store says no');
+	expect(log.warn).toHaveBeenCalledWith('Vetoed hold not persisted', {
+		context: { rowId: row.id },
+	});
+	expect(device.post).toHaveBeenLastCalledWith('orders/42/payments/leg/void', { reason: 'vetoed' });
+	expect(device.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
 const mark = { code: 'wcpos_payment_vetoed', message: 'Store says no', at: '2026-01-01T00:00:00Z' };
 
 it('VM12 a resumed pending row the store marked voids instead of ending reader_session_lost', async () => {
