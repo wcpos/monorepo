@@ -2492,6 +2492,36 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	it('a void the store answered but this till could not mirror is outcome-unknown, never PAYMENT221', async () => {
+		// `voidPayments` catches every send failure itself; what escapes it is the poster's mirror
+		// (or its settle) rethrowing after the store answered, a plain Error. The void may well be
+		// applied, so "refund these" would return the money twice.
+		mockVoidPayments.mockRejectedValueOnce(
+			new Error('Engine resident "order-uuid" is missing from "orders"')
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockError).toHaveBeenCalledWith(
+			'pos_checkout.void_failed',
+			expect.objectContaining({
+				code: 'PAYMENT201',
+				showToast: true,
+				context: expect.objectContaining({
+					type: 'payment.void-unknown',
+					error: 'Engine resident "order-uuid" is missing from "orders"',
+				}),
+			})
+		);
+		expect(mockError).not.toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ code: 'PAYMENT221' })
+		);
+		expect(result.current.state.view).toBe('cancel');
+	});
+
 	it('an offline cancel says it needs the store and never promises a hand refund', async () => {
 		mockVoidPayments.mockResolvedValue({ kind: 'offline', paymentIds: ['payment-1'] });
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));

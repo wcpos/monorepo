@@ -1734,10 +1734,13 @@ export function useTenderFlow(
 			}
 			return outcome.rows.length;
 		} catch (error) {
+			// `voidPayments` reports every send failure itself; what escapes it is a store answer
+			// this till could not mirror or settle. The void may well be applied: never "refund these".
 			logger.error(t('pos_checkout.void_failed'), {
-				code: ERROR_CODES.PAYMENT_VOID_REFUSED,
+				code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
 				showToast: true,
 				context: {
+					type: 'payment.void-unknown',
 					...orderContext,
 					error: error instanceof Error ? error.message : String(error),
 				},
