@@ -25,6 +25,8 @@ export {
 	hasUnverifiedMoney,
 	isCompletingStatus,
 } from './derive';
+export { readOrderPayments, takenLegs } from './order-payments';
+export type { OrderPayments } from './order-payments';
 export {
 	correctionOf,
 	isPlainManualMethod,
