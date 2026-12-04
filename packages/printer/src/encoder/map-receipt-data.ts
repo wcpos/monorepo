@@ -443,6 +443,17 @@ function mapDiscountLike(src: Record<string, any>, displayTax: DisplayTax): Rece
 	const totalIncl = toNum(src.total_incl ?? src.total);
 	const totalExcl = 'total_excl' in src ? toNum(src.total_excl) : totalIncl - toNum(src.total_tax);
 	const total = displayTax === 'excl' ? totalExcl : totalIncl;
+	const cashierLabel = toStr(src.cashier_label).trim();
+	if (cashierLabel) {
+		// A store-built cashier row (woocommerce-pos 2.1.0) is printed alone: no coupon code beside it.
+		return {
+			label: cashierLabel,
+			cashier_label: cashierLabel,
+			total,
+			total_incl: totalIncl,
+			total_excl: totalExcl,
+		};
+	}
 
 	const discount: ReceiptDiscount = {
 		label: toStr(src.label ?? src.name ?? src.title),
