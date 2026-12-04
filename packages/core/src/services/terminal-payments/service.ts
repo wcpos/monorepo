@@ -577,6 +577,9 @@ export class TerminalPaymentsService {
 		leg.subscribe(() => {
 			const state = leg.getState();
 			if (state.row.id !== entry.lastRowId) {
+				// An adopted payment records its hold under the new id; its attention needs the facts there (#3902).
+				this.holdFacts.delete(entry.lastRowId);
+				this.holdFacts.set(state.row.id, { orderUuid, orderId, orderNumber });
 				entry.lastRowId = state.row.id;
 				const settlement = this.settlements.get(state.row.id);
 				if (state.row.id !== state.intentId && settlement && settlement.outcome !== 'captured')

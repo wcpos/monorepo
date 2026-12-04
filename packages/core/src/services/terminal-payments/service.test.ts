@@ -1242,6 +1242,47 @@ it('TS9 a released vetoed leg whose writes keep failing still raises attention o
 	service.stop();
 });
 
+it('TS10 a failed hold write after adoption raises attention for the adopted payment', async () => {
+	const { options, http, summary } = setup();
+	const vetoedHolds = {
+		read: jest.fn(async () => null),
+		record: jest.fn().mockRejectedValue(new Error('write failed')),
+		clear: jest.fn(async () => {}),
+	};
+	const onHoldMayRemain = jest.fn();
+	const service = new TerminalPaymentsService({ ...options, vetoedHolds, onHoldMayRemain });
+	http.post
+		.mockRejectedValueOnce({
+			response: {
+				status: 409,
+				data: { code: 'wcpos_payment_in_flight', data: { payment_id: 'leg' } },
+			},
+		})
+		.mockRejectedValueOnce({
+			response: {
+				status: 409,
+				data: {
+					code: 'wcpos_payment_vetoed',
+					message: 'Refused',
+					data: { status: 409, vetoed: true, current: {}, currentRevision: '2-x', order: summary },
+				},
+			},
+		});
+	http.get.mockResolvedValue({
+		data: { payment: { ...row, status: 'authorized' }, order: summary },
+	});
+	service.begin({ ...input, row: { ...row, id: 'new-leg' } });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(vetoedHolds.record).toHaveBeenCalledWith('leg', 'Refused');
+	expect(onHoldMayRemain).toHaveBeenCalledWith({
+		rowId: 'leg',
+		orderUuid: input.orderUuid,
+		orderId: input.orderId,
+		orderNumber: input.orderNumber,
+	});
+	service.stop();
+});
+
 it.each(['success', 'rejection'])(
 	'holds background external capture through %s',
 	async (outcome) => {
