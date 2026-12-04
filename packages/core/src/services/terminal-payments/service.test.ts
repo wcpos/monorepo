@@ -8,6 +8,10 @@ import {
 	method as deviceMethod,
 	row as deviceRow,
 } from '../../screens/main/pos/checkout/payments/device/fixtures.test-utils';
+import {
+	VETO_VOID_MAX_ATTEMPTS,
+	VETO_VOID_RETRY_MS,
+} from '../../screens/main/pos/checkout/payments/server/server-leg';
 import { registerDriver } from '../payment-drivers/registry';
 import { createSimulatedDriver } from '../payment-drivers/simulated-driver';
 import { passThroughPoster } from './pass-through-poster.test-utils';
@@ -1217,6 +1221,25 @@ it('TS8 the default session map preserves and retries an unwritten veto on resta
 	expect(resumed?.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 	expect(vetoedHolds.clear).toHaveBeenCalledWith(row.id);
 	restarted.stop();
+});
+
+it('TS9 a released vetoed leg whose writes keep failing still raises attention on later retries', async () => {
+	const { deps, service, live } = vetoedAuthorization();
+	deps.onHoldMayRemain.mockRejectedValue(new Error('attention failed'));
+	const leg = service.resume(live);
+	await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * VETO_VOID_RETRY_MS);
+	await leg?.release();
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
+	const callsAtRelease = deps.onHoldMayRemain.mock.calls.length;
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(deps.onHoldMayRemain.mock.calls.length).toBeGreaterThan(callsAtRelease);
+	expect(deps.onHoldMayRemain).toHaveBeenLastCalledWith({
+		rowId: row.id,
+		orderUuid: input.orderUuid,
+		orderId: input.orderId,
+		orderNumber: input.orderNumber,
+	});
+	service.stop();
 });
 
 it.each(['success', 'rejection'])(

@@ -164,7 +164,7 @@ export class TerminalPaymentsService {
 				holds: options.sessionVetoedHolds,
 				onUnpersisted: (rowId) => {
 					const facts = this.holdFacts.get(rowId);
-					return facts && this.options.onHoldMayRemain?.({ rowId, ...facts });
+					return facts ? this.options.onHoldMayRemain?.({ rowId, ...facts }) : false;
 				},
 			});
 		}
@@ -515,7 +515,8 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
-				this.holdFacts.delete(state.row.id);
+				// A released vetoed hold may still be unpersisted; its retries need these facts for the Orders attention (#3902).
+				if (!(state.outcome === 'released' && state.veto)) this.holdFacts.delete(state.row.id);
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
 				if (state.outcome !== 'released') {
 					void this.vetoedHolds?.clear(state.row.id).catch(() => undefined);

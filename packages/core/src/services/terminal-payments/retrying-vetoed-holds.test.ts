@@ -171,6 +171,7 @@ it('H9 a restarted wrapper adopts the write on read but does not repeat successf
 	expect(restarted.inner.record).toHaveBeenCalledTimes(1);
 	await jest.advanceTimersByTimeAsync(1);
 	expect(restarted.inner.record).toHaveBeenCalledTimes(2);
+	expect(first.inner.record).toHaveBeenCalledTimes(1);
 	expect(restarted.deps.onUnpersisted).not.toHaveBeenCalled();
 	expect(restarted.inner.read).not.toHaveBeenCalled();
 });
@@ -195,4 +196,52 @@ it('H11 retries rejected attention on the next failed write but not after attent
 	expect(deps.onUnpersisted).toHaveBeenCalledTimes(2);
 	await jest.advanceTimersByTimeAsync(5000);
 	expect(deps.onUnpersisted).toHaveBeenCalledTimes(2);
+});
+
+it('H12 a synchronous throw from onUnpersisted keeps the retry and retries the attention', async () => {
+	const { deps, inner, wrapper } = setup();
+	deps.onUnpersisted.mockImplementationOnce(() => {
+		throw new Error('t');
+	});
+	await expect(wrapper.record('leg', null)).rejects.toBe(failure);
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(inner.record).toHaveBeenCalledTimes(2);
+	expect(deps.onUnpersisted).toHaveBeenCalledTimes(2);
+});
+
+it('H13 onUnpersisted returning false does not count as raised attention', async () => {
+	const { deps, wrapper } = setup();
+	deps.onUnpersisted.mockReturnValueOnce(false);
+	await expect(wrapper.record('leg', null)).rejects.toBe(failure);
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(deps.onUnpersisted).toHaveBeenCalledTimes(2);
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(deps.onUnpersisted).toHaveBeenCalledTimes(2);
+});
+
+it("H14 a hold persisted by a disposed wrapper stops the restarted wrapper's failed write from raising or retrying", async () => {
+	const first = setup();
+	let land!: () => void;
+	first.inner.record.mockReturnValueOnce(
+		new Promise<void>((resolve) => {
+			land = resolve;
+		})
+	);
+	const writing = first.wrapper.record('leg', 'Refused');
+	first.wrapper.dispose();
+	const restarted = setup(first.deps.holds);
+	let fail!: (error: Error) => void;
+	restarted.inner.record.mockReturnValueOnce(
+		new Promise<void>((_resolve, reject) => {
+			fail = reject;
+		})
+	);
+	await restarted.wrapper.read('leg');
+	land();
+	await writing;
+	fail(failure);
+	await jest.advanceTimersByTimeAsync(0);
+	expect(restarted.deps.onUnpersisted).not.toHaveBeenCalled();
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(restarted.inner.record).toHaveBeenCalledTimes(1);
 });

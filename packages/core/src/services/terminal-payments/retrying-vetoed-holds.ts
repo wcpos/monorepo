@@ -12,8 +12,8 @@ export type SessionVetoedHolds = Map<string, SessionHold>;
 export interface RetryingVetoedHoldsDeps {
 	setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
 	clearTimeout: (timer: ReturnType<typeof setTimeout>) => void;
-	/** Called on failed hold writes until the attention write lands. */
-	onUnpersisted?: (rowId: string) => void | Promise<unknown>;
+	/** Called on failed hold writes until the attention write lands; returns `false` when it started no attention write. */
+	onUnpersisted?: (rowId: string) => void | false | Promise<unknown>;
 	/** Defaults to the module's single session map (module-level `const`). */
 	holds?: SessionVetoedHolds;
 }
@@ -46,18 +46,26 @@ export function createRetryingVetoedHolds(
 					logger.warn('Vetoed hold write failed; retrying', {
 						context: { rowId: id, error: getErrorMessage(error) },
 					});
-				if (holds.get(id) === hold && !hold.attention && !raisingAttention.has(id)) {
+				if (
+					!hold.persisted &&
+					holds.get(id) === hold &&
+					!hold.attention &&
+					!raisingAttention.has(id)
+				) {
 					raisingAttention.add(id);
-					void Promise.resolve(deps.onUnpersisted?.(id))
-						.then(() => {
-							hold.attention = true;
+					void Promise.resolve()
+						.then(() => deps.onUnpersisted?.(id))
+						.then((started) => {
+							if (started !== false) hold.attention = true;
 						})
 						.catch(() => undefined)
 						.finally(() => raisingAttention.delete(id));
 				}
 				const entry = pending.get(id);
-				if (!disposed && entry?.generation === current) {
+				if (!disposed && !hold.persisted && entry?.generation === current) {
 					entry.timer = deps.setTimeout(() => void write(false), HOLD_WRITE_RETRY_MS);
+				} else if (hold.persisted && entry?.generation === current) {
+					pending.delete(id);
 				}
 				if (first) throw error;
 				return;
