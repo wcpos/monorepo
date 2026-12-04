@@ -21,6 +21,9 @@ describe('redactPersonalData', () => {
 		['+1 (555) 123-4567', '[PHONE]'],
 		['call 0412 345 678.', 'call [PHONE].'],
 		['2026-11-16 612 345 678', '2026-11-16 [PHONE]'],
+		// Date-shaped but not a date: month 23, day 45, or year 0612.
+		['0201-23-45-678', '[PHONE]'],
+		['0612-10-11-345', '[PHONE]'],
 		['call 612 345 678 699 111 222', 'call [PHONE]'],
 		['+34\u00a0612\u00a0345\u00a0678', '[PHONE]'],
 		['+34\u202f612\u202f345\u202f678', '[PHONE]'],
