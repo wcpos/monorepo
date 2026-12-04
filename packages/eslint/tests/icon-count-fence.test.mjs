@@ -1,5 +1,9 @@
-import * as fs from 'fs';
-import * as path from 'path';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { filesMatching, ROOT, sourceFiles } from './fence.mjs';
 
 /**
  * A count on a glyph is `Icon count` (IconButton `count`, NavItem `count`): the glyph owns its
@@ -8,20 +12,10 @@ import * as path from 'path';
  * higher and further out than Store health's (Paul, 2026-11-08: "Surely a button with an icon and
  * a badge should be a shared component so this sort of thing can't happen.").
  */
-const ROOT = path.resolve(__dirname, '../../../..');
 const SCANNED = ['packages/components/src', 'packages/core/src', 'apps/main'];
 const HOME = 'packages/components/src/icon/index.tsx';
 // A `Badge` whose nearest JSX parent is an absolutely placed `View` (a comment may sit between).
 const HAND_PLACED = /<View[^>]*className=["'{][^>]*\babsolute\b[^>]*>\s*(?:\{[^}]*\}\s*)?<Badge\b/s;
-
-function sources(dir: string): string[] {
-	return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-		const full = path.join(dir, entry.name);
-		if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : sources(full);
-		const skipped = /\.test\./.test(entry.name) || entry.name === 'gallery.tsx';
-		return !skipped && /\.tsx?$/.test(entry.name) ? [full] : [];
-	});
-}
 
 // The two sites this fence exists for, verbatim from `origin/main` before the count moved onto Icon.
 const OLD_BELL = `
@@ -38,22 +32,26 @@ export function LogsBadge({ unread }: { unread: number }) {
 	);
 }`;
 
-it.each([
+for (const [name, source] of [
 	['notification-bell.tsx', OLD_BELL],
 	['logs-badge.tsx', OLD_LOGS_BADGE],
-])('bites on the old hand-placed badge in %s', (_name, source) => {
-	expect(source).toMatch(HAND_PLACED);
-});
+])
+	test(`bites on the old hand-placed badge in ${name}`, () => {
+		assert.match(source, HAND_PLACED);
+	});
 
-it('places no Badge over a glyph by hand outside Icon', () => {
-	const offenders = SCANNED.flatMap((dir) => sources(path.join(ROOT, dir)))
-		.map((file) => path.relative(ROOT, file))
-		.filter((file) => file !== HOME)
-		.filter((file) => HAND_PLACED.test(fs.readFileSync(path.join(ROOT, file), 'utf8')));
+test('places no Badge over a glyph by hand outside Icon', () => {
+	// Only node_modules is skipped: the whole of apps/main is scanned, dot-dirs and e2e included.
+	const files = sourceFiles(SCANNED, { skip: /\.test\.|^gallery\.tsx$/ });
+	const offenders = filesMatching(
+		files.filter((file) => file !== HOME),
+		HAND_PLACED
+	);
 	for (const file of offenders)
 		throw new Error(
 			`a count on a glyph is \`Icon count\` (IconButton \`count\`, NavItem \`count\`); never place a Badge by hand — ${file}`
 		);
 	// The home itself is the one match, so the fence reads the real source and not an empty tree.
-	expect(HAND_PLACED.test(fs.readFileSync(path.join(ROOT, HOME), 'utf8'))).toBe(true);
+	assert.ok(files.includes(HOME));
+	assert.match(readFileSync(join(ROOT, HOME), 'utf8'), HAND_PLACED);
 });
