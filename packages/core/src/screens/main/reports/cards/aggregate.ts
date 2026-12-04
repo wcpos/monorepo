@@ -1,6 +1,6 @@
 import round from 'lodash/round';
 
-import { effectiveRows, isSettledPaymentRow, readLedger } from '@wcpos/order-math';
+import { readOrderPayments } from '@wcpos/order-math';
 import { wooMetaCarrier } from '@wcpos/sync-core';
 
 import type { OrderLine } from '../margin';
@@ -151,14 +151,13 @@ export function refundsSummary(
 export function tenders(orders: ReportOrder[], totals: Totals, num_decimals = 2) {
 	const parts = new Map<string, { key: string; label: string; amount: number; orders: number }>();
 	for (const order of orders) {
-		const ledger = readLedger(order.meta_data);
+		const { rows: ledger, taken: settled } = readOrderPayments(order);
 		// Money taken is what the sale completion counts (`checkout/sale-completion.ts`): a captured
 		// row, or an authorized row recorded offline. A ledger whose rows are all pending, failed
 		// or voided is still the ledger: nothing is attributed to the order's method, and what the
 		// order still needs is the unpaid part. Only an order with no ledger at all (a sale from
 		// before the ledger, or from elsewhere) is read from its payment method.
 		// A corrected leg and its reversal are not tenders; the correction is (#3647).
-		const settled = effectiveRows(ledger).filter(isSettledPaymentRow);
 		const taken = settled.reduce((sum, row) => sum + Number(row.amount), 0);
 		const rows = ledger.length
 			? [

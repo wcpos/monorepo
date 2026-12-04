@@ -58,6 +58,8 @@ test('public value surface is exactly the spec', () => {
 		// the awaiting stamp is derived from them, as the plugin's Attempt_Log::awaiting() does.
 		'readGatewayAttempts',
 		'readLedger',
+		// Added 2026-12-05: one read of an order's payments — view, rows and the legs that took money.
+		'readOrderPayments',
 		// Added 2026-11-08 (split V1 slice 1): per-payment item provenance, read back for the receipt's "n of m paid" mark.
 		'readPaidUnits',
 		// Added 2026-08-19: the POS cart footer displays refunds row-by-row and then
