@@ -116,6 +116,35 @@ it('VC14 a released vetoed leg reports that its hold may remain and keeps the ho
 	service.stop();
 });
 
+it('TS7 releasing a stalled unconfirmed void reports the uncertainty to Orders', async () => {
+	const { options, http } = setup();
+	const onHoldMayRemain = jest.fn();
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const service = new TerminalPaymentsService({
+		...options,
+		onHoldMayRemain,
+		vetoedHolds: { read, record: jest.fn(), clear: jest.fn() },
+	});
+	http.post.mockRejectedValue({
+		response: {
+			status: 502,
+			data: { code: 'wcpos_provider_error', message: 'Refused', data: { status: 502 } },
+		},
+	});
+	const leg = service.resume({ ...input, row: { ...row, status: 'authorized' } });
+	await jest.advanceTimersByTimeAsync(70_000);
+	expect(leg?.getState().veto?.stalled).toBe(true);
+	await leg?.release();
+	expect(onHoldMayRemain).toHaveBeenCalledWith({
+		rowId: row.id,
+		orderUuid: input.orderUuid,
+		orderId: input.orderId,
+		orderNumber: input.orderNumber,
+		unconfirmed: true,
+	});
+	service.stop();
+});
+
 it('VC15 a released leg without a veto, or a vetoed leg that ends voided, reports nothing', async () => {
 	const { options, http } = setup();
 	const onHoldMayRemain = jest.fn();
