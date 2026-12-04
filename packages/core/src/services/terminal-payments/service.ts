@@ -54,6 +54,7 @@ export interface TerminalPaymentsServiceOptions {
 		orderUuid: string;
 		orderId: number;
 		orderNumber: string;
+		unconfirmed?: true;
 	}) => void | Promise<unknown>;
 	factories?: { server?: typeof createServerLeg; device?: typeof createDeviceLeg };
 	patchAndEnqueue?: (orderUuid: string, row: PaymentRow) => Promise<OrderPaymentSummary | void>;
@@ -527,6 +528,7 @@ export class TerminalPaymentsService {
 						orderUuid: input.orderUuid,
 						orderId: input.orderId,
 						orderNumber: input.orderNumber,
+						...(state.veto.unconfirmed && { unconfirmed: true as const }),
 					});
 					void Promise.resolve(attention).catch(() => undefined);
 				}

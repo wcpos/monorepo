@@ -75,11 +75,12 @@ export function useTerminalPaymentsService(): void {
 				record: (id, message) => recordVetoedHold(storeDB, id, message),
 				clear: (id) => clearVetoedHold(storeDB, id),
 			},
-			onHoldMayRemain: ({ rowId, orderUuid, orderId, orderNumber }) => {
+			onHoldMayRemain: ({ rowId, orderUuid, orderId, orderNumber, unconfirmed }) => {
 				const number = orderNumber || orderUuid.slice(0, 8);
-				const message = latest.current.ctx.actionCtx.t('payments.attention.hold_may_remain', {
-					number,
-				});
+				const { t } = latest.current.ctx.actionCtx;
+				const message = unconfirmed
+					? t('payments.attention.hold_unconfirmed', { number })
+					: t('payments.attention.hold_may_remain', { number });
 				return recordPaymentAttention(storeDB, { rowId, orderUuid, orderId, message }).catch(
 					(error: unknown) => {
 						logger.warn('Could not keep a held card payment for Orders', {

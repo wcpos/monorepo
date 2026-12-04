@@ -550,15 +550,17 @@ it('SV18 a resumed leg without a hold captures an authorized row as before', asy
 	expect(c.count('void')).toBe(0);
 });
 
-it('SV19 a rejected hold read is treated as a hold: void, no capture, message null', async () => {
+it('SV19 three rejected hold reads lead to an unconfirmed void, no capture, message null', async () => {
 	const read = jest.fn().mockRejectedValue(new Error('read failed'));
 	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
 	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
 	c.answer('void', response({ status: 'authorized' }));
-	await tick();
+	await tick(5000);
+	await tick(1);
+	expect(read).toHaveBeenCalledTimes(3);
 	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
 	expect(c.leg.getState()).toMatchObject({
-		veto: { message: null, held: true },
+		veto: { message: null, held: true, unconfirmed: true },
 		cancelRequested: true,
 	});
 });
@@ -672,6 +674,86 @@ it('SV24 a leg stopped mid-capture records nothing for a non-veto failure', asyn
 	await tick();
 	expect(record).not.toHaveBeenCalled();
 	expect(first.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+});
+
+it('SV25 waits for a successful third hold read before status and capture', async () => {
+	const error = new Error('read failed');
+	const read = jest
+		.fn()
+		.mockRejectedValueOnce(error)
+		.mockRejectedValueOnce(error)
+		.mockResolvedValue(null);
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('status', response({ status: 'authorized' }));
+	c.answer('capture', response({ status: 'captured' }));
+	await tick(0);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(c.calls).toEqual([]);
+	await tick(2500);
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(c.calls).toEqual([]);
+	await tick(2500);
+	expect(read).toHaveBeenCalledTimes(3);
+	await tick(1);
+	expect(c.calls.map(({ route }) => route)).toEqual(['status', 'capture']);
+	expect(c.leg.getState().outcome).toBe('captured');
+});
+
+it.each([
+	[
+		'SV26 a hold on the third read voids with the store message',
+		{ message: 'Store says no', held: true },
+	],
+	[
+		'SV27 three failures void unconfirmed and never capture',
+		{ message: null, held: true, unconfirmed: true },
+	],
+] as const)('%s', async (_name, veto) => {
+	const error = new Error('read failed');
+	const read = jest.fn().mockRejectedValue(error);
+	if (veto.message)
+		read
+			.mockRejectedValueOnce(error)
+			.mockRejectedValueOnce(error)
+			.mockResolvedValue({ message: veto.message });
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	c.answer('void', response({ status: 'voided' }));
+	await tick(5000);
+	await tick(1);
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.calls).toEqual([expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })]);
+	expect(c.leg.getState().veto).toEqual(veto);
+	expect(c.leg.getState().outcome).toBe('voided');
+});
+
+it('SV28 stopping during the read window sends nothing and prevents more reads', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	await tick(0);
+	c.leg.stop();
+	await tick(10000);
+	expect(read).toHaveBeenCalledTimes(1);
+	expect(c.calls).toEqual([]);
+});
+
+it('SV29 an unconfirmed void stays unconfirmed when the store refusals stall it', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const vetoedHolds = { read, record: jest.fn(), clear: jest.fn() };
+	const c = setup(true, { status: 'authorized' }, { vetoedHolds });
+	for (let attempt = 0; attempt < VETO_VOID_MAX_ATTEMPTS; attempt++)
+		c.fail('void', refusal(502, 'wcpos_provider_error'));
+	await tick(5001 + VETO_VOID_MAX_ATTEMPTS * VETO_VOID_RETRY_MS);
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.count('void')).toBe(VETO_VOID_MAX_ATTEMPTS);
+	expect(c.leg.getState().veto).toEqual({
+		message: null,
+		held: true,
+		stalled: true,
+		unconfirmed: true,
+	});
 });
 
 const mark = { code: 'wcpos_payment_vetoed', message: 'Store says no', at: '2026-01-01T00:00:00Z' };

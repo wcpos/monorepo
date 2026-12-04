@@ -120,6 +120,35 @@ it('VC14 a released vetoed leg reports that its hold may remain and keeps the ho
 	service.stop();
 });
 
+it('TS7 releasing a stalled unconfirmed void reports the uncertainty to Orders', async () => {
+	const { options, http } = setup();
+	const onHoldMayRemain = jest.fn();
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const service = new TerminalPaymentsService({
+		...options,
+		onHoldMayRemain,
+		vetoedHolds: { read, record: jest.fn(), clear: jest.fn() },
+	});
+	http.post.mockRejectedValue({
+		response: {
+			status: 502,
+			data: { code: 'wcpos_provider_error', message: 'Refused', data: { status: 502 } },
+		},
+	});
+	const leg = service.resume({ ...input, row: { ...row, status: 'authorized' } });
+	await jest.advanceTimersByTimeAsync(70_000);
+	expect(leg?.getState().veto?.stalled).toBe(true);
+	await leg?.release();
+	expect(onHoldMayRemain).toHaveBeenCalledWith({
+		rowId: row.id,
+		orderUuid: input.orderUuid,
+		orderId: input.orderId,
+		orderNumber: input.orderNumber,
+		unconfirmed: true,
+	});
+	service.stop();
+});
+
 it('VC15 a released leg without a veto, or a vetoed leg that ends voided, reports nothing', async () => {
 	const { options, http } = setup();
 	const onHoldMayRemain = jest.fn();
@@ -1281,6 +1310,64 @@ it('TS10 a failed hold write after adoption raises attention for the adopted pay
 		orderNumber: input.orderNumber,
 	});
 	service.stop();
+});
+
+it('TS11 a device leg whose veto could not be persisted voids without capture after restart', async () => {
+	const { options, http, summary } = setup();
+	registerDriver({
+		...createSimulatedDriver(),
+		collect: async () => ({
+			outcome: 'authorized',
+			provider_refs: { payment_intent: 'pi' },
+			receipt: {},
+			amount: deviceRow.amount,
+			transport: 'bluetooth',
+		}),
+	});
+	const vetoedHolds = {
+		read: jest.fn(async () => null),
+		record: jest.fn().mockRejectedValue(new Error('write failed')),
+		clear: jest.fn(async () => {}),
+	};
+	const deps = { ...options, vetoedHolds, onHoldMayRemain: jest.fn() };
+	const service = new TerminalPaymentsService(deps);
+	http.post
+		.mockResolvedValueOnce({ data: { payment: deviceRow } })
+		.mockRejectedValueOnce({
+			response: {
+				status: 409,
+				data: {
+					code: 'wcpos_payment_vetoed',
+					message: 'Refused',
+					data: { status: 409, vetoed: true, current: {}, currentRevision: '2-x', order: summary },
+				},
+			},
+		})
+		.mockRejectedValue({
+			response: {
+				status: 502,
+				data: { code: 'wcpos_provider_error', message: 'Refused', data: { status: 502 } },
+			},
+		});
+	const first = service.begin({
+		...input,
+		row: deviceRow,
+		method: deviceMethod,
+		transport: 'bluetooth',
+	});
+	await jest.advanceTimersByTimeAsync(0);
+	expect(http.post.mock.calls.filter(([url]) => url.endsWith('/capture'))).toHaveLength(1);
+	expect(first.getState()).toMatchObject({ veto: { held: true } });
+	expect(vetoedHolds.record).toHaveBeenCalledWith(deviceRow.id, 'Refused');
+	expect(deps.onHoldMayRemain).toHaveBeenCalled();
+	service.stop();
+	const restarted = new TerminalPaymentsService(deps);
+	http.post.mockClear();
+	const resumed = restarted.resume({ ...input, row: { ...deviceRow, status: 'authorized' } });
+	await jest.advanceTimersByTimeAsync(0);
+	expect(http.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(resumed?.getState()).toMatchObject({ veto: { held: true } });
+	restarted.stop();
 });
 
 it.each(['success', 'rejection'])(
