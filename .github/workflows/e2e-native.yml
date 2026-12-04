@@ -1231,6 +1231,11 @@ jobs:
           nohup xcrun simctl spawn "$UDID" log stream --style compact --level info \
             --predicate 'processImagePath CONTAINS "WCPOS"' \
             > ~/.maestro/tests/app-console.log 2>&1 &
+          # Keep this separate from app-console.log, which is scanned for app errors.
+          # It shows whether the home screen and the XCUITest session came up.
+          nohup xcrun simctl spawn "$UDID" log stream --style compact \
+            --predicate 'process == "SpringBoard" OR process == "PosterBoard" OR process == "testmanagerd"' \
+            > ~/.maestro/tests/system-console.log 2>&1 &
 
           # Record the SCREEN for the whole run. Maestro saves exactly one
           # screenshot — the frame at the moment of failure — so every
@@ -1320,6 +1325,32 @@ jobs:
             fi
             return "$rc"
           }
+          # Leg 1's driver xcodebuild can outlive maestro and run beside the retry's
+          # driver (jobs 141461707163, 141760830650 and 142463626342).
+          stop_leftover_driver() {
+            local pids pid elapsed
+            local -a survivors
+            pids=$(pgrep -f "xcodebuild test-without-building.*id=${MAESTRO_UDID}" || true)
+            if [ -z "$pids" ]; then
+              echo "no leftover driver xcodebuild for ${MAESTRO_UDID}"
+              return 0
+            fi
+            echo "stopping leftover driver xcodebuild before the retry: ${pids//$'\n'/ }"
+            kill -TERM $pids 2>/dev/null || true
+            for ((elapsed=0; ; elapsed++)); do
+              survivors=()
+              for pid in $pids; do
+                if kill -0 "$pid" 2>/dev/null; then survivors+=("$pid"); fi
+              done
+              [ "${#survivors[@]}" -gt 0 ] || return 0
+              [ "$elapsed" -lt 10 ] || break
+              pids="${survivors[*]}"
+              sleep 1
+            done
+            kill -KILL "${survivors[@]}" 2>/dev/null || true
+            echo "driver xcodebuild survived TERM, sent KILL: ${survivors[*]}"
+            return 0
+          }
           run_flow() {
             local flow="$1" log rc
             log=$(mktemp)
@@ -1339,6 +1370,7 @@ jobs:
             fi
             if grep -q "driver not ready in time" "$log"; then
               echo "↻ driver startup flake — retrying ${flow} once"
+              stop_leftover_driver
               with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi
@@ -1361,6 +1393,7 @@ jobs:
             refusals=$(cat "$latest_maestro_log" "$log" 2>/dev/null | grep -c "xcTestDriverStatusCheck: \[Failed\]" || true)
             if [[ "$flow" == *01-clean-launch-connect* ]] && [ "${refusals:-0}" -ge 10 ]; then
               echo "↻ driver went blind mid-flow (${refusals} status-check refusals) — retrying ${flow} once"
+              stop_leftover_driver
               with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi
