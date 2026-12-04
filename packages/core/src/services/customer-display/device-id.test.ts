@@ -80,6 +80,7 @@ describe('getDisplayPosKey', () => {
 	test('creates the key once, stores it and reads it back', async () => {
 		const [created, reused] = await Promise.all([getDisplayPosKey(), getDisplayPosKey()]);
 		expect(created).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(created).toBe('_'.repeat(43));
 		expect(reused).toBe(created);
 		expect(setItem).toHaveBeenCalledTimes(1);
 		expect(setItem).toHaveBeenCalledWith('wcpos_display_pos_key', created);

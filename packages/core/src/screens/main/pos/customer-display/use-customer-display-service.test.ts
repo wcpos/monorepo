@@ -388,6 +388,24 @@ test('contract 2 reads the display key and starts with it', async () => {
 	expect(mockStart).toHaveBeenCalledWith(expect.objectContaining({ posKey: mockKey }));
 });
 
+test('does not start when unmounted before the display key resolves', async () => {
+	mockStore.display = { contract: 2, signaling: '/wcpos/v2/display' };
+	let resolveKey!: (key: string) => void;
+	mockGetDisplayPosKey.mockImplementationOnce(
+		() =>
+			new Promise<string>((resolve) => {
+				resolveKey = resolve;
+			})
+	);
+	const view = renderHook(() => useCustomerDisplayService());
+	await flushEffects();
+	view.unmount();
+
+	resolveKey(mockKey);
+	await flushEffects();
+	expect(mockStart).not.toHaveBeenCalled();
+});
+
 test('contract 2 does not start when the display key cannot be read', async () => {
 	mockStore.display = { contract: 2, signaling: '/wcpos/v2/display' };
 	const message = 'Customer display key could not be stored';
