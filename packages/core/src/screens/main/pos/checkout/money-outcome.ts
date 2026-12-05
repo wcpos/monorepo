@@ -105,10 +105,14 @@ export function pressFailure(error: unknown, facts: PressFacts, t: T): MoneyRepo
 		};
 	// A pre-flight can adopt a changed order: a leg captured elsewhere is in its latest ledger.
 	const noLiveLeg = !facts.liveLeg();
+	// A fresh command with no revision never left the till, and the poster dropped its entry.
+	const unsent =
+		refusedBeforeSend(error) ||
+		(error instanceof MoneyCommandError &&
+			error.reason === 'revision_unavailable' &&
+			error.phase === 'unsent');
 	const lost =
-		facts.sent &&
-		!(refusedBeforeSend(error) && noLiveLeg) &&
-		!isDefinitiveMoneyRefusal(moneyRefusalOf(error));
+		facts.sent && !(unsent && noLiveLeg) && !isDefinitiveMoneyRefusal(moneyRefusalOf(error));
 	const sentence = lost
 		? t('pos_checkout.payment_unanswered')
 		: t('pos_checkout.payment_not_recorded');

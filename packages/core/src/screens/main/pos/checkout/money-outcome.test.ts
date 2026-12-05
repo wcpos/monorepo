@@ -230,8 +230,42 @@ describe('pressFailure: what the cashier reads when the press throws', () => {
 			],
 		],
 		[
-			'a sent command with no revision → PAYMENT201 (today, D2)',
+			// D2: the poster dropped the never-dispatched entry, so Try again has nothing to re-send.
+			"a fresh command with no revision, no live leg → PAYMENT999 with text2 ''",
 			commandError('revision_unavailable'),
+			facts({ sent: true }),
+			[
+				'error',
+				'pos_checkout.payment_not_recorded',
+				{
+					code: 'PAYMENT999',
+					showToast: true,
+					toast: { title: 'pos_checkout.payment_not_recorded', text2: '' },
+					context: { ...base, error: 'money_command_revision_unavailable' },
+				},
+			],
+		],
+		[
+			'a fresh command with no revision, live leg → PAYMENT201 with no toast key',
+			commandError('revision_unavailable'),
+			facts({ sent: true, liveLeg: () => true }),
+			[
+				'error',
+				'pos_checkout.payment_unanswered',
+				{
+					code: 'PAYMENT201',
+					showToast: true,
+					context: { ...base, error: 'money_command_revision_unavailable' },
+				},
+			],
+		],
+		[
+			'a re-sent command with no revision stays journaled → PAYMENT201',
+			new MoneyCommandError('revision_unavailable', {
+				id: 'command',
+				sentAt: '2026-12-05T10:00:00.000Z',
+				sentRevision: 'r1',
+			} as never),
 			facts({ sent: true }),
 			[
 				'error',
