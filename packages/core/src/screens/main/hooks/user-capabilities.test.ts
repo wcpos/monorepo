@@ -43,14 +43,17 @@ const ALL_TRUE = {
 
 describe('deriveUserCapabilities', () => {
 	it('denies every gate when capabilities are unknown', () => {
-		expect(deriveUserCapabilities(undefined)).toEqual({ known: false, caps: ALL_FALSE });
+		expect(deriveUserCapabilities(undefined, { registry: true })).toEqual({
+			known: false,
+			caps: ALL_FALSE,
+		});
 	});
 
 	it.each(Object.keys(ALL_FALSE) as (keyof typeof ALL_FALSE)[])(
 		'denies %s for unknown and empty capabilities',
 		(flag) => {
-			expect(deriveUserCapabilities(undefined).caps[flag]).toBe(false);
-			expect(deriveUserCapabilities([]).caps[flag]).toBe(false);
+			expect(deriveUserCapabilities(undefined, { registry: true }).caps[flag]).toBe(false);
+			expect(deriveUserCapabilities([], { registry: true }).caps[flag]).toBe(false);
 		}
 	);
 
@@ -61,78 +64,144 @@ describe('deriveUserCapabilities', () => {
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
 	] as const)('grants %s only with %s', (flag, capability) => {
-		expect(deriveUserCapabilities([capability]).caps[flag]).toBe(true);
-		expect(deriveUserCapabilities(['manage_woocommerce']).caps[flag]).toBe(false);
+		expect(deriveUserCapabilities([capability], { registry: true }).caps[flag]).toBe(true);
+		expect(deriveUserCapabilities(['manage_woocommerce'], { registry: true }).caps[flag]).toBe(
+			false
+		);
 	});
 
 	it('grants every gate with all required capabilities', () => {
 		expect(
-			deriveUserCapabilities([
-				'edit_products',
-				'edit_others_products',
-				'edit_published_products',
-				'edit_product',
-				'publish_products',
-				'delete_products',
-				'delete_others_products',
-				'delete_published_products',
-				'delete_product',
-				'edit_shop_coupons',
-				'edit_others_shop_coupons',
-				'edit_published_shop_coupons',
-				'publish_shop_coupons',
-				'delete_shop_coupons',
-				'delete_others_shop_coupons',
-				'delete_published_shop_coupons',
-				'edit_users',
-				'create_customers',
-				'delete_users',
-				'manage_woocommerce',
-				'reassign_woocommerce_pos_sales',
-				'view_woocommerce_pos_reports',
-				'view_woocommerce_pos_costs',
-				'manage_woocommerce_pos_cash',
-				'manage_woocommerce_pos_closures',
-				'manage_woocommerce_pos',
-			])
+			deriveUserCapabilities(
+				[
+					'edit_products',
+					'edit_others_products',
+					'edit_published_products',
+					'edit_product',
+					'publish_products',
+					'delete_products',
+					'delete_others_products',
+					'delete_published_products',
+					'delete_product',
+					'edit_shop_coupons',
+					'edit_others_shop_coupons',
+					'edit_published_shop_coupons',
+					'publish_shop_coupons',
+					'delete_shop_coupons',
+					'delete_others_shop_coupons',
+					'delete_published_shop_coupons',
+					'edit_users',
+					'create_customers',
+					'delete_users',
+					'manage_woocommerce',
+					'reassign_woocommerce_pos_sales',
+					'view_woocommerce_pos_reports',
+					'view_woocommerce_pos_costs',
+					'manage_woocommerce_pos_cash',
+					'manage_woocommerce_pos_closures',
+					'manage_woocommerce_pos',
+				],
+				{ registry: true }
+			)
 		).toEqual({ known: true, caps: ALL_TRUE });
 	});
 
 	it('lets manage_woocommerce accept reader terms', () => {
-		expect(deriveUserCapabilities(['manage_woocommerce']).caps.canAcceptReaderTerms).toBe(true);
+		expect(
+			deriveUserCapabilities(['manage_woocommerce'], { registry: true }).caps.canAcceptReaderTerms
+		).toBe(true);
 	});
 
 	it('lets only reassign_woocommerce_pos_sales reassign sales', () => {
-		expect(deriveUserCapabilities(['reassign_woocommerce_pos_sales']).caps.canReassignSales).toBe(
-			true
-		);
-		expect(deriveUserCapabilities(['manage_woocommerce']).caps.canReassignSales).toBe(false);
+		expect(
+			deriveUserCapabilities(['reassign_woocommerce_pos_sales'], { registry: true }).caps
+				.canReassignSales
+		).toBe(true);
+		expect(
+			deriveUserCapabilities(['manage_woocommerce'], { registry: true }).caps.canReassignSales
+		).toBe(false);
 	});
 
 	it('closes every gate for a known empty capability list', () => {
-		expect(deriveUserCapabilities([])).toEqual({
+		expect(deriveUserCapabilities([], { registry: true })).toEqual({
 			known: true,
 			caps: ALL_FALSE,
 		});
 	});
 
 	it('requires the complete product edit triple and the literal variation capability', () => {
-		expect(deriveUserCapabilities(['edit_products']).caps.canEditProducts).toBe(false);
+		expect(deriveUserCapabilities(['edit_products'], { registry: true }).caps.canEditProducts).toBe(
+			false
+		);
 
 		const productCaps = ['edit_products', 'edit_others_products', 'edit_published_products'];
-		expect(deriveUserCapabilities(productCaps).caps).toMatchObject({
+		expect(deriveUserCapabilities(productCaps, { registry: true }).caps).toMatchObject({
 			canEditProducts: true,
 			canEditVariations: false,
 		});
-		expect(deriveUserCapabilities([...productCaps, 'edit_product']).caps.canEditVariations).toBe(
-			true
-		);
+		expect(
+			deriveUserCapabilities([...productCaps, 'edit_product'], { registry: true }).caps
+				.canEditVariations
+		).toBe(true);
 	});
 
 	it.each(['create_customers', 'promote_users'])(
 		'allows customer creation through %s',
 		(capability) => {
-			expect(deriveUserCapabilities([capability]).caps.canCreateCustomers).toBe(true);
+			expect(deriveUserCapabilities([capability], { registry: true }).caps.canCreateCustomers).toBe(
+				true
+			);
 		}
 	);
+});
+
+describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
+	const ADMIN_20X = [
+		'manage_woocommerce',
+		'access_woocommerce_pos',
+		'manage_woocommerce_pos',
+		'view_woocommerce_pos_reports',
+		'manage_woocommerce_pos_cash',
+		'manage_woocommerce_pos_closures',
+	];
+	const CASHIER_20X = ['read', 'access_woocommerce_pos', 'manage_woocommerce_pos_cash'];
+
+	it('shows cost to a 2.0.x administrator, who is never granted view_woocommerce_pos_costs', () => {
+		expect(deriveUserCapabilities(ADMIN_20X, { registry: false }).caps.canViewCosts).toBe(true);
+	});
+
+	it('withholds cost on a registry plugin from the same list', () => {
+		expect(deriveUserCapabilities(ADMIN_20X, { registry: true }).caps.canViewCosts).toBe(false);
+	});
+
+	it('shows cost on a registry plugin to a list holding view_woocommerce_pos_costs', () => {
+		expect(
+			deriveUserCapabilities([...ADMIN_20X, 'view_woocommerce_pos_costs'], { registry: true }).caps
+				.canViewCosts
+		).toBe(true);
+	});
+
+	it.each([
+		['canViewCosts', true],
+		['canViewReports', false],
+		['canManageCash', true],
+		['canManageClosures', false],
+		['canManagePos', false],
+	] as const)('gives a 2.0.x cashier %s = %s, as main does', (flag, expected) => {
+		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps[flag]).toBe(expected);
+	});
+
+	it('gives an unknown list main’s unknown behaviour', () => {
+		expect(deriveUserCapabilities(undefined, { registry: false })).toEqual({
+			known: false,
+			caps: {
+				...ALL_TRUE,
+				canAcceptReaderTerms: false,
+				canReassignSales: false,
+				canViewReports: false,
+				canManageClosures: false,
+				canManagePos: false,
+			},
+		});
+	});
 });

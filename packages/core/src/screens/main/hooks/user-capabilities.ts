@@ -36,13 +36,20 @@ export interface DerivedUserCapabilities {
 	known: boolean;
 }
 
-/** An unknown capability list denies every gate (cashier-permissions spec §4). */
+/**
+ * On a registry plugin (`registry`, 2.1+) an unknown capability list denies every gate
+ * (cashier-permissions spec §4). On a pre-registry (2.0.x) plugin every gate is derived as the
+ * 2.0 app on `main` derives the same surface; the file:line notes below are on `main`.
+ */
 export function deriveUserCapabilities(
-	capabilities: readonly string[] | undefined
+	capabilities: readonly string[] | undefined,
+	{ registry }: { registry: boolean }
 ): DerivedUserCapabilities {
 	const known = capabilities !== undefined;
 	const granted = new Set(capabilities);
-	const has = (capability: string) => known && granted.has(capability);
+	// Pre-registry an unknown list grants, as on main; `hasKnown` fails closed on both lines.
+	const has = (capability: string) => (known ? granted.has(capability) : !registry);
+	const hasKnown = (capability: string) => known && granted.has(capability);
 	const canEditProducts =
 		has('edit_products') && has('edit_others_products') && has('edit_published_products');
 	const canDeleteProducts =
@@ -68,13 +75,19 @@ export function deriveUserCapabilities(
 			canEditCustomers: has('edit_users'),
 			canCreateCustomers: has('create_customers') || has('promote_users'),
 			canDeleteCustomers: has('delete_users'),
-			canAcceptReaderTerms: has('manage_woocommerce'),
-			canReassignSales: has('reassign_woocommerce_pos_sales'),
-			canViewReports: has('view_woocommerce_pos_reports'),
-			canViewCosts: has('view_woocommerce_pos_costs'),
+			canAcceptReaderTerms: hasKnown('manage_woocommerce'),
+			canReassignSales: hasKnown('reassign_woocommerce_pos_sales'),
+			// The blind gates fail closed (reports/closures/index.tsx:78, closures/session-card.tsx:280,
+			// services/register-session/use-register-session.ts:161); reports/index.tsx:523 fails open.
+			canViewReports: hasKnown('view_woocommerce_pos_reports'),
+			// Ungated: the COGS cell is drawn for everyone (pos/products/cells-for-row.ts:29).
+			canViewCosts: !registry || has('view_woocommerce_pos_costs'),
+			// services/register-session/use-register-session.ts:162, unknown grants.
 			canManageCash: has('manage_woocommerce_pos_cash'),
-			canManageClosures: has('manage_woocommerce_pos_closures'),
-			canManagePos: has('manage_woocommerce_pos'),
+			// reports/closures/recount-sheet.tsx:70, unknown denies.
+			canManageClosures: hasKnown('manage_woocommerce_pos_closures'),
+			// pos/cart/register-gate-card.tsx:31, unknown denies.
+			canManagePos: hasKnown('manage_woocommerce_pos'),
 		},
 	};
 }

@@ -10,17 +10,23 @@ import {
 } from './withheld-fields';
 
 it('withholds cost when the role lacks view_woocommerce_pos_costs', () => {
-	expect(withheldFieldKeys(deriveUserCapabilities([]).caps)).toEqual(new Set([COST_FIELD]));
+	expect(withheldFieldKeys(deriveUserCapabilities([], { registry: true }).caps)).toEqual(
+		new Set([COST_FIELD])
+	);
 });
 
 it('withholds cost when the capability list is unknown', () => {
-	expect(withheldFieldKeys(deriveUserCapabilities(undefined).caps)).toEqual(new Set([COST_FIELD]));
+	expect(withheldFieldKeys(deriveUserCapabilities(undefined, { registry: true }).caps)).toEqual(
+		new Set([COST_FIELD])
+	);
 });
 
 it('withholds nothing when the role holds view_woocommerce_pos_costs', () => {
-	expect(withheldFieldKeys(deriveUserCapabilities(['view_woocommerce_pos_costs']).caps).size).toBe(
-		0
-	);
+	expect(
+		withheldFieldKeys(
+			deriveUserCapabilities(['view_woocommerce_pos_costs'], { registry: true }).caps
+		).size
+	).toBe(0);
 });
 
 it('withholdGridFields keeps the same object when nothing is withheld', () => {
