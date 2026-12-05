@@ -17,7 +17,7 @@ import test from 'node:test';
 
 import { parse, parseAllDocuments } from 'yaml';
 
-import { classify } from './ci-plan.mjs';
+import { classify, planFor } from './ci-plan.mjs';
 import { QUEUE_STEP_NAME, QUEUE_WORKFLOWS } from './wait-devnext-free.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2125,6 +2125,18 @@ test('the native E2E aggregator exists under the name the merge gate will requir
 	assert.deepEqual(requiredFor('main'), ['🧹 Lint', '🧪 Unit Tests', '🎭 E2E Tests', 'Gallery']);
 	assert.deepEqual(requiredFor('1.11.x'), ['🧹 Lint', '🧪 Unit Tests', '🎭 E2E Tests']);
 	assert.equal(readWorkflow('test.yml').jobs.gallery.name, 'Gallery');
+});
+
+test('the Maestro testID lint runs in Lint, including on a PR that only touches flows', () => {
+	const steps = readWorkflow('test.yml').jobs.lint.steps.map(({ run }) => run);
+	assert.ok(steps.includes('pnpm test:scripts'));
+	const manifest = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+	assert.ok(
+		manifest.scripts['test:scripts']
+			.split(' && ')
+			.includes('node scripts/check-maestro-testids.mjs')
+	);
+	assert.equal(planFor(['apps/main/.maestro/subflows/open-drawer.yml']).lint, true);
 });
 
 test('the web E2E test step stops before the job limit so the reports still upload', () => {
