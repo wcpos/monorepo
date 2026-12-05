@@ -8,15 +8,24 @@ import { initialTenderState } from './tender-state';
 
 import type { TenderFlow } from './use-tender-flow';
 
-const terminalLeg = {} as NonNullable<TenderFlow['terminalLeg']>;
+type Row = TenderFlow['liveRows'][number];
+type Leg = NonNullable<TenderFlow['terminalLeg']>;
+const cash = { id: 'cash', kind: 'cash', capture_mode: 'manual', status: 'captured' } as Row;
+const card = { id: 'card', kind: 'card', capture_mode: 'server', status: 'captured' } as Row;
+const pending = { ...card, status: 'pending' } as Row;
+const terminalLeg = { phase: 'polling', row: pending } as Leg;
+const capturedLeg = { phase: 'final', outcome: 'captured', row: card } as Leg;
+const retainedCard = { liveRows: [card], retainedRows: [{ ...card }] };
 const unansweredAttempt = {} as NonNullable<TenderFlow['unansweredAttempt']>;
 
 function flowWith(overrides: Partial<TenderFlow> = {}): TenderFlow {
 	return {
 		unansweredCommand: false,
 		terminalLeg: null,
-		hasLiveTerminalLeg: false,
-		hasLiveLeg: false,
+		hasLiveTerminalLeg: !!overrides.terminalLeg && overrides.terminalLeg.phase !== 'final',
+		liveRows: [],
+		retainedRows: [],
+		hasLiveLeg: !!overrides.liveRows?.length,
 		balanceMinor: 1000,
 		unansweredAttempt: null,
 		state: initialTenderState,
@@ -60,7 +69,7 @@ describe('checkoutBodyFor', () => {
 		],
 		[
 			'a final terminal leg keeps the pane on the Legacy tab',
-			{ state: legacyTab, terminalLeg },
+			{ state: legacyTab, terminalLeg: capturedLeg },
 			'pane',
 		],
 		['the Legacy tab outranks a zero balance', { state: legacyTab, balanceMinor: 0 }, 'legacy'],
@@ -78,23 +87,111 @@ describe('checkoutBodyFor', () => {
 });
 
 describe('leaveOrCancel and offersCancelPayment', () => {
-	it.each<[string, Partial<TenderFlow>, 'leave' | 'request-cancel' | 'nothing', boolean]>([
-		['no live leg leaves', {}, 'leave', false],
-		['a live manual leg asks to cancel', { hasLiveLeg: true }, 'request-cancel', true],
+	type Case = [
+		string,
+		Partial<TenderFlow>,
+		'leave' | 'request-cancel' | 'nothing',
+		boolean,
+		CheckoutBody,
+	];
+	it.each<Case>([
+		['no live leg leaves', {}, 'leave', false, 'pane'],
+		['a live manual leg asks to cancel', { liveRows: [cash] }, 'request-cancel', true, 'pane'],
 		[
 			'a live manual leg with the cancel view open does nothing (idempotent)',
-			{ hasLiveLeg: true, state: cancelView },
+			{ liveRows: [cash], state: cancelView },
 			'nothing',
 			false,
+			'cancel',
 		],
 		[
 			'a live terminal leg leaves; it finishes in the background',
-			{ hasLiveLeg: true, hasLiveTerminalLeg: true, terminalLeg },
+			{ liveRows: [pending], terminalLeg },
 			'leave',
 			false,
+			'pane',
 		],
-	])('%s', (_name, overrides, action, offers) => {
+		[
+			'a voidable cash row still asks to cancel',
+			{ liveRows: [cash] },
+			'request-cancel',
+			true,
+			'pane',
+		],
+		[
+			'a captured terminal payment alone lets the cashier leave',
+			{ ...retainedCard, balanceMinor: 0 },
+			'leave',
+			false,
+			'done',
+		],
+		[
+			'a re-opened sale paid by the terminal shows Done',
+			{ ...retainedCard, balanceMinor: 0, terminalLeg: capturedLeg },
+			'leave',
+			false,
+			'done',
+		],
+		[
+			"a completed sale's counted cash is not cancelled on leave",
+			{ liveRows: [cash], retainedRows: [{ ...cash }], balanceMinor: 0 },
+			'leave',
+			false,
+			'done',
+		],
+		[
+			'a voidable row beside a retained one still asks to cancel',
+			{ ...retainedCard, liveRows: [card, cash] },
+			'request-cancel',
+			true,
+			'pane',
+		],
+		[
+			'a live terminal leg keeps the pane and lets the cashier leave',
+			{ liveRows: [pending], terminalLeg, balanceMinor: 0 },
+			'leave',
+			false,
+			'pane',
+		],
+		[
+			'a partial terminal payment keeps the pane',
+			{ ...retainedCard, terminalLeg: capturedLeg },
+			'leave',
+			false,
+			'pane',
+		],
+		[
+			'a partial terminal payment beside voidable cash still asks to cancel',
+			{ ...retainedCard, liveRows: [card, cash], terminalLeg: capturedLeg },
+			'request-cancel',
+			true,
+			'pane',
+		],
+		...(['failed', 'voided', 'released'] as const).map((outcome): Case => [
+			`a final ${outcome} leg beside a paid balance shows Done`,
+			{
+				...retainedCard,
+				balanceMinor: 0,
+				terminalLeg: {
+					...capturedLeg,
+					outcome,
+					row: { ...card, id: 'other', status: outcome === 'released' ? 'voided' : outcome },
+				},
+			},
+			'leave',
+			false,
+			'done',
+		]),
+		[
+			'an unanswered attempt keeps the pane',
+			{ ...retainedCard, balanceMinor: 0, terminalLeg: capturedLeg, unansweredAttempt },
+			'leave',
+			false,
+			'pane',
+		],
+	])('%s', (_name, overrides, action, offers, body) => {
 		const flow = flowWith(overrides);
+		expect(checkoutBodyFor(flow)).toBe(body);
 		const leave = jest.fn();
 		leaveOrCancel(flow, { leave });
 		expect(leave).toHaveBeenCalledTimes(action === 'leave' ? 1 : 0);

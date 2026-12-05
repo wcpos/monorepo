@@ -19,11 +19,15 @@ export const gatesCheckout = (flow: Pick<TenderFlow, 'unansweredCommand' | 'term
 export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
 	if (gatesCheckout(flow)) return 'gate';
 	if (flow.state.view === 'cancel' && !flow.hasLiveTerminalLeg) return 'cancel';
-	// A terminal leg on screen keeps the pane, live or final.
+	// A terminal leg on screen takes precedence over the Legacy tab, live or final.
 	if (flow.state.tab === 'legacy' && !flow.terminalLeg) return 'legacy';
 	// Nothing left to take (a free sale, or a re-opened sale its payments cover): Done completes it.
-	// An unanswered attempt keeps the pane (it is cleared first), and so does a terminal leg.
-	if (flow.balanceMinor === 0 && !flow.unansweredAttempt && !flow.terminalLeg) return 'done';
+	if (
+		flow.balanceMinor === 0 &&
+		!flow.unansweredAttempt &&
+		(!flow.terminalLeg || flow.terminalLeg.phase === 'final')
+	)
+		return 'done';
 	return 'pane';
 }
 
@@ -31,7 +35,11 @@ export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
  * Money is live on a leg the cashier settles by hand. A live terminal leg is not one: it has
  * its own Cancel, and leaving lets it finish in the background.
  */
-const holdsLiveManualLeg = (flow: TenderFlow) => flow.hasLiveLeg && !flow.hasLiveTerminalLeg;
+const holdsLiveManualLeg = (flow: TenderFlow) =>
+	!flow.hasLiveTerminalLeg &&
+	flow.hasLiveLeg &&
+	(flow.retainedRows.length === 0 ||
+		flow.liveRows.some((row) => !flow.retainedRows.some(({ id }) => id === row.id)));
 
 /** The header's Cancel payment shows while a manual leg is live and its view is not open. */
 export const offersCancelPayment = (flow: TenderFlow) =>
