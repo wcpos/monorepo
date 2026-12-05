@@ -122,6 +122,8 @@ const mockResend = jest.fn(
 const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
+// The poster's settle (its corrective refresh after a refusal); a test may make it change the order.
+const mockPosterSettle = jest.fn(async () => undefined);
 const mockStoreDB = {
 	addState: jest.fn(async () => mockReaderState),
 };
@@ -425,7 +427,7 @@ jest.mock('@wcpos/query', () => ({
 						sentRevision: 'sha256:sent',
 					});
 			},
-			settle: async () => undefined,
+			settle: () => mockPosterSettle(),
 			defer: (url: string, body: unknown) => mockDefer(url, body),
 		});
 	},
@@ -6310,6 +6312,61 @@ describe('cash rounding (#66, #84)', () => {
 			fee_lines: [expect.objectContaining({ id: 7, name: null, total: '0.02' })],
 			total: '10.03',
 		});
+	});
+
+	// Greptile on #3989: the order the report and the sweep read is the one the settle's refresh
+	// brings, so the hook must wait for it and settle before the sweep.
+	it('a refused void waits for the late refresh: the ended payment reads the store sentence and its fee is swept', async () => {
+		mockUseRealVoid = true;
+		mockOnlineStatus = 'online-website-available';
+		const fee = {
+			id: 7,
+			name: 'Rounding',
+			total: '0.02',
+			total_tax: '0.00',
+			meta_data: [
+				{
+					key: '_woocommerce_pos_data',
+					value: { rounding: { increment: '0.05', mode: 'nearest', payment_ref: 'payment-1' } },
+				},
+			],
+		};
+		mockPayload = {
+			...sale('10.05', '10.03'),
+			fee_lines: [fee],
+			meta_data: withLedger([], [payment({ amount: '10.05' })]),
+		} as typeof mockPayload;
+		mockManualPost.mockRejectedValue(
+			Object.assign(new Error('refused'), {
+				response: {
+					status: 409,
+					data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+				},
+			})
+		);
+		// The refresh lands a macrotask later: the store had already voided the payment.
+		mockPosterSettle.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			mockPayload = {
+				...mockPayload,
+				meta_data: withLedger([], [payment({ amount: '10.05', status: 'voided' })]),
+			} as typeof mockPayload;
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockPosterSettle).toHaveBeenCalledTimes(1);
+		expect(mockError).not.toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ code: 'PAYMENT221' })
+		);
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'payment-1' },
+		});
+		// The sweep read the refreshed ledger: the ended leg's fee comes off, 10.05 back to 10.03.
+		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
 	});
 
 	it('a void whose fee sweep cannot write still reports the legs the store voided', async () => {
