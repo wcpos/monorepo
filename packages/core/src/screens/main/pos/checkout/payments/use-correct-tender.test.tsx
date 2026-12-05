@@ -6,7 +6,8 @@ import type { EngineRecord } from '@wcpos/query';
 
 import { createTestT } from '../../../../../../jest/translate';
 import { resolveMerchantToastText } from '../../../../../contexts/merchant-toast';
-import { correctionFailureMessage, useCorrectTender } from './use-correct-tender';
+import { correctionFailureMessage } from './correction-failure';
+import { useCorrectTender } from './use-correct-tender';
 
 const mockT = createTestT();
 const t = mockT as unknown as Parameters<typeof correctionFailureMessage>[1];

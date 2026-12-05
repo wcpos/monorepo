@@ -495,6 +495,28 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 				},
 			],
 		],
+		...[
+			['already_corrected', 'orders.change_tender_already_corrected'],
+			['something_new', 'This payment cannot be corrected.'],
+		].map(([reason, sentence]): [string, unknown, Command, unknown[]] => [
+			// The press's own decision (`correctionFailureMessage`): its sentence, no code.
+			`a tender correction refused (${reason}) → its own sentence, no code`,
+			refusal(422, {
+				code: 'wcpos_payment_not_correctable',
+				message: 'This payment cannot be corrected.',
+				data: { reason },
+			}),
+			{ kind: 'correct', target: 'leg-1' },
+			[
+				'warn',
+				sentence,
+				{
+					showToast: true,
+					toast: { title: sentence },
+					context: { ...base, refusal: 'wcpos_payment_not_correctable', paymentId: 'leg-1' },
+				},
+			],
+		]),
 		[
 			// The press's judge threw it for a re-sent record: the press's own report.
 			"a record the store refused → PAYMENT213 with the store's reason",

@@ -771,6 +771,23 @@ describe('useTenderFlow', () => {
 			);
 		});
 
+		it('a re-sent tender correction refused reads its own sentence, never PAYMENT212', async () => {
+			await retry(
+				refused(422, 'wcpos_payment_not_correctable', 'This payment cannot be corrected.', {
+					reason: 'already_corrected',
+				}),
+				{ kind: 'correct', target: 'leg-1', body: { method_id: 'pos_card' } }
+			);
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(
+				'orders.change_tender_already_corrected',
+				expect.objectContaining({
+					toast: { title: 'orders.change_tender_already_corrected' },
+					context: expect.objectContaining({ paymentId: 'leg-1' }),
+				})
+			);
+		});
+
 		it.each([
 			['captured', 'PAYMENT221'],
 			['voided', undefined],

@@ -4,6 +4,7 @@ import { type CategoryLogger, getErrorMessage } from '@wcpos/utils/logger';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { pushFailureCode } from '../../contexts/push-failure-code';
+import { correctionFailureMessage } from './payments/correction-failure';
 import { refusedBeforeSend } from './payments/leg-finality';
 // Never `./payments`: its index re-exports the record hook, which imports this module.
 import {
@@ -161,6 +162,12 @@ export function retryFailure(
 	// The store answered, and refused: its sentence is the toast title, over the code's summary.
 	if (refusal?.code && isDefinitiveMoneyRefusal(refusal)) {
 		const sentence = refusal.message ?? refusal.code;
+		// A tender correction moves no money: the press's own sentence, with no code to replace it.
+		if (command?.kind === 'correct') {
+			const { message } = correctionFailureMessage(error, t);
+			const context = { refusal: refusal.code, paymentId: command.target };
+			return { level: 'warn', message, toast: { title: message }, context };
+		}
 		const paymentId = command?.kind === 'void' ? command.target : null;
 		// A void of a payment the store no longer holds (it ended since the send): nothing to refund.
 		if (paymentId && !held(paymentId))
