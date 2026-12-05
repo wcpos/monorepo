@@ -118,6 +118,8 @@ const mockResend = jest.fn(
 		..._args: Parameters<typeof import('@wcpos/query').resendOpenCommands>
 	): Promise<{ kind: string; data: Record<string, unknown> }[]> => []
 );
+// The command a Try again refusal answered (query `refusedCommand`): none unless a test names one.
+const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
 const mockStoreDB = {
@@ -429,6 +431,7 @@ jest.mock('@wcpos/query', () => ({
 	},
 	resendOpenCommands: (...args: Parameters<typeof import('@wcpos/query').resendOpenCommands>) =>
 		mockResend(...args),
+	refusedCommand: (error: unknown) => mockRefusedCommand(error),
 }));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
@@ -704,6 +707,90 @@ describe('useTenderFlow', () => {
 		act(() => mockGate$.next(true));
 		expect(result.current.unansweredCommand).toBe(true);
 		expect(mockRecordManualPayment).not.toHaveBeenCalled();
+	});
+
+	// C5-D3: Try again codes a definitive refusal by the command it re-sent.
+	describe('Try again refused by the store, by command', () => {
+		const refused = (status: number, code: string, message: string, data?: object) =>
+			Object.assign(new Error(code), { response: { status, data: { code, message, data } } });
+		const retry = async (error: Error, command: object) => {
+			mockResend.mockRejectedValueOnce(error);
+			mockRefusedCommand.mockReturnValueOnce(command);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+		};
+
+		it('a re-sent record refused as already paid raises the attention row the press raises (PAYMENT501)', async () => {
+			const row = payment({ id: 'row-1' });
+			const failed = { ...row, status: 'failed' as const };
+			const summary = { status: 'completed', balance: '0.00' };
+			await retry(
+				refused(409, 'wcpos_order_already_paid', 'The order is already paid.', {
+					payment: failed,
+					order: summary,
+				}),
+				{ kind: 'record', target: null, body: { payment: row } }
+			);
+			expect(mockError).toHaveBeenCalledTimes(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'payments.refusal.already_paid',
+				expect.objectContaining({
+					code: 'PAYMENT501',
+					context: expect.objectContaining({ paymentId: 'row-1', refusal: 'order_already_paid' }),
+				})
+			);
+		});
+
+		it('a re-sent record the store vetoed reads PAYMENT213 with its sentence, as at the press', async () => {
+			await retry(
+				refused(409, 'wcpos_store_credit_insufficient', 'Not enough store credit.', {
+					vetoed: true,
+				}),
+				{ kind: 'record', target: null, body: { payment: payment({ id: 'row-1' }) } }
+			);
+			expect(mockError).toHaveBeenCalledTimes(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.payment_refused_by_store',
+				expect.objectContaining({
+					code: 'PAYMENT213',
+					toast: { title: 'pos_checkout.payment_refused_by_store' },
+				})
+			);
+		});
+
+		it('a re-sent close refused reads CHECKOUT101 under the store sentence', async () => {
+			const sentence = 'The order is not covered by its payments.';
+			await retry(refused(409, 'wcpos_balance_outstanding', sentence), {
+				kind: 'close',
+				target: null,
+				body: {},
+			});
+			expect(mockError).toHaveBeenCalledWith(
+				sentence,
+				expect.objectContaining({ code: 'CHECKOUT101', toast: { title: sentence } })
+			);
+		});
+
+		it.each([
+			['captured', 'PAYMENT221'],
+			['voided', undefined],
+		])(
+			'a re-sent void refused on a %s payment names it, PAYMENT221 only while held',
+			async (status, code) => {
+				const leg = payment({ id: 'leg-1', status: status as PaymentRow['status'] });
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				const sentence = 'Payment transition is invalid.';
+				await retry(refused(409, 'wcpos_invalid_transition', sentence), {
+					kind: 'void',
+					target: 'leg-1',
+					body: {},
+				});
+				const [call] = [...mockError.mock.calls, ...mockWarn.mock.calls];
+				expect(call[0]).toBe(sentence);
+				expect(call[1].code).toBe(code);
+				expect(call[1].context).toMatchObject({ paymentId: 'leg-1' });
+			}
+		);
 	});
 
 	it('Try again reports a changed order as such, never as an unanswered payment', async () => {

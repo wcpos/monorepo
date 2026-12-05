@@ -21,9 +21,16 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
+	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
-import { type EngineRecord, resendOpenCommands, useDocField, useRecordField } from '@wcpos/query';
+import {
+	type EngineRecord,
+	refusedCommand,
+	resendOpenCommands,
+	useDocField,
+	useRecordField,
+} from '@wcpos/query';
 import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
@@ -81,6 +88,8 @@ import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-fi
 import { attemptUnanswered, pressFailure, retryFailure, sayMoneyReport } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
+import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
+import { judgeRecordRefusal } from '../payments/record-manual-payment';
 import { useGatewayPayment } from '../payments/use-gateway-payment';
 import {
 	declaredValues,
@@ -789,7 +798,21 @@ export function useTenderFlow(
 				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
 			}
 		} catch (error) {
-			sayMoneyReport(logger, retryFailure(error, t), orderContext);
+			const command = refusedCommand(error);
+			let failure = error;
+			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
+			if (command?.kind === 'record')
+				try {
+					if (await judgeResentRecord(command.body.payment as PaymentRow, error)) return;
+				} catch (refused) {
+					failure = refused;
+				}
+			// The poster's settle refreshed the order: its ledger says whether a void's leg holds money.
+			const held = (id: string) =>
+				readLedger(order.getLatest().payload.meta_data).some(
+					(row) => samePaymentId(row.id, id) && isLivePaymentStatus(row.status)
+				);
+			sayMoneyReport(logger, retryFailure(failure, t, command, held), orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
@@ -797,7 +820,24 @@ export function useTenderFlow(
 				() => undefined
 			);
 		}
-	}, [recordLedger, ctx.runtime, storeDB, order, http, t, land, dp, balanceMinor, orderContext]);
+		/** The press's judge (`judgeRecordRefusal`) on Try again's re-sent record. */
+		function judgeResentRecord(row: PaymentRow, error: unknown) {
+			const { id = null, number } = order.getLatest().payload;
+			return judgeRecordRefusal(error, row, {
+				// The re-send's poster already mirrored the store's row and refreshed the order.
+				fetchOrderStatus: async () => null,
+				mirror: async () => null,
+				raiseAttention: (facts) =>
+					void raisePaymentRefusal(storeDB, t, {
+						...facts,
+						methodTitle: titleOf(facts.row.method_id),
+						orderUuid: order.uuid,
+						orderId: id,
+						orderNumber: number,
+					}),
+			});
+		}
+	}, [recordLedger, ctx, storeDB, order, http, t, land, dp, balanceMinor, orderContext, titleOf]);
 	const retryCommand = React.useCallback(
 		() => exclusive('retryCommand', runRetry),
 		[exclusive, runRetry]
