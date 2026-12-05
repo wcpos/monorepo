@@ -89,6 +89,7 @@ export {
 	answerAdopted,
 	MoneyCommandError,
 	moneyCommandPoster,
+	refusedCommand,
 	resendOpenCommands,
 	residentHoldsAnswer,
 	type CommandProvenance,

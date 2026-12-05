@@ -15,6 +15,7 @@ import {
 	MoneyCommandError,
 	moneyCommandPoster,
 	recoverMoneyCommands,
+	refusedCommand,
 	resendOpenCommands,
 	sendMoneyCommand,
 	settleMoneyCommand,
@@ -1378,6 +1379,24 @@ describe('Try again: resendOpenCommands', () => {
 		await poster({ provenance })('orders/5/payments/leg-1/void', {});
 		expect(provenance).toHaveBeenCalledTimes(1);
 		expect(sentBodies()[2]).not.toHaveProperty('provenance');
+	});
+
+	// C5-D3: Try again codes a refusal by the command it answered, and a void names its payment.
+	it.each([
+		['void', 'orders/5/payments/leg-1/void', {}, 'leg-1'],
+		['close', 'orders/5/close', {}, null],
+		['record', 'orders/5/payments', { payment: cash() }, null],
+	])('a refused re-sent %s reads its kind, target and body', async (kind, url, body, target) => {
+		store.modes = ['lose'];
+		await expect(poster()(url, body)).rejects.toThrow();
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition'));
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(refusedCommand(error)).toEqual({ kind, target, body: expect.objectContaining(body) });
+	});
+
+	it('an error no re-send answered reads no command', () => {
+		expect(refusedCommand(new Error('x'))).toBeNull();
+		expect(refusedCommand({ response: { status: 409 } })).toBeNull();
 	});
 
 	it('a retired route is never re-sent', async () => {

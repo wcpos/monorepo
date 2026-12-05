@@ -109,6 +109,14 @@ export type MoneyCommandPoster = Post & {
 /** The entry whose re-send a refusal answered, so a recovery reads that entry's own row. */
 const refusedEntries = new WeakMap<object, MoneyCommandEntry>();
 
+/** The command a Try again refusal answered: its kind, its row (a void's payment id), its body. */
+export function refusedCommand(
+	error: unknown
+): Pick<MoneyCommandEntry, 'kind' | 'target' | 'body'> | null {
+	const entry = error instanceof Error ? refusedEntries.get(error) : undefined;
+	return entry ? { kind: entry.kind, target: entry.target, body: entry.body } : null;
+}
+
 /** The cashier's approval is re-checked for the commands that move money on a total. */
 const APPROVED_KINDS = new Set<MoneyCommandKind>(['intent', 'submit', 'close']);
 /** End a payment in motion: a pending edit is refused until they land, so they never push it. */

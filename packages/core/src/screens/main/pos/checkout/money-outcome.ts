@@ -126,8 +126,20 @@ export function pressFailure(error: unknown, facts: PressFacts, t: T): MoneyRepo
 	};
 }
 
-/** Try again threw: what the cashier reads. */
-export function retryFailure(error: unknown, t: T): MoneyReport {
+/** Try again threw: what the cashier reads. `command` is the one it re-sent (query `refusedCommand`). */
+export function retryFailure(
+	error: unknown,
+	t: T,
+	command: { kind: string; target: string | null } | null = null,
+	held: (paymentId: string) => boolean = () => false // the latest ledger holds its money
+): MoneyReport {
+	// The press's judge refused a re-sent record: the press's own report for it.
+	if (error instanceof RecordManualPaymentError)
+		return pressFailure(
+			error,
+			{ answered: false, savingProvenance: false, sent: true, liveLeg: () => false },
+			t
+		);
 	const refusal = moneyRefusalOf(error);
 	const inMotion = moneyInMotionOf(refusal);
 	// The store stored nothing and the order moved: the cashier approves it again.
@@ -147,14 +159,30 @@ export function retryFailure(error: unknown, t: T): MoneyReport {
 		};
 	if (inMotion?.kind === 'attempt') return attemptUnanswered(inMotion.id, t);
 	// The store answered, and refused: its sentence is the toast title, over the code's summary.
-	if (refusal?.code && isDefinitiveMoneyRefusal(refusal))
+	if (refusal?.code && isDefinitiveMoneyRefusal(refusal)) {
+		const sentence = refusal.message ?? refusal.code;
+		const paymentId = command?.kind === 'void' ? command.target : null;
+		// A void of a payment the store no longer holds (it ended since the send): nothing to refund.
+		if (paymentId && !held(paymentId))
+			return { level: 'warn', message: sentence, context: { refusal: refusal.code, paymentId } };
 		return {
 			level: 'error',
-			message: refusal.message ?? refusal.code,
-			code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-			toast: { title: refusal.message ?? refusal.code },
-			context: { refusal: refusal.code },
+			message: sentence,
+			code: paymentId
+				? ERROR_CODES.PAYMENT_VOID_REFUSED
+				: command?.kind === 'close'
+					? ERROR_CODES.CHECKOUT_FAILED_CART_SAFE
+					: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
+			toast: { title: sentence },
+			context: {
+				refusal: refusal.code,
+				// The press's void report: the row names the payment to refund by hand.
+				...(paymentId
+					? { type: 'payment.void-refused', paymentId, reason: `${paymentId}: ${sentence}` }
+					: {}),
+			},
 		};
+	}
 	return {
 		level: 'error',
 		message: t('pos_checkout.payment_unanswered'),

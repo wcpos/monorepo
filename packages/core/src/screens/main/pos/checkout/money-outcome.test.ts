@@ -419,6 +419,111 @@ describe('retryFailure: what the cashier reads when Try again throws', () => {
 	});
 });
 
+// C5-D3: a refusal is coded by the command Try again re-sent (query `refusedCommand`).
+describe('retryFailure: a definitive refusal, by the re-sent command', () => {
+	const invalid = refusal(409, {
+		code: 'wcpos_invalid_transition',
+		message: 'Payment transition is invalid.',
+	});
+	const held = (id: string) => id === 'leg-1';
+	type Command = Parameters<typeof retryFailure>[2];
+	const rows: [string, unknown, Command, unknown[]][] = [
+		[
+			"a close → CHECKOUT101 under the store's sentence",
+			refusal(409, {
+				code: 'wcpos_balance_outstanding',
+				message: 'The order is not covered by its payments.',
+			}),
+			{ kind: 'close', target: null },
+			[
+				'error',
+				'The order is not covered by its payments.',
+				{
+					code: 'CHECKOUT101',
+					showToast: true,
+					toast: { title: 'The order is not covered by its payments.' },
+					context: { ...base, refusal: 'wcpos_balance_outstanding' },
+				},
+			],
+		],
+		[
+			'a void of a payment still held → PAYMENT221, naming it as the press does',
+			invalid,
+			{ kind: 'void', target: 'leg-1' },
+			[
+				'error',
+				'Payment transition is invalid.',
+				{
+					code: 'PAYMENT221',
+					showToast: true,
+					toast: { title: 'Payment transition is invalid.' },
+					context: {
+						...base,
+						refusal: 'wcpos_invalid_transition',
+						type: 'payment.void-refused',
+						paymentId: 'leg-1',
+						reason: 'leg-1: Payment transition is invalid.',
+					},
+				},
+			],
+		],
+		[
+			"a void of a payment that holds nothing → the store's sentence, no code",
+			invalid,
+			{ kind: 'void', target: 'leg-2' },
+			[
+				'warn',
+				'Payment transition is invalid.',
+				{
+					showToast: true,
+					context: { ...base, refusal: 'wcpos_invalid_transition', paymentId: 'leg-2' },
+				},
+			],
+		],
+		[
+			'a gateway submit → PAYMENT212',
+			invalid,
+			{ kind: 'submit', target: 'pos_email_invoice' },
+			[
+				'error',
+				'Payment transition is invalid.',
+				{
+					code: 'PAYMENT212',
+					showToast: true,
+					toast: { title: 'Payment transition is invalid.' },
+					context: { ...base, refusal: 'wcpos_invalid_transition' },
+				},
+			],
+		],
+		[
+			// The press's judge threw it for a re-sent record: the press's own report.
+			"a record the store refused → PAYMENT213 with the store's reason",
+			new RecordManualPaymentError('Store credit is too low.', 'wcpos_store_credit', 409),
+			{ kind: 'record', target: null },
+			[
+				'error',
+				'pos_checkout.payment_refused_by_store {"reason":"Store credit is too low."}',
+				{
+					code: 'PAYMENT213',
+					showToast: true,
+					toast: {
+						title: 'pos_checkout.payment_refused_by_store {"reason":"Store credit is too low."}',
+					},
+					context: {
+						...base,
+						serverCode: 'wcpos_store_credit',
+						status: 409,
+						error: 'Store credit is too low.',
+					},
+				},
+			],
+		],
+	];
+	it.each(rows)('%s', (_name, error, command, expected) => {
+		expect(said(retryFailure(error, t, command, held))).toStrictEqual(expected);
+	});
+});
+
 describe('recordFailure: what the cashier reads when a manual record fails', () => {
 	const row = { id: 'payment-1', amount: '50.00' } as PaymentRow;
 	type Failed = Parameters<typeof recordFailure>[0];
