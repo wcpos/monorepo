@@ -101,12 +101,17 @@ function isPhoneRun(phone: string): boolean {
 // run when the run is a phone, and otherwise kept so the digits after it are still tried.
 function maskPhoneRun(phone: string): string {
 	const shaped = phone.match(DATE_SHAPED_PREFIX)?.[0];
+	const rest = shaped ? phone.slice(shaped.length) : '';
+	if (shaped && !REAL_DATE.test(shaped) && (REAL_DATE.test(rest) || IPV4.test(rest))) {
+		// The lead is not a date but a date or address follows it: judge the lead alone, keep what follows.
+		const lead = shaped.replace(/\D+$/, '');
+		return (isPhoneRun(lead) ? '[PHONE]' : lead) + shaped.slice(lead.length) + maskPhoneRun(rest);
+	}
 	if (!shaped || !REAL_DATE.test(shaped)) {
 		if (IPV4.test(phone)) return phone;
 		if (isPhoneRun(phone)) return '[PHONE]';
 	}
 	if (!shaped) return phone;
-	const rest = phone.slice(shaped.length);
 	return rest ? shaped + maskPhoneRun(rest) : phone;
 }
 
