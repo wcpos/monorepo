@@ -17,6 +17,7 @@ import {
 	recoverMoneyCommands,
 	refusedCommand,
 	resendOpenCommands,
+	residentHoldsAnswer,
 	sendMoneyCommand,
 	settleMoneyCommand,
 } from '../src/commands/money-command';
@@ -982,6 +983,33 @@ describe('the answer chain and the post-answer refresh', () => {
 		expect((await readOrderCommands(storeDB, 'order')).chain).toMatchObject({
 			adoptedRevision: store.revision,
 		});
+	});
+
+	// CodeRabbit on #3989 (round 3): only an answer recorded before the refresh began can be dated
+	// behind its adoption (the clock-step correction). One another sender records while the refresh
+	// runs came after the adopted document: it is never read as clock skew, so the resident does
+	// not claim to hold it.
+	it('an answer recorded during the refresh is never dated behind the adoption', async () => {
+		const engine = runtime.engine as unknown as {
+			require: (requirement: { readopt?: boolean }) => { ready: Promise<unknown> };
+		};
+		const refresh = engine.require;
+		let later: { answerRevision: string; answeredAt: number } | undefined;
+		engine.require = (requirement) => {
+			const run = refresh(requirement);
+			return {
+				...run,
+				ready: run.ready.then(async (result) => {
+					later = { answerRevision: 'sha256:later', answeredAt: Date.now() };
+					await settleCommand(storeDB, 'order', null, later);
+					return result;
+				}),
+			};
+		};
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		engine.require = refresh;
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(later);
+		expect(await residentHoldsAnswer(runtime, storeDB, 'order')).toBe(false);
 	});
 
 	// A server-mode poll that settles the row moves the order on the store (routes §4.3).

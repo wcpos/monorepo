@@ -187,13 +187,18 @@ async function readopt(
 	orderUuid: string,
 	orderId: number
 ): Promise<{ order: ResidentOrder; chain: RevisionChain | null; adopted: boolean }> {
+	// Only an answer recorded before the refresh began can predate its adoption.
+	const before = (await readOrderCommands(storeDB, orderUuid)).chain;
 	// The engine's proof: this refresh's own task wrote the document, never another drain's read.
 	const adopted = await runtime.engine.orderRevision.readopt(orderId);
 	const { order } = await readOrder(runtime, orderUuid);
 	const { chain } = await readOrderCommands(storeDB, orderUuid);
 	const at = residentRevision(order).adopted?.at;
-	// A clock step back dates the answer ahead of this adoption (as a claim, 926d62a59c).
-	if (!chain || !adopted || at === undefined || at > chain.answeredAt)
+	// A clock step back dates that answer ahead of this adoption (as a claim, 926d62a59c). One
+	// recorded while the refresh ran came after the document it adopted: never clock skew.
+	const known =
+		chain?.answeredAt === before?.answeredAt && chain?.answerRevision === before?.answerRevision;
+	if (!chain || !adopted || !known || at === undefined || at > chain.answeredAt)
 		return { order, chain, adopted };
 	const recorded = { ...chain, answeredAt: at - 1 };
 	await settleCommand(storeDB, orderUuid, null, recorded);
