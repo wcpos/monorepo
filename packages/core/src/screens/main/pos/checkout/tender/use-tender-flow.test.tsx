@@ -4873,6 +4873,33 @@ describe('gateway capture mode (contract 1.2)', () => {
 		);
 	});
 
+	// D2: no revision for a fresh submit; the poster dropped the never-dispatched entry.
+	it('a submit refused for want of a revision before the send is not recorded (PAYMENT999), never unanswered', async () => {
+		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
+		mockManualPost.mockRejectedValueOnce(
+			Object.assign(new MoneyCommandError('money_command_revision_unavailable'), {
+				reason: 'revision_unavailable',
+				phase: 'unsent',
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockManualPost).toHaveBeenCalled();
+		expect(mockError).toHaveBeenCalledWith(
+			'pos_checkout.payment_not_recorded',
+			expect.objectContaining({
+				code: 'PAYMENT999',
+				showToast: true,
+				toast: { title: 'pos_checkout.payment_not_recorded', text2: '' },
+			})
+		);
+		expect(mockError).not.toHaveBeenCalledWith(
+			'pos_checkout.payment_unanswered',
+			expect.anything()
+		);
+	});
+
 	it('a mirror failure after the store answered sent completes the sale and warns, never "try again"', async () => {
 		mockManualPost.mockResolvedValue({
 			data: { outcome: 'sent', payment: null, order: summary('pending') },
