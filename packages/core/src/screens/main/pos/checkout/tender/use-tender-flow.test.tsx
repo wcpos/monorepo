@@ -773,6 +773,43 @@ describe('useTenderFlow', () => {
 			);
 		});
 
+		// C5: the store's sentence alone. With no terminal leg on this till presenting the refusal
+		// (an orphaned intent or capture after a restart), Try again's toast is the cashier's only word.
+		it.each([
+			['cancel', true],
+			['intent', true],
+			['capture', true],
+		])('a re-sent %s refused reads the store sentence with no code', async (kind, showToast) => {
+			const sentence = 'Payment transition is invalid.';
+			await retry(refused(409, 'wcpos_invalid_transition', sentence), {
+				kind,
+				target: 'leg-1',
+				body: {},
+			});
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(sentence, {
+				showToast,
+				context: { orderId: 42, orderUUID: 'order-1', refusal: 'wcpos_invalid_transition' },
+			});
+		});
+
+		it('a re-sent tender correction refused reads its own sentence, never PAYMENT212', async () => {
+			await retry(
+				refused(422, 'wcpos_payment_not_correctable', 'This payment cannot be corrected.', {
+					reason: 'already_corrected',
+				}),
+				{ kind: 'correct', target: 'leg-1', body: { method_id: 'pos_card' } }
+			);
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(
+				'orders.change_tender_already_corrected',
+				expect.objectContaining({
+					toast: { title: 'orders.change_tender_already_corrected' },
+					context: expect.objectContaining({ paymentId: 'leg-1' }),
+				})
+			);
+		});
+
 		it.each([
 			['captured', 'PAYMENT221'],
 			['voided', undefined],
@@ -2728,6 +2765,32 @@ describe('server tender', () => {
 			mockLeg = terminalState({ row, phase: 'creating' });
 		});
 	});
+	// C5: the leg holding the cashier's own take presents its refusal (the settlement toast), so a
+	// Try again refusal of that leg's intent or capture is a log row only, never a second toast.
+	it.each(['intent', 'capture'])(
+		'a Try again refusal of the live leg %s is log-only',
+		async (kind) => {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('terminal'));
+			await act(async () => result.current.commands.takeTender());
+			const own = mockLeg!.intentId;
+			mockResend.mockRejectedValueOnce(
+				Object.assign(new Error('refused'), {
+					response: {
+						status: 409,
+						data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+					},
+				})
+			);
+			mockRefusedCommand.mockReturnValueOnce({ kind, target: own, body: {} });
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockWarn).toHaveBeenCalledWith(
+				'Payment transition is invalid.',
+				expect.objectContaining({ showToast: false })
+			);
+		}
+	);
+
 	it.each([null, 'register'])(
 		'stamps the bound register, never the till, on server tenders (%s)',
 		async (registerId) => {
@@ -4717,6 +4780,39 @@ describe('gateway capture mode (contract 1.2)', () => {
 			expect.anything()
 		);
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
+	});
+
+	// C5: no code is true for a refused cancel (PAYMENT212 says nothing was sent to the customer,
+	// and the invoice was): the store's sentence alone, as the clear-attempt press says it.
+	it('a cancel the store refused says its sentence with no code, never PAYMENT212', async () => {
+		mockPayload = {
+			...mockPayload,
+			meta_data: withAwaitingCustomer([], {
+				method_id: 'wcpos_email_invoice',
+				destination: 'a@b.c',
+				attempt_id: 'attempt-1',
+				sent_at_gmt: '2026-10-20T10:00:00Z',
+				cashier_id: 7,
+			}),
+		} as typeof mockPayload;
+		mockManualPost.mockRejectedValue(
+			Object.assign(new Error('refused'), {
+				response: {
+					status: 409,
+					data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+				},
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelInvoice());
+		expect(mockError).not.toHaveBeenCalled();
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: expect.objectContaining({
+				method: 'wcpos_email_invoice',
+				refusal: 'wcpos_invalid_transition',
+			}),
+		});
 	});
 
 	it('a cancel answered with the order not open again says the invoice stands', async () => {

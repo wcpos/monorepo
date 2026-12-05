@@ -21,6 +21,7 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
+	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
 import {
@@ -90,6 +91,7 @@ import {
 	pressFailure,
 	retryFailure,
 	sayMoneyReport,
+	storeSentence,
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
@@ -814,7 +816,18 @@ export function useTenderFlow(
 				}
 			// The poster's settle refreshed the order: its ledger says whether a void's leg holds money.
 			const held = holdsPayment(order.getLatest().payload.meta_data);
-			sayMoneyReport(logger, retryFailure(failure, t, command, held), orderContext);
+			// The leg toasts a failed settlement only for the cashier's own take (`consumeOutcome`).
+			const legPresents = (id: string) => {
+				const leg = getTerminalPaymentsService()?.get(order.uuid);
+				return (
+					!!leg &&
+					leg.phase !== 'final' &&
+					intentRow.current === leg.intentId &&
+					[leg.intentId, leg.row.id].some((own) => samePaymentId(own, id))
+				);
+			};
+			const report = retryFailure(failure, t, command, held, legPresents);
+			sayMoneyReport(logger, report, orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
@@ -1474,11 +1487,9 @@ export function useTenderFlow(
 			attemptRef.current = null;
 			const outcome = await gateway.cancel(order, invoiceSent);
 			if (outcome.kind === 'refused') {
-				logger.error(outcome.message, {
-					code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-					showToast: true,
-					context: { ...orderContext, method: invoiceSent.method_id, refusal: outcome.code },
-				});
+				// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
+				const context = { method: invoiceSent.method_id, refusal: outcome.code };
+				sayMoneyReport(logger, storeSentence(outcome.message, context), orderContext);
 				return;
 			}
 			// Answered, but the order is not open again: the invoice stands (it may have been paid).
@@ -1630,7 +1641,7 @@ export function useTenderFlow(
 			const held = holdsPayment(order.getLatest().payload.meta_data);
 			const ended = unvoided.filter((failure) => failure.refused && !held(failure.paymentId));
 			for (const { paymentId, message } of ended)
-				logger.warn(message, { showToast: true, context: { ...orderContext, paymentId } });
+				sayMoneyReport(logger, storeSentence(message, { paymentId }), orderContext);
 			const failed = unvoided.filter((failure) => !ended.includes(failure));
 			if (failed.length > 0) {
 				// Each of these is money still held on the customer's card. The row has to
