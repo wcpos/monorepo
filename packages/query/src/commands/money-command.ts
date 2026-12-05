@@ -196,7 +196,7 @@ async function readopt(
 	if (!chain || !adopted || at === undefined || at > chain.answeredAt)
 		return { order, chain, adopted };
 	const recorded = { ...chain, answeredAt: at - 1 };
-	await settleCommand(storeDB, orderUuid, null, recorded);
+	await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain);
 	return { order, chain: recorded, adopted };
 }
 
@@ -395,10 +395,14 @@ export async function settleMoneyCommand(
 	if (!order.payload.id) return;
 	const read = await readopt(runtime, storeDB, orderUuid, order.payload.id);
 	if (read.chain && read.adopted && holdsAuthority(read.order, read.chain))
-		await settleCommand(storeDB, orderUuid, null, {
-			...read.chain,
-			adoptedRevision: residentRevision(read.order).revision,
-		});
+		await settleCommand(
+			storeDB,
+			orderUuid,
+			null,
+			{ ...read.chain, adoptedRevision: residentRevision(read.order).revision },
+			undefined,
+			read.chain
+		);
 }
 
 /**

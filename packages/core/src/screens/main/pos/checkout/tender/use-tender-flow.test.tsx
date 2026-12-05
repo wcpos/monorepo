@@ -2435,6 +2435,57 @@ describe('useTenderFlow', () => {
 		expect(result.current.state.view).toBe('cancel');
 	});
 
+	// CodeRabbit on #3989 (round 2): each kind of unvoided payment in one cancel gets its own report,
+	// whichever others are present: still held (PAYMENT221 naming it), ended (the store's sentence),
+	// kept for a refund (`cancel_refund_required`).
+	it.each(
+		[
+			['ended', 'held'],
+			['ended', 'kept'],
+			['held', 'kept'],
+			['ended', 'held', 'kept'],
+		].map((kinds) => [kinds.join(' + '), kinds])
+	)('a cancel with %s payments reports each', async (_label, kinds) => {
+		const legs = {
+			held: payment({ id: 'h' }),
+			ended: payment({ id: 'e', status: 'voided' }),
+			kept: payment({ id: 'k', method_id: 'card', capture_mode: 'server' }),
+		};
+		const failures = {
+			held: { paymentId: 'h', message: 'Provider refused', refused: true },
+			ended: { paymentId: 'e', message: 'Payment transition is invalid.', refused: true },
+			kept: { paymentId: 'k', message: 'captured_refund_required', refused: true },
+		};
+		const present = kinds as (keyof typeof legs)[];
+		mockPayload.meta_data = withLedger(
+			[],
+			present.map((kind) => legs[kind])
+		);
+		mockVoidPayments.mockResolvedValue({
+			rows: [],
+			failed: present.map((kind) => failures[kind]),
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		const said = [...mockError.mock.calls, ...mockWarn.mock.calls, ...mockInfo.mock.calls].map(
+			([message, options]) => [message, options?.code ?? null, options?.context?.paymentId]
+		);
+		expect(said).toEqual(
+			expect.arrayContaining([
+				...(present.includes('held') ? [['pos_checkout.void_failed', 'PAYMENT221', 'h']] : []),
+				...(present.includes('ended') ? [['Payment transition is invalid.', null, 'e']] : []),
+				...(present.includes('kept') ? [['pos_checkout.cancel_refund_required', null, 'k']] : []),
+			])
+		);
+		expect(said.filter(([message]) => message === 'pos_checkout.void_failed')).toHaveLength(
+			present.includes('held') ? 1 : 0
+		);
+		expect(result.current.state.view).toBe('cancel');
+	});
+
 	it('a refused void whose every payment has ended never says refund it', async () => {
 		mockPayload.meta_data = withLedger([], [payment({ id: 'b', status: 'failed' })]);
 		mockVoidPayments.mockResolvedValue({
