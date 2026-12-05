@@ -11,6 +11,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import ts from 'typescript';
+
 const isMain = process.argv[1] === new URL(import.meta.url).pathname;
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const maestroDir = path.join(repoRoot, 'apps/main/.maestro');
@@ -32,40 +34,43 @@ function walk(dir, exts, files = []) {
 	return files;
 }
 
-// The source with comments blanked and each string literal replaced by `"<n>"`, where
-// strings[n] is its value (null for a template that interpolates), so brackets, `>` and
-// braces inside either are never read as code.
-function tokenise(src) {
-	const strings = [];
-	let code = '';
-	for (let i = 0; i < src.length; i++) {
-		const c = src[i];
-		if (c === '"' || c === "'" || c === '`') {
-			let j = i + 1;
-			while (j < src.length && src[j] !== c) j += src[j] === '\\' ? 2 : 1;
-			const body = src.slice(i + 1, j);
-			strings.push(c === '`' && body.includes('${') ? null : body);
-			code += `"${strings.length - 1}"`;
-			i = j;
-		} else if (src.startsWith('//', i) || src.startsWith('/*', i)) {
-			const end = src[i + 1] === '/' ? '\n' : '*/';
-			const close = src.indexOf(end, i + 2);
-			i = close === -1 ? src.length : close + end.length - 1;
-			code += ' ';
-		} else code += c;
-	}
-	return { code, strings };
-}
-
-// Index of the first `end` at bracket depth 0 from `from` in tokenised code (or its length).
-function closing(code, from, end) {
-	let depth = 0;
-	for (let i = from; i < code.length; i++) {
-		if (depth === 0 && code[i] === end) return i;
-		if ('{[('.includes(code[i])) depth++;
-		else if ('}])'.includes(code[i])) depth--;
-	}
-	return code.length;
+// FormSegmentedControl (components/src/form/segmented-control.tsx) draws each segment as
+// `${testID}-${value}` unless the segment names its own testID. Read from the parsed source,
+// only for a literal testID and an inline array of object literals with literal values;
+// anything else stays unseen.
+function formSegmentIds(file, text) {
+	const ids = [];
+	const literal = (node) =>
+		node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+			? node.text
+			: undefined;
+	const visit = (node) => {
+		if (
+			(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+			node.tagName.getText() === 'FormSegmentedControl'
+		) {
+			const attribute = (name) =>
+				node.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText() === name)
+					?.initializer;
+			const unwrap = (init) => (init && ts.isJsxExpression(init) ? init.expression : init);
+			const base = literal(unwrap(attribute('testID')));
+			const segments = unwrap(attribute('segments'));
+			if (base && segments && ts.isArrayLiteralExpression(segments)) {
+				for (const segment of segments.elements) {
+					if (!ts.isObjectLiteralExpression(segment)) continue;
+					const property = (name) => segment.properties.find((p) => p.name?.getText() === name);
+					const value = property('value');
+					const own = property('testID');
+					const id =
+						value && ts.isPropertyAssignment(value) ? literal(value.initializer) : undefined;
+					if (id && !own) ids.push(`${base}-${id}`);
+				}
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+	return ids;
 }
 
 // 1. Collect ids referenced by flows.
@@ -149,32 +154,8 @@ for (const dir of isMain ? sourceDirs : []) {
 				}
 			}
 		}
-		// FormSegmentedControl (components/src/form/segmented-control.tsx) draws each segment as
-		// `${testID}-${value}` unless the segment names its own testID. Derived only from a literal
-		// testID prop and an inline `segments={[…]}` of literal values; anything else stays unseen.
-		for (const m of text.matchAll(/<FormSegmentedControl\b/g)) {
-			// An element inside a comment is not rendered.
-			const line = text.slice(text.lastIndexOf('\n', m.index) + 1, m.index);
-			const before = text.slice(0, m.index);
-			if (line.includes('//') || before.lastIndexOf('/*') > before.lastIndexOf('*/')) continue;
-			// Tokenised from the tag on: only the element's own source has to be code.
-			const { code, strings } = tokenise(text.slice(m.index));
-			// A literal is a whole prop or property value that is exactly one string token.
-			const literal = (pattern, source) => strings[pattern.exec(source)?.[1]];
-			const element = code.slice(0, closing(code, m[0].length, '>'));
-			const base =
-				literal(/\stestID\s*=\s*"(\d+)"/, element) ??
-				literal(/\stestID\s*=\s*\{\s*"(\d+)"\s*\}/, element);
-			const start = element.indexOf('segments={[');
-			if (!base || start === -1) continue;
-			const segments = element.slice(start + 11, closing(element, start + 11, ']'));
-			for (let i = segments.indexOf('{'); i !== -1; i = segments.indexOf('{', i + 1)) {
-				const end = closing(segments, i + 1, '}');
-				const segment = segments.slice(i, end + 1);
-				const value = literal(/\bvalue:\s*"(\d+)"\s*[,}]/, segment);
-				if (value && !/\btestID\s*:/.test(segment)) literals.add(`${base}-${value}`);
-				i = end;
-			}
+		if (text.includes('FormSegmentedControl')) {
+			for (const id of formSegmentIds(file, text)) literals.add(id);
 		}
 		// Template-literal values, including inside short expressions (ternaries).
 		for (const m of text.matchAll(/\w*[tT]estID\s*[=:][^`\n]{0,80}`([^`]+)`/g)) {

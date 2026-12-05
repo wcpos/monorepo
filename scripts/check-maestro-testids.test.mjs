@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +21,11 @@ function check(t, flow, source, evaluate) {
 	]) {
 		mkdirSync(path.join(root, dir), { recursive: true });
 	}
+	// The script parses with the repo's own `typescript`.
+	symlinkSync(
+		new URL('../node_modules', import.meta.url).pathname,
+		path.join(root, 'node_modules')
+	);
 	writeFileSync(path.join(root, 'scripts/check.mjs'), script);
 	writeFileSync(path.join(root, 'apps/main/.maestro/flows/test.yml'), flow);
 	writeFileSync(path.join(root, 'packages/core/src/test.tsx'), source);
@@ -183,6 +188,20 @@ test('derives no segment id from a commented-out segment or a value that is not 
 		'✖ Maestro flows reference testIDs missing from source:\n' +
 			'  - gone-x\n  - style-block\n  - style-inline\n  - style-line\n  - style-tpl-\n'
 	);
+});
+
+test('finds a FormSegmentedControl after a string holding /*', (t) => {
+	const source = `const mime = 'image/*';
+const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label: 'x' }]} />;`;
+	const present = check(t, "id: 'after-one'", source);
+	assert.equal(present.status, 0, present.stderr);
+});
+
+test('finds a FormSegmentedControl after an apostrophe in JSX text', (t) => {
+	const source = `const a = <Text>Don't</Text>;
+const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label: 'x' }]} />;`;
+	const present = check(t, "id: 'after-one'", source);
+	assert.equal(present.status, 0, present.stderr);
 });
 
 test('checks every env assignment for a whole-variable id', (t) => {
