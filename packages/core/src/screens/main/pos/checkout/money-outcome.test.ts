@@ -480,6 +480,22 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 				},
 			],
 		],
+		// C5: no code is true for every refusal of these; the store's sentence alone. A terminal leg
+		// reports its own intent or capture refusal, so Try again's line for those is log-only.
+		...[
+			['cancel', true],
+			['intent', false],
+			['capture', false],
+		].map(([kind, showToast]): [string, unknown, Command, unknown[]] => [
+			`a refused ${kind} → the store's sentence, no code${showToast ? '' : ', no toast'}`,
+			invalid,
+			{ kind: kind as string, target: 'leg-1' },
+			[
+				'warn',
+				'Payment transition is invalid.',
+				{ showToast, context: { ...base, refusal: 'wcpos_invalid_transition' } },
+			],
+		]),
 		[
 			'a gateway submit → PAYMENT212',
 			invalid,

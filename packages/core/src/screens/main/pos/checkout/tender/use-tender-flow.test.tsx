@@ -771,6 +771,26 @@ describe('useTenderFlow', () => {
 			);
 		});
 
+		// C5: the store's sentence alone. An intent or capture is the terminal leg's to report: a
+		// leg re-sending its own command reads the same refusal, so Try again's line is log-only.
+		it.each([
+			['cancel', true],
+			['intent', false],
+			['capture', false],
+		])('a re-sent %s refused reads the store sentence with no code', async (kind, showToast) => {
+			const sentence = 'Payment transition is invalid.';
+			await retry(refused(409, 'wcpos_invalid_transition', sentence), {
+				kind,
+				target: 'leg-1',
+				body: {},
+			});
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(sentence, {
+				showToast,
+				context: { orderId: 42, orderUUID: 'order-1', refusal: 'wcpos_invalid_transition' },
+			});
+		});
+
 		it('a re-sent tender correction refused reads its own sentence, never PAYMENT212', async () => {
 			await retry(
 				refused(422, 'wcpos_payment_not_correctable', 'This payment cannot be corrected.', {
@@ -4626,6 +4646,39 @@ describe('gateway capture mode (contract 1.2)', () => {
 			expect.anything()
 		);
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
+	});
+
+	// C5: no code is true for a refused cancel (PAYMENT212 says nothing was sent to the customer,
+	// and the invoice was): the store's sentence alone, as the clear-attempt press says it.
+	it('a cancel the store refused says its sentence with no code, never PAYMENT212', async () => {
+		mockPayload = {
+			...mockPayload,
+			meta_data: withAwaitingCustomer([], {
+				method_id: 'wcpos_email_invoice',
+				destination: 'a@b.c',
+				attempt_id: 'attempt-1',
+				sent_at_gmt: '2026-10-20T10:00:00Z',
+				cashier_id: 7,
+			}),
+		} as typeof mockPayload;
+		mockManualPost.mockRejectedValue(
+			Object.assign(new Error('refused'), {
+				response: {
+					status: 409,
+					data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+				},
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelInvoice());
+		expect(mockError).not.toHaveBeenCalled();
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: expect.objectContaining({
+				method: 'wcpos_email_invoice',
+				refusal: 'wcpos_invalid_transition',
+			}),
+		});
 	});
 
 	it('a cancel answered with the order not open again says the invoice stands', async () => {

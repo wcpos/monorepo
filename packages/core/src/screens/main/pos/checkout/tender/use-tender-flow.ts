@@ -85,7 +85,13 @@ import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
 import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
-import { attemptUnanswered, pressFailure, retryFailure, sayMoneyReport } from '../money-outcome';
+import {
+	attemptUnanswered,
+	pressFailure,
+	retryFailure,
+	sayMoneyReport,
+	storeSentence,
+} from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
@@ -1472,11 +1478,9 @@ export function useTenderFlow(
 			attemptRef.current = null;
 			const outcome = await gateway.cancel(order, invoiceSent);
 			if (outcome.kind === 'refused') {
-				logger.error(outcome.message, {
-					code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-					showToast: true,
-					context: { ...orderContext, method: invoiceSent.method_id, refusal: outcome.code },
-				});
+				// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
+				const context = { method: invoiceSent.method_id, refusal: outcome.code };
+				sayMoneyReport(logger, storeSentence(outcome.message, context), orderContext);
 				return;
 			}
 			// Answered, but the order is not open again: the invoice stands (it may have been paid).

@@ -25,6 +25,8 @@ export interface MoneyReport {
 	message: string;
 	code?: ErrorCode;
 	toast?: { title?: string; text2?: string };
+	/** `false`: a log row only, for a refusal another owner already tells the cashier. */
+	showToast?: false;
 	/** The site's extras, after the caller's base context. */
 	context?: Record<string, unknown>;
 }
@@ -48,7 +50,7 @@ export function sayMoneyReport(
 ): void {
 	logger[report.level](report.message, {
 		...(report.code ? { code: report.code } : {}),
-		showToast: true,
+		showToast: report.showToast ?? true,
 		...(report.toast ? { toast: report.toast } : {}),
 		context: { ...base, ...report.context },
 	} as Parameters<CategoryLogger['error']>[1]);
@@ -127,6 +129,15 @@ export function pressFailure(error: unknown, facts: PressFacts, t: T): MoneyRepo
 	};
 }
 
+/** A refusal no code is true for: the store's own sentence, a warning with no code. */
+export function storeSentence(
+	message: string,
+	context: Record<string, unknown>,
+	showToast?: false
+): MoneyReport {
+	return { level: 'warn', message, ...(showToast === false ? { showToast } : {}), context };
+}
+
 /** Try again threw: what the cashier reads. `command` is the one it re-sent (query `refusedCommand`). */
 export function retryFailure(
 	error: unknown,
@@ -171,7 +182,16 @@ export function retryFailure(
 		const paymentId = command?.kind === 'void' ? command.target : null;
 		// A void of a payment the store no longer holds (it ended since the send): nothing to refund.
 		if (paymentId && !held(paymentId))
-			return { level: 'warn', message: sentence, context: { refusal: refusal.code, paymentId } };
+			return storeSentence(sentence, { refusal: refusal.code, paymentId });
+		// No code is true for every refusal of these: the store's sentence alone. A terminal leg
+		// reports its own intent or capture refusal, so Try again's line for those is log-only.
+		const kind = command?.kind ?? '';
+		if (['cancel', 'intent', 'capture'].includes(kind))
+			return storeSentence(
+				sentence,
+				{ refusal: refusal.code },
+				kind === 'cancel' ? undefined : false
+			);
 		return {
 			level: 'error',
 			message: sentence,
