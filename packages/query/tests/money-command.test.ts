@@ -24,6 +24,7 @@ import {
 import { forgetVetoAnswers, readVetoAnswer } from '../src/commands/veto-answers';
 import { pushRecord } from '../src/mutations/push-record';
 import * as residents from '../src/mutations/resident';
+import * as journal from '../src/store-local/money-commands';
 import {
 	CLAIM_LEASE_MS,
 	claimRoute,
@@ -983,6 +984,29 @@ describe('the answer chain and the post-answer refresh', () => {
 		expect((await readOrderCommands(storeDB, 'order')).chain).toMatchObject({
 			adoptedRevision: store.revision,
 		});
+	});
+
+	// CodeRabbit on #3989 (round 2): another sender's newer answer recorded between the refresh's
+	// read of the chain and its write stands; the refresh never writes the older snapshot over it.
+	it('the post-answer refresh never overwrites a chain another sender recorded since its read', async () => {
+		const { data } = await send('orders/5/payments', { payment: cash() });
+		await settleCommand(storeDB, 'order', 'row-1', {
+			answerRevision: data.revision!,
+			answeredAt: Date.now(),
+		});
+		const newer = { answerRevision: 'sha256:newer', answeredAt: Date.now() + 10 };
+		const read = journal.readOrderCommands;
+		// The refresh reads the chain before and after it adopts; the answer lands after the second.
+		jest
+			.spyOn(journal, 'readOrderCommands')
+			.mockImplementationOnce(read)
+			.mockImplementationOnce(async (...args) => {
+				const commands = await read(...args);
+				await settleCommand(storeDB, 'order', null, newer);
+				return commands;
+			});
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(newer);
 	});
 
 	// CodeRabbit on #3989 (round 3): only an answer recorded before the refresh began can be dated

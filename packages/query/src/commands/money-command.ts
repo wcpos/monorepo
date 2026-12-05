@@ -180,28 +180,33 @@ function approvalHolds(approval: OrderApproval, order: { total?: unknown; curren
 	);
 }
 
-/** The corrective refresh: re-adopts the document even under an equal stamp. */
+/**
+ * The corrective refresh: re-adopts the document even under an equal stamp. Another sender can
+ * record an answer at any await, so its writes to the order's revision chain keep two rules:
+ * 1. Only an answer recorded before the refresh began is dated behind its adoption (the clock-step
+ *    correction); one recorded while it ran came after the adopted document.
+ * 2. Every chain it writes (here and in `settleMoneyCommand`) goes in only while the chain it read
+ *    is still the order's: a newer answer recorded since stands (`settleCommand`'s `read`).
+ */
 async function readopt(
 	runtime: QueryRuntime,
 	storeDB: StoreLocalDatabase,
 	orderUuid: string,
 	orderId: number
 ): Promise<{ order: ResidentOrder; chain: RevisionChain | null; adopted: boolean }> {
-	// Only an answer recorded before the refresh began can predate its adoption.
-	const before = (await readOrderCommands(storeDB, orderUuid)).chain;
+	const before = (await readOrderCommands(storeDB, orderUuid)).chain; // rule 1
 	// The engine's proof: this refresh's own task wrote the document, never another drain's read.
 	const adopted = await runtime.engine.orderRevision.readopt(orderId);
 	const { order } = await readOrder(runtime, orderUuid);
 	const { chain } = await readOrderCommands(storeDB, orderUuid);
 	const at = residentRevision(order).adopted?.at;
-	// A clock step back dates that answer ahead of this adoption (as a claim, 926d62a59c). One
-	// recorded while the refresh ran came after the document it adopted: never clock skew.
+	// A clock step back dates a known answer ahead of this adoption (as a claim, 926d62a59c).
 	const known =
 		chain?.answeredAt === before?.answeredAt && chain?.answerRevision === before?.answerRevision;
 	if (!chain || !adopted || !known || at === undefined || at > chain.answeredAt)
 		return { order, chain, adopted };
 	const recorded = { ...chain, answeredAt: at - 1 };
-	await settleCommand(storeDB, orderUuid, null, recorded);
+	await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain); // rule 2
 	return { order, chain: recorded, adopted };
 }
 
@@ -400,10 +405,14 @@ export async function settleMoneyCommand(
 	if (!order.payload.id) return;
 	const read = await readopt(runtime, storeDB, orderUuid, order.payload.id);
 	if (read.chain && read.adopted && holdsAuthority(read.order, read.chain))
-		await settleCommand(storeDB, orderUuid, null, {
-			...read.chain,
-			adoptedRevision: residentRevision(read.order).revision,
-		});
+		await settleCommand(
+			storeDB,
+			orderUuid,
+			null,
+			{ ...read.chain, adoptedRevision: residentRevision(read.order).revision },
+			undefined,
+			read.chain // readopt's rule 2
+		);
 }
 
 /**
