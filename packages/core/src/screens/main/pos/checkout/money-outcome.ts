@@ -4,6 +4,7 @@ import { type CategoryLogger, getErrorMessage } from '@wcpos/utils/logger';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { pushFailureCode } from '../../contexts/push-failure-code';
+import { correctionFailureMessage } from './payments/correction-failure';
 import { refusedBeforeSend } from './payments/leg-finality';
 // Never `./payments`: its index re-exports the record hook, which imports this module.
 import {
@@ -24,6 +25,8 @@ export interface MoneyReport {
 	message: string;
 	code?: ErrorCode;
 	toast?: { title?: string; text2?: string };
+	/** `false`: a log row only, for a refusal another owner already tells the cashier. */
+	showToast?: false;
 	/** The site's extras, after the caller's base context. */
 	context?: Record<string, unknown>;
 }
@@ -47,7 +50,7 @@ export function sayMoneyReport(
 ): void {
 	logger[report.level](report.message, {
 		...(report.code ? { code: report.code } : {}),
-		showToast: true,
+		showToast: report.showToast ?? true,
 		...(report.toast ? { toast: report.toast } : {}),
 		context: { ...base, ...report.context },
 	} as Parameters<CategoryLogger['error']>[1]);
@@ -126,12 +129,23 @@ export function pressFailure(error: unknown, facts: PressFacts, t: T): MoneyRepo
 	};
 }
 
+/** A refusal no code is true for: the store's own sentence, a warning with no code. */
+export function storeSentence(
+	message: string,
+	context: Record<string, unknown>,
+	showToast?: false
+): MoneyReport {
+	return { level: 'warn', message, ...(showToast === false ? { showToast } : {}), context };
+}
+
 /** Try again threw: what the cashier reads. `command` is the one it re-sent (query `refusedCommand`). */
 export function retryFailure(
 	error: unknown,
 	t: T,
 	command: { kind: string; target: string | null } | null = null,
-	held: (paymentId: string) => boolean = () => false // the latest ledger holds its money
+	held: (paymentId: string) => boolean = () => false, // the latest ledger holds its money
+	// A terminal leg on this till presents its own take's refusal of this payment.
+	legPresents: (paymentId: string) => boolean = () => false
 ): MoneyReport {
 	// The press's judge refused a re-sent record: the press's own report for it.
 	if (error instanceof RecordManualPaymentError)
@@ -161,10 +175,22 @@ export function retryFailure(
 	// The store answered, and refused: its sentence is the toast title, over the code's summary.
 	if (refusal?.code && isDefinitiveMoneyRefusal(refusal)) {
 		const sentence = refusal.message ?? refusal.code;
+		// A tender correction moves no money: the press's own sentence, with no code to replace it.
+		if (command?.kind === 'correct') {
+			const { message } = correctionFailureMessage(error, t);
+			const context = { refusal: refusal.code, paymentId: command.target };
+			return { level: 'warn', message, toast: { title: message }, context };
+		}
 		const paymentId = command?.kind === 'void' ? command.target : null;
 		// A void of a payment the store no longer holds (it ended since the send): nothing to refund.
 		if (paymentId && !held(paymentId))
-			return { level: 'warn', message: sentence, context: { refusal: refusal.code, paymentId } };
+			return storeSentence(sentence, { refusal: refusal.code, paymentId });
+		// No code is true for every refusal of these: the store's sentence alone. When a terminal leg
+		// presents the refusal of its own intent or capture, Try again's line is log-only.
+		const kind = command?.kind ?? '';
+		const presented = kind !== 'cancel' && !!command?.target && legPresents(command.target);
+		if (['cancel', 'intent', 'capture'].includes(kind))
+			return storeSentence(sentence, { refusal: refusal.code }, presented ? false : undefined);
 		return {
 			level: 'error',
 			message: sentence,

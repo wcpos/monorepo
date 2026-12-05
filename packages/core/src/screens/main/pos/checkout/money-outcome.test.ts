@@ -480,6 +480,24 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 				},
 			],
 		],
+		// C5: no code is true for every refusal of these; the store's sentence alone. Only a terminal
+		// leg on this till that presents its own take's refusal makes Try again's line log-only.
+		...[
+			['cancel', 'leg-1', true],
+			['intent', 'leg-1', true],
+			['capture', 'leg-1', true],
+			['intent', 'leg-own', false],
+			['capture', 'leg-own', false],
+		].map(([kind, target, showToast]): [string, unknown, Command, unknown[]] => [
+			`a refused ${kind} ${target === 'leg-own' ? 'its leg presents' : 'no leg presents'} → the store's sentence, no code${showToast ? '' : ', no toast'}`,
+			invalid,
+			{ kind: kind as string, target: target as string },
+			[
+				'warn',
+				'Payment transition is invalid.',
+				{ showToast, context: { ...base, refusal: 'wcpos_invalid_transition' } },
+			],
+		]),
 		[
 			'a gateway submit → PAYMENT212',
 			invalid,
@@ -495,6 +513,28 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 				},
 			],
 		],
+		...[
+			['already_corrected', 'orders.change_tender_already_corrected'],
+			['something_new', 'This payment cannot be corrected.'],
+		].map(([reason, sentence]): [string, unknown, Command, unknown[]] => [
+			// The press's own decision (`correctionFailureMessage`): its sentence, no code.
+			`a tender correction refused (${reason}) → its own sentence, no code`,
+			refusal(422, {
+				code: 'wcpos_payment_not_correctable',
+				message: 'This payment cannot be corrected.',
+				data: { reason },
+			}),
+			{ kind: 'correct', target: 'leg-1' },
+			[
+				'warn',
+				sentence,
+				{
+					showToast: true,
+					toast: { title: sentence },
+					context: { ...base, refusal: 'wcpos_payment_not_correctable', paymentId: 'leg-1' },
+				},
+			],
+		]),
 		[
 			// The press's judge threw it for a re-sent record: the press's own report.
 			"a record the store refused → PAYMENT213 with the store's reason",
@@ -519,8 +559,9 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 			],
 		],
 	];
+	const presents = (id: string) => id === 'leg-own';
 	it.each(rows)('%s', (_name, error, command, expected) => {
-		expect(said(retryFailure(error, t, command, held))).toStrictEqual(expected);
+		expect(said(retryFailure(error, t, command, held, presents))).toStrictEqual(expected);
 	});
 });
 
