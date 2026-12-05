@@ -158,6 +158,33 @@ test('reads FormSegmentedControl segments past quoted and commented punctuation'
 	assert.equal(present.status, 0, present.stderr);
 });
 
+test('derives no segment id from a commented-out segment or a value that is not one literal', (t) => {
+	const source = `<FormSegmentedControl
+	testID="style"
+	segments={[
+		{ value: 'drill', label: 'a' },
+		// { value: 'line', label: 'b' },
+		/* { value: 'block', label: 'c' }, */
+		{ value: 'inline' + '-v2', label: 'd' },
+		{ value: \`tpl-\${kind}\`, label: 'e' },
+	]}
+/>
+// <FormSegmentedControl testID="gone" segments={[{ value: 'x' }]} />`;
+	const present = check(t, "id: 'style-drill'", source);
+	assert.equal(present.status, 0, present.stderr);
+	const missing = check(
+		t,
+		"id: 'style-line'\nid: 'style-block'\nid: 'style-inline'\nid: 'style-tpl-'\nid: 'gone-x'",
+		source
+	);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - gone-x\n  - style-block\n  - style-inline\n  - style-line\n  - style-tpl-\n'
+	);
+});
+
 test('checks every env assignment for a whole-variable id', (t) => {
 	const source = '<View testID="ready" />';
 	const present = check(t, 'env:\n  READY_ID: ready\nid: "${READY_ID}"', source);

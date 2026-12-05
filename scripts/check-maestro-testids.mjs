@@ -32,35 +32,40 @@ function walk(dir, exts, files = []) {
 	return files;
 }
 
-// The last index of a string literal or comment opening at `i`, or -1 when none opens there.
-function skipped(text, i) {
-	const quote = text[i];
-	if (quote === '"' || quote === "'" || quote === '`') {
-		let j = i + 1;
-		while (j < text.length && text[j] !== quote) j += text[j] === '\\' ? 2 : 1;
-		return j;
+// The source with comments blanked and each string literal replaced by `"<n>"`, where
+// strings[n] is its value (null for a template that interpolates), so brackets, `>` and
+// braces inside either are never read as code.
+function tokenise(src) {
+	const strings = [];
+	let code = '';
+	for (let i = 0; i < src.length; i++) {
+		const c = src[i];
+		if (c === '"' || c === "'" || c === '`') {
+			let j = i + 1;
+			while (j < src.length && src[j] !== c) j += src[j] === '\\' ? 2 : 1;
+			const body = src.slice(i + 1, j);
+			strings.push(c === '`' && body.includes('${') ? null : body);
+			code += `"${strings.length - 1}"`;
+			i = j;
+		} else if (src.startsWith('//', i) || src.startsWith('/*', i)) {
+			const end = src[i + 1] === '/' ? '\n' : '*/';
+			const close = src.indexOf(end, i + 2);
+			i = close === -1 ? src.length : close + end.length - 1;
+			code += ' ';
+		} else code += c;
 	}
-	const comment = text.startsWith('//', i) ? '\n' : text.startsWith('/*', i) ? '*/' : null;
-	if (!comment) return -1;
-	const close = text.indexOf(comment, i + 2);
-	return close === -1 ? text.length : close + comment.length - 1;
+	return { code, strings };
 }
 
-// Index of the first `end` at bracket depth 0 from `from` (or the text's length), stepping
-// over strings and comments, whose brackets and `>` are not delimiters.
-function closing(text, from, end) {
+// Index of the first `end` at bracket depth 0 from `from` in tokenised code (or its length).
+function closing(code, from, end) {
 	let depth = 0;
-	for (let i = from; i < text.length; i++) {
-		const skip = skipped(text, i);
-		if (skip !== -1) {
-			i = skip;
-			continue;
-		}
-		if (depth === 0 && text[i] === end) return i;
-		if ('{[('.includes(text[i])) depth++;
-		else if ('}])'.includes(text[i])) depth--;
+	for (let i = from; i < code.length; i++) {
+		if (depth === 0 && code[i] === end) return i;
+		if ('{[('.includes(code[i])) depth++;
+		else if ('}])'.includes(code[i])) depth--;
 	}
-	return text.length;
+	return code.length;
 }
 
 // 1. Collect ids referenced by flows.
@@ -148,15 +153,25 @@ for (const dir of isMain ? sourceDirs : []) {
 		// `${testID}-${value}` unless the segment names its own testID. Derived only from a literal
 		// testID prop and an inline `segments={[…]}` of literal values; anything else stays unseen.
 		for (const m of text.matchAll(/<FormSegmentedControl\b/g)) {
-			const element = text.slice(m.index, closing(text, m.index + m[0].length, '>'));
-			const base = /\stestID\s*=\s*\{?\s*["']([^"']+)["']/.exec(element)?.[1];
+			// An element inside a comment is not rendered.
+			const line = text.slice(text.lastIndexOf('\n', m.index) + 1, m.index);
+			const before = text.slice(0, m.index);
+			if (line.includes('//') || before.lastIndexOf('/*') > before.lastIndexOf('*/')) continue;
+			// Tokenised from the tag on: only the element's own source has to be code.
+			const { code, strings } = tokenise(text.slice(m.index));
+			// A literal is a whole prop or property value that is exactly one string token.
+			const literal = (pattern, source) => strings[pattern.exec(source)?.[1]];
+			const element = code.slice(0, closing(code, m[0].length, '>'));
+			const base =
+				literal(/\stestID\s*=\s*"(\d+)"/, element) ??
+				literal(/\stestID\s*=\s*\{\s*"(\d+)"\s*\}/, element);
 			const start = element.indexOf('segments={[');
 			if (!base || start === -1) continue;
 			const segments = element.slice(start + 11, closing(element, start + 11, ']'));
 			for (let i = segments.indexOf('{'); i !== -1; i = segments.indexOf('{', i + 1)) {
 				const end = closing(segments, i + 1, '}');
-				const segment = segments.slice(i, end);
-				const value = /\bvalue:\s*["']([^"']+)["']/.exec(segment)?.[1];
+				const segment = segments.slice(i, end + 1);
+				const value = literal(/\bvalue:\s*"(\d+)"\s*[,}]/, segment);
 				if (value && !/\btestID\s*:/.test(segment)) literals.add(`${base}-${value}`);
 				i = end;
 			}
