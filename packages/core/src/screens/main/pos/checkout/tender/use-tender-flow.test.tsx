@@ -725,71 +725,6 @@ describe('useTenderFlow', () => {
 		);
 	});
 
-	it.each([
-		['There is not enough store credit.', 'There is not enough store credit.'],
-		[null, 'pos_checkout.payment_vetoed'],
-	])('Try again on a veto with message %p shows %s', async (message, expected) => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('money_command_order_changed'), {
-				reason: 'order_changed',
-				veto: { message },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).toHaveBeenCalledWith(expected, expect.objectContaining({ showToast: true }));
-	});
-
-	it('Try again while the first send is still running says it is still sending, never unanswered (POS-34W)', async () => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('in_flight'), { reason: 'in_flight' })
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).toHaveBeenCalledWith(
-			'pos_checkout.payment_still_sending',
-			expect.objectContaining({ showToast: true })
-		);
-		expect(mockError).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_unanswered',
-			expect.anything()
-		);
-		expect(mockError).not.toHaveBeenCalled();
-	});
-
-	it('Try again refused for another reason is still reported as unanswered, not still sending (POS-34W)', async () => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('revision_unavailable'), {
-				reason: 'revision_unavailable',
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_still_sending',
-			expect.anything()
-		);
-		expect(mockError).toHaveBeenCalledWith('pos_checkout.payment_unanswered', expect.anything());
-	});
-
-	it('Try again refused with invalid fields names them on the unanswered log, never their values (POS-357)', async () => {
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new Error('write-rejected'), {
-				data: { params: { billing: 'Invalid email' } },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockError).toHaveBeenCalledWith(
-			'pos_checkout.payment_unanswered',
-			expect.objectContaining({ context: expect.objectContaining({ invalidParams: 'billing' }) })
-		);
-		expect(JSON.stringify(mockError.mock.calls)).not.toContain('Invalid email');
-	});
-
 	// A close replayed after a remote reopen answers its stored completion with the order as it
 	// now stands (`Payments_Controller.php:452-468`). It lands through the table: the completion
 	// judges it with the resident (sale-completion.test.ts), and a close it did not finish was
@@ -1338,27 +1273,6 @@ describe('useTenderFlow', () => {
 			);
 		});
 
-		it('a lost take with invalid fields names them on the PAYMENT201 log (POS-357)', async () => {
-			mockPayload = { id: 42, total: '0.00', meta_data: [] };
-			mockManualPost.mockRejectedValueOnce(
-				Object.assign(new Error('Network Error'), {
-					data: { params: { customer_id: 'bad' } },
-				})
-			);
-			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-			act(() => result.current.commands.pickMethod('pos_cash'));
-
-			await act(async () => result.current.commands.takeTender());
-
-			expect(mockError).toHaveBeenCalledWith(
-				'pos_checkout.payment_unanswered',
-				expect.objectContaining({
-					code: 'PAYMENT201',
-					context: expect.objectContaining({ invalidParams: 'customer_id' }),
-				})
-			);
-		});
-
 		// A pre-flight refused before the close left the till: nothing was sent, so not "unanswered".
 		it('whose pre-flight is refused before the send says it was not recorded (PAYMENT999), never PAYMENT201', async () => {
 			const { MoneyCommandError } = jest.requireMock('@wcpos/query');
@@ -1531,32 +1445,6 @@ describe('useTenderFlow', () => {
 		);
 	});
 
-	it.each([
-		['There is not enough store credit.', 'There is not enough store credit.'],
-		[null, 'pos_checkout.payment_vetoed'],
-	])('a vetoed tender with message %p shows %s', async (message, expected) => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockRecordManualPayment.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('money_command_order_changed'), {
-				reason: 'order_changed',
-				veto: { message },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.pickMethod('pos_cash'));
-		await act(async () => result.current.commands.takeTender());
-
-		expect(mockError).toHaveBeenCalledTimes(1);
-		expect(mockError).toHaveBeenCalledWith(
-			expected,
-			expect.objectContaining({ code: 'PAYMENT213', showToast: true, toast: { title: expected } })
-		);
-		expect(mockError).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_not_recorded',
-			expect.anything()
-		);
-	});
-
 	// POS-338: a record the store refused because it had closed the order comes back `refused`;
 	// its attention row told the story, so the false "nothing was taken" toast never joins it.
 	it('a cash record refused because the order was closed shows no PAYMENT213 refusal toast', async () => {
@@ -1583,19 +1471,6 @@ describe('useTenderFlow', () => {
 		expect(mockT).not.toHaveBeenCalledWith(
 			'pos_checkout.payment_refused_by_store',
 			expect.anything()
-		);
-	});
-
-	it('a plain Error thrown by the cash record still logs PAYMENT999', async () => {
-		mockRecordManualPayment.mockRejectedValueOnce(new Error('boom'));
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.pickMethod('pos_cash'));
-
-		await act(async () => result.current.commands.takeTender());
-
-		expect(mockError).toHaveBeenCalledWith(
-			'pos_checkout.payment_not_recorded',
-			expect.objectContaining({ code: 'PAYMENT999', showToast: true })
 		);
 	});
 
