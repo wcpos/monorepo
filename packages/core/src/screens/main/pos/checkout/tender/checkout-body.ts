@@ -41,8 +41,13 @@ export const offersCancelPayment = (flow: TenderFlow) =>
  * Back, Escape and close on either host. Closing on a half-paid order is pressing Cancel payment:
  * a live manual leg opens the cancel view (once; again while it is open does nothing) rather than
  * drop the cashier back to the cart holding cash the order still counts as paid.
+ * On the Done body with a payment taken, closing is pressing Done.
  */
 export function leaveOrCancel(flow: TenderFlow, { leave }: { leave: () => void }) {
+	if (checkoutBodyFor(flow) === 'done' && flow.hasLiveLeg) {
+		void flow.commands.takeTender();
+		return;
+	}
 	if (!holdsLiveManualLeg(flow)) leave();
 	else if (flow.state.view !== 'cancel') flow.commands.dispatch({ type: 'request-cancel' });
 }
