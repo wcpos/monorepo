@@ -1659,8 +1659,8 @@ export function useTenderFlow(
 						voided: outcome.rows.length,
 					},
 				});
-				return false;
 			}
+			// Each kind of unvoided payment has its own report, whichever others the run holds.
 			if (retained.length > 0) {
 				logger.info(t('pos_checkout.cancel_refund_required'), {
 					showToast: true,
@@ -1671,9 +1671,8 @@ export function useTenderFlow(
 						voided: outcome.rows.length,
 					},
 				});
-				return false;
 			}
-			return outcome.rows.length;
+			return outcome.failed.length > 0 ? false : outcome.rows.length;
 		} catch (error) {
 			// `voidPayments` reports every send failure itself; what escapes it is a store answer
 			// this till could not mirror or settle. The void may well be applied: never "refund these".
