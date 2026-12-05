@@ -6532,6 +6532,35 @@ describe('cash rounding (#66, #84)', () => {
 		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
 	});
 
+	// Greptile on #3989: the till already stamped the store's revision with the payment still live,
+	// and the store ended it since. A plain pull under that stamp reports 'refreshed' and keeps the
+	// stale row; only the corrective readopt writes the store's copy.
+	it('a refused void of a payment ended under the stamp the till holds reads the store sentence', async () => {
+		refusedRoundedVoid();
+		mockOrderPull.mockImplementationOnce(async (_runtime, _orderId, options) => {
+			if (options?.readopt)
+				mockPayload = {
+					...mockPayload,
+					meta_data: withLedger([], [payment({ amount: '10.05', status: 'voided' })]),
+				} as typeof mockPayload;
+			return 'refreshed';
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockError).not.toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ code: 'PAYMENT221' })
+		);
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'payment-1' },
+		});
+		// The sweep read the corrected ledger: the ended leg's fee comes off, 10.05 back to 10.03.
+		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
+	});
+
 	// A pull that did not land proves nothing about the ledger, even one that reads ended: every
 	// refused payment keeps today's "refund it" (PAYMENT221), never the store's sentence.
 	it.each(['timed-out', 'failed'] as const)(

@@ -19,7 +19,7 @@ let mockStatus = 'offline';
 const mockWarn = jest.fn();
 // The read-only pull of the order (the mirror path's), after a refused void.
 const mockPull = jest.fn(async (..._args: unknown[]): Promise<string> => 'refreshed');
-jest.mock('../hooks/reconcile-completed-order', () => ({
+jest.mock('../sale-completion', () => ({
 	refreshOrderRecord: (...args: unknown[]) => mockPull(...args),
 }));
 jest.mock('@wcpos/utils/logger', () => ({
@@ -295,7 +295,8 @@ describe('the pull after a refused void', () => {
 		mockPost.mockRejectedValue(refused);
 		expect(await run()).not.toHaveProperty('stale');
 		expect(mockPull).toHaveBeenCalledTimes(1);
-		expect(mockPull).toHaveBeenCalledWith(expect.anything(), 42);
+		// The corrective readopt: a plain pull under the till's own stamp keeps a stale ledger.
+		expect(mockPull).toHaveBeenCalledWith(expect.anything(), 42, { readopt: true });
 	});
 
 	it('a refusal after a voided leg: the order is pulled once after the run', async () => {

@@ -10,7 +10,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
-import { refreshOrderRecord } from '../hooks/reconcile-completed-order';
+import { refreshOrderRecord } from '../sale-completion';
 import { sweepDeadRounding } from './rounding-sweep';
 import { voidPayments } from './void-payments';
 
@@ -62,13 +62,14 @@ export function useVoidPayments(): (
 			);
 			// A refusal says the till's copy of the order may be behind: the read-only pull (the mirror
 			// path's) brings what the store holds, so the report can tell a payment still held from one
-			// that ended. A pull that does not land marks the outcome stale: every refused payment then
-			// reads as held, "refund it" (PAYMENT221), as before.
+			// that ended. A corrective readopt, as a plain pull under the stamp the till already holds
+			// keeps its stale rows. A pull that does not land marks the outcome stale: every refused
+			// payment then reads as held, "refund it" (PAYMENT221), as before.
 			const refused = outcome.kind === 'voided' && outcome.failed.some((f) => f.refused);
 			const pulled =
 				refused && payload.id
 					? await Promise.resolve()
-							.then(() => refreshOrderRecord(manager, Number(payload.id)))
+							.then(() => refreshOrderRecord(manager, Number(payload.id), { readopt: true }))
 							.catch(() => 'failed' as const)
 					: null;
 			// Reversing a cash leg reverses its rounding: the one sweep after every settle. The store

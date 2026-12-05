@@ -204,3 +204,36 @@ it('an order pull stamps sync.adopted; under an equal stamp only a readopt refre
 	expect((await stored()).payload.currency).toBe('EUR');
 	expect((await stored()).sync.adopted?.revision).toBe('sha256:b');
 });
+
+// Greptile on #3989: the equal-stamp skip still reports the order applied, so a plain targeted
+// pull (`refreshOrderRecord`) reads 'refreshed' over a stale payload; only a readopt writes it.
+it('an equal-stamp pull that keeps the stale payload still returns the order as applied', async () => {
+	const harness = await createEngineHarness({ captureTimers: true });
+	const collection = harness.collection<PullDocument>('orders');
+	const repository = new EngineOrderRepository(collection.database as never);
+	const remoteId = mintRemoteId(1, 'fixture');
+	const pulled = (revision: string, currency: string): PullDocument =>
+		({
+			uuid: 'order-1',
+			remoteId,
+			remoteKey: String(remoteId),
+			payload: { id: 1, total: '100', currency, meta_data: [] },
+			sync: { revision, partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		}) as unknown as PullDocument;
+	const currency = async () =>
+		(
+			(await collection.findOne('order-1').exec())!.toJSON() as unknown as {
+				payload: { currency: string };
+			}
+		).payload.currency;
+	await repository.upsertMany([pulled('sha256:a', 'USD')]);
+	// The store moved on under the same stamp the till holds (a stamp written without its document).
+	const applied = await repository.upsertMany([pulled('sha256:a', 'EUR')]);
+	expect(applied.map(({ uuid }) => uuid)).toEqual(['order-1']);
+	expect(await currency()).toBe('USD');
+	await withOrderReadopt(collection.database, [String(remoteId)], () =>
+		repository.upsertMany([pulled('sha256:a', 'EUR')])
+	);
+	expect(await currency()).toBe('EUR');
+});
