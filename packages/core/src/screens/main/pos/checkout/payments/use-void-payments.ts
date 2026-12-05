@@ -59,6 +59,11 @@ export function useVoidPayments(): (
 				},
 				{ paymentIds }
 			);
+			// A definitive refusal says the resident's money is stale: the settle's refresh brings what
+			// the store holds, so the report can tell a payment still held from one that ended. A failed
+			// refresh leaves the ledger as it was, and the report stays "refund it" (PAYMENT221).
+			if (outcome.kind === 'voided' && outcome.failed.some(({ refused }) => refused))
+				await post.settle().catch(() => undefined);
 			// Reversing a cash leg reverses its rounding: the one sweep after every settle. The store
 			// has already answered for the legs, so a failed drop must not read as a failed void, which
 			// would hide the legs it did void; the next settle's sweep finishes it.

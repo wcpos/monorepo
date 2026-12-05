@@ -17,6 +17,8 @@ const mockPost = jest.fn();
 const mockMirror = jest.fn();
 let mockStatus = 'offline';
 const mockWarn = jest.fn();
+// The poster's settle: after a definitive refusal it runs the corrective refresh.
+const mockSettle = jest.fn(async () => undefined);
 jest.mock('@wcpos/utils/logger', () => ({
 	getLogger: () => ({ warn: (...args: unknown[]) => mockWarn(...args) }),
 }));
@@ -43,7 +45,7 @@ jest.mock('@wcpos/query', () => ({
 					...answer,
 					sentRevision: 'sha256:sent',
 				}),
-			settle: async () => undefined,
+			settle: () => mockSettle(),
 		}),
 	useQueryRuntime: () => ({}),
 	useDocField: (doc: unknown, pick: (doc: unknown) => unknown) => pick(doc),
@@ -250,3 +252,76 @@ jest.mock('@wcpos/query/mutations', () => ({
 	fakeMirror: (manager: unknown, recordId: string, changes: unknown) =>
 		mockMirror({ manager, collection: 'orders', recordId, changes }),
 }));
+
+// A refused void says the resident's money is stale; the report reads the refreshed ledger.
+describe('the refresh after a refused void', () => {
+	const live = (id: string) => ({ id, status: 'captured', capture_mode: 'manual', amount: '5.00' });
+	let payload: Record<string, unknown>;
+	const order = {
+		uuid: 'order-1',
+		get payload() {
+			return payload;
+		},
+		getLatest: () => ({ payload }),
+	} as unknown as EngineRecord<'orders'>;
+	const refused = { response: { status: 409, data: { code: 'wcpos_invalid_transition' } } };
+	const run = async () => {
+		const { result } = renderHook(() => useVoidPayments());
+		let outcome: unknown;
+		await act(async () => {
+			outcome = await result.current(order);
+		});
+		return outcome;
+	};
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockStatus = 'online-website-available';
+		payload = {
+			id: 42,
+			total: '10.00',
+			meta_data: withLedger([], [live('a'), live('b')] as never),
+		};
+		mockLocalPatch.mockImplementation(async () => ({}));
+		mockMirror.mockImplementation(async () => ({}));
+	});
+	afterEach(() => {
+		mockStatus = 'offline';
+	});
+
+	it('every void refused: the poster settles once, so the order is refreshed', async () => {
+		mockPost.mockRejectedValue(refused);
+		await run();
+		expect(mockSettle).toHaveBeenCalledTimes(1);
+	});
+
+	it('a refusal after a voided leg: the poster settles once more after the run', async () => {
+		mockPost
+			.mockResolvedValueOnce({
+				data: { payment: { ...live('a'), status: 'voided' }, order: { status: 'pos-open' } },
+			})
+			.mockRejectedValueOnce(refused);
+		await run();
+		expect(mockSettle).toHaveBeenCalledTimes(1);
+	});
+
+	it('no refusal: no extra settle', async () => {
+		mockPost.mockResolvedValue({
+			data: { payment: { ...live('a'), status: 'voided' }, order: { status: 'pos-open' } },
+		});
+		await run();
+		expect(mockSettle).not.toHaveBeenCalled();
+	});
+
+	it('a settle that fails never throws out of the run nor hides the refusal', async () => {
+		mockPost.mockRejectedValue(refused);
+		mockSettle.mockRejectedValueOnce(new Error('refresh failed'));
+		expect(await run()).toMatchObject({
+			kind: 'voided',
+			failed: [
+				{ paymentId: 'a', refused: true },
+				{ paymentId: 'b', refused: true },
+			],
+		});
+		expect(mockSettle).toHaveBeenCalledTimes(1);
+	});
+});

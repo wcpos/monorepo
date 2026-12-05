@@ -2362,6 +2362,8 @@ describe('useTenderFlow', () => {
 	});
 
 	it('stays put when a provider reports a failed void', async () => {
+		// The refused payment is still held in the refreshed ledger (C5: PAYMENT221 only then).
+		mockPayload.meta_data = withLedger([], [payment()]);
 		mockVoidPayments.mockResolvedValue({
 			rows: [payment({ id: 'voided-payment', status: 'voided' })],
 			failed: [{ paymentId: 'payment-1', message: 'Provider refused', refused: true }],
@@ -2395,6 +2397,59 @@ describe('useTenderFlow', () => {
 				}),
 			})
 		);
+	});
+
+	// The poster's settle refreshed the order after the refusal: each refused payment is reported by
+	// its own state in that ledger (the decision Try again uses, `holdsPayment`).
+	it('a refused void names only the payments still held under PAYMENT221; an ended one reads the store sentence', async () => {
+		mockPayload.meta_data = withLedger(
+			[],
+			[payment({ id: 'a' }), payment({ id: 'b', status: 'voided' })]
+		);
+		mockVoidPayments.mockResolvedValue({
+			rows: [],
+			failed: [
+				{ paymentId: 'a', message: 'Provider refused', refused: true },
+				{ paymentId: 'b', message: 'Payment transition is invalid.', refused: true },
+			],
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockError).toHaveBeenCalledTimes(1);
+		expect(mockError).toHaveBeenCalledWith(
+			'pos_checkout.void_failed',
+			expect.objectContaining({
+				code: 'PAYMENT221',
+				context: expect.objectContaining({ paymentId: 'a', reason: 'a: Provider refused' }),
+			})
+		);
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'b' },
+		});
+		expect(result.current.state.view).toBe('cancel');
+	});
+
+	it('a refused void whose every payment has ended never says refund it', async () => {
+		mockPayload.meta_data = withLedger([], [payment({ id: 'b', status: 'failed' })]);
+		mockVoidPayments.mockResolvedValue({
+			rows: [],
+			failed: [{ paymentId: 'b', message: 'Payment transition is invalid.', refused: true }],
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockError).not.toHaveBeenCalled();
+		expect(mockWarn).toHaveBeenCalledWith(
+			'Payment transition is invalid.',
+			expect.objectContaining({ context: expect.objectContaining({ paymentId: 'b' }) })
+		);
+		expect(result.current.state.view).toBe('cancel');
 	});
 
 	it('a cancel whose only remaining legs the store keeps for a refund is reported once, as information', async () => {

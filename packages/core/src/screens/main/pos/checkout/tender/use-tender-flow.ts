@@ -21,7 +21,6 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
-	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
 import {
@@ -85,7 +84,13 @@ import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
 import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
-import { attemptUnanswered, pressFailure, retryFailure, sayMoneyReport } from '../money-outcome';
+import {
+	attemptUnanswered,
+	holdsPayment,
+	pressFailure,
+	retryFailure,
+	sayMoneyReport,
+} from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
@@ -808,10 +813,7 @@ export function useTenderFlow(
 					failure = refused;
 				}
 			// The poster's settle refreshed the order: its ledger says whether a void's leg holds money.
-			const held = (id: string) =>
-				readLedger(order.getLatest().payload.meta_data).some(
-					(row) => samePaymentId(row.id, id) && isLivePaymentStatus(row.status)
-				);
+			const held = holdsPayment(order.getLatest().payload.meta_data);
 			sayMoneyReport(logger, retryFailure(failure, t, command, held), orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
@@ -1620,7 +1622,16 @@ export function useTenderFlow(
 			const retained = outcome.failed.filter(
 				({ message }) => message === 'captured_refund_required'
 			);
-			const failed = outcome.failed.filter(({ message }) => message !== 'captured_refund_required');
+			const unvoided = outcome.failed.filter(
+				({ message }) => message !== 'captured_refund_required'
+			);
+			// The hook settled after a refusal, refreshing the order: a refused payment the store has
+			// since ended holds nothing, so it reads the store's sentence, never "refund it" (C5).
+			const held = holdsPayment(order.getLatest().payload.meta_data);
+			const ended = unvoided.filter((failure) => failure.refused && !held(failure.paymentId));
+			for (const { paymentId, message } of ended)
+				logger.warn(message, { showToast: true, context: { ...orderContext, paymentId } });
+			const failed = unvoided.filter((failure) => !ended.includes(failure));
 			if (failed.length > 0) {
 				// Each of these is money still held on the customer's card. The row has to
 				// name them, or the merchant cannot tell which payment to refund by hand.
@@ -1646,6 +1657,7 @@ export function useTenderFlow(
 				});
 				return false;
 			}
+			if (ended.length > 0) return false;
 			if (retained.length > 0) {
 				logger.info(t('pos_checkout.cancel_refund_required'), {
 					showToast: true,
