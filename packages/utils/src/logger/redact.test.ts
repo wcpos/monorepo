@@ -32,6 +32,9 @@ describe('redactPersonalData', () => {
 		// A date or an address after a rejected date-shaped lead is still kept for diagnosis.
 		['0201-23-45 2026-11-16', '[PHONE] 2026-11-16'],
 		['0201-23-45 192.168.100.200', '[PHONE] 192.168.100.200'],
+		// A phone after an address is still a phone.
+		['0201-23-45 192.168.100.200 612 345 678', '[PHONE] 192.168.100.200 [PHONE]'],
+		['192.168.100.200 612 345 678', '192.168.100.200 [PHONE]'],
 		['call 612 345 678 699 111 222', 'call [PHONE]'],
 		['+34\u00a0612\u00a0345\u00a0678', '[PHONE]'],
 		['+34\u202f612\u202f345\u202f678', '[PHONE]'],

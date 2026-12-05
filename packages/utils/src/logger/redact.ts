@@ -96,22 +96,35 @@ function isPhoneRun(phone: string): boolean {
 	);
 }
 
-// Phones beside dates or other phones used to escape when the whole run was rejected.
-// A real date is always kept; a date-shaped lead that is not a date is masked with the
-// run when the run is a phone, and otherwise kept so the digits after it are still tried.
+// A real date or an IPv4 address at the head of a run is diagnostic text, never a phone.
+// Returned with the separators after it, so the caller can judge what follows on its own.
+function keptLead(run: string): string | undefined {
+	const shaped = run.match(DATE_SHAPED_PREFIX)?.[0];
+	if (shaped && REAL_DATE.test(shaped)) return shaped;
+	const address = run.match(IPV4)?.[0];
+	if (!address) return undefined;
+	return address + (run.slice(address.length).match(/^[ .()\-\u00a0\u202f]{0,3}/)?.[0] ?? '');
+}
+
+// One rule for a run of digits and separators, applied head to tail:
+// 1. a kept lead (real date, address) stays and the rest is judged again;
+// 2. a date-shaped lead that is not a date is judged alone when a kept lead follows it;
+// 3. otherwise the whole run is a phone or it is not;
+// 4. and when it is not, a date-shaped lead still stays while the rest is judged again.
 function maskPhoneRun(phone: string): string {
+	const kept = keptLead(phone);
+	if (kept) {
+		const rest = phone.slice(kept.length);
+		return rest ? kept + maskPhoneRun(rest) : phone;
+	}
 	const shaped = phone.match(DATE_SHAPED_PREFIX)?.[0];
-	const rest = shaped ? phone.slice(shaped.length) : '';
-	if (shaped && !REAL_DATE.test(shaped) && (REAL_DATE.test(rest) || IPV4.test(rest))) {
-		// The lead is not a date but a date or address follows it: judge the lead alone, keep what follows.
+	if (!shaped) return isPhoneRun(phone) ? '[PHONE]' : phone;
+	const rest = phone.slice(shaped.length);
+	if (keptLead(rest)) {
 		const lead = shaped.replace(/\D+$/, '');
 		return (isPhoneRun(lead) ? '[PHONE]' : lead) + shaped.slice(lead.length) + maskPhoneRun(rest);
 	}
-	if (!shaped || !REAL_DATE.test(shaped)) {
-		if (IPV4.test(phone)) return phone;
-		if (isPhoneRun(phone)) return '[PHONE]';
-	}
-	if (!shaped) return phone;
+	if (isPhoneRun(phone)) return '[PHONE]';
 	return rest ? shaped + maskPhoneRun(rest) : phone;
 }
 
