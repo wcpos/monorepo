@@ -128,6 +128,12 @@ import {
 } from './write-path/write-plane';
 import { queueFor } from './write-path/write-intents';
 import { EngineOrderRepository } from './write-path/engine-order-repository';
+import {
+	captureLocalWork,
+	type KeptLocalWork,
+	restoreLocalWork,
+	sanitiseQueuedWrites,
+} from './write-path/keep-local-work';
 import { createOrderRevisionDoor, type OrderRevisionDoor } from './write-path/order-revision';
 import { armReadinessWatchdog } from './readiness-watchdog';
 import { createCensusPublisher } from './census-publisher';
@@ -595,6 +601,10 @@ export type RxdbSyncEngine = {
 			opts?: {
 				confirmDestroyQueue?: boolean;
 				beforeDrop?: (active: ActiveScope) => Promise<void>;
+				/** Reset only while this scope is the active one: checked inside the FIFO turn; on a mismatch throw `Error('resetCollection: active scope changed')` and touch nothing. */
+				expectScopeId?: string;
+				/** Keep residents that carry local work through the drop, re-inserted without the withheld keys; strip the withheld keys from this collection's queued writes. */
+				keepLocalWork?: { withheld: ReadonlySet<string> };
 			}
 		): Promise<'reset' | 'needs-confirmation'>;
 	};
@@ -2173,6 +2183,11 @@ export function createRxdbSyncEngine(
 						`Unknown collection "${name}" — resettable collections: ${[...SYNC_COLLECTION_NAMES, MUTATION_QUEUE_COLLECTION].join(', ')}`
 					);
 				}
+				const withheld = opts?.keepLocalWork?.withheld;
+				const keepName = withheld && name;
+				if (keepName === MUTATION_QUEUE_COLLECTION) {
+					throw new Error('keepLocalWork cannot apply to the mutation queue');
+				}
 				// The target scope resolves INSIDE the FIFO turn: a reset enqueued
 				// behind a pending switch resets the scope that is active once that
 				// switch settled — never the one it happened to race past.
@@ -2183,14 +2198,26 @@ export function createRxdbSyncEngine(
 							'Cannot reset a collection: no active scope (did the initial open fail?)'
 						);
 					}
+					if (opts?.expectScopeId !== undefined && scopeId !== opts.expectScopeId) {
+						throw new Error('resetCollection: active scope changed');
+					}
 					const beforeDrop = opts?.beforeDrop;
+					let kept: KeptLocalWork;
 					const outcome = await manager.resetCollection(scopeId, name, {
 						...(opts?.confirmDestroyQueue !== undefined
 							? { confirmDestroyQueue: opts.confirmDestroyQueue }
 							: {}),
 						beforeDrop: async () => {
 							await beforeDrop?.(activeScopeOf(scopeId));
+							if (keepName && withheld) {
+								const { database } = activeScopeOf(scopeId);
+								kept = await captureLocalWork(database, keepName, withheld);
+								await sanitiseQueuedWrites(database, keepName, withheld);
+							}
 						},
+						...(keepName && {
+							afterDrop: () => restoreLocalWork(activeScopeOf(scopeId).database, keepName, kept),
+						}),
 					});
 					if (name === 'orders' && outcome === 'reset') {
 						// No parents survive a reset. Repeating this after a failed cascade
