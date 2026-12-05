@@ -141,6 +141,23 @@ test('derives FormSegmentedControl segment ids from its literal testID and segme
 	);
 });
 
+test('reads FormSegmentedControl segments past quoted and commented punctuation', (t) => {
+	const source = `<FormSegmentedControl
+	description="A > B"
+	// The cashier's pick ] }
+	testID="quoted"
+	label={\`x > \${y} ]\`}
+	/* a } brace > */
+	segments={[
+		// Don't reorder: [drill] first.
+		{ value: 'drill', label: t('a > b ]') },
+		{ value: 'inline', label: 'it\\'s }' },
+	]}
+/>`;
+	const present = check(t, "id: 'quoted-drill'\nid: 'quoted-inline'", source);
+	assert.equal(present.status, 0, present.stderr);
+});
+
 test('checks every env assignment for a whole-variable id', (t) => {
 	const source = '<View testID="ready" />';
 	const present = check(t, 'env:\n  READY_ID: ready\nid: "${READY_ID}"', source);

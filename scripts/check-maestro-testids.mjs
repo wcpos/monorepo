@@ -32,10 +32,30 @@ function walk(dir, exts, files = []) {
 	return files;
 }
 
-// Index of the first `end` at bracket depth 0 from `from` (or the text's length).
+// The last index of a string literal or comment opening at `i`, or -1 when none opens there.
+function skipped(text, i) {
+	const quote = text[i];
+	if (quote === '"' || quote === "'" || quote === '`') {
+		let j = i + 1;
+		while (j < text.length && text[j] !== quote) j += text[j] === '\\' ? 2 : 1;
+		return j;
+	}
+	const comment = text.startsWith('//', i) ? '\n' : text.startsWith('/*', i) ? '*/' : null;
+	if (!comment) return -1;
+	const close = text.indexOf(comment, i + 2);
+	return close === -1 ? text.length : close + comment.length - 1;
+}
+
+// Index of the first `end` at bracket depth 0 from `from` (or the text's length), stepping
+// over strings and comments, whose brackets and `>` are not delimiters.
 function closing(text, from, end) {
 	let depth = 0;
 	for (let i = from; i < text.length; i++) {
+		const skip = skipped(text, i);
+		if (skip !== -1) {
+			i = skip;
+			continue;
+		}
 		if (depth === 0 && text[i] === end) return i;
 		if ('{[('.includes(text[i])) depth++;
 		else if ('}])'.includes(text[i])) depth--;
