@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useSubscription } from 'observable-hooks';
 
+import { Toast } from '@wcpos/components/toast';
 import {
 	fetchFreshRecords,
 	isStorageWorkerFailure,
@@ -23,9 +24,12 @@ import { useT } from '../../../../contexts/translations';
 import { useUISettings } from '../../contexts/ui-settings';
 import { useBarcodeDetection } from '../../hooks/barcodes';
 import { useBarcodeSearch } from '../../hooks/barcodes/use-barcode-search';
+import { coveredPaidSale } from '../commands/paid-balance-boundary';
+import { useCurrentOrderActions } from '../contexts/current-order';
 import { useActionContext } from '../hooks/use-action-context';
 import { showCountingNotice, showPriceCheckNotice, useAddProduct } from '../hooks/use-add-product';
 import { useAddVariation } from '../hooks/use-add-variation';
+import { useCartConfigReader } from '../hooks/use-cart-config';
 import { useTillLocation } from '../use-till-location';
 import { resolveStock } from '../../components/product/resolve-stock';
 import { useScanFeedback } from './use-scan-feedback';
@@ -118,6 +122,8 @@ export const useBarcode = (setSearch: (search: string) => void, clearSearch: () 
 	const { barcodeSearch, findProductById } = useBarcodeSearch();
 	const { addProduct } = useAddProduct();
 	const { addVariation } = useAddVariation();
+	const { getCurrentOrderRecord } = useCurrentOrderActions();
+	const configForOrder = useCartConfigReader();
 	const { readCounting, readPriceCheck } = useActionContext();
 	const runtime = useQueryRuntime();
 	const t = useT();
@@ -178,6 +184,15 @@ export const useBarcode = (setSearch: (search: string) => void, clearSearch: () 
 		const priceCheck = await readPriceCheck();
 		if (priceCheck) {
 			showPriceCheckNotice(t, priceCheck);
+			return;
+		}
+		const { payload } = getCurrentOrderRecord().getLatest();
+		if (coveredPaidSale(payload, configForOrder(payload).dp)) {
+			Toast.show({
+				id: 'pos-paid-sale-scan-refused',
+				type: 'warning',
+				title: t('pos_products.scan_paid_refund_instead'),
+			});
 			return;
 		}
 		let results = await barcodeSearch(barcodeStr, event.symbology);

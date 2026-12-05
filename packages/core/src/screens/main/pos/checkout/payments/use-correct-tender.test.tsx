@@ -6,7 +6,8 @@ import type { EngineRecord } from '@wcpos/query';
 
 import { createTestT } from '../../../../../../jest/translate';
 import { resolveMerchantToastText } from '../../../../../contexts/merchant-toast';
-import { correctionFailureMessage, useCorrectTender } from './use-correct-tender';
+import { correctionFailureMessage } from './correction-failure';
+import { useCorrectTender } from './use-correct-tender';
 
 const mockT = createTestT();
 const t = mockT as unknown as Parameters<typeof correctionFailureMessage>[1];
@@ -249,6 +250,21 @@ describe('correctionFailureMessage (test 9)', () => {
 			refused: true,
 			message: 'Store says no',
 		});
+	});
+
+	// CodeRabbit on #3988: a reason that is not a string never reaches the table (nor throws).
+	it('a reason that is not a string falls back to the store message', () => {
+		expect(notCorrectable({ reason: { toString: 1 } })).toEqual({
+			refused: true,
+			message: 'Store says no',
+		});
+	});
+
+	// CodeRabbit on #3988 (round 2): store values that are not text never reach the interpolation.
+	it('a rounding refusal whose values are not text falls back to the store message', () => {
+		expect(
+			notCorrectable({ reason: 'off_rounding_increment', increment: { toString: 1 }, amount: '1' })
+		).toEqual({ refused: true, message: 'Store says no' });
 	});
 
 	it('a failure that is not the store’s decision says the outcome is not known yet', () => {

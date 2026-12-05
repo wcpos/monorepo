@@ -147,6 +147,9 @@ const base: TerminalLegState = {
 	orderNumber: '42',
 };
 const actions = ['cancel', 'capture-retry', 'release', 'release-held', 'retry', 'another'];
+const unconfirmed = { message: null, held: true, unconfirmed: true } as const;
+const unconfirmedMayRemain =
+	'The till could not confirm this payment or that its card hold was released. The hold may still be on the card: check this payment in Stripe.';
 const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
 	[
 		{ veto: { message: null, held: true, stalled: true }, cancelRequested: true },
@@ -204,6 +207,27 @@ const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
 		[],
 		'V5',
 	],
+	[{ veto: unconfirmed, cancelRequested: true }, 'Cancelling…', [], 'V6'],
+	[
+		{ phase: 'final', outcome: 'voided', veto: unconfirmed },
+		'The till could not confirm this payment, so it released the hold. The card was not charged.',
+		['another'],
+		'V7',
+	],
+	[{ veto: { ...unconfirmed, stalled: true } }, unconfirmedMayRemain, ['release-held'], 'V8'],
+	[
+		{ phase: 'final', outcome: 'released', veto: { ...unconfirmed, stalled: true } },
+		unconfirmedMayRemain,
+		['another'],
+		'V9',
+	],
+	[
+		{ phase: 'final', outcome: 'failed', veto: unconfirmed },
+		unconfirmedMayRemain,
+		['another'],
+		'V10',
+	],
+	[{ phase: 'final', outcome: 'captured', veto: unconfirmed }, '', [], 'V11'],
 	[{ phase: 'creating' }, 'Starting the terminal…', ['cancel']],
 	[{}, 'Waiting for the customer on the terminal', ['cancel']],
 	[{ unstable: true }, 'Waiting for the customer on the terminal', ['cancel']],

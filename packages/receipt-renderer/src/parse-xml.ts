@@ -22,7 +22,7 @@ export function parseXml(xml: string): ReceiptNode {
 
 	return {
 		type: 'receipt',
-		paperWidth: intAttr(root, 'paper-width', 48),
+		paperWidth: intAttr(root, 'paper-width', 48, THERMAL_BOUNDS.paperWidth),
 		children: parseChildren(root),
 	};
 }
@@ -59,11 +59,11 @@ function parseChildren(parent: Element): ThermalNode[] {
 				nodes.push({ type: 'invert', children: parseChildren(el) });
 				break;
 			case 'size': {
-				const w = intAttr(el, 'width', 1);
+				const w = intAttr(el, 'width', 1, THERMAL_BOUNDS.sizeMultiplier);
 				nodes.push({
 					type: 'size',
 					width: w,
-					height: intAttr(el, 'height', w),
+					height: intAttr(el, 'height', w, THERMAL_BOUNDS.sizeMultiplier),
 					children: parseChildren(el),
 				});
 				break;
@@ -104,14 +104,14 @@ function parseChildren(parent: Element): ThermalNode[] {
 				if (isQrBarcodeType(el.getAttribute('type') ?? 'code128')) {
 					nodes.push({
 						type: 'qrcode',
-						size: heightToQrSize(intAttr(el, 'height', 40)),
+						size: heightToQrSize(intAttr(el, 'height', 40, THERMAL_BOUNDS.barcodeHeight)),
 						value: (el.textContent ?? '').trim(),
 					});
 				} else {
 					nodes.push({
 						type: 'barcode',
 						barcodeType: el.getAttribute('type') ?? 'code128',
-						height: intAttr(el, 'height', 40),
+						height: intAttr(el, 'height', 40, THERMAL_BOUNDS.barcodeHeight),
 						value: (el.textContent ?? '').trim(),
 					});
 				}
@@ -119,7 +119,7 @@ function parseChildren(parent: Element): ThermalNode[] {
 			case 'qrcode':
 				nodes.push({
 					type: 'qrcode',
-					size: intAttr(el, 'size', 4),
+					size: intAttr(el, 'size', 4, THERMAL_BOUNDS.qrcodeSize),
 					value: (el.textContent ?? '').trim(),
 				});
 				break;
@@ -127,7 +127,7 @@ function parseChildren(parent: Element): ThermalNode[] {
 				nodes.push({
 					type: 'image',
 					src: el.getAttribute('src') ?? '',
-					width: intAttr(el, 'width', 200),
+					width: intAttr(el, 'width', 200, THERMAL_BOUNDS.imageWidthDots),
 				});
 				break;
 			case 'cut': {
@@ -142,7 +142,7 @@ function parseChildren(parent: Element): ThermalNode[] {
 				break;
 			}
 			case 'feed':
-				nodes.push({ type: 'feed', lines: intAttr(el, 'lines', 1) });
+				nodes.push({ type: 'feed', lines: intAttr(el, 'lines', 1, THERMAL_BOUNDS.feedLines) });
 				break;
 			case 'drawer':
 				nodes.push({
@@ -180,7 +180,8 @@ function parseRowChildren(row: Element): ColNode[] {
 		const el = child as Element;
 		if (el.tagName.toLowerCase() === 'col') {
 			const rawWidth = el.getAttribute('width');
-			const width: number | '*' = rawWidth === '*' ? '*' : intAttr(el, 'width', 12);
+			const width: number | '*' =
+				rawWidth === '*' ? '*' : intAttr(el, 'width', 12, THERMAL_BOUNDS.colWidth);
 			cols.push({
 				type: 'col',
 				width,
@@ -219,10 +220,34 @@ function parseXmlDocument(xml: string): Document {
 	return doc;
 }
 
-function intAttr(el: Element, name: string, fallback: number): number {
+interface Bounds {
+	min: number;
+	max: number;
+}
+
+/**
+ * Legal range of every numeric thermal attribute, copied from the Free plugin's
+ * includes/Templates/Thermal/Thermal_Bounds.php. Every printer path parses here,
+ * so a ceiling applied once keeps `<feed lines="100000">` off the wire.
+ */
+const THERMAL_BOUNDS = {
+	paperWidth: { min: 1, max: 120 },
+	sizeMultiplier: { min: 1, max: 8 },
+	barcodeHeight: { min: 1, max: 255 },
+	qrcodeSize: { min: 1, max: 16 },
+	imageWidthDots: { min: 1, max: 2000 },
+	feedLines: { min: 1, max: 50 },
+	colWidth: { min: 1, max: 120 },
+} as const satisfies Record<string, Bounds>;
+
+/**
+ * A positive integer attribute, clamped to its ceiling. Anything that is not a
+ * positive integer numeral falls back; a numeral above the ceiling (including
+ * one too long to be a safe integer) clamps to it, as in Free.
+ */
+function intAttr(el: Element, name: string, fallback: number, bounds: Bounds): number {
 	const raw = el.getAttribute(name)?.trim();
 	if (raw == null) return fallback;
 	if (!/^[1-9]\d*$/.test(raw)) return fallback;
-	const n = Number(raw);
-	return Number.isSafeInteger(n) ? n : fallback;
+	return Math.min(bounds.max, Number(raw));
 }

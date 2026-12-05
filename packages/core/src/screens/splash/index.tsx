@@ -9,6 +9,7 @@ import { Logo } from '@wcpos/components/logo';
 import { Progress } from '@wcpos/components/progress';
 import { VStack } from '@wcpos/components/vstack';
 
+import { hideNativeSplash } from './hide-native-splash';
 import { useSplashProgress } from './progress-provider';
 
 // Keep the splash screen visible while we get the js SplashScreen ready
@@ -21,9 +22,7 @@ export function Splash() {
 	const { progress } = useSplashProgress();
 
 	const hideSplash = React.useCallback(() => {
-		SplashScreen.hideAsync().catch(() => {
-			/* handle error */
-		});
+		hideNativeSplash('fallback');
 	}, []);
 
 	// Use derived value to automatically hide splash when progress starts
