@@ -771,12 +771,12 @@ describe('useTenderFlow', () => {
 			);
 		});
 
-		// C5: the store's sentence alone. An intent or capture is the terminal leg's to report: a
-		// leg re-sending its own command reads the same refusal, so Try again's line is log-only.
+		// C5: the store's sentence alone. With no terminal leg on this till presenting the refusal
+		// (an orphaned intent or capture after a restart), Try again's toast is the cashier's only word.
 		it.each([
 			['cancel', true],
-			['intent', false],
-			['capture', false],
+			['intent', true],
+			['capture', true],
 		])('a re-sent %s refused reads the store sentence with no code', async (kind, showToast) => {
 			const sentence = 'Payment transition is invalid.';
 			await retry(refused(409, 'wcpos_invalid_transition', sentence), {
@@ -2657,6 +2657,32 @@ describe('server tender', () => {
 			mockLeg = terminalState({ row, phase: 'creating' });
 		});
 	});
+	// C5: the leg holding the cashier's own take presents its refusal (the settlement toast), so a
+	// Try again refusal of that leg's intent or capture is a log row only, never a second toast.
+	it.each(['intent', 'capture'])(
+		'a Try again refusal of the live leg %s is log-only',
+		async (kind) => {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('terminal'));
+			await act(async () => result.current.commands.takeTender());
+			const own = mockLeg!.intentId;
+			mockResend.mockRejectedValueOnce(
+				Object.assign(new Error('refused'), {
+					response: {
+						status: 409,
+						data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+					},
+				})
+			);
+			mockRefusedCommand.mockReturnValueOnce({ kind, target: own, body: {} });
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockWarn).toHaveBeenCalledWith(
+				'Payment transition is invalid.',
+				expect.objectContaining({ showToast: false })
+			);
+		}
+	);
+
 	it.each([null, 'register'])(
 		'stamps the bound register, never the till, on server tenders (%s)',
 		async (registerId) => {

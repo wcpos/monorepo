@@ -818,7 +818,18 @@ export function useTenderFlow(
 				readLedger(order.getLatest().payload.meta_data).some(
 					(row) => samePaymentId(row.id, id) && isLivePaymentStatus(row.status)
 				);
-			sayMoneyReport(logger, retryFailure(failure, t, command, held), orderContext);
+			// The leg toasts a failed settlement only for the cashier's own take (`consumeOutcome`).
+			const legPresents = (id: string) => {
+				const leg = getTerminalPaymentsService()?.get(order.uuid);
+				return (
+					!!leg &&
+					leg.phase !== 'final' &&
+					intentRow.current === leg.intentId &&
+					[leg.intentId, leg.row.id].some((own) => samePaymentId(own, id))
+				);
+			};
+			const report = retryFailure(failure, t, command, held, legPresents);
+			sayMoneyReport(logger, report, orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.

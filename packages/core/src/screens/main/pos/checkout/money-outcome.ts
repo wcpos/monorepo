@@ -143,7 +143,9 @@ export function retryFailure(
 	error: unknown,
 	t: T,
 	command: { kind: string; target: string | null } | null = null,
-	held: (paymentId: string) => boolean = () => false // the latest ledger holds its money
+	held: (paymentId: string) => boolean = () => false, // the latest ledger holds its money
+	// A terminal leg on this till presents its own take's refusal of this payment.
+	legPresents: (paymentId: string) => boolean = () => false
 ): MoneyReport {
 	// The press's judge refused a re-sent record: the press's own report for it.
 	if (error instanceof RecordManualPaymentError)
@@ -183,15 +185,12 @@ export function retryFailure(
 		// A void of a payment the store no longer holds (it ended since the send): nothing to refund.
 		if (paymentId && !held(paymentId))
 			return storeSentence(sentence, { refusal: refusal.code, paymentId });
-		// No code is true for every refusal of these: the store's sentence alone. A terminal leg
-		// reports its own intent or capture refusal, so Try again's line for those is log-only.
+		// No code is true for every refusal of these: the store's sentence alone. When a terminal leg
+		// presents the refusal of its own intent or capture, Try again's line is log-only.
 		const kind = command?.kind ?? '';
+		const presented = kind !== 'cancel' && !!command?.target && legPresents(command.target);
 		if (['cancel', 'intent', 'capture'].includes(kind))
-			return storeSentence(
-				sentence,
-				{ refusal: refusal.code },
-				kind === 'cancel' ? undefined : false
-			);
+			return storeSentence(sentence, { refusal: refusal.code }, presented ? false : undefined);
 		return {
 			level: 'error',
 			message: sentence,

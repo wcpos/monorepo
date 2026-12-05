@@ -480,16 +480,18 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 				},
 			],
 		],
-		// C5: no code is true for every refusal of these; the store's sentence alone. A terminal leg
-		// reports its own intent or capture refusal, so Try again's line for those is log-only.
+		// C5: no code is true for every refusal of these; the store's sentence alone. Only a terminal
+		// leg on this till that presents its own take's refusal makes Try again's line log-only.
 		...[
-			['cancel', true],
-			['intent', false],
-			['capture', false],
-		].map(([kind, showToast]): [string, unknown, Command, unknown[]] => [
-			`a refused ${kind} → the store's sentence, no code${showToast ? '' : ', no toast'}`,
+			['cancel', 'leg-1', true],
+			['intent', 'leg-1', true],
+			['capture', 'leg-1', true],
+			['intent', 'leg-own', false],
+			['capture', 'leg-own', false],
+		].map(([kind, target, showToast]): [string, unknown, Command, unknown[]] => [
+			`a refused ${kind} ${target === 'leg-own' ? 'its leg presents' : 'no leg presents'} → the store's sentence, no code${showToast ? '' : ', no toast'}`,
 			invalid,
-			{ kind: kind as string, target: 'leg-1' },
+			{ kind: kind as string, target: target as string },
 			[
 				'warn',
 				'Payment transition is invalid.',
@@ -557,8 +559,9 @@ describe('retryFailure: a definitive refusal, by the re-sent command', () => {
 			],
 		],
 	];
+	const presents = (id: string) => id === 'leg-own';
 	it.each(rows)('%s', (_name, error, command, expected) => {
-		expect(said(retryFailure(error, t, command, held))).toStrictEqual(expected);
+		expect(said(retryFailure(error, t, command, held, presents))).toStrictEqual(expected);
 	});
 });
 

@@ -4,7 +4,8 @@ import type { useT } from '../../../../../contexts/translations';
 
 type T = ReturnType<typeof useT>;
 /** The store's refusal table (#3647), one string per `data.reason`; literal keys for extraction. */
-const REASONS = new Map<string, (t: T, data: Record<string, unknown>) => string>([
+const isText = (value: unknown) => typeof value === 'string' || typeof value === 'number';
+const REASONS = new Map<string, (t: T, data: Record<string, unknown>) => string | undefined>([
 	['not_captured', (t) => t('orders.change_tender_not_captured')],
 	['voidable', (t) => t('orders.change_tender_voidable')],
 	['is_reversal', (t) => t('orders.change_tender_is_reversal')],
@@ -15,7 +16,11 @@ const REASONS = new Map<string, (t: T, data: Record<string, unknown>) => string>
 	['same_method', (t) => t('orders.change_tender_same_method')],
 	[
 		'off_rounding_increment',
-		(t, { increment, amount }) => t('orders.change_tender_off_increment', { increment, amount }),
+		// The store's values reach the interpolation only as text; else its own message stands.
+		(t, { increment, amount }) =>
+			isText(increment) && isText(amount)
+				? t('orders.change_tender_off_increment', { increment, amount })
+				: undefined,
 	],
 ]);
 

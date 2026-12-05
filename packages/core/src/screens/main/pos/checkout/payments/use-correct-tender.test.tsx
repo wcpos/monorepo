@@ -260,6 +260,13 @@ describe('correctionFailureMessage (test 9)', () => {
 		});
 	});
 
+	// CodeRabbit on #3988 (round 2): store values that are not text never reach the interpolation.
+	it('a rounding refusal whose values are not text falls back to the store message', () => {
+		expect(
+			notCorrectable({ reason: 'off_rounding_increment', increment: { toString: 1 }, amount: '1' })
+		).toEqual({ refused: true, message: 'Store says no' });
+	});
+
 	it('a failure that is not the store’s decision says the outcome is not known yet', () => {
 		const unknown = { refused: false, message: mockT('orders.change_tender_unknown') };
 		expect(correctionFailureMessage(new Error('Network Error'), t)).toEqual(unknown);
