@@ -19,16 +19,11 @@ export const gatesCheckout = (flow: Pick<TenderFlow, 'unansweredCommand' | 'term
 export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
 	if (gatesCheckout(flow)) return 'gate';
 	if (flow.state.view === 'cancel' && !flow.hasLiveTerminalLeg) return 'cancel';
-	// A terminal leg on screen takes precedence over the Legacy tab, live or final.
+	// A terminal leg on screen keeps the pane, live or final.
 	if (flow.state.tab === 'legacy' && !flow.terminalLeg) return 'legacy';
 	// Nothing left to take (a free sale, or a re-opened sale its payments cover): Done completes it.
-	if (
-		flow.balanceMinor === 0 &&
-		!flow.unansweredAttempt &&
-		(!flow.terminalLeg || flow.terminalLeg.phase === 'final') &&
-		!flow.terminalLeg?.settlement?.finishingError
-	)
-		return 'done';
+	// An unanswered attempt keeps the pane (it is cleared first), and so does a terminal leg.
+	if (flow.balanceMinor === 0 && !flow.unansweredAttempt && !flow.terminalLeg) return 'done';
 	return 'pane';
 }
 

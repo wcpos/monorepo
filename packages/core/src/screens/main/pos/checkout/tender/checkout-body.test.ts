@@ -138,11 +138,11 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 			'done',
 		],
 		[
-			'a re-opened sale paid by the terminal shows Done',
+			'a captured terminal leg still held keeps the pane until it is consumed',
 			{ ...retainedCard, balanceMinor: 0, terminalLeg: capturedLeg },
 			'leave',
 			false,
-			'done',
+			'pane',
 		],
 		[
 			"a completed sale's counted cash is not cancelled on leave",
@@ -180,7 +180,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 			'pane',
 		],
 		...(['failed', 'voided', 'released'] as const).map((outcome): Case => [
-			`a final ${outcome} leg beside a paid balance shows Done`,
+			`a final ${outcome} leg beside a paid balance keeps the pane until it is dismissed`,
 			{
 				...retainedCard,
 				balanceMinor: 0,
@@ -192,7 +192,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 			},
 			'leave',
 			false,
-			'done',
+			'pane',
 		]),
 		[
 			'an unanswered attempt keeps the pane',
