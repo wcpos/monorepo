@@ -75,6 +75,18 @@ describe('checkoutBodyFor', () => {
 		['the Legacy tab outranks a zero balance', { state: legacyTab, balanceMinor: 0 }, 'legacy'],
 		['nothing left to take offers Done', { balanceMinor: 0 }, 'done'],
 		[
+			'a captured terminal sale whose completion failed keeps the pane',
+			{
+				...retainedCard,
+				balanceMinor: 0,
+				terminalLeg: {
+					...capturedLeg,
+					settlement: { finishingError: 'local write failed' } as Leg['settlement'],
+				},
+			},
+			'pane',
+		],
+		[
 			'an unanswered attempt keeps the pane at zero',
 			{ balanceMinor: 0, unansweredAttempt },
 			'pane',

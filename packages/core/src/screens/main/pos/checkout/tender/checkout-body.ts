@@ -25,7 +25,8 @@ export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
 	if (
 		flow.balanceMinor === 0 &&
 		!flow.unansweredAttempt &&
-		(!flow.terminalLeg || flow.terminalLeg.phase === 'final')
+		(!flow.terminalLeg || flow.terminalLeg.phase === 'final') &&
+		!flow.terminalLeg?.settlement?.finishingError
 	)
 		return 'done';
 	return 'pane';
