@@ -126,6 +126,16 @@ describe('Button variants', () => {
 		expect(label({ pressed: true })).not.toContain('text-muted-foreground');
 	});
 
+	// A press is one rung deeper than the hover (accent step 3 -> selected step 4), so a mouse sees it
+	// (§ Design 2). The `web:active` twin outranks `web:hover` in the cascade; a plain `active` does not.
+	it('gives ghost a pressed surface that differs from its hover, on web too', () => {
+		const classes = buttonVariants({ variant: 'ghost' }).split(/\s+/);
+		expect(classes).toContain('web:hover:bg-accent');
+		expect(classes).toContain('active:bg-selected');
+		expect(classes).toContain('web:active:bg-selected');
+		expect(classes).not.toContain('active:bg-accent');
+	});
+
 	// A title-bar item (Paul, 2026-10-30): no surface on hover or press; the key-rank label lifts
 	// from muted to the foreground instead.
 	it('gives bare no surface and a muted key-rank label that lifts on hover and press', () => {

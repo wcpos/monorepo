@@ -90,7 +90,19 @@ export function TerminalLegView({
 	let action:
 		'cancel' | 'capture' | 'cancelling' | 'release' | 'release-held' | 'final' | 'vetoed' | 'none' =
 		'cancel';
-	if (leg.veto?.stalled && !final) {
+	if (leg.veto?.unconfirmed && final && leg.outcome === 'voided') {
+		status = t('pos_checkout.payment_hold_released_unconfirmed');
+		action = 'vetoed';
+	} else if (leg.veto?.unconfirmed && final && leg.outcome !== 'captured') {
+		status = t('pos_checkout.payment_hold_unconfirmed_may_remain');
+		action = 'vetoed';
+	} else if (leg.veto?.unconfirmed && !final && leg.veto.stalled) {
+		status = t('pos_checkout.payment_hold_unconfirmed_may_remain');
+		action = 'release-held';
+	} else if (leg.veto?.unconfirmed && !final) {
+		status = t('pos_checkout.terminal_cancelling');
+		action = 'none';
+	} else if (leg.veto?.stalled && !final) {
 		status = t('pos_checkout.payment_hold_stalled');
 		action = 'release-held';
 	} else if (leg.veto && final && leg.outcome === 'released') {

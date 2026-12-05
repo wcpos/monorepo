@@ -205,6 +205,54 @@ it('VC16 a hold that may remain is kept for the Orders needs-attention list', as
 	}
 });
 
+it('VC22 a released unconfirmed hold has its own Orders attention message', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		start.mock.calls[0][0].onHoldMayRemain!({
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			orderNumber: '42',
+			unconfirmed: true,
+		});
+		expect(mockRecordAttention).toHaveBeenCalledWith(expect.anything(), {
+			rowId: 'row-1',
+			orderUuid: 'completed-order',
+			orderId: 42,
+			message: 'payments.attention.hold_unconfirmed',
+		});
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
+});
+
+it('VC23 a failed hold attention write logs and rejects, and a successful write resolves', async () => {
+	const start = jest.spyOn(
+		await import('../../../../../../services/terminal-payments'),
+		'startTerminalPaymentsService'
+	);
+	const hook = renderHook(() => useTerminalPaymentsService());
+	try {
+		const raise = start.mock.calls[0][0].onHoldMayRemain!;
+		const facts = { rowId: 'row-1', orderUuid: 'completed-order', orderId: 42, orderNumber: '42' };
+		const failure = new Error('write failed');
+		mockRecordAttention.mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
+		await expect(raise(facts)).rejects.toBe(failure);
+		expect(mockWarn).toHaveBeenCalledWith('Could not keep a held card payment for Orders', {
+			context: { paymentId: facts.rowId, error: String(failure) },
+		});
+		await expect(raise(facts)).resolves.toBeUndefined();
+	} finally {
+		hook.unmount();
+		start.mockRestore();
+	}
+});
+
 // ADR 0040 PR A: an offline authorization is never written locally; PR B queues it.
 it('a re-completion provenance names the session the leg was approved under', async () => {
 	const start = jest.spyOn(

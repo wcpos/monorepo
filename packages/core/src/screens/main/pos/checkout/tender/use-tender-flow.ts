@@ -23,22 +23,10 @@ import {
 	readLedger,
 	toMinor,
 } from '@wcpos/order-math';
-import {
-	type EngineRecord,
-	MoneyCommandError,
-	resendOpenCommands,
-	useDocField,
-	useRecordField,
-} from '@wcpos/query';
+import { type EngineRecord, resendOpenCommands, useDocField, useRecordField } from '@wcpos/query';
 import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
-import {
-	isDefinitiveMoneyRefusal,
-	moneyInMotionOf,
-	moneyRefusalOf,
-	POS_META_KEYS,
-	wooMetaCarrier,
-} from '@wcpos/sync-core';
+import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
@@ -61,12 +49,10 @@ import {
 } from '../sale-completion';
 import { useSaleContext } from '../hooks/use-sale-context';
 import { useConfirm } from './use-confirm';
-import { refusedBeforeSend } from '../payments/leg-finality';
 import { useTerminalLeg } from '../payments/server/use-terminal-leg';
 import { useResumeTerminalLegs } from '../payments/server/use-resume-terminal-legs';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
-import { pushFailureCode } from '../../../contexts/push-failure-code';
 import { useUISettings } from '../../../contexts/ui-settings';
 import { useCurrentOrderActions } from '../../contexts/current-order/context';
 import {
@@ -92,7 +78,8 @@ import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
 import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
-import { RecordManualPaymentError, useRecordManualPayment, useVoidPayments } from '../payments';
+import { attemptUnanswered, pressFailure, retryFailure, sayMoneyReport } from '../money-outcome';
+import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { useGatewayPayment } from '../payments/use-gateway-payment';
 import {
@@ -109,7 +96,6 @@ import { rowsSince, splitView, useSplitStore } from './split-view';
 import { restoredPlan, splitCommands } from './split-module';
 import { type RememberedReader, useRememberedReader } from './remembered-readers';
 import { disabledReasonText, failureReasonLabel, providerErrorMessage } from './labels';
-import { invalidParamContext } from './invalid-param-names';
 import {
 	activePlan,
 	initTenderState,
@@ -248,13 +234,6 @@ function closeMessage(
 	if (closed.kind === 'outstanding')
 		return t('pos_checkout.close_balance_outstanding', { balance: closed.order?.balance ?? '' });
 	return t('pos_checkout.close_needs_connection');
-}
-/**
- * An attempt the provider has not answered (press, close, Try again): it may have taken money,
- * so never a code whose text says nothing was charged.
- */
-function noteUnanswered(t: ReturnType<typeof useT>, context: Record<string, unknown>) {
-	logger.warn(t('pos_checkout.attempt_unanswered'), { showToast: true, context });
 }
 
 type LandOptions = {
@@ -810,41 +789,7 @@ export function useTenderFlow(
 				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
 			}
 		} catch (error) {
-			const refusal = moneyRefusalOf(error);
-			const inMotion = moneyInMotionOf(refusal);
-			// The store stored nothing and the order moved: the cashier approves it again.
-			if (error instanceof MoneyCommandError && error.reason === 'order_changed')
-				logger.info(vetoSentence(error.veto, t) ?? t('pos_checkout.order_changed_retry'), {
-					showToast: true,
-					context: { ...orderContext, retry: 'order_changed' },
-				});
-			// The first send of this command still holds it (waiting for wake or re-sending): Try again
-			// found nothing unanswered yet, so it says so instead of PAYMENT201 (POS-34W).
-			else if (error instanceof MoneyCommandError && error.reason === 'in_flight')
-				logger.info(t('pos_checkout.payment_still_sending'), {
-					showToast: true,
-					context: { ...orderContext, retry: 'in_flight' },
-				});
-			else if (inMotion?.kind === 'attempt')
-				noteUnanswered(t, { ...orderContext, attemptId: inMotion.id });
-			// The store answered, and refused: its sentence is the toast title, over the code's summary.
-			else if (refusal?.code && isDefinitiveMoneyRefusal(refusal))
-				logger.error(refusal.message ?? refusal.code, {
-					code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-					showToast: true,
-					toast: { title: refusal.message ?? refusal.code },
-					context: { ...orderContext, refusal: refusal.code },
-				});
-			else
-				logger.error(t('pos_checkout.payment_unanswered'), {
-					code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-					showToast: true,
-					context: {
-						...orderContext,
-						error: error instanceof Error ? error.message : String(error),
-						...invalidParamContext(error),
-					},
-				});
+			sayMoneyReport(logger, retryFailure(error, t), orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
@@ -995,7 +940,7 @@ export function useTenderFlow(
 					};
 					// The store's answer on this sale is a notice; no close at all is a failed checkout.
 					if (closed.kind === 'unanswered')
-						noteUnanswered(t, { ...context, attemptId: closed.attemptId });
+						sayMoneyReport(logger, attemptUnanswered(closed.attemptId, t), context);
 					else if (closed.kind === 'offline' || closed.kind === 'refused')
 						logger.error(closeMessage(closed, t), {
 							code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
@@ -1187,7 +1132,7 @@ export function useTenderFlow(
 					return;
 				}
 				if (outcome.kind === 'unanswered') {
-					noteUnanswered(t, { ...orderContext, attemptId: outcome.attemptId });
+					sayMoneyReport(logger, attemptUnanswered(outcome.attemptId, t), orderContext);
 					return;
 				}
 				if (outcome.kind === 'refused') {
@@ -1294,83 +1239,24 @@ export function useTenderFlow(
 				presentSessionRequired(logger, t, orderContext);
 				return;
 			}
-			if (answered) {
-				logger.warn(getErrorMessage(error), {
-					code: ERROR_CODES.PAYMENT_OK_STATUS_CHECK_FAILED,
-					showToast: true,
-					context: { ...orderContext, method: method?.id ?? null },
-				});
-				return;
-			}
-			if (savingProvenance) {
-				logger.error('Checkout failed', {
-					// The provenance push reports nothing itself; a refused session keeps AUTH101.
-					code: pushFailureCode(error, ERROR_CODES.CHECKOUT_FAILED_CART_SAFE),
-					showToast: true,
-					toast: { title: t('pos_cart.checkout_failed') },
-					context: {
-						...orderContext,
-						method: method?.id ?? null,
-						error: error instanceof Error ? error.message : String(error),
+			sayMoneyReport(
+				logger,
+				pressFailure(
+					error,
+					{
+						answered,
+						savingProvenance,
+						sent: sentMoneyCommand,
+						liveLeg: () =>
+							liveRows.length > 0 ||
+							readLedger(order.getLatest().payload.meta_data).some(({ status }) =>
+								isLivePaymentStatus(status)
+							),
 					},
-				});
-				return;
-			}
-			if (error instanceof RecordManualPaymentError) {
-				// The store answered and refused (a definitive refusal writes nothing), so nothing
-				// was taken and the order is still open; never the generic "confirm it went through".
-				const sentence = t('pos_checkout.payment_refused_by_store', { reason: error.message });
-				logger.error(sentence, {
-					code: ERROR_CODES.PAYMENT_RECORD_REFUSED,
-					showToast: true,
-					// The catalogue summary has no slot for the store's reason, and the action text says to read it.
-					toast: { title: sentence },
-					context: {
-						...orderContext,
-						method: method?.id ?? null,
-						serverCode: error.code,
-						status: error.status ?? null,
-						error: error.message,
-					},
-				});
-				return;
-			}
-			// The store refused; the new order is already adopted, so the cashier approves the new due.
-			const vetoed = error instanceof MoneyCommandError ? vetoSentence(error.veto, t) : null;
-			if (vetoed) {
-				logger.error(vetoed, {
-					code: ERROR_CODES.PAYMENT_RECORD_REFUSED,
-					showToast: true,
-					toast: { title: vetoed },
-					context: { ...orderContext, method: method?.id ?? null, serverCode: 'vetoed' },
-				});
-				return;
-			}
-			// A pre-flight can adopt a changed order: a leg captured elsewhere is in its latest ledger.
-			const noLiveLeg =
-				liveRows.length === 0 &&
-				!readLedger(order.getLatest().payload.meta_data).some(({ status }) =>
-					isLivePaymentStatus(status)
-				);
-			const lost =
-				sentMoneyCommand &&
-				!(refusedBeforeSend(error) && noLiveLeg) &&
-				!isDefinitiveMoneyRefusal(moneyRefusalOf(error));
-			const sentence = lost
-				? t('pos_checkout.payment_unanswered')
-				: t('pos_checkout.payment_not_recorded');
-			logger.error(sentence, {
-				code: lost ? ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN : ERROR_CODES.PAYMENT_UNEXPECTED,
-				showToast: true,
-				// Nothing was taken: PAYMENT999's "confirm whether it went through" would contradict it.
-				...(!lost && noLiveLeg ? { toast: { title: sentence, text2: '' } } : {}),
-				context: {
-					...orderContext,
-					method: method?.id ?? null,
-					error: error instanceof Error ? error.message : String(error),
-					...invalidParamContext(error),
-				},
-			});
+					t
+				),
+				{ ...orderContext, method: method?.id ?? null }
+			);
 		} finally {
 			setPressing(false);
 		}
@@ -1734,10 +1620,13 @@ export function useTenderFlow(
 			}
 			return outcome.rows.length;
 		} catch (error) {
+			// `voidPayments` reports every send failure itself; what escapes it is a store answer
+			// this till could not mirror or settle. The void may well be applied: never "refund these".
 			logger.error(t('pos_checkout.void_failed'), {
-				code: ERROR_CODES.PAYMENT_VOID_REFUSED,
+				code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
 				showToast: true,
 				context: {
+					type: 'payment.void-unknown',
 					...orderContext,
 					error: error instanceof Error ? error.message : String(error),
 				},

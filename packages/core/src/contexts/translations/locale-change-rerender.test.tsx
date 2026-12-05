@@ -51,6 +51,7 @@ jest.mock('../../screens/splash', () => ({
 	Splash: () => null,
 	SplashProgressProvider: ({ children }: React.PropsWithChildren) => children,
 }));
+jest.mock('../../screens/splash/hide-native-splash', () => ({ HideNativeSplash: () => null }));
 jest.mock('@wcpos/components/error-boundary', () => ({
 	ErrorBoundary: ({ children }: React.PropsWithChildren) => children,
 }));
