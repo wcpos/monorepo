@@ -252,6 +252,14 @@ describe('correctionFailureMessage (test 9)', () => {
 		});
 	});
 
+	// CodeRabbit on #3988: a reason that is not a string never reaches the table (nor throws).
+	it('a reason that is not a string falls back to the store message', () => {
+		expect(notCorrectable({ reason: { toString: 1 } })).toEqual({
+			refused: true,
+			message: 'Store says no',
+		});
+	});
+
 	it('a failure that is not the store’s decision says the outcome is not known yet', () => {
 		const unknown = { refused: false, message: mockT('orders.change_tender_unknown') };
 		expect(correctionFailureMessage(new Error('Network Error'), t)).toEqual(unknown);

@@ -34,6 +34,7 @@ export function correctionFailureMessage(
 	if (refusal?.code === 'wcpos_tender_correction_unavailable')
 		return { refused: true, message: t('orders.change_tender_unavailable') };
 	const data = refusal?.data ?? {};
-	const message = REASONS.get(String(data.reason))?.(t, data) ?? refusal?.message;
+	const known = typeof data.reason === 'string' ? REASONS.get(data.reason) : undefined;
+	const message = known?.(t, data) ?? refusal?.message;
 	return { refused: true, message: message || t('orders.change_tender_unknown') };
 }
