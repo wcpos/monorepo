@@ -1,5 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 
+import { withAwaitingCustomer } from '@wcpos/order-math';
 import { NO_STORE } from '@wcpos/sync-core';
 
 import { translateSelector } from '../src/engine-adapter/translate-selector';
@@ -89,4 +90,19 @@ it("counts only that cashier's open carts on this store and register", async () 
 	expect(await count({ cashierId: 8, storeId: 2, registerId: 'A' })).toBe(2);
 	expect(await count({ cashierId: 8, storeId: 2, registerId: null })).toBe(3);
 	expect(await count({ cashierId: 9, storeId: 2, registerId: 'A' })).toBe(0);
+});
+
+it('does not count a sent order beside an open one (#3999)', async () => {
+	const sent = order('sent', 'pending', '8', '2', 'A');
+	const payload = sent.payload as { meta_data: Parameters<typeof withAwaitingCustomer>[0] };
+	payload.meta_data = withAwaitingCustomer(payload.meta_data, {
+		method_id: 'wcpos_email_invoice',
+		attempt_id: 'invoice-1',
+		destination: 'a@b.c',
+		sent_at_gmt: '2026-12-05T10:00:00Z',
+		cashier_id: 8,
+	});
+	await database.collections.orders.bulkInsert([order('open', 'pos-open', '8', '2', 'A'), sent]);
+	const scope = { cashierId: 8, storeId: 2, registerId: 'A' };
+	expect(await firstValueFrom(observeOpenCartCount(createFakeEngine(database), scope))).toBe(1);
 });
