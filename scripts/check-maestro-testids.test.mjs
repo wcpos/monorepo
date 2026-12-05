@@ -116,6 +116,31 @@ test('preserves regex-tail and template-literal prefix matching', (t) => {
 	);
 });
 
+test('derives FormSegmentedControl segment ids from its literal testID and segment values', (t) => {
+	// form/segmented-control.tsx draws each segment as `${testID}-${value}` unless the segment
+	// names its own testID; ensure-pos-ready.yml taps products-variations-style-inline this way.
+	const source = `<FormSegmentedControl
+	testID="style"
+	onChange={(next) => set(next)}
+	segments={[
+		{ value: 'drill', label: t('a') },
+		{ value: 'inline', label: grid ? t('b') : t('c') },
+		{ value: 'own', testID: 'custom-own', label: 'x' },
+	]}
+/>
+<SegmentedControl testID="raw" segments={[{ value: 'v', label: 'l' }]} />`;
+	const present = check(t, "id: 'style-drill'\nid: 'style-inline'\nid: 'custom-own'", source);
+	assert.equal(present.status, 0, present.stderr);
+	// A typo, a segment that names its own id, and the base SegmentedControl (which draws
+	// `${testID}-segment-${value}`) stay missing.
+	const missing = check(t, "id: 'style-inlne'\nid: 'style-own'\nid: 'raw-v'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n  - raw-v\n  - style-inlne\n  - style-own\n'
+	);
+});
+
 test('checks every env assignment for a whole-variable id', (t) => {
 	const source = '<View testID="ready" />';
 	const present = check(t, 'env:\n  READY_ID: ready\nid: "${READY_ID}"', source);

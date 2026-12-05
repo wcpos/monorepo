@@ -32,6 +32,17 @@ function walk(dir, exts, files = []) {
 	return files;
 }
 
+// Index of the first `end` at bracket depth 0 from `from` (or the text's length).
+function closing(text, from, end) {
+	let depth = 0;
+	for (let i = from; i < text.length; i++) {
+		if (depth === 0 && text[i] === end) return i;
+		if ('{[('.includes(text[i])) depth++;
+		else if ('}])'.includes(text[i])) depth--;
+	}
+	return text.length;
+}
+
 // 1. Collect ids referenced by flows.
 // A quoted value may itself contain quotes when the id interpolates a Maestro
 // expression (e.g. "tile-${typeof VAR === 'undefined' ? '.*' : VAR}"), so the
@@ -111,6 +122,23 @@ for (const dir of isMain ? sourceDirs : []) {
 					if (dynamicStart === -1) literals.add(value[2]);
 					else if (dynamicStart > 0) prefixes.add(value[2].slice(0, dynamicStart));
 				}
+			}
+		}
+		// FormSegmentedControl (components/src/form/segmented-control.tsx) draws each segment as
+		// `${testID}-${value}` unless the segment names its own testID. Derived only from a literal
+		// testID prop and an inline `segments={[…]}` of literal values; anything else stays unseen.
+		for (const m of text.matchAll(/<FormSegmentedControl\b/g)) {
+			const element = text.slice(m.index, closing(text, m.index + m[0].length, '>'));
+			const base = /\stestID\s*=\s*\{?\s*["']([^"']+)["']/.exec(element)?.[1];
+			const start = element.indexOf('segments={[');
+			if (!base || start === -1) continue;
+			const segments = element.slice(start + 11, closing(element, start + 11, ']'));
+			for (let i = segments.indexOf('{'); i !== -1; i = segments.indexOf('{', i + 1)) {
+				const end = closing(segments, i + 1, '}');
+				const segment = segments.slice(i, end);
+				const value = /\bvalue:\s*["']([^"']+)["']/.exec(segment)?.[1];
+				if (value && !/\btestID\s*:/.test(segment)) literals.add(`${base}-${value}`);
+				i = end;
 			}
 		}
 		// Template-literal values, including inside short expressions (ternaries).
