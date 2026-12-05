@@ -122,17 +122,6 @@ const mockResend = jest.fn(
 const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
-// The read-only pull of the order after a refused void; the real one unless a test scripts it.
-const mockOrderPull = jest.fn(
-	(...args: Parameters<typeof import('../hooks/reconcile-completed-order').refreshOrderRecord>) =>
-		jest.requireActual('../hooks/reconcile-completed-order').refreshOrderRecord(...args)
-);
-jest.mock('../hooks/reconcile-completed-order', () => ({
-	...jest.requireActual('../hooks/reconcile-completed-order'),
-	refreshOrderRecord: (
-		...args: Parameters<typeof import('../hooks/reconcile-completed-order').refreshOrderRecord>
-	) => mockOrderPull(...args),
-}));
 const mockStoreDB = {
 	addState: jest.fn(async () => mockReaderState),
 };
@@ -2410,8 +2399,6 @@ describe('useTenderFlow', () => {
 	});
 
 	it('stays put when a provider reports a failed void', async () => {
-		// The refused payment is still held in the refreshed ledger (C5: PAYMENT221 only then).
-		mockPayload.meta_data = withLedger([], [payment()]);
 		mockVoidPayments.mockResolvedValue({
 			rows: [payment({ id: 'voided-payment', status: 'voided' })],
 			failed: [{ paymentId: 'payment-1', message: 'Provider refused', refused: true }],
@@ -2447,43 +2434,9 @@ describe('useTenderFlow', () => {
 		);
 	});
 
-	// The poster's settle refreshed the order after the refusal: each refused payment is reported by
-	// its own state in that ledger (the decision Try again uses, `holdsPayment`).
-	it('a refused void names only the payments still held under PAYMENT221; an ended one reads the store sentence', async () => {
-		mockPayload.meta_data = withLedger(
-			[],
-			[payment({ id: 'a' }), payment({ id: 'b', status: 'voided' })]
-		);
-		mockVoidPayments.mockResolvedValue({
-			rows: [],
-			failed: [
-				{ paymentId: 'a', message: 'Provider refused', refused: true },
-				{ paymentId: 'b', message: 'Payment transition is invalid.', refused: true },
-			],
-		});
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
-
-		await act(async () => result.current.commands.cancelPayment());
-
-		expect(mockError).toHaveBeenCalledTimes(1);
-		expect(mockError).toHaveBeenCalledWith(
-			'pos_checkout.void_failed',
-			expect.objectContaining({
-				code: 'PAYMENT221',
-				context: expect.objectContaining({ paymentId: 'a', reason: 'a: Provider refused' }),
-			})
-		);
-		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
-			showToast: true,
-			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'b' },
-		});
-		expect(result.current.state.view).toBe('cancel');
-	});
-
-	// CodeRabbit on #3989 (round 2): each kind of unvoided payment in one cancel gets its own report,
-	// whichever others are present: still held (PAYMENT221 naming it), ended (the store's sentence),
-	// kept for a refund (`cancel_refund_required`).
+	// CodeRabbit on #3989: each kind of unvoided payment in one cancel gets its own report, whichever
+	// others are present. The press has not re-read the order, so every refused payment (live in its
+	// ledger or already ended there) is PAYMENT221, and a payment kept for a refund is always named.
 	it.each(
 		[
 			['ended', 'held'],
@@ -2519,35 +2472,14 @@ describe('useTenderFlow', () => {
 		const said = [...mockError.mock.calls, ...mockWarn.mock.calls, ...mockInfo.mock.calls].map(
 			([message, options]) => [message, options?.code ?? null, options?.context?.paymentId]
 		);
-		expect(said).toEqual(
-			expect.arrayContaining([
-				...(present.includes('held') ? [['pos_checkout.void_failed', 'PAYMENT221', 'h']] : []),
-				...(present.includes('ended') ? [['Payment transition is invalid.', null, 'e']] : []),
-				...(present.includes('kept') ? [['pos_checkout.cancel_refund_required', null, 'k']] : []),
-			])
-		);
-		expect(said.filter(([message]) => message === 'pos_checkout.void_failed')).toHaveLength(
-			present.includes('held') ? 1 : 0
-		);
-		expect(result.current.state.view).toBe('cancel');
-	});
-
-	it('a refused void whose every payment has ended never says refund it', async () => {
-		mockPayload.meta_data = withLedger([], [payment({ id: 'b', status: 'failed' })]);
-		mockVoidPayments.mockResolvedValue({
-			rows: [],
-			failed: [{ paymentId: 'b', message: 'Payment transition is invalid.', refused: true }],
-		});
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
-
-		await act(async () => result.current.commands.cancelPayment());
-
-		expect(mockError).not.toHaveBeenCalled();
-		expect(mockWarn).toHaveBeenCalledWith(
-			'Payment transition is invalid.',
-			expect.objectContaining({ context: expect.objectContaining({ paymentId: 'b' }) })
-		);
+		const refused = (['ended', 'held'] as const)
+			.filter((kind) => present.includes(kind))
+			.map((kind) => failures[kind].paymentId)
+			.join(', ');
+		expect(said).toEqual([
+			['pos_checkout.void_failed', 'PAYMENT221', refused],
+			...(present.includes('kept') ? [['pos_checkout.cancel_refund_required', null, 'k']] : []),
+		]);
 		expect(result.current.state.view).toBe('cancel');
 	});
 
@@ -6469,122 +6401,6 @@ describe('cash rounding (#66, #84)', () => {
 			total: '10.03',
 		});
 	});
-
-	// Greptile on #3989: the order the report and the sweep read is the one the read-only pull
-	// brings, so the hook must wait for it and pull before the sweep.
-	const refusedRoundedVoid = () => {
-		mockUseRealVoid = true;
-		mockOnlineStatus = 'online-website-available';
-		const fee = {
-			id: 7,
-			name: 'Rounding',
-			total: '0.02',
-			total_tax: '0.00',
-			meta_data: [
-				{
-					key: '_woocommerce_pos_data',
-					value: { rounding: { increment: '0.05', mode: 'nearest', payment_ref: 'payment-1' } },
-				},
-			],
-		};
-		mockPayload = {
-			...sale('10.05', '10.03'),
-			fee_lines: [fee],
-			meta_data: withLedger([], [payment({ amount: '10.05' })]),
-		} as typeof mockPayload;
-		mockManualPost.mockRejectedValue(
-			Object.assign(new Error('refused'), {
-				response: {
-					status: 409,
-					data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
-				},
-			})
-		);
-	};
-	/** The pull lands a macrotask later with the store's copy: it had already voided the payment. */
-	const pullEnded = (result: 'refreshed' | 'timed-out' | 'failed') =>
-		mockOrderPull.mockImplementationOnce(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockPayload = {
-				...mockPayload,
-				meta_data: withLedger([], [payment({ amount: '10.05', status: 'voided' })]),
-			} as typeof mockPayload;
-			return result;
-		});
-
-	it('a refused void waits for the late pull: the ended payment reads the store sentence and its fee is swept', async () => {
-		refusedRoundedVoid();
-		pullEnded('refreshed');
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
-		await act(async () => result.current.commands.cancelPayment());
-
-		expect(mockOrderPull).toHaveBeenCalledTimes(1);
-		expect(mockError).not.toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({ code: 'PAYMENT221' })
-		);
-		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
-			showToast: true,
-			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'payment-1' },
-		});
-		// The sweep read the pulled ledger: the ended leg's fee comes off, 10.05 back to 10.03.
-		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
-	});
-
-	// Greptile on #3989: the till already stamped the store's revision with the payment still live,
-	// and the store ended it since. A plain pull under that stamp reports 'refreshed' and keeps the
-	// stale row; only the corrective readopt writes the store's copy.
-	it('a refused void of a payment ended under the stamp the till holds reads the store sentence', async () => {
-		refusedRoundedVoid();
-		mockOrderPull.mockImplementationOnce(async (_runtime, _orderId, options) => {
-			if (options?.readopt)
-				mockPayload = {
-					...mockPayload,
-					meta_data: withLedger([], [payment({ amount: '10.05', status: 'voided' })]),
-				} as typeof mockPayload;
-			return 'refreshed';
-		});
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
-		await act(async () => result.current.commands.cancelPayment());
-
-		expect(mockError).not.toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({ code: 'PAYMENT221' })
-		);
-		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
-			showToast: true,
-			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'payment-1' },
-		});
-		// The sweep read the corrected ledger: the ended leg's fee comes off, 10.05 back to 10.03.
-		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
-	});
-
-	// A pull that did not land proves nothing about the ledger, even one that reads ended: every
-	// refused payment keeps today's "refund it" (PAYMENT221), never the store's sentence.
-	it.each(['timed-out', 'failed'] as const)(
-		'a refused void whose pull %s keeps PAYMENT221 for the refused payment',
-		async (outcome) => {
-			refusedRoundedVoid();
-			pullEnded(outcome);
-			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-			act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
-			await act(async () => result.current.commands.cancelPayment());
-
-			expect(mockError).toHaveBeenCalledWith(
-				'pos_checkout.void_failed',
-				expect.objectContaining({
-					code: 'PAYMENT221',
-					context: expect.objectContaining({ paymentId: 'payment-1' }),
-				})
-			);
-			expect(mockWarn).not.toHaveBeenCalledWith(
-				'Payment transition is invalid.',
-				expect.anything()
-			);
-		}
-	);
 
 	it('a void whose fee sweep cannot write still reports the legs the store voided', async () => {
 		mockUseRealVoid = true;

@@ -1,9 +1,3 @@
-import {
-	isLivePaymentStatus,
-	type MetaDataEntry,
-	readLedger,
-	samePaymentId,
-} from '@wcpos/order-math';
 import { MoneyCommandError } from '@wcpos/query';
 import { isDefinitiveMoneyRefusal, moneyInMotionOf, moneyRefusalOf } from '@wcpos/sync-core';
 import { type CategoryLogger, getErrorMessage } from '@wcpos/utils/logger';
@@ -134,16 +128,6 @@ export function pressFailure(error: unknown, facts: PressFacts, t: T): MoneyRepo
 		context: { error: errorText(error), ...invalidParamContext(error) },
 	};
 }
-
-/**
- * Whether the order's ledger still holds a refused void's payment (pending, authorized or captured):
- * PAYMENT221's "refund it, the money is still held" only then. Read after the refusal's refresh.
- */
-export const holdsPayment =
-	(meta: readonly MetaDataEntry[] | null | undefined) => (paymentId: string) =>
-		readLedger(meta).some(
-			(row) => samePaymentId(row.id, paymentId) && isLivePaymentStatus(row.status)
-		);
 
 /** A refusal no code is true for: the store's own sentence, a warning with no code. */
 export function storeSentence(

@@ -87,7 +87,6 @@ import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
 import {
 	attemptUnanswered,
-	holdsPayment,
 	pressFailure,
 	retryFailure,
 	sayMoneyReport,
@@ -815,7 +814,10 @@ export function useTenderFlow(
 					failure = refused;
 				}
 			// The poster's settle refreshed the order: its ledger says whether a void's leg holds money.
-			const held = holdsPayment(order.getLatest().payload.meta_data);
+			const held = (id: string) =>
+				readLedger(order.getLatest().payload.meta_data).some(
+					(row) => samePaymentId(row.id, id) && isLivePaymentStatus(row.status)
+				);
 			// The leg toasts a failed settlement only for the cashier's own take (`consumeOutcome`).
 			const legPresents = (id: string) => {
 				const leg = getTerminalPaymentsService()?.get(order.uuid);
@@ -1633,17 +1635,7 @@ export function useTenderFlow(
 			const retained = outcome.failed.filter(
 				({ message }) => message === 'captured_refund_required'
 			);
-			const unvoided = outcome.failed.filter(
-				({ message }) => message !== 'captured_refund_required'
-			);
-			// The hook pulled the order after a refusal: a refused payment the store has since ended
-			// holds nothing, so it reads the store's sentence, never "refund it" (C5). A stale ledger
-			// (the pull did not land) proves nothing: every refused payment stays "refund it".
-			const held = outcome.stale ? () => true : holdsPayment(order.getLatest().payload.meta_data);
-			const ended = unvoided.filter((failure) => failure.refused && !held(failure.paymentId));
-			for (const { paymentId, message } of ended)
-				sayMoneyReport(logger, storeSentence(message, { paymentId }), orderContext);
-			const failed = unvoided.filter((failure) => !ended.includes(failure));
+			const failed = outcome.failed.filter(({ message }) => message !== 'captured_refund_required');
 			if (failed.length > 0) {
 				// Each of these is money still held on the customer's card. The row has to
 				// name them, or the merchant cannot tell which payment to refund by hand.

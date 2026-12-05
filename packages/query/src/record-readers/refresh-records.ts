@@ -96,9 +96,7 @@ export const ORDER_REFRESH_TIMEOUT_MS = 10_000;
  */
 export function refreshOrderRecord(
 	engine: RxdbSyncEngine,
-	orderId: number,
-	/** `readopt`: write the store's copy even under the stamp the till holds (ADR 0040 §1.3). */
-	options: { readopt?: true } = {}
+	orderId: number
 ): Promise<'refreshed' | 'timed-out' | 'failed'> {
 	// Deliberately not `async`: an engine that cannot even take the request throws
 	// from here, synchronously, to whoever asked for the refresh. Only the WAIT for
@@ -109,7 +107,6 @@ export function refreshOrderRecord(
 		kind: 'targeted-records',
 		remoteIds: [orderId].map(remoteIdOrNull).filter((remoteId) => remoteId !== null),
 		forceRefresh: true,
-		...options,
 	});
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	return Promise.race([

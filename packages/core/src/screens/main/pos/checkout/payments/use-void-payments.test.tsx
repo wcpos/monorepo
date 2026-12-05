@@ -17,11 +17,6 @@ const mockPost = jest.fn();
 const mockMirror = jest.fn();
 let mockStatus = 'offline';
 const mockWarn = jest.fn();
-// The read-only pull of the order (the mirror path's), after a refused void.
-const mockPull = jest.fn(async (..._args: unknown[]): Promise<string> => 'refreshed');
-jest.mock('../sale-completion', () => ({
-	refreshOrderRecord: (...args: unknown[]) => mockPull(...args),
-}));
 jest.mock('@wcpos/utils/logger', () => ({
 	getLogger: () => ({ warn: (...args: unknown[]) => mockWarn(...args) }),
 }));
@@ -255,90 +250,3 @@ jest.mock('@wcpos/query/mutations', () => ({
 	fakeMirror: (manager: unknown, recordId: string, changes: unknown) =>
 		mockMirror({ manager, collection: 'orders', recordId, changes }),
 }));
-
-// A refused void says the till's copy may be behind; the report reads the pulled ledger.
-describe('the pull after a refused void', () => {
-	const live = (id: string) => ({ id, status: 'captured', capture_mode: 'manual', amount: '5.00' });
-	let payload: Record<string, unknown>;
-	const order = {
-		uuid: 'order-1',
-		get payload() {
-			return payload;
-		},
-		getLatest: () => ({ payload }),
-	} as unknown as EngineRecord<'orders'>;
-	const refused = { response: { status: 409, data: { code: 'wcpos_invalid_transition' } } };
-	const run = async () => {
-		const { result } = renderHook(() => useVoidPayments());
-		let outcome: unknown;
-		await act(async () => {
-			outcome = await result.current(order);
-		});
-		return outcome;
-	};
-	beforeEach(() => {
-		jest.clearAllMocks();
-		mockStatus = 'online-website-available';
-		payload = {
-			id: 42,
-			total: '10.00',
-			meta_data: withLedger([], [live('a'), live('b')] as never),
-		};
-		mockLocalPatch.mockImplementation(async () => ({}));
-		mockMirror.mockImplementation(async () => ({}));
-	});
-	afterEach(() => {
-		mockStatus = 'offline';
-	});
-
-	it('every void refused: the order is pulled once, and a landed pull is not stale', async () => {
-		mockPost.mockRejectedValue(refused);
-		expect(await run()).not.toHaveProperty('stale');
-		expect(mockPull).toHaveBeenCalledTimes(1);
-		// The corrective readopt: a plain pull under the till's own stamp keeps a stale ledger.
-		expect(mockPull).toHaveBeenCalledWith(expect.anything(), 42, { readopt: true });
-	});
-
-	it('a refusal after a voided leg: the order is pulled once after the run', async () => {
-		mockPost
-			.mockResolvedValueOnce({
-				data: { payment: { ...live('a'), status: 'voided' }, order: { status: 'pos-open' } },
-			})
-			.mockRejectedValueOnce(refused);
-		await run();
-		expect(mockPull).toHaveBeenCalledTimes(1);
-	});
-
-	it('no refusal: no pull', async () => {
-		mockPost.mockResolvedValue({
-			data: { payment: { ...live('a'), status: 'voided' }, order: { status: 'pos-open' } },
-		});
-		expect(await run()).not.toHaveProperty('stale');
-		expect(mockPull).not.toHaveBeenCalled();
-	});
-
-	it.each([
-		['timed out', async () => 'timed-out'],
-		['failed', async () => 'failed'],
-		[
-			'threw',
-			() => {
-				throw new Error('engine closed');
-			},
-		],
-	])(
-		'a pull that %s never throws out of the run, keeps the refusal and marks it stale',
-		async (_how, pull) => {
-			mockPost.mockRejectedValue(refused);
-			mockPull.mockImplementationOnce(pull as never);
-			expect(await run()).toMatchObject({
-				kind: 'voided',
-				stale: true,
-				failed: [
-					{ paymentId: 'a', refused: true },
-					{ paymentId: 'b', refused: true },
-				],
-			});
-		}
-	);
-});

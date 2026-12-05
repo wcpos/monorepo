@@ -13,10 +13,9 @@ type QueryRuntime = ReturnType<typeof useQueryRuntime>;
 
 export function refreshOrderRecord(
 	runtime: QueryRuntime,
-	orderId: number,
-	options?: Parameters<typeof readFreshOrderRecord>[2]
+	orderId: number
 ): Promise<'refreshed' | 'timed-out' | 'failed'> {
-	return readFreshOrderRecord(runtime.engine, orderId, options);
+	return readFreshOrderRecord(runtime.engine, orderId);
 }
 
 export async function reconcileCompletedOrder(

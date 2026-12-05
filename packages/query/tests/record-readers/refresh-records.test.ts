@@ -206,23 +206,6 @@ describe('refreshOrderRecord', () => {
 		expect(jest.getTimerCount()).toBe(0);
 	});
 
-	// Greptile on #3989: a plain pull under the stamp the till already holds skips the write yet
-	// reports the order applied; the corrective readopt writes the store's copy whatever the stamp.
-	it('asks the engine for a corrective readopt when the caller does', async () => {
-		const release = jest.fn();
-		const require = jest.fn(() => ({
-			ready: Promise.resolve({ action: 'fetched', appliedRecordIds: ['42'] }),
-			release,
-		}));
-		await expect(
-			refreshOrderRecord({ require } as unknown as RxdbSyncEngine, 42, { readopt: true })
-		).resolves.toBe('refreshed');
-		expect(require).toHaveBeenCalledWith(
-			expect.objectContaining({ readopt: true, forceRefresh: true })
-		);
-		expect(release).toHaveBeenCalledTimes(1);
-	});
-
 	it('releases a stalled demand at ten seconds', async () => {
 		const release = jest.fn();
 		const engine = {
