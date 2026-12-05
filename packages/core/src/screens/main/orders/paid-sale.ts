@@ -1,9 +1,4 @@
-import {
-	effectiveRows,
-	isCompletingStatus,
-	isSettledPaymentRow,
-	readLedger,
-} from '@wcpos/order-math';
+import { isCompletingStatus, readLedger, takenLegs } from '@wcpos/order-math';
 
 /** #3184 ruling (Paul, 2026-11-01), carried to 2.0 (#3949): Re-open refuses a sale already paid. */
 export function isPaidSale(payload: {
@@ -18,6 +13,6 @@ export function isPaidSale(payload: {
 	return Boolean(
 		payload.date_paid_gmt ||
 		payload.transaction_id ||
-		effectiveRows(readLedger(payload.meta_data)).some(isSettledPaymentRow)
+		takenLegs(readLedger(payload.meta_data)).length > 0
 	);
 }
