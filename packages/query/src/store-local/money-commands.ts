@@ -350,19 +350,13 @@ export function settleCommand(
 	orderUuid: string,
 	id: string | null,
 	chain?: RevisionChain,
-	claimant?: string | null,
-	/** The chain the caller read: a newer one recorded since (another sender's answer) stands. */
-	read?: RevisionChain
+	claimant?: string | null
 ) {
 	return modifyOrder(storeDB, orderUuid, (order) => {
 		const held =
 			claimant === undefined || (order.entries[id ?? '']?.claimedBy ?? null) === claimant;
 		if (id !== null && held) delete order.entries[id];
-		const current = order.chain;
-		const unchanged =
-			!read ||
-			(current?.answeredAt === read.answeredAt && current.answerRevision === read.answerRevision);
-		if (chain && unchanged) order.chain = chain;
+		if (chain) order.chain = chain;
 	});
 }
 

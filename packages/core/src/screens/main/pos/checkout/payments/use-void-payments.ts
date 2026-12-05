@@ -10,6 +10,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
+import { refreshOrderRecord } from '../hooks/reconcile-completed-order';
 import { sweepDeadRounding } from './rounding-sweep';
 import { voidPayments } from './void-payments';
 
@@ -21,7 +22,7 @@ const logger = getLogger(['wcpos', 'pos', 'checkout', 'payments']);
 export function useVoidPayments(): (
 	order: EngineRecord<'orders'>,
 	paymentIds?: readonly string[]
-) => Promise<VoidPaymentsOutcome> {
+) => Promise<VoidPaymentsOutcome & { stale?: true }> {
 	const http = useRestHttpClient();
 	const onlineStatus = useOnlineStatus();
 	const { recordLedger } = useOrderLedgerWrite();
@@ -59,11 +60,17 @@ export function useVoidPayments(): (
 				},
 				{ paymentIds }
 			);
-			// A definitive refusal says the resident's money is stale: the settle's refresh brings what
-			// the store holds, so the report can tell a payment still held from one that ended. A failed
-			// refresh leaves the ledger as it was, and the report stays "refund it" (PAYMENT221).
-			if (outcome.kind === 'voided' && outcome.failed.some(({ refused }) => refused))
-				await post.settle().catch(() => undefined);
+			// A refusal says the till's copy of the order may be behind: the read-only pull (the mirror
+			// path's) brings what the store holds, so the report can tell a payment still held from one
+			// that ended. A pull that does not land marks the outcome stale: every refused payment then
+			// reads as held, "refund it" (PAYMENT221), as before.
+			const refused = outcome.kind === 'voided' && outcome.failed.some((f) => f.refused);
+			const pulled =
+				refused && payload.id
+					? await Promise.resolve()
+							.then(() => refreshOrderRecord(manager, Number(payload.id)))
+							.catch(() => 'failed' as const)
+					: null;
 			// Reversing a cash leg reverses its rounding: the one sweep after every settle. The store
 			// has already answered for the legs, so a failed drop must not read as a failed void, which
 			// would hide the legs it did void; the next settle's sweep finishes it.
@@ -76,7 +83,7 @@ export function useVoidPayments(): (
 					},
 				})
 			);
-			return outcome;
+			return refused && pulled !== 'refreshed' ? { ...outcome, stale: true } : outcome;
 		},
 		[http, onlineStatus.status, recordLedger, manager, storeDB, dp]
 	);

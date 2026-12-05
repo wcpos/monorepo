@@ -1636,9 +1636,10 @@ export function useTenderFlow(
 			const unvoided = outcome.failed.filter(
 				({ message }) => message !== 'captured_refund_required'
 			);
-			// The hook settled after a refusal, refreshing the order: a refused payment the store has
-			// since ended holds nothing, so it reads the store's sentence, never "refund it" (C5).
-			const held = holdsPayment(order.getLatest().payload.meta_data);
+			// The hook pulled the order after a refusal: a refused payment the store has since ended
+			// holds nothing, so it reads the store's sentence, never "refund it" (C5). A stale ledger
+			// (the pull did not land) proves nothing: every refused payment stays "refund it".
+			const held = outcome.stale ? () => true : holdsPayment(order.getLatest().payload.meta_data);
 			const ended = unvoided.filter((failure) => failure.refused && !held(failure.paymentId));
 			for (const { paymentId, message } of ended)
 				sayMoneyReport(logger, storeSentence(message, { paymentId }), orderContext);

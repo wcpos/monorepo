@@ -122,8 +122,17 @@ const mockResend = jest.fn(
 const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
-// The poster's settle (its corrective refresh after a refusal); a test may make it change the order.
-const mockPosterSettle = jest.fn(async () => undefined);
+// The read-only pull of the order after a refused void; the real one unless a test scripts it.
+const mockOrderPull = jest.fn(
+	(...args: Parameters<typeof import('../hooks/reconcile-completed-order').refreshOrderRecord>) =>
+		jest.requireActual('../hooks/reconcile-completed-order').refreshOrderRecord(...args)
+);
+jest.mock('../hooks/reconcile-completed-order', () => ({
+	...jest.requireActual('../hooks/reconcile-completed-order'),
+	refreshOrderRecord: (
+		...args: Parameters<typeof import('../hooks/reconcile-completed-order').refreshOrderRecord>
+	) => mockOrderPull(...args),
+}));
 const mockStoreDB = {
 	addState: jest.fn(async () => mockReaderState),
 };
@@ -427,7 +436,7 @@ jest.mock('@wcpos/query', () => ({
 						sentRevision: 'sha256:sent',
 					});
 			},
-			settle: () => mockPosterSettle(),
+			settle: async () => undefined,
 			defer: (url: string, body: unknown) => mockDefer(url, body),
 		});
 	},
@@ -6461,9 +6470,9 @@ describe('cash rounding (#66, #84)', () => {
 		});
 	});
 
-	// Greptile on #3989: the order the report and the sweep read is the one the settle's refresh
-	// brings, so the hook must wait for it and settle before the sweep.
-	it('a refused void waits for the late refresh: the ended payment reads the store sentence and its fee is swept', async () => {
+	// Greptile on #3989: the order the report and the sweep read is the one the read-only pull
+	// brings, so the hook must wait for it and pull before the sweep.
+	const refusedRoundedVoid = () => {
 		mockUseRealVoid = true;
 		mockOnlineStatus = 'online-website-available';
 		const fee = {
@@ -6491,19 +6500,26 @@ describe('cash rounding (#66, #84)', () => {
 				},
 			})
 		);
-		// The refresh lands a macrotask later: the store had already voided the payment.
-		mockPosterSettle.mockImplementationOnce(async () => {
+	};
+	/** The pull lands a macrotask later with the store's copy: it had already voided the payment. */
+	const pullEnded = (result: 'refreshed' | 'timed-out' | 'failed') =>
+		mockOrderPull.mockImplementationOnce(async () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			mockPayload = {
 				...mockPayload,
 				meta_data: withLedger([], [payment({ amount: '10.05', status: 'voided' })]),
 			} as typeof mockPayload;
+			return result;
 		});
+
+	it('a refused void waits for the late pull: the ended payment reads the store sentence and its fee is swept', async () => {
+		refusedRoundedVoid();
+		pullEnded('refreshed');
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
 		await act(async () => result.current.commands.cancelPayment());
 
-		expect(mockPosterSettle).toHaveBeenCalledTimes(1);
+		expect(mockOrderPull).toHaveBeenCalledTimes(1);
 		expect(mockError).not.toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ code: 'PAYMENT221' })
@@ -6512,9 +6528,34 @@ describe('cash rounding (#66, #84)', () => {
 			showToast: true,
 			context: { orderId: 42, orderUUID: 'order-1', paymentId: 'payment-1' },
 		});
-		// The sweep read the refreshed ledger: the ended leg's fee comes off, 10.05 back to 10.03.
+		// The sweep read the pulled ledger: the ended leg's fee comes off, 10.05 back to 10.03.
 		expect(patches()).toContainEqual(expect.objectContaining({ total: '10.03' }));
 	});
+
+	// A pull that did not land proves nothing about the ledger, even one that reads ended: every
+	// refused payment keeps today's "refund it" (PAYMENT221), never the store's sentence.
+	it.each(['timed-out', 'failed'] as const)(
+		'a refused void whose pull %s keeps PAYMENT221 for the refused payment',
+		async (outcome) => {
+			refusedRoundedVoid();
+			pullEnded(outcome);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+			await act(async () => result.current.commands.cancelPayment());
+
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.void_failed',
+				expect.objectContaining({
+					code: 'PAYMENT221',
+					context: expect.objectContaining({ paymentId: 'payment-1' }),
+				})
+			);
+			expect(mockWarn).not.toHaveBeenCalledWith(
+				'Payment transition is invalid.',
+				expect.anything()
+			);
+		}
+	);
 
 	it('a void whose fee sweep cannot write still reports the legs the store voided', async () => {
 		mockUseRealVoid = true;
