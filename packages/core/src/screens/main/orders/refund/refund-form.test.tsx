@@ -70,7 +70,7 @@ function MockControlledField({ render, name, control }: any) {
 jest.mock('@wcpos/components/form', () => ({
 	Form: ({ children }: any) => <form>{children}</form>,
 	FormField: ({ render, name, control }: any) =>
-		name === 'custom_amount' || /^line_items\.\d+\.refund_qty$/.test(name) ? (
+		name === 'custom_amount' || name === 'reason' || /^line_items\.\d+\.refund_qty$/.test(name) ? (
 			<MockControlledField render={render} name={name} control={control} />
 		) : (
 			render({
@@ -1292,7 +1292,10 @@ describe('RefundOrderForm', () => {
 				};
 			}
 
-			async function submitOriginal(reason?: string) {
+			async function submitOriginal(
+				reason?: string,
+				details?: { quantity: string; reason: string }
+			) {
 				const refund = jest
 					.fn()
 					.mockRejectedValueOnce(rejection(reason))
@@ -1309,11 +1312,27 @@ describe('RefundOrderForm', () => {
 							: { data: order.refunds, headers: { 'x-wp-totalpages': '1' } }
 					)
 				);
-				render(<RefundOrderForm order={order} />);
+				const refundOrder = details
+					? {
+							...order,
+							line_items: [
+								{ id: 77, name: 'Belt', quantity: 2, total: '20.00', total_tax: '0.00', taxes: [] },
+							],
+						}
+					: order;
+				render(<RefundOrderForm order={refundOrder} />);
 				await waitFor(() =>
 					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
 				);
 				fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '5' } });
+				if (details) {
+					fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+						target: { value: details.quantity },
+					});
+					fireEvent.change(screen.getByLabelText('orders.refund_reason'), {
+						target: { value: details.reason },
+					});
+				}
 				const processButton = screen.getByTestId('process-refund-button');
 				await waitFor(() => expect(processButton).toBeEnabled());
 				fireEvent.click(processButton);
@@ -1355,6 +1374,33 @@ describe('RefundOrderForm', () => {
 					2,
 					expect.objectContaining({ refundDestination: 'cash' })
 				);
+			});
+
+			it('N1 the cash refund sends the refused refund’s amount, line items and reason', async () => {
+				const refund = await submitOriginal('provider_refused', {
+					quantity: '1',
+					reason: 'Damaged',
+				});
+				fireEvent.click(screen.getByTestId('refund-as-cash-instead'));
+				confirm();
+				await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
+				const first = refund.mock.calls[0][0];
+				const second = refund.mock.calls[1][0];
+				expect(second.amount).toBe(first.amount);
+				expect(second.lineItems).toEqual(first.lineItems);
+				expect(second.lineItems).toHaveLength(1);
+				expect(second.reason).toBe(first.reason);
+				expect(second.reason).toBe('Damaged');
+				expect(first.refundDestination).toBe('original_method');
+				expect(second.refundDestination).toBe('cash');
+			});
+
+			it('N2 the refusal notice leaves once the cashier changes the amount', async () => {
+				const refund = await submitOriginal('provider_refused');
+				expect(screen.getByTestId('refund-provider-refused')).toBeInTheDocument();
+				fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '7' } });
+				await waitFor(() => expect(screen.queryByTestId('refund-provider-refused')).toBeNull());
+				expect(refund).toHaveBeenCalledTimes(1);
 			});
 
 			it('does not offer cash without the provider refusal reason', async () => {
