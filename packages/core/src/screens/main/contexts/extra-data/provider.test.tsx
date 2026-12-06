@@ -95,7 +95,7 @@ describe('ExtraDataProvider API services', () => {
 		expect(mockGet).toHaveBeenCalledWith('/data/order_statuses');
 		expect(mockGet).toHaveBeenCalledWith('/payment-methods', { quietErrors: true });
 		expect(mockGet).toHaveBeenCalledWith('/coupon-types', { quietErrors: true });
-		expect(mockGet).toHaveBeenCalledTimes(5);
+		expect(mockGet).toHaveBeenCalledTimes(6);
 	});
 
 	it('revalidates payment-method capability on a warm start', async () => {
@@ -114,7 +114,7 @@ describe('ExtraDataProvider API services', () => {
 			status: 'ran',
 		});
 
-		expect(mockGet).toHaveBeenCalledTimes(2);
+		expect(mockGet).toHaveBeenCalledTimes(3);
 		expect(mockGet).toHaveBeenCalledWith('/payment-methods', { quietErrors: true });
 	});
 
@@ -128,7 +128,7 @@ describe('ExtraDataProvider API services', () => {
 		render(<ExtraDataProvider>content</ExtraDataProvider>);
 		await act(async () => Promise.resolve());
 
-		expect(mockGet).toHaveBeenCalledTimes(2);
+		expect(mockGet).toHaveBeenCalledTimes(3);
 		expect(mockGet).toHaveBeenCalledWith('/payment-methods', { quietErrors: true });
 	});
 
@@ -174,7 +174,7 @@ describe('ExtraDataProvider API services', () => {
 		render(<ExtraDataProvider>content</ExtraDataProvider>);
 		await act(async () => Promise.resolve());
 
-		expect(mockExtraDataSet).toHaveBeenCalledTimes(2);
+		expect(mockExtraDataSet).toHaveBeenCalledTimes(3);
 		expect(mockExtraDataSet).toHaveBeenCalledWith('paymentMethods', expect.any(Function));
 		expect(mockExtraDataSet.mock.calls[0][1]()).toBeNull();
 	});
@@ -196,7 +196,7 @@ describe('ExtraDataProvider API services', () => {
 		expect(mockGet).toHaveBeenCalledWith('/data/order_statuses');
 		expect(mockGet).toHaveBeenCalledWith('/payment-methods', { quietErrors: true });
 		expect(mockGet.mock.calls.filter(([url]) => url === '/coupon-types')).toHaveLength(2);
-		expect(mockGet).toHaveBeenCalledTimes(7);
+		expect(mockGet).toHaveBeenCalledTimes(9);
 	});
 
 	it('rebinds the event bridge to current store dependencies', async () => {
@@ -227,15 +227,15 @@ describe('ExtraDataProvider API services', () => {
 			type: 'config-changed',
 			collections: ['tax_rates'],
 		});
-		expect(previousGet).toHaveBeenCalledTimes(2);
-		expect(mockGet).toHaveBeenCalledTimes(2);
+		expect(previousGet).toHaveBeenCalledTimes(3);
+		expect(mockGet).toHaveBeenCalledTimes(3);
 
 		emit(mockEngine, { type: 'config-changed', collections: ['tax_rates'] });
-		expect(mockGet).toHaveBeenCalledTimes(7);
+		expect(mockGet).toHaveBeenCalledTimes(9);
 		await act(async () => {
 			await Promise.resolve();
 		});
-		expect(mockExtraDataSet).toHaveBeenCalledTimes(5);
+		expect(mockExtraDataSet).toHaveBeenCalledTimes(6);
 	});
 
 	it.each([200, 404, 500])('refreshes cached coupon types on a warm start: %s', async (status) => {
@@ -304,5 +304,56 @@ describe('ExtraDataProvider API services', () => {
 		const taxClassWrites = mockExtraDataSet.mock.calls.filter(([key]) => key === 'taxClasses');
 		expect(taxClassWrites).toHaveLength(1);
 		expect(taxClassWrites[0][1]()).toEqual(['current']);
+	});
+
+	it('fetches /pos/contract at cold start', async () => {
+		const data = { rev: 'current', extensions: [] };
+		mockExtraDataValues.posContract = { rev: 'cached' };
+		mockGet.mockImplementation(async (url) => ({
+			status: 200,
+			data: url === '/pos/contract' ? data : [],
+		}));
+		render(<ExtraDataProvider>content</ExtraDataProvider>);
+		await act(async () => Promise.resolve());
+		expect(mockGet).toHaveBeenCalledWith('/pos/contract', { quietErrors: true });
+		const writes = mockExtraDataSet.mock.calls.filter(([key]) => key === 'posContract');
+		expect(writes.map(([, read]) => read())).toEqual([data]);
+		emit(mockEngine, { type: 'config-changed', collections: ['tax_rates'] });
+		await act(async () => Promise.resolve());
+		expect(mockGet.mock.calls.filter(([url]) => url === '/pos/contract')).toHaveLength(2);
+	});
+
+	it('stores null when /pos/contract answers 404', async () => {
+		mockExtraDataValues.posContract = { rev: 'cached' };
+		mockGet.mockImplementation(async (url) => {
+			if (url === '/pos/contract') throw { response: { status: 404 } };
+			return { status: 200, data: [] };
+		});
+		render(<ExtraDataProvider>content</ExtraDataProvider>);
+		await act(async () => Promise.resolve());
+		const writes = mockExtraDataSet.mock.calls.filter(([key]) => key === 'posContract');
+		expect(writes.map(([, read]) => read())).toEqual([null]);
+	});
+
+	it.each([new Error('offline'), { response: { status: 500 } }])(
+		'keeps the cached contract when the fetch fails',
+		async (error) => {
+			mockExtraDataValues.posContract = { rev: 'cached' };
+			mockGet.mockRejectedValue(error);
+			render(<ExtraDataProvider>content</ExtraDataProvider>);
+			await act(async () => Promise.resolve());
+			expect(mockGet).toHaveBeenCalledWith('/pos/contract', { quietErrors: true });
+			expect(mockExtraDataSet.mock.calls.filter(([key]) => key === 'posContract')).toHaveLength(0);
+		}
+	);
+
+	it('refetches the contract once when the http client changes', async () => {
+		const view = render(<ExtraDataProvider>content</ExtraDataProvider>);
+		await act(async () => Promise.resolve());
+		mockHttp = { get: jest.fn().mockResolvedValue({ status: 200, data: [] }) };
+		view.rerender(<ExtraDataProvider>content</ExtraDataProvider>);
+		await act(async () => Promise.resolve());
+		expect(mockGet.mock.calls.filter(([url]) => url === '/pos/contract')).toHaveLength(1);
+		expect(mockHttp.get.mock.calls.filter(([url]) => url === '/pos/contract')).toHaveLength(1);
 	});
 });
