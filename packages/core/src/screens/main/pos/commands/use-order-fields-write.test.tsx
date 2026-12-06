@@ -5,6 +5,7 @@ import { renderHook } from '@testing-library/react';
 
 import type { PayloadChanges } from '@wcpos/query/mutations';
 import { getLogger } from '@wcpos/utils/logger';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { useOrderFieldsWrite } from './use-order-fields-write';
 
@@ -17,27 +18,34 @@ jest.mock('../../../../contexts/translations', () => ({
 		jest.requireActual('../../../../contexts/translations/locales/en/core.json')[key],
 }));
 
-const order = { uuid: 'order-1' } as never;
+jest.mock('../../../../contexts/app-state', () => ({ useStoreSession: () => ({ storeDB: {} }) }));
+jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: () => ({}) }));
+jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
+let payload: Record<string, unknown>;
+const order = { uuid: 'order-1', getLatest: () => ({ payload }) } as never;
 const sentence = 'Remove the gift card or store credit before changing this order.';
 const warn = jest.mocked(getLogger(['test']).warn);
 let patch: Record<string, unknown>;
 beforeEach(() => {
 	warn.mockClear();
+	jest.mocked(readStoredValueSales).mockResolvedValue([]);
+	payload = {
+		status: 'pos-open',
+		currency: 'USD',
+		stored_value: [
+			{
+				extension: 'pw',
+				order_shape: 'reduces_total',
+				kind: 'gift_card',
+				line_id: '1',
+				code: 'PW1',
+				display: 'Gift card',
+				amount: '30.00',
+			},
+		],
+	};
 	mockLocalPatch.mockImplementation(async ({ changes }: { changes: PayloadChanges }) => {
-		patch = changes({
-			currency: 'USD',
-			stored_value: [
-				{
-					extension: 'pw',
-					order_shape: 'reduces_total',
-					kind: 'gift_card',
-					line_id: '1',
-					code: 'PW1',
-					display: 'Gift card',
-					amount: '30.00',
-				},
-			],
-		});
+		patch = changes(payload);
 		return { document: order, changes: patch };
 	});
 });
@@ -47,6 +55,28 @@ it('currency change is refused with the stored-value sentence', async () => {
 	expect(await result.current.writeOrderFields(order, { currency: 'EUR' })).toBe(false);
 	expect(patch).toEqual({});
 	expect(warn).toHaveBeenCalledWith(sentence, { showToast: true, context: { orderId: 'order-1' } });
+});
+
+it('an unsettled sale refuses a currency change with the still-checking sentence', async () => {
+	delete payload.stored_value;
+	jest
+		.mocked(readStoredValueSales)
+		.mockResolvedValueOnce([{ state: 'confirmed', lineId: '1' }] as never);
+	const { result } = renderHook(useOrderFieldsWrite);
+	expect(await result.current.writeOrderFields(order, { currency: 'EUR' })).toBe(false);
+	expect(patch).toEqual({});
+	expect(warn).toHaveBeenCalledWith('Still checking this code with the store. Press Pay again.', {
+		showToast: true,
+		context: { orderId: 'order-1' },
+	});
+});
+
+it('a completed order with stored value saves a currency change', async () => {
+	payload.status = 'completed';
+	const { result } = renderHook(useOrderFieldsWrite);
+	expect(await result.current.writeOrderFields(order, { currency: 'EUR' })).toBe(true);
+	expect(patch).toEqual({ currency: 'EUR' });
+	expect(warn).not.toHaveBeenCalled();
 });
 
 it('tax-basis override change is refused', async () => {

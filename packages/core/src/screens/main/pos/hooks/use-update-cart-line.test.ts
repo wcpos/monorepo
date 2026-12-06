@@ -323,6 +323,9 @@ afterEach(() => expectSettledWrites(mockPatch));
 jest.mock('../commands/use-boundary-commit', () => ({
 	useBoundaryCommit: () => jest.fn(),
 }));
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 
 it('refuses an increase queued behind completion and returns refusal to the hook caller', async () => {
 	mockOrder.payload.status = 'pos-partial';

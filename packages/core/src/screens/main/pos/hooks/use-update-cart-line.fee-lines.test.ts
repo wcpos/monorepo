@@ -351,6 +351,9 @@ describe('useUpdateCartLine — fee_lines', () => {
 jest.mock('../commands/use-boundary-commit', () => ({
 	useBoundaryCommit: () => jest.fn(),
 }));
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 
 // A captured render config would reintroduce tax after the queued flag write.
 it.each([false, true])(

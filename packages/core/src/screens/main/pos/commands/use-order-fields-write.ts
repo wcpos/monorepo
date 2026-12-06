@@ -6,7 +6,8 @@ import { getLogger } from '@wcpos/utils/logger';
 import { useLocalMutation } from '../../hooks/mutations/use-local-mutation';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
 import { useT } from '../../../../contexts/translations';
-import { storedValueLocks } from '../checkout/payments/stored-value/order-stored-value';
+import { useUnsettledSale } from './use-unsettled-stored-value';
+import * as storedValue from '../checkout/payments/stored-value/order-stored-value';
 
 import type { CurrentOrderRecord } from '../contexts/current-order';
 
@@ -14,25 +15,33 @@ import type { CurrentOrderRecord } from '../contexts/current-order';
 export function useOrderFieldsWrite() {
 	const { localPatch } = useLocalMutation();
 	const t = useT();
+	const readUnsettled = useUnsettledSale();
 	const writeOrderFields = React.useCallback(
 		async (order: CurrentOrderRecord, changes: PayloadChanges | Record<string, unknown>) => {
 			let refused = false;
-			const resolve: PayloadChanges = (payload, document) => {
-				const patch = typeof changes === 'function' ? changes(payload, document) : changes;
-				refused = storedValueLocks(payload, patch);
-				return refused ? {} : patch;
-			};
-			const result = await enqueueOrderMutation(order.uuid, () =>
-				localPatch({ document: order, changes: resolve })
-			);
+			let key: ReturnType<typeof storedValue.storedValueLockKey> = 'pos_cart.stored_value_locked';
+			const resolve =
+				(unsettled: boolean): PayloadChanges =>
+				(payload, document) => {
+					const patch = typeof changes === 'function' ? changes(payload, document) : changes;
+					refused = storedValue.storedValueLocks(payload, patch, unsettled);
+					if (refused) key = storedValue.storedValueLockKey(payload);
+					return refused ? {} : patch;
+				};
+			const result = await enqueueOrderMutation(order.uuid, () => {
+				const pending = readUnsettled(order);
+				const write = (unsettled: boolean) =>
+					localPatch({ document: order, changes: resolve(unsettled) });
+				return pending ? pending.then(write) : write(false);
+			});
 			if (refused)
-				getLogger(['wcpos', 'orders']).warn(t('pos_cart.stored_value_locked'), {
+				getLogger(['wcpos', 'orders']).warn(t(key), {
 					showToast: true,
 					context: { orderId: order.uuid },
 				});
 			return !refused && !!result;
 		},
-		[localPatch, t]
+		[localPatch, t, readUnsettled]
 	);
 	return { writeOrderFields };
 }

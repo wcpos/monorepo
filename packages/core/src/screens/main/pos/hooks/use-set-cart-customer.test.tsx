@@ -335,6 +335,9 @@ jest.mock('../commands/retax-for-customer-write', () => {
 		},
 	};
 });
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 beforeEach(() => mockReadTaxStatuses.mockResolvedValue(() => undefined));
 afterEach(() =>
 	jest.requireMock('./use-cart-config').useCartConfigReader.mockImplementation(() => () => config)

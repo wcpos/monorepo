@@ -448,3 +448,6 @@ jest.mock('./use-cart-config', () => ({
 jest.mock('../commands/use-boundary-commit', () => ({
 	useBoundaryCommit: () => jest.fn(),
 }));
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));

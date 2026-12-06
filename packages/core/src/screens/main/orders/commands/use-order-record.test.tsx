@@ -5,12 +5,18 @@ import { act, renderHook } from '@testing-library/react';
 import { of } from 'rxjs';
 
 import { getLogger } from '@wcpos/utils/logger';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { useOrderRecord } from './use-order-record';
 
 const storeData = { calc_taxes: 'yes' };
 const mockStore = { get: () => storeData, $: of(storeData) };
-jest.mock('../../../../contexts/app-state', () => ({ useAppState: () => ({ store: mockStore }) }));
+jest.mock('../../../../contexts/app-state', () => ({
+	useAppState: () => ({ store: mockStore }),
+	useStoreSession: () => ({ storeDB: {} }),
+}));
+jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: () => ({}) }));
+jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 
 /**
@@ -75,6 +81,7 @@ function seed(meta: unknown[]) {
 }
 
 beforeEach(() => {
+	jest.mocked(readStoredValueSales).mockResolvedValue([]);
 	mockWrite.mockReset().mockResolvedValue({ mutationId: 'm-1' });
 });
 
@@ -104,6 +111,36 @@ describe('the Orders command never stamps this device on an order (Edit tab writ
 			warn.mockClear();
 			expect(await result.current.saveOrderFields(order, data)).toBe(false);
 			expect(warn).toHaveBeenCalledWith('pos_cart.stored_value_locked', {
+				showToast: true,
+				context: { orderId: 'order-uuid' },
+			});
+		}
+		expect(mockWrite).not.toHaveBeenCalled();
+		expect(mockStored.payload.billing).toEqual({ country: 'US' });
+	});
+	it('Orders edit: a completed stored-value order saves a billing correction', async () => {
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		for (const data of [patch, () => patch]) {
+			seed([]);
+			Object.assign(mockStored.payload, { stored_value: held, billing: { country: 'US' } });
+			expect(await result.current.saveOrderFields(order, data)).toBe(true);
+			expect(mockStored.payload.billing).toEqual(patch.billing);
+		}
+	});
+	it('Orders edit: an unsettled sale refuses billing with the still-checking sentence', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', billing: { country: 'US' } });
+		jest
+			.mocked(readStoredValueSales)
+			.mockResolvedValue([{ state: 'confirmed', lineId: '1' }] as never);
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		const warn = jest.mocked(getLogger(['test']).warn);
+		for (const data of [patch, () => patch]) {
+			warn.mockClear();
+			expect(await result.current.saveOrderFields(order, data)).toBe(false);
+			expect(warn).toHaveBeenCalledWith('pos_checkout.stored_value_still_checking', {
 				showToast: true,
 				context: { orderId: 'order-uuid' },
 			});

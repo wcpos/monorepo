@@ -4,6 +4,7 @@ import { renderHook } from '@testing-library/react';
 
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import { observeCatalogByWooIds } from '@wcpos/query';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { waitForCouponReferences } from './coupon-continuation';
 import { enterCheckout, leaveCheckout } from '../checkout/checkout-mode';
@@ -21,11 +22,16 @@ import {
 import { readCatalogTaxStatuses } from '../hooks/use-coupon-context';
 import { setTaxExempt } from './tax-exempt';
 import { presentActionRefusal } from '../../../../extensions/actions/present';
+import { useStoredValueContract } from '../../hooks/use-pos-contract';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 
 let site: { wc_version?: string } | undefined;
-jest.mock('../../../../contexts/app-state', () => ({ useStoreSession: () => ({ site }) }));
+jest.mock('../../../../contexts/app-state', () => ({
+	useStoreSession: () => ({ site, storeDB: {} }),
+}));
+jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: jest.fn(() => null) }));
+jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
 const runtime = { engine: {} };
 jest.mock('@wcpos/query', () => ({
 	OPEN_ORDER_STATUSES: jest.requireActual('@wcpos/query').OPEN_ORDER_STATUSES,
@@ -157,6 +163,30 @@ it.each(['user', 'repair'] as const)('returns refusal and presents only for %s',
 		{ exempt: true, source, ...(source === 'repair' && { valid: expect.any(Function) }) }
 	);
 	if (source === 'user')
+		expect(presentActionRefusal).toHaveBeenCalledWith(ctx, refusal, { orderId: 'target' });
+	else expect(presentActionRefusal).not.toHaveBeenCalled();
+});
+
+it.each([
+	[
+		'an unsettled stored-value sale refuses the cashier tax-exempt toggle with the still-checking refusal',
+		useSetTaxExempt,
+	],
+	['an unsettled stored-value sale refuses the repair silently', useRepairTaxExempt],
+] as const)('%s', async (_title, hook) => {
+	jest.mocked(useStoredValueContract).mockReturnValueOnce({ rev: '1', extensions: [] });
+	jest.mocked(readStoredValueSales).mockResolvedValueOnce([{ state: 'sent' }] as never);
+	jest.mocked(setTaxExempt).mockClear();
+	jest.mocked(presentActionRefusal).mockClear();
+	const order = {
+		uuid: 'target',
+		getLatest: () => ({ payload: { status: 'pos-open' } }),
+	} as CurrentOrderRecord;
+	const { result } = renderHook(hook);
+	const refusal = { deny: { reasonKey: 'pos_checkout.stored_value_still_checking' } };
+	expect(await result.current(order, true)).toEqual(refusal);
+	expect(setTaxExempt).not.toHaveBeenCalled();
+	if (hook === useSetTaxExempt)
 		expect(presentActionRefusal).toHaveBeenCalledWith(ctx, refusal, { orderId: 'target' });
 	else expect(presentActionRefusal).not.toHaveBeenCalled();
 });

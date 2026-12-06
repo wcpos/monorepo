@@ -1,11 +1,15 @@
 import { log } from '@wcpos/utils/logger';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import {
 	orderStoredValue,
 	type OrderStoredValueEntry,
 	storedValueLocks,
+	storedValueUnsettled,
 	storeHeldOf,
 } from './order-stored-value';
+
+jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
 
 const sc: OrderStoredValueEntry = {
 	extension: 'storeapps/smart-coupons',
@@ -50,7 +54,7 @@ it('storedValueLocks: money fields lock, a note does not, no entry never locks',
 	const basis = { key: '_woocommerce_pos_tax_based_on', value: 'billing' };
 	const exempt = { key: 'is_vat_exempt', value: 'yes' };
 	const meta_data = [basis, exempt];
-	const held = { stored_value: [sc], meta_data };
+	const held = { status: 'pos-open', stored_value: [sc], meta_data };
 	for (const patch of [
 		...[
 			'line_items',
@@ -69,7 +73,7 @@ it('storedValueLocks: money fields lock, a note does not, no entry never locks',
 		{ meta_data: [exempt] },
 	]) {
 		expect(storedValueLocks(held, patch)).toBe(true);
-		expect(storedValueLocks({ meta_data }, patch)).toBe(false);
+		expect(storedValueLocks({ status: 'pos-open', meta_data }, patch)).toBe(false);
 	}
 	for (const patch of [
 		{ customer_note: 'Deliver' },
@@ -78,6 +82,39 @@ it('storedValueLocks: money fields lock, a note does not, no entry never locks',
 	]) {
 		expect(storedValueLocks(held, patch)).toBe(false);
 	}
+});
+
+it('storedValueLocks: a completed or closed order never locks', () => {
+	for (const status of ['completed', 'cancelled']) {
+		for (const patch of [{ billing: { country: 'GB' } }, { currency: 'EUR' }]) {
+			expect(storedValueLocks({ status, stored_value: [pw] }, patch)).toBe(false);
+			expect(storedValueLocks({ status }, patch, true)).toBe(false);
+		}
+	}
+});
+
+it('storedValueLocks: an unsettled sale locks money fields without an entry, a note still passes', () => {
+	const payload = { status: 'pos-open' };
+	expect(storedValueLocks(payload, { currency: 'EUR' }, true)).toBe(true);
+	expect(storedValueLocks(payload, { customer_note: 'Collect' }, true)).toBe(false);
+});
+
+it('storedValueUnsettled: sent, confirmed-unreflected and a failed read are unsettled; confirmed-reflected and none are not', async () => {
+	const read = jest.mocked(readStoredValueSales);
+	const db = {} as Parameters<typeof readStoredValueSales>[0];
+	const check = () => storedValueUnsettled(db, 'target', { stored_value: [pw] });
+	for (const [state, lineId, expected] of [
+		['sent', null, true],
+		['confirmed', sc.line_id, true],
+		['confirmed', pw.line_id, false],
+	] as const) {
+		read.mockResolvedValueOnce([{ state, lineId }] as never);
+		await expect(check()).resolves.toBe(expected);
+	}
+	read.mockRejectedValueOnce(new Error('read failed')).mockResolvedValueOnce([]);
+	await expect(check()).resolves.toBe(true);
+	await expect(check()).resolves.toBe(false);
+	expect(read).toHaveBeenCalledWith(db, 'target');
 });
 
 it('storeHeldOf is undefined for no entries', () => {

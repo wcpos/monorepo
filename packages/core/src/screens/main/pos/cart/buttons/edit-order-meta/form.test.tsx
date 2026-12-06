@@ -280,6 +280,9 @@ jest.mock('../../../../hooks/use-storage-health', () => ({
 jest.mock('../../../contexts/current-order', () => ({
 	useCurrentOrderActions: () => ({ setCurrentOrderID: mockMove }),
 }));
+jest.mock('../../../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 const meta = [
 	{ key: '_pos_user', value: '7' },
 	{ key: '_pos_store', value: '2' },

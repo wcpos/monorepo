@@ -563,8 +563,8 @@ describe('stored-value lock', () => {
 		},
 		missing: { deny: { reasonKey: 'missing' } },
 	};
-	async function write(data: Record<string, unknown>, held: boolean) {
-		const document = record();
+	async function write(data: Record<string, unknown>, held: boolean, status = 'pos-open') {
+		const document = record({ ...payload, status });
 		const resident = { ...document.payload, ...(held && { stored_value: [entry] }) };
 		const before = JSON.parse(JSON.stringify(resident));
 		const commitAtBoundary = jest.fn();
@@ -579,6 +579,16 @@ describe('stored-value lock', () => {
 		);
 		return { resident, before, commitAtBoundary, result };
 	}
+	it('a closed order carrying stored value still answers order_changed_retry, not the stored-value lock', async () => {
+		const { resident, before, commitAtBoundary, result } = await write(
+			cases[0][1],
+			true,
+			'completed'
+		);
+		expect(result).toEqual({ deny: { reasonKey: 'pos_checkout.order_changed_retry' } });
+		expect(resident).toEqual(before);
+		expect(commitAtBoundary).not.toHaveBeenCalled();
+	});
 	it.each(cases)(
 		'refuses %s while the order carries a confirmed stored-value entry',
 		async (_, data) => {

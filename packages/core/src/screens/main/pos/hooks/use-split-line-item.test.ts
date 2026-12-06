@@ -504,3 +504,6 @@ afterEach(() => expectSettledWrites(mockLocalPatch));
 jest.mock('../commands/use-boundary-commit', () => ({
 	useBoundaryCommit: () => jest.fn(),
 }));
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));

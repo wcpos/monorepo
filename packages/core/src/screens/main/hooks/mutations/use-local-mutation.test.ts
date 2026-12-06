@@ -647,6 +647,9 @@ it('passes collectionName through to the door for an identity-only target', asyn
 jest.mock('../../pos/commands/use-boundary-commit', () => ({
 	useBoundaryCommit: () => jest.fn(),
 }));
+jest.mock('../../pos/commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 
 it.each(['ordinary', 'superseded', 'scope'] as const)(
 	'preserves the %s adapter failure policy',

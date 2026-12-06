@@ -12,7 +12,8 @@ import { useBaseTaxLocation } from '../../hooks/use-base-tax-location';
 import { useAppState } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { refusesTaxLocationMove } from '../../pos/commands/tax-location-lock';
-import { storedValueLocks } from '../../pos/checkout/payments/stored-value/order-stored-value';
+import * as storedValue from '../../pos/checkout/payments/stored-value/order-stored-value';
+import { useUnsettledSale } from '../../pos/commands/use-unsettled-stored-value';
 
 const logger = getLogger(['wcpos', 'orders']);
 
@@ -35,6 +36,7 @@ export function useOrderRecord() {
 	const basis = useDocField(useAppState().store, (value) => value.tax_based_on);
 	const taxes = useDocField(useAppState().store, (value) => value.calc_taxes);
 	const t = useT();
+	const readUnsettled = useUnsettledSale();
 	// The Edit tab manages an order; it is not the till ringing it up, so none of its writes add
 	// this device's register or till rows to an order without them. A reopen does (`reopenOrder`).
 	// A resolver is applied to the payload the write lands on; one that finds nothing to change
@@ -44,30 +46,35 @@ export function useOrderRecord() {
 			order: ReadonlyEngineRecord<'orders'>,
 			data: Partial<OrderPayload> | ((payload: OrderPayload) => Partial<OrderPayload>)
 		): Promise<boolean> => {
-			let locked = false;
+			const pending = readUnsettled(order);
+			const unsettled = pending && (await pending);
+			const lock = (payload: Record<string, unknown>, patch: Partial<OrderPayload>) =>
+				storedValue.storedValueLocks(payload, patch, unsettled) &&
+				storedValue.storedValueLockKey(payload);
+			let locked: ReturnType<typeof lock> = false;
 			if (typeof data === 'function') {
 				let refused = false;
 				const changes = (payload: Record<string, unknown>) => {
 					const patch = data(payload as OrderPayload);
-					locked = storedValueLocks(payload, patch);
+					locked = lock(payload, patch);
 					refused =
-						locked || (taxes === 'yes' && refusesTaxLocationMove(payload, patch, base, basis));
+						!!locked || (taxes === 'yes' && refusesTaxLocationMove(payload, patch, base, basis));
 					return refused ? {} : patch;
 				};
 				const result = await localPatch({ document: order, changes }, { stampTill: false });
 				if (!refused) return !!result?.document && Object.keys(result.changes).length > 0;
 			} else {
 				const payload = (order.getLatest?.() ?? order).payload;
-				locked = storedValueLocks(payload, data);
+				locked = lock(payload, data);
 				if (!locked && (taxes !== 'yes' || !refusesTaxLocationMove(payload, data, base, basis)))
 					return !!(await localPatch({ document: order, data }, { stampTill: false }))?.document;
 			}
 			const context = { orderId: order.uuid };
-			const key = locked ? 'pos_cart.stored_value_locked' : 'pos_cart.tax_location_locked';
+			const key = locked || 'pos_cart.tax_location_locked';
 			logger.warn(t(key), { showToast: true, context });
 			return false;
 		},
-		[localPatch, base, basis, taxes, t]
+		[localPatch, base, basis, taxes, t, readUnsettled]
 	);
 	/**
 	 * Null when the local write failed; otherwise the queued row to follow, if one was queued,
