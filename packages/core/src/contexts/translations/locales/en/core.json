@@ -1081,6 +1081,8 @@
 	"orders.refund_total": "Refund Total",
 	"orders.refund_unverified_payment": "This payment was recorded by hand, so its provider can't refund it.",
 	"orders.refund_unverified_payment_check": "Nothing was refunded. Choose another refund destination, such as cash, and try again.",
+	"orders.refund_provider_refused_check": "Nothing was returned to the customer. You can refund the same amount as cash instead.",
+	"orders.refund_as_cash_instead": "Refund as cash instead",
 	"orders.refunded_by": "By",
 	"orders.refunds": "Refunds",
 	"orders.refunds_load_failed": "Could not load refund details.",
