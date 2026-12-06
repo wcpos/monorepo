@@ -24,9 +24,15 @@ import { getTerminalPaymentsService } from '../../../../services/terminal-paymen
 import { useStorageMoneyPathGuard } from '../../hooks/use-storage-health';
 import '../cart/void-audit-hook';
 import '../cart/void-guards';
+import {
+	useReturnStoredValueSales,
+	withoutReturnedLines,
+} from '../checkout/payments/stored-value/use-return-stored-value-sales';
 import { useCurrentOrderActions, useCurrentOrderRecord } from '../contexts/current-order';
 
 const cartLogger = getLogger(['wcpos', 'pos', 'cart', 'void']);
+
+class StoredValueVoidRefused extends Error {}
 
 /**
  * The void path for the current order: the Undo snapshot, `cart.order.void` through its gate,
@@ -41,6 +47,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	const currentOrder = useCurrentOrderRecord();
 	const { getCurrentOrderRecord, setCurrentOrderID } = useCurrentOrderActions();
 	const manager = useQueryRuntime();
+	const returnSales = useReturnStoredValueSales();
 	const t = useT();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	const { ctx, actor, cashier } = useActionContext();
@@ -177,7 +184,12 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 							paymentLegs,
 						},
 					},
-					bottom: () => voidOrder(manager, { recordId, registerId, undone: () => undone }),
+					bottom: async () => {
+						const returned = await returnSales(recordId, (latest.id as number | undefined) ?? null);
+						if (returned.kind === 'refused') throw new StoredValueVoidRefused(returned.sentence);
+						orderPayload = withoutReturnedLines(orderPayload, returned.lineIds);
+						return voidOrder(manager, { recordId, registerId, undone: () => undone });
+					},
 				});
 			});
 			if (isActionRefusal(dispatched)) {
@@ -190,6 +202,10 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 			// A non-refusal is the writer's return (a hook answering without `next` is refused).
 			outcome = dispatched as VoidOrderResult;
 		} catch (err) {
+			if (err instanceof StoredValueVoidRefused) {
+				cartLogger.warn(err.message, { showToast: true, context: { orderId: recordId } });
+				return;
+			}
 			reportFailure(err);
 			return;
 		}
@@ -231,6 +247,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 		blockIfDegraded,
 		currentOrder,
 		manager,
+		returnSales,
 		t,
 		undoRemove,
 		onBeforeVoid,

@@ -3,6 +3,7 @@ import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 
 import type { StoreDatabase } from '@wcpos/database';
+import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
 	markStoredValueConfirmed,
 	readStoredValueSales,
@@ -10,7 +11,10 @@ import {
 } from '@wcpos/query/store-local';
 
 import { replayStoredValueConfirm, unconfirmStoredValue } from './confirm';
-import { returnStoredValueSale } from './return-sale';
+import { storedValueOfflineText, storedValueRefusalText } from './refusal';
+import { returnStoredValueSale, returnStoredValueSales } from './return-sale';
+
+jest.mock('@wcpos/query/record-readers', () => ({ refreshOrderRecord: jest.fn() }));
 
 jest.mock('./confirm', () => ({
 	replayStoredValueConfirm: jest.fn(),
@@ -130,3 +134,115 @@ it.each(['pending', 'order_changed', 'unknown'] as const)(
 		expect(unconfirm).not.toHaveBeenCalled();
 	}
 );
+
+describe('returnStoredValueSales', () => {
+	const engine = {} as Parameters<typeof refreshOrderRecord>[0];
+	const t = (message: string) => message;
+	const input = () => ({
+		enabled: true,
+		storeDB: db,
+		http,
+		engine,
+		online: true,
+		t,
+		orderUuid,
+		orderId: 1842,
+	});
+	const addConfirmed = async (id: string) => {
+		await recordStoredValueSent(db, {
+			orderUuid,
+			saleId: `sale-${id}`,
+			body: { ...body, confirm_key: id },
+			display: 'Store credit',
+			balanceAfter: '0.00',
+		});
+		await markStoredValueConfirmed(db, orderUuid, id, { lineId: id, amount: '30.00' });
+	};
+
+	beforeEach(() => {
+		jest.mocked(refreshOrderRecord).mockClear();
+	});
+
+	it('no contract reads nothing and is clear', async () => {
+		const read = jest.spyOn(db, 'getLocal');
+		expect(await returnStoredValueSales({ ...input(), enabled: false })).toEqual({
+			kind: 'clear',
+			lineIds: [],
+		});
+		expect(read).not.toHaveBeenCalled();
+		expect(replay).not.toHaveBeenCalled();
+		expect(unconfirm).not.toHaveBeenCalled();
+	});
+
+	it('no sales is clear, even offline', async () => {
+		expect(await returnStoredValueSales({ ...input(), online: false, orderUuid: 'empty' })).toEqual(
+			{ kind: 'clear', lineIds: [] }
+		);
+		expect(replay).not.toHaveBeenCalled();
+		expect(unconfirm).not.toHaveBeenCalled();
+	});
+
+	it('offline with a sale refuses and sends nothing', async () => {
+		expect(await returnStoredValueSales({ ...input(), online: false })).toEqual({
+			kind: 'refused',
+			sentence: storedValueOfflineText(t),
+		});
+		expect(replay).not.toHaveBeenCalled();
+		expect(unconfirm).not.toHaveBeenCalled();
+	});
+
+	it('every sale is returned and its lines listed', async () => {
+		await markConfirmed();
+		await addConfirmed('419');
+		const doc = await db.getLocal<{ orders: Record<string, Awaited<ReturnType<typeof sales>>> }>(
+			'stored-value-sales'
+		);
+		await doc!.incrementalModify((data) => {
+			const [first, second] = data.orders[orderUuid];
+			data.orders[orderUuid] = [
+				{ ...second, sentAt: '2026-12-06T00:01:00Z' },
+				{ ...first, sentAt: '2026-12-06T00:00:00Z' },
+			];
+			return data;
+		});
+		expect(await returnStoredValueSales(input())).toEqual({
+			kind: 'clear',
+			lineIds: ['418', '419'],
+		});
+		expect(unconfirm.mock.calls).toEqual([
+			[http, saleId, key],
+			[http, 'sale-419', '419'],
+		]);
+		expect(await sales()).toEqual([]);
+	});
+
+	it('a refusal after a return stops and refreshes the order', async () => {
+		await markConfirmed();
+		await addConfirmed('419');
+		await addConfirmed('420');
+		unconfirm
+			.mockResolvedValueOnce({ kind: 'unconfirmed' })
+			.mockResolvedValueOnce({ kind: 'refused', code: 'tender_taken' });
+		expect(await returnStoredValueSales(input())).toEqual({
+			kind: 'refused',
+			sentence: storedValueRefusalText({ code: 'tender_taken' }, t),
+		});
+		expect(unconfirm.mock.calls).toEqual([
+			[http, saleId, key],
+			[http, 'sale-419', '419'],
+		]);
+		expect((await sales()).map((entry) => entry.lineId)).toEqual(['419', '420']);
+		expect(refreshOrderRecord).toHaveBeenCalledTimes(1);
+		expect(refreshOrderRecord).toHaveBeenCalledWith(engine, 1842);
+	});
+
+	it('an unknown answer refuses without a refresh', async () => {
+		await markConfirmed();
+		unconfirm.mockResolvedValueOnce({ kind: 'unknown' });
+		expect(await returnStoredValueSales(input())).toEqual({
+			kind: 'refused',
+			sentence: storedValueRefusalText({ code: 'host_error' }, t),
+		});
+		expect(refreshOrderRecord).not.toHaveBeenCalled();
+	});
+});

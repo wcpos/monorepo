@@ -87,6 +87,10 @@ const mockCurrentOrder = {
 	toMutableJSON: () => ({ payload: { ...mockOrderJson } }),
 };
 
+jest.mock('../checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
 jest.mock('expo-router', () => ({
 	useRouter: () => mockRouter,
 }));
