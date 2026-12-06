@@ -1411,6 +1411,7 @@ export function useTenderFlow(
 		storeDB,
 		http,
 		order,
+		latestPayload: () => order.getLatest().payload,
 		orderId: payload.id ?? null,
 		online: reachable,
 		zeroBalance,
@@ -1444,13 +1445,13 @@ export function useTenderFlow(
 	const takeTender = React.useCallback(
 		() =>
 			exclusive('takeTender', async () => {
-				if (zeroBalance) {
-					if (storedValuePay && !(await storedValuePay.settle({ dropNotFound: true }))) {
-						onRefusal(t('pos_checkout.stored_value_still_checking'));
-						return;
-					}
-				} else if (storedValue) {
+				if (!zeroBalance && storedValue) {
 					if (balanceMinor > 0 && storedValuePay?.canPay) return storedValuePay.pay();
+					return;
+				}
+				// Till tenders use the local balance; store checkout and the Legacy pay page use the store total.
+				if (storedValuePay && !(await storedValuePay.ready())) {
+					onRefusal(t('pos_checkout.stored_value_still_checking'));
 					return;
 				}
 				await runPress();

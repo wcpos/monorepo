@@ -853,6 +853,10 @@ export function buildReceiptData(
 			if (index < 0) continue;
 			row = mappedDiscounts[index]!;
 			row.label = entry.display;
+			if (totalSaved.incl !== null)
+				totalSaved.incl = Math.max(0, totalSaved.incl - Number(row.total_incl));
+			if (totalSaved.excl !== null)
+				totalSaved.excl = Math.max(0, totalSaved.excl - Number(row.total_excl));
 		} else {
 			const amount = toNum(entry.amount).toFixed(dp);
 			row = { label: entry.display, total: amount, total_incl: amount, total_excl: amount };

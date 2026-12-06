@@ -117,6 +117,7 @@ function mount(overrides: Partial<Input> = {}) {
 		storeDB: db,
 		http,
 		order: { uuid: 'order' },
+		latestPayload: () => ({}),
 		orderId: 1842,
 		online: true,
 		zeroBalance: false,
@@ -270,6 +271,16 @@ it('order changed re-quotes once', async () => {
 	expect(onConfirmed).toHaveBeenCalledWith('0.00', 'refreshed');
 });
 
+it('a revision whose total moved since the quote re-quotes and never posts the old amount', async () => {
+	revision
+		.mockResolvedValueOnce({ revision: 'sha256:r1', total: '25.00' })
+		.mockResolvedValueOnce({ revision: 'sha256:r2', total: '25.00' });
+	requote.mockResolvedValueOnce({ ...quote, amountDue: '25.00', applied: '25.00' });
+	await mount().pay();
+	expect(requote).toHaveBeenCalledTimes(1);
+	expect(post.mock.calls.map(([, , body]) => body.redeem)).toEqual(['25.00']);
+});
+
 it('order changed twice shows the sentence', async () => {
 	post.mockResolvedValue({ kind: 'order_changed' });
 	requote.mockResolvedValue(quote);
@@ -366,6 +377,63 @@ it('contract null never touches the stored-value doc', () => {
 	expect(read).not.toHaveBeenCalled();
 	expect(observe).not.toHaveBeenCalled();
 	expect(replay).not.toHaveBeenCalled();
+	expect(post).not.toHaveBeenCalled();
+});
+
+it('ready is true with no request when the order has no stored-value sale', async () => {
+	const { result } = mount();
+	expect(await result.current!.ready()).toBe(true);
+	expect(replay).not.toHaveBeenCalled();
+	expect(refresh).not.toHaveBeenCalled();
+	expect(post).not.toHaveBeenCalled();
+	expect(http.get).not.toHaveBeenCalled();
+	expect(http.post).not.toHaveBeenCalled();
+});
+
+it('ready replays a sent sale and is true once the order shows it', async () => {
+	await recordStoredValueSent(db, frozen);
+	let payload: Record<string, unknown> = {};
+	const { result } = mount({ latestPayload: () => payload });
+	await waitFor(() => expect(replay).toHaveBeenCalledTimes(1));
+	replay.mockClear().mockResolvedValueOnce(confirmed);
+	refresh.mockImplementationOnce(async () => {
+		payload = {
+			stored_value: [
+				{
+					extension: pw,
+					order_shape: 'reduces_total',
+					kind: 'pw_gift_card',
+					line_id: confirmed.lineId,
+					code: quote.code,
+					display: quote.display,
+					amount: confirmed.amount,
+				},
+			],
+		};
+		return 'refreshed';
+	});
+	await act(async () => expect(await result.current!.ready()).toBe(true));
+	expect(replay).toHaveBeenCalledWith(http, frozen.saleId, frozen.body.confirm_key);
+	expect((await sales())[0]).toMatchObject({ state: 'confirmed', lineId: confirmed.lineId });
+	expect(refresh).toHaveBeenCalledTimes(1);
+	expect(post).not.toHaveBeenCalled();
+});
+
+it('ready refreshes once and is false while a confirmed line is missing from the order', async () => {
+	await recordStoredValueSent(db, frozen);
+	await markStoredValueConfirmed(db, frozen.orderUuid, frozen.body.confirm_key, confirmed);
+	const { result } = mount();
+	expect(await result.current!.ready()).toBe(false);
+	expect(refresh).toHaveBeenCalledTimes(1);
+	expect(refresh).toHaveBeenCalledWith(runtime.engine, frozen.body.order_id);
+});
+
+it('ready is false offline with a sent sale', async () => {
+	await recordStoredValueSent(db, frozen);
+	const { result } = mount({ online: false });
+	expect(await result.current!.ready()).toBe(false);
+	expect(replay).not.toHaveBeenCalled();
+	expect(refresh).not.toHaveBeenCalled();
 	expect(post).not.toHaveBeenCalled();
 });
 

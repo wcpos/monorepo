@@ -74,6 +74,15 @@ it('withoutReturnedLines drops only the returned coupon lines', () => {
 	});
 });
 
+it('withoutReturnedLines drops the returned stored_value entries too', () => {
+	const gift = { extension: 'pimwick/pw-gift-cards', line_id: '418' };
+	const credit = { extension: 'storeapps/smart-coupons', line_id: 419 };
+	const payload = { id: 1842, stored_value: [gift, credit] };
+	expect(withoutReturnedLines(payload, ['419'])).toEqual({ id: 1842, stored_value: [gift] });
+	expect(withoutReturnedLines(payload, ['418', '419'])).toEqual({ id: 1842 });
+	expect(withoutReturnedLines({ id: 1842 }, ['418'])).toEqual({ id: 1842 });
+});
+
 it('a stored-value refusal stops the void with its sentence', async () => {
 	mockReturnSales.mockResolvedValue({ kind: 'refused', sentence: 'Refused' });
 	const { result } = renderHook(() => useVoidOrder());

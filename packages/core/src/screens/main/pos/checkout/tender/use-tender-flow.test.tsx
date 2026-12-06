@@ -203,7 +203,7 @@ let mockUseRealVoid = false;
 const mockManualPost = jest.fn();
 type StoredPayInput = Parameters<typeof useStoredValuePay>[0];
 const mockPay = jest.fn(async (_input: StoredPayInput) => {});
-const mockSettle = jest.fn(async () => true);
+const mockReady = jest.fn(async () => true);
 const mockSales$ = new BehaviorSubject<NonNullable<ReturnType<typeof useStoredValuePay>>['sales']>(
 	[]
 );
@@ -213,7 +213,7 @@ jest.mock('../payments/stored-value/use-stored-value-pay', () => ({
 			sales: mockSales$.value,
 			canPay: Boolean(input.quote) || mockSales$.value.some(({ state }) => state === 'sent'),
 			pay: () => mockPay(input),
-			settle: mockSettle,
+			ready: mockReady,
 		},
 }));
 const mockGatewaysGet = jest.fn();
@@ -676,11 +676,41 @@ describe('useTenderFlow', () => {
 			expect(mockPay).not.toHaveBeenCalled();
 			expectNoGatewayClose();
 		});
-		it('Done with a sent entry settles by GET and never posts', async () => {
-			const result = await doneWithCredit();
-			mockSettle.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		it('cash is refused with still_checking while a stored-value confirm is unsettled', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			mockReady.mockResolvedValueOnce(false);
+			const commit = jest.spyOn(tenderCommand, 'commitSale');
+			try {
+				await act(async () => result.current.commands.takeTender());
+				expect(mockReady).toHaveBeenCalledTimes(1);
+				expect(commit).not.toHaveBeenCalled();
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+				expect(mockInfo).toHaveBeenCalledWith(
+					'pos_checkout.stored_value_still_checking',
+					expect.objectContaining({ showToast: true })
+				);
+			} finally {
+				commit.mockRestore();
+			}
+		});
+		it('cash goes through once the stored-value sale is settled', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			mockReady.mockResolvedValueOnce(true);
 			await act(async () => result.current.commands.takeTender());
-			expect(mockSettle).toHaveBeenCalledWith({ dropNotFound: true });
+			expect(mockReady).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ id: 'pos_cash' }),
+				expect.anything()
+			);
+		});
+		it('zero balance still refuses with still_checking when ready is false', async () => {
+			const result = await doneWithCredit();
+			mockReady.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockReady).toHaveBeenCalledWith();
 			expect(mockInfo).toHaveBeenCalledWith(
 				'pos_checkout.stored_value_still_checking',
 				expect.objectContaining({ showToast: true })
@@ -688,7 +718,7 @@ describe('useTenderFlow', () => {
 			expect(mockManualPost).not.toHaveBeenCalled();
 			expect(provenance.recordSaleAttempt).not.toHaveBeenCalled();
 			await act(async () => result.current.commands.takeTender());
-			expect(mockSettle).toHaveBeenCalledTimes(2);
+			expect(mockReady).toHaveBeenCalledTimes(2);
 			expect(mockPay).not.toHaveBeenCalled();
 			expectNoGatewayClose();
 		});

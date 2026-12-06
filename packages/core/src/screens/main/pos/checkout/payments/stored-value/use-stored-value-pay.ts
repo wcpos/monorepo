@@ -21,6 +21,7 @@ import {
 	replayStoredValueConfirm,
 	type StoredValueConfirmOutcome,
 } from './confirm';
+import { orderStoredValue } from './order-stored-value';
 import { storedValueOfflineText, storedValueRefusalText } from './refusal';
 import { returnStoredValueSale } from './return-sale';
 
@@ -35,6 +36,7 @@ export function useStoredValuePay(input: {
 	storeDB: Parameters<typeof readStoredValueSales>[0];
 	http: Parameters<typeof postStoredValueConfirm>[0];
 	order: { uuid: string };
+	latestPayload: () => Record<string, unknown>;
 	orderId: number | null;
 	online: boolean;
 	zeroBalance: boolean;
@@ -96,6 +98,28 @@ export function useStoredValuePay(input: {
 		void settle({ dropNotFound: input.zeroBalance });
 	});
 	if (!contract) return null;
+	async function ready() {
+		const entries = await readStoredValueSales(storeDB, uuid);
+		if (!entries.some(({ state }) => state === 'sent' || state === 'confirmed')) return true;
+		if (!(await settle({ dropNotFound: true }))) return false;
+		const confirmed = (await readStoredValueSales(storeDB, uuid)).filter(
+			(sale) => sale.state === 'confirmed'
+		);
+		const reflected = () => {
+			const lines = orderStoredValue(input.latestPayload());
+			return confirmed.every(({ lineId }) => lines.some((line) => line.line_id === lineId));
+		};
+		if (reflected()) return true;
+		if (!online || orderId === null) return false;
+		try {
+			await refreshOrderRecord(runtime.engine, orderId);
+		} catch (error) {
+			getLogger(['wcpos', 'pos', 'stored-value']).warn('Confirmed order refresh failed', {
+				context: { error },
+			});
+		}
+		return reflected();
+	}
 	const checking = () => onRefusal(t('pos_checkout.stored_value_still_checking'));
 	async function finish(key: string, answer: StoredValueConfirmOutcome) {
 		if (answer.kind === 'confirmed' && orderId !== null) {
@@ -198,6 +222,7 @@ export function useStoredValuePay(input: {
 		sales,
 		remove,
 		settle,
+		ready,
 		pay,
 		get canPay() {
 			return Boolean(input.quote) || sales.some((sale) => sale.state === 'sent');

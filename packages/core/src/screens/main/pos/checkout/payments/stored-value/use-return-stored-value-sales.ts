@@ -14,11 +14,18 @@ export function withoutReturnedLines(
 	lineIds: readonly string[]
 ): Record<string, unknown> {
 	if (!lineIds.length) return payload;
-	if (!Array.isArray(payload.coupon_lines)) return { ...payload };
-	return {
-		...payload,
-		coupon_lines: payload.coupon_lines.filter((entry) => !lineIds.includes(String(entry.id))),
-	};
+	const restored = { ...payload };
+	if (Array.isArray(payload.coupon_lines)) {
+		restored.coupon_lines = payload.coupon_lines.filter(
+			(entry) => !lineIds.includes(String(entry.id))
+		);
+	}
+	if (Array.isArray(payload.stored_value)) {
+		const kept = payload.stored_value.filter((entry) => !lineIds.includes(String(entry?.line_id)));
+		if (kept.length) restored.stored_value = kept;
+		else delete restored.stored_value;
+	}
+	return restored;
 }
 
 export function useReturnStoredValueSales() {

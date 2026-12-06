@@ -231,7 +231,7 @@ describe('buildReceiptData', () => {
 					discount_total_incl: '20.00',
 					discount_total_excl: '20.00',
 					total: '29.50',
-					total_saved: '20.00',
+					total_saved: '0.00',
 				});
 				expect(data.payments).toEqual([
 					{ method: 'Cash', amount: '29.50', transaction_id: 'txn_001' },
@@ -239,6 +239,25 @@ describe('buildReceiptData', () => {
 				expect(JSON.stringify(data).toLowerCase()).not.toContain(credit.code.toLowerCase());
 			}
 		);
+
+		it('store credit is not counted in total saved', () => {
+			const withCoupon = {
+				...creditOrder,
+				total: '24.50',
+				discount_total: '25.00',
+				coupon_lines: [...creditOrder.coupon_lines, { id: 420, code: 'SAVE5', discount: '5.00' }],
+			};
+			for (const [order, saved] of [
+				[creditOrder, '0.00'],
+				[withCoupon, '5.00'],
+			] as const) {
+				expect(buildReceiptData(order, inclStore).totals).toMatchObject({
+					total_saved: saved,
+					total_saved_incl: saved,
+					total_saved_excl: saved,
+				});
+			}
+		});
 
 		it('store credit never prints its raw code', () => {
 			expect(JSON.stringify(buildReceiptData(creditOrder, inclStore)).toLowerCase()).not.toContain(
