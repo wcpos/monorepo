@@ -252,6 +252,11 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	// sent ahead of it is answered stale and costs a second round trip (run 39887094457).
 	let pendingCancel: string | null = null;
 	let inFlight: Route | null = null;
+	// A cashier's cancel is kept locally so a reload voids, never captures (#4015).
+	const recordCancel = (rowId: string) =>
+		void deps.cancelRequests?.record(rowId).catch(() => {
+			log.warn('Cashier cancel not persisted', { context: { rowId } });
+		});
 	const voidAfterAnswer = async () => {
 		const reason = pendingCancel;
 		pendingCancel = null;
@@ -439,6 +444,8 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 				// Placeholder until the first adopted status supplies its dates.
 				deadlineAt: deadline(state.row, deps.now()),
 			});
+			// The void goes out for the live row, so the cancel record must name it.
+			if (pendingCancel === 'cashier') recordCancel(inMotion.id);
 			event('Joined the payment already in progress', 'info');
 			if (await voidAfterAnswer()) return;
 			if (deps.vetoedHolds) {
@@ -576,10 +583,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			(state.phase !== 'polling' && state.phase !== 'creating')
 		)
 			return;
-		if (reason === 'cashier')
-			void deps.cancelRequests?.record(state.row.id).catch(() => {
-				log.warn('Cashier cancel not persisted', { context: { rowId: state.row.id } });
-			});
+		if (reason === 'cashier') recordCancel(state.row.id);
 		if (reason === 'cashier') event('Cancel requested by cashier');
 		if (inFlight === 'intent' || inFlight === 'status') {
 			// Keep the in-flight answer current: remember the cancel, void once it is mirrored.

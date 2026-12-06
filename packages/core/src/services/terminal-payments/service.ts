@@ -520,7 +520,10 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
+				// A leg that joined a live row recorded the cashier's cancel under both ids (#4015).
 				void this.options.cancelRequests?.clear(state.row.id).catch(() => undefined);
+				if (input.row.id !== state.row.id)
+					void this.options.cancelRequests?.clear(input.row.id).catch(() => undefined);
 				// A released vetoed hold may still be unpersisted; its retries need these facts for the Orders attention (#3902).
 				if (!(state.outcome === 'released' && state.veto)) this.holdFacts.delete(state.row.id);
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
