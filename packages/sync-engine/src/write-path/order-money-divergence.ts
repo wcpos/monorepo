@@ -222,7 +222,7 @@ function expandExponent(value: string): string | null {
  * as absent. Numbers are accepted (some payload shapes carry `price`
  * numerically) and expanded out of exponent form.
  */
-function moneyString(value: unknown): string | null {
+export function moneyString(value: unknown): string | null {
 	if (typeof value === 'number') {
 		if (!Number.isFinite(value)) return null;
 		const rendered = String(value);
@@ -235,7 +235,7 @@ function moneyString(value: unknown): string | null {
 }
 
 /** Decimal places carried by a decimal string, or null when it is not one. */
-function decimalsOf(value: string): number | null {
+export function decimalsOf(value: string): number | null {
 	if (!DECIMAL_LITERAL.test(value)) return null;
 	const dot = value.indexOf('.');
 	return dot === -1 ? 0 : value.length - dot - 1;
@@ -482,7 +482,7 @@ function compareSlot(
 }
 
 /** Index an array of records by a numeric identity field, dropping duplicates. */
-function indexByNumericKey(entries: unknown[], key: string): Map<number, Line> {
+export function indexByNumericKey(entries: unknown[], key: string): Map<number, Line> {
 	const index = new Map<number, Line>();
 	const ambiguous = new Set<number>();
 	for (const entry of entries) {

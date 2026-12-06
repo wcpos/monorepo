@@ -48,6 +48,20 @@ export function isInMotionPaymentStatus(status: string): status is 'pending' | '
 }
 
 /**
+ * #3904: the store refused this row's capture and marked it (M18). It counts only while the row
+ * is in motion; a non-object value is no mark. An empty message falls back to the till's sentence.
+ */
+export function storeCaptureVeto(
+	row: Pick<PaymentRow, 'status' | 'capture_veto'>
+): { message: string | null } | null {
+	const mark: unknown = row.capture_veto;
+	if (!isInMotionPaymentStatus(row.status)) return null;
+	if (!mark || typeof mark !== 'object' || Array.isArray(mark)) return null;
+	const message = (mark as { message?: unknown }).message;
+	return { message: typeof message === 'string' && message !== '' ? message : null };
+}
+
+/**
  * A reader authorization taken offline that settles later (descriptor `offline: 'queue'`): the
  * Mango-selector form of the predicate `isOfflineDeviceAuthorization`.
  */

@@ -11,6 +11,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import ts from 'typescript';
+
 const isMain = process.argv[1] === new URL(import.meta.url).pathname;
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const maestroDir = path.join(repoRoot, 'apps/main/.maestro');
@@ -30,6 +32,45 @@ function walk(dir, exts, files = []) {
 		else if (exts.some((e) => entry.name.endsWith(e))) files.push(full);
 	}
 	return files;
+}
+
+// FormSegmentedControl (components/src/form/segmented-control.tsx) draws each segment as
+// `${testID}-${value}` unless the segment names its own testID. Read from the parsed source,
+// only for a literal testID and an inline array of object literals with literal values;
+// anything else stays unseen.
+function formSegmentIds(file, text) {
+	const ids = [];
+	const literal = (node) =>
+		node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+			? node.text
+			: undefined;
+	const visit = (node) => {
+		if (
+			(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+			node.tagName.getText() === 'FormSegmentedControl'
+		) {
+			const attribute = (name) =>
+				node.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText() === name)
+					?.initializer;
+			const unwrap = (init) => (init && ts.isJsxExpression(init) ? init.expression : init);
+			const base = literal(unwrap(attribute('testID')));
+			const segments = unwrap(attribute('segments'));
+			if (base && segments && ts.isArrayLiteralExpression(segments)) {
+				for (const segment of segments.elements) {
+					if (!ts.isObjectLiteralExpression(segment)) continue;
+					const property = (name) => segment.properties.find((p) => p.name?.getText() === name);
+					const value = property('value');
+					const own = property('testID');
+					const id =
+						value && ts.isPropertyAssignment(value) ? literal(value.initializer) : undefined;
+					if (id && !own) ids.push(`${base}-${id}`);
+				}
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+	return ids;
 }
 
 // 1. Collect ids referenced by flows.
@@ -112,6 +153,9 @@ for (const dir of isMain ? sourceDirs : []) {
 					else if (dynamicStart > 0) prefixes.add(value[2].slice(0, dynamicStart));
 				}
 			}
+		}
+		if (text.includes('FormSegmentedControl')) {
+			for (const id of formSegmentIds(file, text)) literals.add(id);
 		}
 		// Template-literal values, including inside short expressions (ternaries).
 		for (const m of text.matchAll(/\w*[tT]estID\s*[=:][^`\n]{0,80}`([^`]+)`/g)) {

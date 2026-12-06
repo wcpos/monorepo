@@ -2,11 +2,12 @@ import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { isFinalPaymentStatus } from '@wcpos/order-math';
+import { isFinalPaymentStatus, storeCaptureVeto } from '@wcpos/order-math';
 import type { PaymentRefusalBody, PaymentRow } from '@wcpos/order-math';
 
 import { legFinality, RETIRE_RETRY_MS, terminalBeforeSend } from '../leg-finality';
-import { VETO_VOID_RETRY_MS } from '../server/server-leg';
+import { readVetoedHoldWithRetry } from '../read-vetoed-hold';
+import { VETO_VOID_MAX_ATTEMPTS, VETO_VOID_RETRY_MS } from '../server/server-leg';
 
 import type {
 	CollectInput,
@@ -73,9 +74,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	};
 	const listeners = new Set<() => void>();
 	let stopped = false;
+	let restored = !input.resume || !deps.vetoedHolds;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
+	let readTimer: ReturnType<typeof setTimeout> | undefined;
+	let vetoVoids = 0;
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
 	let collectHold: (() => void) | undefined;
@@ -150,6 +154,11 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	async function voidVetoed() {
 		if (!active() || !state.veto) return;
 		if (vetoTimer) deps.clearTimeout(vetoTimer);
+		if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
+			set({ veto: { ...state.veto, held: true, stalled: true } });
+			return;
+		}
+		vetoVoids++;
 		inFlight = true;
 		try {
 			const response = await deps.post(url('void'), { reason: 'vetoed' });
@@ -179,7 +188,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		}
 	}
 	async function confirm() {
-		if (!active() || inFlight || (state.phase === 'collecting' && !result)) return;
+		if (!restored || !active() || inFlight || (state.phase === 'collecting' && !result)) return;
 		// Every command is bound to the leg's own scope (4333445290 on #2798): a reader result that
 		// lands in another one stays collecting until the service confirms it there (4343940257).
 		if (deps.outOfScope?.()) return;
@@ -272,7 +281,19 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				throw new Error('Payment is not final on the store');
 			}
 		} catch (error) {
-			if (!active()) return;
+			if (!active()) {
+				// #3901: the resumed leg voids the hold; the stopped leg sends nothing.
+				if (stopped && capturePost && result?.outcome !== 'captured' && deps.vetoedHolds) {
+					type Body = PaymentRefusalBody & { data: { vetoed?: boolean } };
+					const body = (error as { response?: { data?: Body } })?.response?.data;
+					if (body?.data?.vetoed === true) {
+						await deps.vetoedHolds.record(state.row.id, body.message ?? null).catch(() => {
+							log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+						});
+					}
+				}
+				return;
+			}
 			if (error instanceof LiveTabNotOwnedError) {
 				stop();
 				log.info(error.message, { code: ERROR_CODES.REGISTER_TAB_NOT_OWNED });
@@ -284,6 +305,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				if (result?.outcome === 'captured') await finish('failed', { veto, captureFailed: false });
 				else {
 					set({ veto, captureFailed: false, capturing: false, phase: 'confirming' });
+					// Preserve the reader authorization's veto before sending its void (#3893).
+					if (deps.vetoedHolds) {
+						await deps.vetoedHolds.record(state.row.id, veto.message).catch(() => {
+							log.warn('Vetoed hold not persisted', { context: { rowId: state.row.id } });
+						});
+					}
 					await voidVetoed();
 				}
 				return;
@@ -304,6 +331,30 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	async function start() {
 		if (!active() || state.phase !== 'idle') return;
 		if (input.resume) {
+			// Restore before confirming: a vetoed pending row still has a hold to void (#3893).
+			if (deps.vetoedHolds) {
+				const wait = (ms: number) =>
+					new Promise<void>((resolve) => {
+						readTimer = deps.setTimeout(resolve, ms);
+					});
+				const hold = await readVetoedHoldWithRetry(deps.vetoedHolds, input.row.id, wait, active);
+				if (!active()) return;
+				if (hold.kind === 'hold' || (hold.kind === 'unreadable' && !storeCaptureVeto(input.row))) {
+					cancelReason = 'vetoed';
+					const veto =
+						hold.kind === 'hold'
+							? { message: hold.message, held: true }
+							: { message: null, held: true, unconfirmed: true as const };
+					set({ veto, cancelRequested: true });
+				}
+				restored = true;
+			}
+			// #3904: no local entry decided this leg, but the store marked the capture refused (M18).
+			const storeVeto = state.veto ? null : storeCaptureVeto(input.row);
+			if (storeVeto) {
+				cancelReason = 'vetoed';
+				set({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
+			}
 			await confirm();
 			return;
 		}
@@ -445,8 +496,21 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			}
 		}
 	}
+	async function releaseHeld() {
+		if (!active() || !state.veto?.stalled || inFlight) return;
+		const row: PaymentRow = { ...state.row, status: 'voided', failure_reason: 'released' };
+		try {
+			await deps.mirror({ payment: row, order: state.order });
+		} catch (error) {
+			if (active()) errorState(error);
+			return;
+		}
+		if (!active()) return;
+		await finish('released', { row });
+	}
 	function stop() {
 		stopped = true;
+		if (readTimer !== undefined) deps.clearTimeout(readTimer);
 		if (timer) deps.clearTimeout(timer);
 		if (graceTimer) deps.clearTimeout(graceTimer);
 		if (vetoTimer) deps.clearTimeout(vetoTimer);
@@ -457,7 +521,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		cancel,
 		capture: confirm,
 		checkNow: confirm,
-		release: async () => {},
+		release: releaseHeld,
 		stop,
 		dispose: () => {
 			stop();

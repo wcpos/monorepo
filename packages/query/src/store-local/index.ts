@@ -1,4 +1,6 @@
 export { observeAwaitingStore } from './awaiting-store';
+export { clearVetoedHold, readVetoedHold, recordVetoedHold } from './vetoed-holds';
+export { clearCancelRequest, readCancelRequest, recordCancelRequest } from './cancel-requests';
 export {
 	awaitAdoption,
 	countCompletionStart,

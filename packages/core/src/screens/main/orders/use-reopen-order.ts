@@ -19,6 +19,7 @@ import { useRegister } from '../../../services/register/use-register';
 import { useStoreSession } from '../../../contexts/app-state';
 import { useT } from '../../../contexts/translations';
 import { useOrderRecord, useUndoRefusedReopen } from './commands/use-order-record';
+import { isPaidSale } from './paid-sale';
 import { useStorageMoneyPathGuard } from '../hooks/use-storage-health';
 import { openTill, standaloneCheckoutHref } from '../pos/checkout/till-route';
 
@@ -141,6 +142,15 @@ export function useReopenOrder(order: EngineRecord<'orders'>) {
 	);
 
 	const run = React.useCallback(async () => {
+		const latest = order.getLatest?.().payload ?? order.payload;
+		if (isPaidSale(latest)) {
+			logger.debug('Reopen refused: the sale is already paid', {
+				showToast: true,
+				toast: { title: t('orders.reopen_paid_refund_instead'), type: 'warning' },
+				context: { orderId: order.uuid },
+			});
+			return;
+		}
 		if (blockIfDegraded('save-order', { orderId: order.uuid })) return;
 		const existingMeta = order.payload.meta_data ?? [];
 		const existingStoreId = wooMetaCarrier.readIdentity(existingMeta).storeId;
@@ -204,6 +214,7 @@ export function useReopenOrder(order: EngineRecord<'orders'>) {
 		register,
 		site.uuid,
 		phone,
+		t,
 	]);
 
 	/** One reopen per order at a time; a call while one awaits the store is ignored. */

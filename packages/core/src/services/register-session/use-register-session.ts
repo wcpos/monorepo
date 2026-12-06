@@ -28,6 +28,7 @@ import { DEVICE_ZONE, inZone } from '../../hooks/store-zone';
 import { useStoreDay } from '../../hooks/use-store-day';
 import { convertUTCStringToLocalDate } from '../../hooks/use-local-date';
 import { recordRegisterFact, useRegisterActor } from './audit';
+import { deriveRegisterAllowed, deriveRegisterState } from './register-state';
 import { useStoreSession } from '../../contexts/app-state';
 import { useUserCapabilities } from '../../screens/main/hooks/use-user-capabilities';
 import { useRegisterBinding } from '../register/use-register-binding';
@@ -123,6 +124,10 @@ export function useRegisterSession() {
 	const { overdue, closeTime } = useOverdue(session);
 	const refusedClose = !!data?.refusedClose;
 	const figuresPending = !!data?.figuresPending;
+	const loaded = !sessionsOn || data !== null;
+	const countingHere = !!data?.countingHere;
+	const canManageCash = caps.canManageCash;
+	const sessionUnreachable = !!data?.sessionUnreachable;
 	// Ask the existing bridge to refresh external state; it debounces requests across consumers.
 	const baselineStale = !!data?.baselineStale;
 	React.useEffect(() => {
@@ -146,7 +151,7 @@ export function useRegisterSession() {
 		 * `session` is null both for a closed register and before the combined query first
 		 * emits; only this tells them apart, so an open register never flashes as closed.
 		 */
-		loaded: !sessionsOn || data !== null,
+		loaded,
 		movements: data?.movements ?? [],
 		refusedMovements: data?.refusedMovements ?? [],
 		refusedCash: data?.refusedCash ?? [],
@@ -160,15 +165,32 @@ export function useRegisterSession() {
 		closeTime,
 		binding,
 		blind: !caps.canViewReports,
-		canManageCash: caps.canManageCash,
+		canManageCash,
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
-		countingHere: !!data?.countingHere,
+		countingHere,
 		// The close cleared the count mark; a close the store refused is still this till's count.
-		countingElsewhere:
-			!!session && session.status === 'counting' && !data?.countingHere && !refusedClose,
+		countingElsewhere: !!session && session.status === 'counting' && !countingHere && !refusedClose,
 		refusedClose,
-		sessionUnreachable: !!data?.sessionUnreachable,
+		/** What the till shows for this register; the cart column reads it. */
+		state: deriveRegisterState({
+			binding,
+			sessionsOn,
+			loaded,
+			session,
+			countingHere,
+			refusedClose,
+		}),
+		/** What the cashier may do here; the register panel and the count pane read it. */
+		allowed: deriveRegisterAllowed({
+			session,
+			countingHere,
+			refusedClose,
+			canManageCash,
+			figuresPending,
+			sessionUnreachable,
+		}),
+		sessionUnreachable,
 		countingBy,
 		closedElsewhere: data?.closedElsewhere ?? null,
 		salesCount: data?.salesCount ?? 0,

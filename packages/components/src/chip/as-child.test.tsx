@@ -38,6 +38,11 @@ jest.mock('../lib/native-popover-sizing', () => ({}));
 jest.mock('../lib/overlay', () => ({}));
 jest.mock('../icon', () => ({ Icon: () => null }));
 jest.mock('../input', () => ({ Input: () => null }));
+// jsdom has no matchMedia, which the chip's press wash reads for its hover gate.
+jest.mock('../lib/device', () => ({
+	...jest.requireActual('../lib/device'),
+	usePointer: () => 'coarse',
+}));
 
 function SelectState() {
 	const { open } = Select.useRootContext();

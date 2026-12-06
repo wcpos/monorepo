@@ -5,14 +5,12 @@ import cloneDeep from 'lodash/cloneDeep';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { moneyCommandPoster, useDocField, useQueryRuntime } from '@wcpos/query';
 import { getLogger } from '@wcpos/utils/logger';
-import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import { derive, type PaymentMethodDescriptor, readLedger, samePaymentId } from '@wcpos/order-math';
 import { readAwaitingAnswer } from '@wcpos/query/store-local';
 import type { EngineRecord } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useT } from '../../../../../contexts/translations';
-import { pushFailureCode } from '../../../contexts/push-failure-code';
 import { mirrorAnswer } from '../../commands/land-answer';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { usePaymentMethods } from '../../../hooks/use-payment-methods';
@@ -20,6 +18,7 @@ import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
 import { completionMetaFor, persistSaleProvenance } from '../sale-completion';
 import { commandProvenance } from '../provenance/command-provenance';
 import { useSaleContext } from '../hooks/use-sale-context';
+import { recordFailure, sayMoneyReport } from '../money-outcome';
 import { raisePaymentRefusal } from './payment-refusal-attention';
 import { awaitAwake, recordManualPayment } from './record-manual-payment';
 
@@ -161,36 +160,8 @@ export function useRecordManualPayment(): (
 					void raisePaymentRefusal(storeDB, t, { ...facts, orderUuid, orderId, orderNumber });
 				},
 			});
-			if (outcome.kind === 'failed') {
-				// The provenance push's failure, or the money command's refused pre-flight push.
-				const cause = provenanceError ?? ('cause' in outcome ? outcome.cause : undefined);
-				logger.error('Checkout failed', {
-					// A refused session behind either push still reads as AUTH101.
-					code:
-						cause === undefined
-							? ERROR_CODES.CHECKOUT_FAILED_CART_SAFE
-							: pushFailureCode(cause, ERROR_CODES.CHECKOUT_FAILED_CART_SAFE),
-					showToast: true,
-					toast: { title: t('pos_cart.checkout_failed') },
-					context: {
-						error: outcome.reason,
-						...(cause === undefined
-							? {}
-							: { cause: cause instanceof Error ? cause.message : String(cause) }),
-					},
-				});
-			}
-			if (outcome.kind === 'unknown')
-				logger.error(t('pos_checkout.payment_unanswered'), {
-					code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-					showToast: true,
-					context: {
-						orderId: paymentOrder.id,
-						paymentId: outcome.row.id,
-						amount: outcome.row.amount,
-						reason: outcome.reason,
-					},
-				});
+			if (outcome.kind === 'failed' || outcome.kind === 'unknown')
+				sayMoneyReport(logger, recordFailure(outcome, provenanceError, paymentOrder.id, t), {});
 			// A definitive refusal: settle runs the forced refresh, so the till adopts the closed order.
 			if (outcome.kind === 'refused' && outcome.reason === 'order_closed')
 				await post.settle().catch(() => undefined);

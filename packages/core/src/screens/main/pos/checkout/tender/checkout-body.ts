@@ -2,6 +2,8 @@ import type { TenderFlow } from './use-tender-flow';
 
 /** The one view a checkout host shows under its header, picked by `checkoutBodyFor`. */
 export type CheckoutBody = 'gate' | 'cancel' | 'legacy' | 'done' | 'pane';
+/** Holds the uuid of the sale whose Done button X already pressed. */
+export type DoneTried = { current: string | null };
 
 /**
  * A command sent and never answered gates the whole checkout (ADR 0040): each host shows this
@@ -31,7 +33,11 @@ export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
  * Money is live on a leg the cashier settles by hand. A live terminal leg is not one: it has
  * its own Cancel, and leaving lets it finish in the background.
  */
-const holdsLiveManualLeg = (flow: TenderFlow) => flow.hasLiveLeg && !flow.hasLiveTerminalLeg;
+const holdsLiveManualLeg = (flow: TenderFlow) =>
+	!flow.hasLiveTerminalLeg &&
+	flow.hasLiveLeg &&
+	(flow.retainedRows.length === 0 ||
+		flow.liveRows.some((row) => !flow.retainedRows.some(({ id }) => id === row.id)));
 
 /** The header's Cancel payment shows while a manual leg is live and its view is not open. */
 export const offersCancelPayment = (flow: TenderFlow) =>
@@ -41,8 +47,21 @@ export const offersCancelPayment = (flow: TenderFlow) =>
  * Back, Escape and close on either host. Closing on a half-paid order is pressing Cancel payment:
  * a live manual leg opens the cancel view (once; again while it is open does nothing) rather than
  * drop the cashier back to the cart holding cash the order still counts as paid.
+ * On the Done body with a payment taken, closing is pressing Done.
+ * X only tries Done online with no save state, once per sale, so it cannot trap the cashier (#4026).
  */
-export function leaveOrCancel(flow: TenderFlow, { leave }: { leave: () => void }) {
+export function leaveOrCancel(
+	flow: TenderFlow,
+	{ leave, sale, doneTried }: { leave: () => void; sale?: string; doneTried?: DoneTried }
+) {
+	const body = checkoutBodyFor(flow);
+	if (body !== 'done' && doneTried) doneTried.current = null;
+	const untried = !doneTried || doneTried.current !== sale;
+	if (body === 'done' && flow.hasLiveLeg && flow.online && !flow.saveState && untried) {
+		if (doneTried) doneTried.current = sale ?? null;
+		void flow.commands.takeTender();
+		return;
+	}
 	if (!holdsLiveManualLeg(flow)) leave();
 	else if (flow.state.view !== 'cancel') flow.commands.dispatch({ type: 'request-cancel' });
 }

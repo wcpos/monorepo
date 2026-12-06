@@ -71,6 +71,17 @@ it.each(['owned', 'disallowed'] as const)('writes nothing for an %s order', asyn
 	expect(deps.report).toHaveBeenCalledWith([], { orderId: 'a', site: 'settlement-coordinator' });
 });
 
+it('a held pass writes nothing and hands the boundary commit held: true', async () => {
+	const deps = harness({ kind: 'owned' });
+	const held = { held: true };
+	const outcome = await settleOpenOrder(deps, 'a', document, allowed, coupons, queue, held);
+	expect(deps.write).not.toHaveBeenCalled();
+	expect(deps.report).not.toHaveBeenCalled();
+	expect(deps.commit).toHaveBeenCalledTimes(1);
+	expect(deps.commit).toHaveBeenCalledWith(expect.objectContaining(held));
+	expect(outcome).toBe(await jest.mocked(deps.commit).mock.results[0].value);
+});
+
 it('hands a boundary to the system commit with the same write, coupons and allowed', async () => {
 	const deps = harness({
 		kind: 'boundary',

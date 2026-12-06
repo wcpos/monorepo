@@ -28,6 +28,7 @@ const mockFeedback = {
 	storageUnavailable: jest.fn(),
 };
 
+jest.mock('@wcpos/components/toast', () => ({ Toast: { show: jest.fn() } }));
 jest.mock('@wcpos/utils/logger', () => {
 	const logger = { debug: jest.fn(), info: jest.fn(), error: jest.fn(), warn: jest.fn() };
 	return {
@@ -53,6 +54,14 @@ jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string
 jest.mock('../../contexts/ui-settings', () => ({
 	useUISettings: () => ({ uiSettings: { showOutOfStock: true } }),
 }));
+jest.mock('../contexts/current-order', () => ({
+	useCurrentOrderActions: () => ({
+		getCurrentOrderRecord: () => ({
+			getLatest: () => ({ payload: { status: 'pos-open', total: '10.00', meta_data: [] } }),
+		}),
+	}),
+}));
+jest.mock('../hooks/use-cart-config', () => ({ useCartConfigReader: () => () => ({ dp: 2 }) }));
 jest.mock('../use-till-location', () => ({ useTillLocation: () => ({ inPos: true }) }));
 jest.mock('../../hooks/barcodes', () => ({
 	useBarcodeDetection: () => ({ scanEvents$: mockScans, onKeyPress: jest.fn() }),

@@ -17,13 +17,7 @@ import { HStack } from '@wcpos/components/hstack';
 import { IconButton } from '@wcpos/components/icon-button';
 import { Text } from '@wcpos/components/text';
 import { ToneDisc } from '@wcpos/components/tone-disc';
-import {
-	activeAwaitingCustomer,
-	derive,
-	effectiveRows,
-	isSettledPaymentRow,
-	readLedger,
-} from '@wcpos/order-math';
+import { activeAwaitingCustomer, readOrderPayments } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
 import { Platform } from '@wcpos/utils/platform';
 import { useEngineRecord } from '@wcpos/query/record-readers';
@@ -195,25 +189,23 @@ function ReceiptStageDocument({
 		testID: 'receipt-print-button',
 	};
 	const actions = sync ? [sync, ...choices, printChoice] : [...choices, printChoice];
-	const rows = readLedger(payload.meta_data);
-	const derived = derive(payload.total, rows, methods, { dp });
+	const payments = readOrderPayments(payload, { dp, methods });
 	// A split sale names every method that took money, in ledger order; `derive` only
 	// reports the primary one. A corrected leg and its reversal took no money (#3647).
-	const settledRows = effectiveRows(rows).filter(isSettledPaymentRow);
 	const methodTitles = Array.from(
 		new Set(
-			settledRows.map(
+			payments.taken.map(
 				(row) => methods.find((method) => method.id === row.method_id)?.title ?? row.method_id
 			)
 		)
 	);
 	const paidWith =
-		methodTitles.length > 0 ? methodTitles.join(' + ') : derived.payment_method_title;
+		methodTitles.length > 0 ? methodTitles.join(' + ') : payments.payment_method_title;
 	// No till record, but the store took the money (#3755): its title and the order total.
-	const storeTender = storeSettledTender(payload, rows.length, dp);
-	const change = Number(derived.change);
-	const paid = storeTender ? storeTender.amountMinor / 10 ** dp : Number(derived.paid);
-	const cashRows = settledRows.filter((row) => row.kind === 'cash');
+	const storeTender = storeSettledTender(payload, payments.rows.length, dp);
+	const change = Number(payments.change);
+	const paid = storeTender ? storeTender.amountMinor / 10 ** dp : Number(payments.paid);
+	const cashRows = payments.taken.filter((row) => row.kind === 'cash');
 	const cashTendered = cashRows.reduce(
 		(total, row) => total + Number(row.tendered ?? row.amount),
 		0
@@ -229,7 +221,7 @@ function ReceiptStageDocument({
 	useCheckoutBack(finishSale, { escape: false });
 	// Sent (spec §4.2): the stamp is on the order and no money has been taken.
 	const stamp = activeAwaitingCustomer(payload.meta_data);
-	const sent = stamp && !storeTender && Number(derived.balance) > 0 ? stamp : null;
+	const sent = stamp && !storeTender && Number(payments.balance) > 0 ? stamp : null;
 	const awaitsStore = useAwaitsStore(order.uuid);
 	const awaiting = sent ? false : awaitsStore;
 	const newSale = (
@@ -294,12 +286,12 @@ function ReceiptStageDocument({
 						? sent.destination
 							? t('pos_checkout.sent_to_amount_due', {
 									destination: sent.destination,
-									amount: format(Number(derived.balance)),
+									amount: format(Number(payments.balance)),
 								})
-							: t('pos_checkout.sent_amount_due', { amount: format(Number(derived.balance)) })
+							: t('pos_checkout.sent_amount_due', { amount: format(Number(payments.balance)) })
 						: paidLine}
-					{!sent && settledRows.length > 1
-						? ` · ${t('pos_checkout.payments_taken', { count: settledRows.length })}`
+					{!sent && payments.taken.length > 1
+						? ` · ${t('pos_checkout.payments_taken', { count: payments.taken.length })}`
 						: ''}
 				</Text>
 				{doc.printedTo ? (

@@ -4,6 +4,15 @@ import { isOfflineDeviceAuthorization, readLedger } from '@wcpos/order-math';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { type EngineRecord, moneyCommandPoster, useQueryRuntime } from '@wcpos/query';
 import { readResidentOrder } from '@wcpos/query/record-readers';
+import {
+	clearCancelRequest,
+	clearVetoedHold,
+	readCancelRequest,
+	readVetoedHold,
+	recordCancelRequest,
+	recordPaymentAttention,
+	recordVetoedHold,
+} from '@wcpos/query/store-local';
 import { observeOfflineDeviceAuthorizations } from '@wcpos/query/mutations';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
@@ -64,6 +73,31 @@ export function useTerminalPaymentsService(): void {
 		const dp = () => store.getLatest?.()?.price_num_decimals ?? store.price_num_decimals ?? 2;
 		const service = startTerminalPaymentsService({
 			dp,
+			vetoedHolds: {
+				read: (id) => readVetoedHold(storeDB, id),
+				record: (id, message) => recordVetoedHold(storeDB, id, message),
+				clear: (id) => clearVetoedHold(storeDB, id),
+			},
+			cancelRequests: {
+				read: (id) => readCancelRequest(storeDB, id),
+				record: (id) => recordCancelRequest(storeDB, id),
+				clear: (id) => clearCancelRequest(storeDB, id),
+			},
+			onHoldMayRemain: ({ rowId, orderUuid, orderId, orderNumber, unconfirmed }) => {
+				const number = orderNumber || orderUuid.slice(0, 8);
+				const { t } = latest.current.ctx.actionCtx;
+				const message = unconfirmed
+					? t('payments.attention.hold_unconfirmed', { number })
+					: t('payments.attention.hold_may_remain', { number });
+				return recordPaymentAttention(storeDB, { rowId, orderUuid, orderId, message }).catch(
+					(error: unknown) => {
+						logger.warn('Could not keep a held card payment for Orders', {
+							context: { paymentId: rowId, error: getErrorMessage(error) },
+						});
+						throw error;
+					}
+				);
+			},
 			http: {
 				get: (url) => binding.client.get(url),
 				post: (url, body) => binding.client.post(url, body),

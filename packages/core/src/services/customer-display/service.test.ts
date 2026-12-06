@@ -65,7 +65,7 @@ const registryRow = (id: string, storeId = 7): DisplayRegistryRow => ({
 	connected: false,
 });
 
-function setup(initialDisplays: DisplayRegistryRow[] = []) {
+function setup(initialDisplays: DisplayRegistryRow[] = [], posKey: string | null = null) {
 	let displays = initialDisplays;
 	let registryFailures = 0;
 	let byeFailures = 0;
@@ -106,6 +106,7 @@ function setup(initialDisplays: DisplayRegistryRow[] = []) {
 	const peers: FakePeer[] = [];
 	const service = new CustomerDisplayService({
 		http,
+		posKey,
 		deviceId: 'device-1',
 		storeId: 7,
 		siteRestRoot: '/wcpos/v2/display',
@@ -136,6 +137,13 @@ function setup(initialDisplays: DisplayRegistryRow[] = []) {
 }
 
 describe('CustomerDisplayService', () => {
+	test('sends the display key on the registry read when built with a key', async () => {
+		const key = 'k'.repeat(43);
+		const { service, requests } = setup([], key);
+		await service.refreshDisplays();
+		expect(requests[0].headers).toEqual({ 'X-WCPOS-Display-Key': key });
+	});
+
 	beforeEach(() => jest.useFakeTimers());
 	afterEach(() => jest.useRealTimers());
 
@@ -164,6 +172,7 @@ describe('CustomerDisplayService', () => {
 				return { data: {} as T };
 			};
 			const service = new CustomerDisplayService({
+				posKey: null,
 				http,
 				deviceId: 'device-1',
 				storeId: 7,
@@ -491,6 +500,7 @@ describe('CustomerDisplayService', () => {
 		const http = httpMock as unknown as HttpFunction;
 		const createPeer = jest.fn(() => new FakePeer());
 		const service = new CustomerDisplayService({
+			posKey: null,
 			http,
 			deviceId: 'device-1',
 			storeId: 7,
@@ -523,6 +533,7 @@ describe('CustomerDisplayService', () => {
 			return { data: { messages: [] } as T };
 		};
 		const service = new CustomerDisplayService({
+			posKey: null,
 			http,
 			deviceId: 'device-1',
 			storeId: 7,
@@ -614,6 +625,7 @@ describe('CustomerDisplayService', () => {
 			return { data: {} as T };
 		};
 		const service = new CustomerDisplayService({
+			posKey: null,
 			http,
 			deviceId: 'device-1',
 			storeId: 7,

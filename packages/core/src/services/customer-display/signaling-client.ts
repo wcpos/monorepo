@@ -1,8 +1,19 @@
+export const DISPLAY_KEY_HEADER = 'X-WCPOS-Display-Key';
+// 43 base64url characters: the syntax the store checks (contract 2); entropy comes from the CSPRNG.
+export const DISPLAY_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const DISPLAY_KEY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+/** Maps 43 CSPRNG bytes to 43 base64url characters (6 uniform bits each, 258 bits in all). */
+export function makeDisplayKey(bytes: Uint8Array): string {
+	if (bytes.length !== 43) throw new Error('Customer display key needs 43 random bytes');
+	return Array.from(bytes, (b) => DISPLAY_KEY_ALPHABET[b & 63]).join('');
+}
+
 export type HttpRequest = {
 	method: 'GET' | 'POST' | 'DELETE';
 	url: string;
 	data?: unknown;
 	params?: Record<string, unknown>;
+	headers?: Record<string, string>;
 };
 export type HttpFunction = <T = unknown>(request: HttpRequest) => Promise<{ data: T }>;
 export interface DisplayRegistryRow {
@@ -34,12 +45,16 @@ export interface IncomingSignal extends Omit<OutgoingSignal, 'from' | 'to' | 'ty
 	type: SignalType | 'ready';
 	created_at: string;
 }
-export function createSignalingClient(restRoot: string, http: HttpFunction) {
+export function createSignalingClient(restRoot: string, http: HttpFunction, posKey: string | null) {
+	if (posKey !== null && !DISPLAY_KEY_PATTERN.test(posKey))
+		throw new Error('Customer display key is not valid');
+	const auth = posKey === null ? {} : { headers: { [DISPLAY_KEY_HEADER]: posKey } };
 	const root = restRoot.replace(/\/$/, '');
 	return {
 		async mintPairingCode(deviceId: string, storeId: number): Promise<PairingCode> {
 			return (
 				await http<PairingCode>({
+					...auth,
 					method: 'POST',
 					url: `${root}/pairings`,
 					data: { device_id: deviceId, store_id: storeId },
@@ -49,6 +64,7 @@ export function createSignalingClient(restRoot: string, http: HttpFunction) {
 		async listDisplays(deviceId: string): Promise<DisplayRegistryRow[]> {
 			return (
 				await http<DisplayRegistryRow[]>({
+					...auth,
 					method: 'GET',
 					url: `${root}/displays`,
 					params: { device_id: deviceId },
@@ -58,6 +74,7 @@ export function createSignalingClient(restRoot: string, http: HttpFunction) {
 		async readSignals(displayId: string, since: number): Promise<IncomingSignal[]> {
 			return (
 				await http<{ messages: IncomingSignal[] }>({
+					...auth,
 					method: 'GET',
 					url: `${root}/displays/${displayId}/signal`,
 					params: { for: 'pos', since },
@@ -67,6 +84,7 @@ export function createSignalingClient(restRoot: string, http: HttpFunction) {
 		// Resolves to the mailbox id the server gave the signal, or null when the body carries none.
 		async postSignal(displayId: string, signal: OutgoingSignal): Promise<number | null> {
 			const { data } = await http<{ id?: unknown } | null>({
+				...auth,
 				method: 'POST',
 				url: `${root}/displays/${displayId}/signal`,
 				data: signal,
@@ -75,6 +93,7 @@ export function createSignalingClient(restRoot: string, http: HttpFunction) {
 		},
 		async forget(displayId: string, deviceId: string): Promise<void> {
 			await http({
+				...auth,
 				method: 'DELETE',
 				url: `${root}/displays/${displayId}`,
 				params: { device_id: deviceId },

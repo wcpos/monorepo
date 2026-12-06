@@ -26,6 +26,7 @@ jest.mock('expo-haptics', () => ({
 
 const mockPickMethod = jest.fn();
 const mockBack = jest.fn();
+const mockSetCurrentOrderID = jest.fn();
 let mockFlow: TenderFlow;
 let mockNumber = '1187';
 const mockUseFlow = jest.fn(() => mockFlow);
@@ -84,6 +85,9 @@ jest.mock('../../../hooks/use-date-format', () => ({ useDateFormat: () => 'Oct 8
 // The receipt stage's finishing-error notice links to docs; keep expo-linking out of jsdom.
 jest.mock('@wcpos/utils/open-external-url', () => ({ openExternalURL: jest.fn() }));
 jest.mock('../../contexts/current-order/context', () => ({ useCurrentOrder: jest.fn() }));
+jest.mock('../../contexts/current-order', () => ({
+	useCurrentOrderActions: () => ({ setCurrentOrderID: mockSetCurrentOrderID }),
+}));
 let mockLineItems: unknown[] = [];
 let mockTaxDisplayCart: 'excl' | 'incl' = 'excl';
 jest.mock('@wcpos/query', () => ({
@@ -297,6 +301,74 @@ it.each([
 	expect(done.hasAttribute('disabled')).toBe(true);
 });
 // A paid sale re-opened from Orders: its captured payments cover it, so Done completes it.
+it('tries Done on the first X and leaves the paid sale on the second X', () => {
+	mockFlow = makeFlow({
+		...reopenedPaid,
+		hasLiveLeg: true,
+		liveRows: reopenedPaid.rows,
+		retainedRows: reopenedPaid.rows,
+	});
+	mountColumn();
+	const close = screen.getByTestId('checkout-close');
+	fireEvent.click(close);
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(true);
+	fireEvent.click(close);
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(mockSetCurrentOrderID).toHaveBeenCalledTimes(1);
+	expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(true);
+	expect(mockFlow.commands.dispatch).not.toHaveBeenCalled();
+});
+it('offline, X on a paid Done body moves to a new order and keeps the paid tab', () => {
+	mockFlow = makeFlow({
+		...reopenedPaid,
+		hasLiveLeg: true,
+		liveRows: reopenedPaid.rows,
+		retainedRows: reopenedPaid.rows,
+		online: false,
+	});
+	mountColumn();
+	fireEvent.click(screen.getByTestId('checkout-close'));
+	expect(mockFlow.commands.takeTender).not.toHaveBeenCalled();
+	expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(true);
+	expect(mockFlow.commands.dispatch).not.toHaveBeenCalled();
+});
+it('a refused close then X moves to a new order', () => {
+	mockFlow = makeFlow({
+		...reopenedPaid,
+		hasLiveLeg: true,
+		liveRows: reopenedPaid.rows,
+		retainedRows: reopenedPaid.rows,
+	});
+	const { rerender } = mountColumn();
+	fireEvent.click(screen.getByTestId('checkout-close'));
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	mockFlow = {
+		...mockFlow,
+		saveState: {
+			kind: 'rejected',
+			status: 422,
+			reason: 'wcpos_order_close_refused',
+			message: null,
+			refused: null,
+			parked: false,
+		},
+	};
+	rerender(<CheckoutColumn order={order} />);
+	fireEvent.click(screen.getByTestId('checkout-close'));
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+});
+it('without a live payment, X leaves checkout as before', () => {
+	mountColumn();
+	fireEvent.click(screen.getByTestId('checkout-close'));
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(false);
+	expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+});
 it('offers the completion action for a re-opened sale its payments cover', () => {
 	const takeTender = jest.fn();
 	mockFlow = makeFlow({ ...reopenedPaid, commands: { takeTender } });
@@ -426,7 +498,8 @@ it('leaves a live terminal leg without whole-order cancellation', () => {
 	mockFlow = makeFlow({ hasLiveLeg: true, hasLiveTerminalLeg: true });
 	mountColumn();
 	fireEvent.click(screen.getByTestId('checkout-close'));
-	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(false);
+	expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(true);
 	expect(mockFlow.commands.dispatch).not.toHaveBeenCalled();
 	expect(screen.queryByTestId('checkout-cancel-payment')).toBeNull();
 });

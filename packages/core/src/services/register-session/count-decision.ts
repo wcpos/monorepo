@@ -87,20 +87,6 @@ export function countDecision(
 }
 
 /**
- * Whether leaving the count abandons it to selling (#2016): a count in progress does, and so
- * does a close the store refused, the count kept. A closed session awaiting its closure write is
- * not one to reopen; one already back at open needs no second abandon. The count's back and the
- * panel's close share this rule.
- */
-export const mayAbandonCount = (
-	session: { status?: string } | null | undefined,
-	refusedClose: boolean | undefined,
-	unreachable?: boolean
-) =>
-	!unreachable &&
-	(session?.status === 'counting' || (!!refusedClose && session?.status !== 'open'));
-
-/**
  * The count a refused close kept (#2016), which the count pane starts from. The store's row
  * empties the session's note and denominations, and back to selling clears them, so those come
  * from the closure row; the count is the session's, or the closure row's when the session has

@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { useObservableState } from 'observable-hooks';
+import { catchError, from, map, of } from 'rxjs';
+
 import { type EngineRecord, useDocField, useQueryRuntime } from '@wcpos/query';
 
 import { setTaxExempt, type TaxExemptDeps } from './tax-exempt';
@@ -20,6 +23,31 @@ import { presentActionRefusal } from '../../../../extensions/actions/present';
 import { useStoreSession } from '../../../../contexts/app-state';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
+import type { OrderPayload } from './cart-config-for-order';
+
+const NO_STORE_CALCULATED: ReadonlyMap<string, string> = new Map();
+/** Contract T6 (D1): the store-calculated codes the Tax exempt row locks by, read as `setTaxExempt` reads them. */
+export function useStoreCalculatedCodes(
+	couponLines: OrderPayload['coupon_lines']
+): ReadonlyMap<string, string> {
+	const runtime = useQueryRuntime();
+	const storeCalculatedTypes = useStoreCalculatedCouponTypes();
+	const key = JSON.stringify(
+		couponLines?.flatMap(({ code }) => (code != null ? [code] : [])) ?? []
+	);
+	const observable = React.useMemo(() => {
+		const codes: string[] = JSON.parse(key);
+		if (!storeCalculatedTypes.size || !codes.length) return of(NO_STORE_CALCULATED);
+		const lines = codes.map((code) => ({ code }));
+		return from(
+			readCouponContext(runtime, { lineItems: [], couponLines: lines, storeCalculatedTypes })
+		).pipe(
+			map(({ storeCalculated }) => storeCalculated),
+			catchError(() => of(NO_STORE_CALCULATED))
+		);
+	}, [runtime, storeCalculatedTypes, key]);
+	return useObservableState(observable, NO_STORE_CALCULATED);
+}
 
 export function useWcVersion() {
 	const { site } = useStoreSession();
