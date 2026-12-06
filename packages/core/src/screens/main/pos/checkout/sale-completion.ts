@@ -8,7 +8,7 @@ import {
 	type OrderPaymentSummary,
 	type PaymentRow,
 	readLedger,
-	readOrderPayments,
+	takenLegs,
 	toMinor,
 	withMetaReplaced,
 } from '@wcpos/order-math';
@@ -523,7 +523,7 @@ async function finishSale(
 			orderUUID: order.uuid,
 			orderNumber: latest.number ?? null,
 			total: latest.total ?? null,
-			paymentLegs: readOrderPayments(latest).taken.length,
+			paymentLegs: takenLegs(readLedger(latest.meta_data)).length,
 		},
 	};
 }
