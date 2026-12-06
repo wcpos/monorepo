@@ -31,7 +31,11 @@ export function checkoutBodyFor(flow: TenderFlow): CheckoutBody {
  * Money is live on a leg the cashier settles by hand. A live terminal leg is not one: it has
  * its own Cancel, and leaving lets it finish in the background.
  */
-const holdsLiveManualLeg = (flow: TenderFlow) => flow.hasLiveLeg && !flow.hasLiveTerminalLeg;
+const holdsLiveManualLeg = (flow: TenderFlow) =>
+	!flow.hasLiveTerminalLeg &&
+	flow.hasLiveLeg &&
+	(flow.retainedRows.length === 0 ||
+		flow.liveRows.some((row) => !flow.retainedRows.some(({ id }) => id === row.id)));
 
 /** The header's Cancel payment shows while a manual leg is live and its view is not open. */
 export const offersCancelPayment = (flow: TenderFlow) =>
