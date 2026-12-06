@@ -24,7 +24,6 @@ import {
 	deferEntry,
 	dropUnsent,
 	isDeferred,
-	markReleased,
 	markSent,
 	type MoneyCommandEntry,
 	nextClaimExpiry,
@@ -224,80 +223,6 @@ it('retiring a route deletes its command, sent or not, and nothing else', async 
 	expect((await readOrderCommands(tab, 'order')).entries).toEqual([
 		expect.objectContaining({ id: 'command-a' }),
 	]);
-});
-
-const voidRoute = { ...route, kind: 'void', target: 'payment-1' } as const;
-const voidEntry = {
-	...candidate('command-v'),
-	kind: voidRoute.kind,
-	target: voidRoute.target,
-	path: 'orders/5/payments/payment-1/void',
-};
-
-it('a released void stops gating the tender, and is still journaled and awaited', async () => {
-	const tab = await open();
-	await claimRoute(tab, voidRoute, 'tab-a', voidEntry);
-	await markSent(tab, 'order', voidEntry.id, 'sha256:r1', 'tab-a');
-	expect(await firstValueFrom(observeTenderGate(tab, 'order'))).toBe(true);
-	await markReleased(tab, 'order', 'void', 'payment-1');
-	expect(await firstValueFrom(observeTenderGate(tab, 'order'))).toBe(false);
-	expect((await readOrderCommands(tab, 'order')).entries).toEqual([
-		expect.objectContaining({ id: voidEntry.id, releasedAt: expect.any(Number) }),
-	]);
-	expect(await readAwaitingAnswer(tab, 'order')).toEqual([{ kind: 'void', row: null }]);
-});
-
-it.each([route, { ...voidRoute, target: 'payment-2' }])(
-	'a released void never hides another unanswered command ($kind, $target)',
-	async (otherRoute) => {
-		const tab = await open();
-		await claimRoute(tab, voidRoute, 'tab-a', voidEntry);
-		await markSent(tab, 'order', voidEntry.id, 'sha256:r1', 'tab-a');
-		await claimRoute(tab, otherRoute, 'tab-a', {
-			...candidate('other'),
-			kind: otherRoute.kind,
-			target: otherRoute.target,
-			path: otherRoute.kind === 'close' ? 'orders/5/close' : 'orders/5/payments/payment-2/void',
-		});
-		await markSent(tab, 'order', 'other', 'sha256:r1', 'tab-a');
-		await markReleased(tab, 'order', 'void', 'payment-1', 42);
-		const { entries } = await readOrderCommands(tab, 'order');
-		expect(entries.find(({ id }) => id === voidEntry.id)?.releasedAt).toBe(42);
-		expect(entries.find(({ id }) => id === 'other')).not.toHaveProperty('releasedAt');
-		expect(await firstValueFrom(observeTenderGate(tab, 'order'))).toBe(true);
-	}
-);
-
-it('reopening a released void keeps it the same command', async () => {
-	const tab = await open();
-	await claimRoute(tab, voidRoute, 'tab-a', voidEntry);
-	await markSent(tab, 'order', voidEntry.id, 'sha256:r1', 'tab-a');
-	await markReleased(tab, 'order', 'void', 'payment-1', 42);
-	expect(await claimRoute(tab, voidRoute, 'tab-a', null)).toMatchObject({
-		status: 'open',
-		entry: { id: voidEntry.id, releasedAt: 42 },
-	});
-});
-
-it('a new command on the route after a release gates', async () => {
-	const tab = await open();
-	await claimRoute(tab, voidRoute, 'tab-a', voidEntry);
-	await markSent(tab, 'order', voidEntry.id, 'sha256:r1', 'tab-a');
-	await markReleased(tab, 'order', 'void', 'payment-1');
-	await retireRoute(tab, 'order', 'void', 'payment-1');
-	await claimRoute(tab, voidRoute, 'tab-a', { ...voidEntry, id: 'fresh' });
-	await markSent(tab, 'order', 'fresh', 'sha256:r1', 'tab-a');
-	expect(await firstValueFrom(observeTenderGate(tab, 'order'))).toBe(true);
-});
-
-it('a release never stamps a void still in pre-flight, so it gates once sent', async () => {
-	const tab = await open();
-	await claimRoute(tab, voidRoute, 'tab-a', voidEntry);
-	await markReleased(tab, 'order', 'void', 'payment-1', 42);
-	const { entries } = await readOrderCommands(tab, 'order');
-	expect(entries[0]).not.toHaveProperty('releasedAt');
-	await markSent(tab, 'order', voidEntry.id, 'sha256:r1', 'tab-a');
-	expect(await firstValueFrom(observeTenderGate(tab, 'order'))).toBe(true);
 });
 
 it('the live reads follow the journal', async () => {

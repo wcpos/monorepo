@@ -47,8 +47,6 @@ export interface MoneyCommandEntry {
 	readonly sentRevision: string | null;
 	/** Journaled offline (`deferEntry`); kept through the re-send until the store answers. */
 	readonly deferredAt?: string | null;
-	/** The cashier released the leg this command belonged to (a void the store never answered): it no longer gates the tender, and is still re-sent until the store answers it. */
-	readonly releasedAt?: number | null;
 	/**
 	 * The engine scope (one cashier's orders) that sent the command. The journal is per store and
 	 * per signed-in credential; the scope is the sending cashier's, so the command is re-sent only
@@ -254,20 +252,6 @@ export function retireRoute(
 	});
 }
 
-export function markReleased(
-	storeDB: StoreLocalDatabase,
-	orderUuid: string,
-	kind: MoneyCommandKind,
-	target: string | null,
-	at = Date.now()
-) {
-	return modifyOrder(storeDB, orderUuid, (order) => {
-		for (const entry of Object.values(order.entries))
-			if (entry.kind === kind && entry.target === target && phaseOf(entry) !== 'unsent')
-				order.entries[entry.id] = { ...entry, releasedAt: at };
-	});
-}
-
 /** Give the claim up, keeping the entry: another poster, Try again or the recovery may send it. */
 export function releaseClaim(
 	storeDB: StoreLocalDatabase,
@@ -446,13 +430,13 @@ export function observeOrderCommands(storeDB: StoreLocalDatabase, orderUuid: str
 		.pipe(map((doc) => Object.values(doc?.toJSON(true).data.orders[orderUuid]?.entries ?? {})));
 }
 
-/** An unanswered command gates the tender, whoever holds it, unless its leg was released. */
+/** A command was dispatched and has no answer, whoever holds it: a Try again in flight keeps the gate. */
 export function observeTenderGate(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string
 ): Observable<boolean> {
 	return observeOrderCommands(storeDB, orderUuid).pipe(
-		map((list) => list.some((cmd) => phaseOf(cmd) === 'unanswered' && cmd.releasedAt == null)),
+		map((entries) => entries.some((entry) => phaseOf(entry) === 'unanswered')),
 		distinctUntilChanged()
 	);
 }

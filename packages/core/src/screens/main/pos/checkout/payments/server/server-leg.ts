@@ -79,7 +79,6 @@ export interface ServerLegDeps {
 	onFinal?: (state: ServerLegState) => void;
 	/** Retire a journaled intent known not to stand (`legFinality`). */
 	retire?: (kind: 'intent', target: string) => Promise<void>;
-	markReleased?: (kind: 'void', target: string) => Promise<void>;
 }
 export interface ServerLegInput {
 	orderId: number;
@@ -673,8 +672,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			return;
 		}
 		if (!current(seq)) return;
-		// The released leg's void stays journaled for recovery but no longer gates the tender (#4026).
-		await deps.markReleased?.('void', state.row.id).catch(() => undefined);
 		event('Leg released', 'warning');
 		setState({ row });
 		await finish('released');

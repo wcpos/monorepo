@@ -19,7 +19,6 @@ import {
 	dropLeftovers,
 	dropUnsent,
 	isDeferred,
-	markReleased,
 	markSent,
 	type MoneyCommandEntry,
 	type MoneyCommandKind,
@@ -105,8 +104,6 @@ export type MoneyCommandPoster = Post & {
 	 * ran (a locked intent whose cancel's void found no row, or voided it): never re-send it.
 	 */
 	retire(kind: MoneyCommandKind, target: string | null): Promise<void>;
-	/** Stop gating the tender on this leg's command without retiring it from recovery. */
-	markReleased(kind: MoneyCommandKind, target: string | null): Promise<void>;
 };
 
 /** The entry whose re-send a refusal answered, so a recovery reads that entry's own row. */
@@ -819,8 +816,6 @@ export function moneyCommandPoster(input: {
 		defer,
 		retire: (kind: MoneyCommandKind, target: string | null) =>
 			retireRoute(input.storeDB, input.orderUuid, kind, target),
-		markReleased: (kind: MoneyCommandKind, target: string | null) =>
-			markReleased(input.storeDB, input.orderUuid, kind, target),
 		abandon: async () => {
 			const open = answered;
 			answered = [];
