@@ -539,8 +539,8 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				await deps.mirror({ payment: row, order: state.order });
 			} catch (error) {
 				if (!active()) return;
-				errorState(error);
 				if (readBeforeVoid && !readNotCaptured) set({ error: unknown });
+				else errorState(error);
 				return;
 			}
 			if (!active()) return;

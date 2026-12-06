@@ -982,6 +982,8 @@ it.each(markedRows)(
 		expect(device.leg.getState().phase).not.toBe('final');
 		expect(device.leg.getState().veto?.stalled).toBe(true);
 		expect(device.leg.getState().error?.code).toBe('PAYMENT201');
+		await device.leg.release();
+		expect(device.leg.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
 	}
 );
 
