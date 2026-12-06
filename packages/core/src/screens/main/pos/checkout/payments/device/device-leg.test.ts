@@ -1039,6 +1039,22 @@ it.each(markedRows)('T20 %s shows PAYMENT201 until the first status answer', asy
 	expect(device.leg.getState().error).toBeNull();
 });
 
+it('T21 an unreadable-hold leg whose reads all fail stalls with PAYMENT201', async () => {
+	const device = setup(true, undefined, row, undefined, {
+		read: jest.fn().mockRejectedValue(new Error('read failed')),
+		record: jest.fn(),
+		clear: jest.fn(),
+	});
+	device.get.mockRejectedValue(new Error('timeout'));
+	const start = device.leg.start();
+	await jest.advanceTimersByTimeAsync(5000);
+	await start;
+	await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * RETIRE_RETRY_MS);
+	expect(device.leg.getState().veto).toMatchObject({ unconfirmed: true, stalled: true });
+	expect(device.leg.getState().error?.code).toBe('PAYMENT201');
+	expect(device.post).not.toHaveBeenCalled();
+});
+
 it('VM15 a resumed pending row with a null mark still ends reader_session_lost', async () => {
 	const c = setup(true, undefined, { ...row, capture_veto: null });
 	await c.leg.start();
