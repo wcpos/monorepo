@@ -12,6 +12,7 @@ import { useBaseTaxLocation } from '../../hooks/use-base-tax-location';
 import { useAppState } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { refusesTaxLocationMove } from '../../pos/commands/tax-location-lock';
+import { storedValueLocks } from '../../pos/checkout/payments/stored-value/order-stored-value';
 
 const logger = getLogger(['wcpos', 'orders']);
 
@@ -43,23 +44,27 @@ export function useOrderRecord() {
 			order: ReadonlyEngineRecord<'orders'>,
 			data: Partial<OrderPayload> | ((payload: OrderPayload) => Partial<OrderPayload>)
 		): Promise<boolean> => {
+			let locked = false;
 			if (typeof data === 'function') {
 				let refused = false;
 				const changes = (payload: Record<string, unknown>) => {
 					const patch = data(payload as OrderPayload);
-					refused = taxes === 'yes' && refusesTaxLocationMove(payload, patch, base, basis);
+					locked = storedValueLocks(payload, patch);
+					refused =
+						locked || (taxes === 'yes' && refusesTaxLocationMove(payload, patch, base, basis));
 					return refused ? {} : patch;
 				};
 				const result = await localPatch({ document: order, changes }, { stampTill: false });
 				if (!refused) return !!result?.document && Object.keys(result.changes).length > 0;
-			} else if (
-				taxes !== 'yes' ||
-				!refusesTaxLocationMove((order.getLatest?.() ?? order).payload, data, base, basis)
-			) {
-				return !!(await localPatch({ document: order, data }, { stampTill: false }))?.document;
+			} else {
+				const payload = (order.getLatest?.() ?? order).payload;
+				locked = storedValueLocks(payload, data);
+				if (!locked && (taxes !== 'yes' || !refusesTaxLocationMove(payload, data, base, basis)))
+					return !!(await localPatch({ document: order, data }, { stampTill: false }))?.document;
 			}
 			const context = { orderId: order.uuid };
-			logger.warn(t('pos_cart.tax_location_locked'), { showToast: true, context });
+			const key = locked ? 'pos_cart.stored_value_locked' : 'pos_cart.tax_location_locked';
+			logger.warn(t(key), { showToast: true, context });
 			return false;
 		},
 		[localPatch, base, basis, taxes, t]

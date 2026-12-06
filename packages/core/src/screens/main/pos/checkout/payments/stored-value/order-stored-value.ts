@@ -1,5 +1,30 @@
 import { fromMinor, type SettleOptions, toMinor } from '@wcpos/order-math';
+import { type MetaDataEntry, wooMetaCarrier } from '@wcpos/sync-core';
 import { log } from '@wcpos/utils/logger';
+
+import type { ActionRefusal } from '../../../../../../extensions/actions';
+
+export const STORED_VALUE_LOCKED = {
+	deny: { reasonKey: 'pos_cart.stored_value_locked' },
+} as const satisfies ActionRefusal;
+
+export function storedValueLocks(
+	payload: { stored_value?: unknown; meta_data?: MetaDataEntry[] },
+	patch: Record<string, unknown>
+): boolean {
+	if (!orderStoredValue(payload).length) return false;
+	const has = (field: string) => field in patch;
+	if (['line_items', 'fee_lines', 'shipping_lines', 'coupon_lines'].some(has)) return true;
+	if (['currency', 'prices_include_tax', 'discount_total', 'total'].some(has)) return true;
+	if (['customer_id', 'billing', 'shipping'].some(has)) return true;
+	const meta = patch.meta_data;
+	if (!Array.isArray(meta)) return false;
+	const { taxBasedOnOverride, vatExempt } = wooMetaCarrier;
+	return (
+		taxBasedOnOverride(meta) !== taxBasedOnOverride(payload.meta_data) ||
+		vatExempt(meta) !== vatExempt(payload.meta_data)
+	);
+}
 
 export interface OrderStoredValueEntry {
 	extension: string;

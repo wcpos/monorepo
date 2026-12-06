@@ -79,6 +79,45 @@ beforeEach(() => {
 });
 
 describe('the Orders command never stamps this device on an order (Edit tab writes)', () => {
+	const held = [
+		{
+			extension: 'pw',
+			order_shape: 'reduces_total',
+			kind: 'gift_card',
+			line_id: '1',
+			code: 'PW1',
+			display: 'Gift card',
+			amount: '30.00',
+		},
+	];
+	it('Orders edit: billing change is refused while a stored-value entry is on the order', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, {
+			status: 'pos-open',
+			stored_value: held,
+			billing: { country: 'US' },
+		});
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		const warn = jest.mocked(getLogger(['test']).warn);
+		for (const data of [patch, () => patch]) {
+			warn.mockClear();
+			expect(await result.current.saveOrderFields(order, data)).toBe(false);
+			expect(warn).toHaveBeenCalledWith('pos_cart.stored_value_locked', {
+				showToast: true,
+				context: { orderId: 'order-uuid' },
+			});
+		}
+		expect(mockWrite).not.toHaveBeenCalled();
+		expect(mockStored.payload.billing).toEqual({ country: 'US' });
+	});
+	it('Orders edit: customer note still saves', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', stored_value: held });
+		const { result } = renderHook(useOrderRecord);
+		expect(await result.current.saveOrderFields(order, { customer_note: 'Collect' })).toBe(true);
+		expect(enqueued().customer_note).toBe('Collect');
+	});
 	it.each(['cashier', 'status'])(
 		'a %s update on an order with no register or till rows adds none',
 		async (write) => {

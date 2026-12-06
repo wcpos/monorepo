@@ -386,6 +386,28 @@ describe('the lines follow the rates of the address written (#1875)', () => {
 
 	const us = { country: 'US' };
 	const gb = { country: 'GB' };
+	it('customer change is refused while a stored-value entry is on the order', async () => {
+		const held = record({
+			stored_value: [
+				{
+					extension: 'pw',
+					order_shape: 'reduces_total',
+					kind: 'gift_card',
+					line_id: '1',
+					code: 'PW1',
+					display: 'Gift card',
+					amount: '30.00',
+				},
+			],
+		});
+		expect(await setCustomer(held, { billing: gb, shipping: au })).toBe(false);
+		expect(localPatch).not.toHaveBeenCalled();
+		expect(mockActionLog).toHaveBeenCalledWith(
+			'warn',
+			'pos_cart.stored_value_locked',
+			expect.objectContaining({ showToast: true })
+		);
+	});
 	const billed = (refunded = true, status = 'pos-open') =>
 		record({
 			billing: us,
