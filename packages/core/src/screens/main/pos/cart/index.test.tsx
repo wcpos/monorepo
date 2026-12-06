@@ -73,7 +73,23 @@ let mockSession: {
 	sessionsOn: false,
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => ({ loaded: true, canManageCash: true, ...mockSession }),
+	useRegisterSession: () => {
+		const value = { loaded: true, canManageCash: true, ...mockSession };
+		const { deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		return {
+			...value,
+			state: deriveRegisterState({
+				binding: { status: mockBindingStatus, failed: mockDirectoryFailed, retrying: mockRetrying },
+				sessionsOn: value.sessionsOn,
+				loaded: value.loaded,
+				session: value.session,
+				countingHere: !!value.countingHere,
+				refusedClose: !!value.refusedClose,
+			}),
+		};
+	},
 }));
 jest.mock('../../contexts/ui-settings', () => ({
 	useUISettings: () => ({ uiSettings: { openOrdersPosition: mockPosition } }),

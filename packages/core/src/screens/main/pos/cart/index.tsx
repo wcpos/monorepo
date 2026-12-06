@@ -31,6 +31,7 @@ import { useT } from '../../../../contexts/translations';
 import { useRegisterBinding } from '../../../../services/register/use-register-binding';
 import { CountingElsewhereCard, OpenRegisterCard } from './open-register-card';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { type RegisterState } from '../../../../services/register-session/register-state';
 import { RegisterBar } from './register-bar';
 import { requestRegisterPanel } from './register-panel-request';
 import { SessionHoldBanner } from '../../components/session-hold-banner';
@@ -47,6 +48,8 @@ import { CartConditionsProvider } from '../conditions/use-cart-conditions';
 import { type CurrentOrderRecord, useCurrentOrder } from '../contexts/current-order';
 
 const NEVER_CHANGES = () => () => {};
+/** The register kinds whose column is the cart; the rest show a card, the picker or loading rows. */
+const CART_KINDS = new Set<RegisterState['kind']>(['sessions-off', 'unbound', 'open', 'own-count']);
 const NOOP = () => undefined;
 const LOADING_ROWS = (
 	<View testID="cart-column-loading" className="gap-2 p-2">
@@ -73,34 +76,21 @@ function CartColumn({
 }) {
 	const { tear } = useThemeTraits();
 	const surface = isColumn ? 'bg-cart' : 'bg-background';
-	const { status: bindingStatus, failed, retrying, retry } = useRegisterBinding();
-	const {
-		sessionsOn,
-		session,
-		loaded,
-		overdue,
-		countingHere,
-		countingElsewhere,
-		refusedClose,
-		canManageCash,
-	} = useRegisterSession();
-	// Until the session loads, an open register reads as closed; show neither card nor cart.
-	const sessionLoading = sessionsOn && !loaded && bindingStatus === 'bound';
+	const { retry } = useRegisterBinding();
+	const { state, session, overdue, canManageCash } = useRegisterSession();
+	const { ownsCount } = state;
 	const [panelOpen, setPanelOpen] = React.useState(false);
 	const reopened = React.useRef<string | undefined>(undefined);
-	// This device's own count, or a close awaiting its closure write (kept for recovery), asks for
-	// the count pane once; only the focused bar opens it (the phone mounts both tabs; Codex, #3073).
-	// A close the store refused (#2016) is this till's count too: its count mark went with the close.
-	// One back at open keeps selling: the panel's band offers the retry, nothing is forced.
-	const recovering = session?.status === 'closed' || (refusedClose && session?.status !== 'open');
+	// A count this till owns (`ownsCount`, #2016) asks for the count pane once; only the focused
+	// bar opens it (the phone mounts both tabs; Codex, #3073). It runs under every column kind.
 	React.useEffect(() => {
 		// A refusal can bring back a session the till already let go: ask for its count again.
 		if (!session) reopened.current = undefined;
 		if (!session || reopened.current === session.id) return;
-		if (!(session.status === 'counting' && countingHere) && !recovering) return;
+		if (!ownsCount) return;
 		reopened.current = session.id;
 		requestRegisterPanel('count');
-	}, [session?.id, session?.status, countingHere, recovering, session]);
+	}, [session?.id, session?.status, ownsCount, session]);
 	const [pickingRegister, setPickingRegister] = React.useState(false);
 	// The open-orders list slides over the cart. Covered, the cart leaves the tab order and
 	// the accessibility tree: a keyboard or screen-reader user must not reach a line, a total
@@ -138,16 +128,11 @@ function CartColumn({
 	);
 	// The open-order tabs belong to the cart: while the column shows the register picker, the
 	// Open register card or the count instead, the tabs go with it (Paul, 2026-09-29).
-	// No register answered for this store, or the directory could not be read while unbound:
-	// the column is the gate card (board 2A, 2026-10-21). The open-order tabs stay: open carts are allowed.
-	const gateFailed = (bindingStatus === 'unknown' && failed) || retrying === 'failed';
-	const gateShown = bindingStatus === 'none' || retrying === 'none' || gateFailed;
-	const cartShown =
-		!gateShown &&
-		!(bindingStatus === 'choose' || pickingRegister || pickerRequested) &&
-		!sessionLoading &&
-		!(sessionsOn && !session && bindingStatus === 'bound') &&
-		!(session && session.status !== 'open' && !countingHere && !recovering);
+	// At the gate card (board 2A, 2026-10-21) the open-order tabs stay: open carts are allowed.
+	const gateShown = state.kind === 'gate';
+	// The cashier's own picking applies under every kind but the gate.
+	const picking = state.kind === 'choose' || pickingRegister || pickerRequested;
+	const cartShown = CART_KINDS.has(state.kind) && !picking;
 	const cartBar =
 		cartShown || gateShown ? <Slot id="pos.cart.bar" api={barApi} data={view} /> : null;
 	// The cart commands' `inCart` reads this: the column is mounted behind the picker, the card and
@@ -205,22 +190,22 @@ function CartColumn({
 				{...(cartCovered ? { inert: true } : {})}
 			>
 				<ErrorBoundary>
-					{gateShown ? (
-						<RegisterGateCard failed={gateFailed} retry={retry} />
-					) : bindingStatus === 'choose' || pickingRegister || pickerRequested ? (
+					{state.kind === 'gate' ? (
+						<RegisterGateCard failed={state.failed} retry={retry} />
+					) : picking ? (
 						<RegisterPicker
 							onBound={() => {
 								setPickingRegister(false);
 								consumeRegisterPickerRequest();
 							}}
 						/>
-					) : sessionLoading ? (
+					) : state.kind === 'loading' ? (
 						LOADING_ROWS
-					) : sessionsOn && !session && bindingStatus === 'bound' ? (
+					) : state.kind === 'closed' ? (
 						<React.Suspense fallback={LOADING_ROWS}>
 							<OpenRegisterCard onLastClosure={() => requestRegisterPanel()} />
 						</React.Suspense>
-					) : countingElsewhere ? (
+					) : state.kind === 'counting-elsewhere' ? (
 						<CountingElsewhereCard />
 					) : isColumn && receiptOrderUuid ? (
 						<React.Suspense fallback={LOADING_ROWS}>
