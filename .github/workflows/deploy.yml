@@ -389,19 +389,14 @@ jobs:
 
   # A global FIFO queue JOB lived here from
   # 2026-08-12 to 2026-08-18: with 2+ PRs active it starved every merge gate
-  # (#1265), because one holder kept the store for a whole run. Since
-  # 2026-11-13 (desk ruling, after dev-pro hit pm.max_children=32 whenever two
-  # web runs overlapped) shards queue per lane in concurrency groups
-  # (`queue: max`), so runs pipeline shard by shard instead of holding the
-  # store whole. Since 2026-11-18 (desk ruling, after the 2026-11-17
-  # saturation: ~20 laps × 6 shards since 15:00Z, VPS load ~38 on 12 cores,
-  # production slowed) shards queue in 3 slots per lane, not 6: the pairs are
-  # 1+6, 2+5 and 3+4, balanced by the medians of 24 Nov 2026 (15.3+15.6,
-  # 10.1+17.4, 14.2+16.1 = 30.9/27.5/30.3 min), so a pair takes turns.
-  # Peak is 3 shards × 2 workers = 6 browser sessions per store; a healthy
-  # lap goes from ~21–27 min to ~30–41 min. The Merge Gate poll was raised
-  # to ~240 min (merge-gate.yml, MERGE_GATE_MAX_ATTEMPTS) so a PR four runs
-  # deep waits instead of going red. Cross-run safety in the specs still applies:
+  # (#1265), because one holder kept the store for a whole run.
+  #
+  # Ruled 2026-11-27: no cross-run queue, turnstile or concurrency slot for
+  # web shards on the shared dev stores. If a store saturates,
+  # add php-fpm workers or use a bigger box. On 2026-11-25, 43 of 107 main-push
+  # shards (~40%) ran for heads a newer push had already replaced. The per-shard
+  # superseded-push check (#3834) stays.
+  # Cross-run safety in the specs still applies:
   # run-private probe records (checkout-probe.ts / search-probe.ts random
   # tokens), relative count assertions (store-agnostic E2E policy in
   # CLAUDE.md), and Playwright CI retries absorb residual contention.
@@ -411,8 +406,8 @@ jobs:
   # queue in e2e-setup's `🚦 Queue for dev-next` step, shared with
   # e2e-native.yml (scripts/wait-devnext-free.mjs). Only dispatched and
   # scheduled runs reach dev-next — PRs to next skip this suite — so the
-  # queue cannot starve a merge gate. The main lane queues in 3 store slots
-  # within a run; whole runs queue in e2e-setup since 2026-11-26.
+  # queue cannot starve a merge gate. On the main lane, whole runs queue in
+  # e2e-setup since 2026-11-26 (#3848); within a run the six shards start together.
   # dev-next is the next lane's one store (owner ruling 2026-10-19: three dev
   # stores, no fourth). Six shards logging in at once saturated it on
   # 2026-09-30 (#2321); e2e-setup now does every login and sync serially (#2324).
@@ -456,13 +451,6 @@ jobs:
         # nothing. One shard cannot produce that. A quarantine-only run is one shard too.
         shardIndex: ${{ fromJSON(needs.changes.outputs.only_specs != '' && '[1]' || (github.event_name == 'schedule' || inputs.quarantine_only) && '[1]' || '[1, 2, 3, 4, 5, 6]') }}
         shardTotal: ${{ fromJSON(needs.changes.outputs.only_specs != '' && '[1]' || (github.event_name == 'schedule' || inputs.quarantine_only) && '[1]' || '[6]') }}
-    # At most 3 web E2E shards per dev store: shards queue per lane in 3 slots (pairs 1+6, 2+5,
-    # 3+4, from the 2026-11-24 medians), never cancelled (desk rulings 2026-11-13, 2026-11-18).
-    # Why: see the comment above `e2e:`.
-    concurrency:
-      group: ${{ (github.event_name == 'schedule' || inputs.quarantine_only || needs.changes.outputs.lane == '') && format('deploy-verify-{0}-{1}', github.run_id, matrix.shardIndex) || format('e2e-store-{0}-slot-{1}', needs.changes.outputs.lane, fromJSON('[0,1,2,3,3,2,1]')[matrix.shardIndex]) }}
-      cancel-in-progress: false
-      queue: max
     steps:
       # First, before any setup: a run that belongs to neither trunk has no
       # store to test against, and guessing one is how a next-lane app was
