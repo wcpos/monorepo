@@ -7,7 +7,7 @@ import {
 } from '@wcpos/order-math';
 
 import { getDriver } from '../../../../../services/payment-drivers/registry';
-import { STORED_VALUE_METHOD_ID } from '../payments/stored-value/method';
+import { STORED_VALUE_METHOD_ID } from '../payments/stored-value/method-id';
 
 export function deviceTransports(method: PaymentMethodDescriptor | null) {
 	const hardware = method?.capture.hardware;

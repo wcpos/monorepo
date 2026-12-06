@@ -4,8 +4,9 @@ import type { PaymentMethodDescriptor } from '@wcpos/order-math';
 
 import { useT } from '../../../../../../contexts/translations';
 import { useStoredValueContract } from '../../../../hooks/use-pos-contract';
+import { STORED_VALUE_METHOD_ID } from './method-id';
 
-export const STORED_VALUE_METHOD_ID = 'wcpos_stored_value';
+export { STORED_VALUE_METHOD_ID } from './method-id';
 
 export function storedValueMethod(title: string): PaymentMethodDescriptor {
 	return {
