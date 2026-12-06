@@ -2230,6 +2230,86 @@ it('RC9b a join with no cashier cancel records nothing', async () => {
 	first.leg.stop();
 });
 
+it('RC10 a new leg that joins a row this till cancelled voids it, never captures', async () => {
+	const entries = new Map<string, boolean>();
+	const cancelRequests = {
+		read: async (id: string) => entries.get(id) ?? null,
+		record: async (id: string) => {
+			entries.set(id, true);
+		},
+	};
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const live = { ...row, id: 'live-1', status: 'authorized' } as const;
+	const conflict = refusal(409, 'wcpos_payment_in_flight', { payment_id: live.id });
+	const intent = deferred<{ data: unknown }>();
+	const post = jest
+		.fn<Promise<{ data: unknown }>, [string, unknown]>()
+		.mockReturnValueOnce(intent.promise)
+		.mockRejectedValueOnce(new Error('network'));
+	const deps = {
+		get: jest.fn(async () => ({ data: response(live) })),
+		post,
+		mirror: jest.fn(async () => {}),
+		now: Date.now,
+		setTimeout,
+		clearTimeout,
+		vetoedHolds,
+		cancelRequests,
+	};
+	const input = { orderId: 42, row, reader: 'reader', resume: false };
+	const first = createServerLeg(deps, input);
+	const started = first.start();
+	void first.cancel();
+	intent.reject(conflict);
+	await started;
+	expect(post).toHaveBeenNthCalledWith(2, 'orders/42/payments/live-1/void', { reason: 'cashier' });
+	first.stop();
+	expect(entries.has(live.id)).toBe(true);
+
+	post.mockRejectedValueOnce(conflict);
+	post.mockResolvedValueOnce({ data: response({ ...live, status: 'voided' }) });
+	const second = createServerLeg(deps, { ...input, row: { ...row, id: 'till-2' } });
+	await second.start();
+	await tick();
+	expect(post.mock.calls.some(([url]) => url.endsWith('/capture'))).toBe(false);
+	expect(post).toHaveBeenNthCalledWith(4, 'orders/42/payments/live-1/void', { reason: 'cashier' });
+	expect(second.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('RC10b a join to a row with no cancel record still captures', async () => {
+	const entries = new Map<string, boolean>([['live-1', true]]);
+	const cancelRequests = {
+		read: async (id: string) => entries.get(id) ?? null,
+		record: async (id: string) => {
+			entries.set(id, true);
+		},
+	};
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const post = jest
+		.fn<Promise<{ data: unknown }>, [string, unknown]>()
+		.mockRejectedValueOnce(refusal(409, 'wcpos_payment_in_flight', { payment_id: 'live-2' }))
+		.mockResolvedValueOnce({ data: response({ id: 'live-2', status: 'captured' }) });
+	const leg = createServerLeg(
+		{
+			get: jest.fn(async () => ({ data: response({ id: 'live-2', status: 'authorized' }) })),
+			post,
+			mirror: jest.fn(async () => {}),
+			now: Date.now,
+			setTimeout,
+			clearTimeout,
+			vetoedHolds,
+			cancelRequests,
+		},
+		{ orderId: 42, row: { ...row, id: 'till-2' }, reader: 'reader', resume: false }
+	);
+	await leg.start();
+	await tick();
+	expect(post.mock.calls).toEqual([
+		['orders/42/payments/till-2/intent', expect.anything()],
+		['orders/42/payments/live-2/capture', { context: {} }],
+	]);
+});
+
 it('UV1 a cashier void answered 502 is re-sent once a status read shows the leg still pending', async () => {
 	const c = setup(true);
 	c.fail('void', refusal(502, 'wcpos_provider_error'));

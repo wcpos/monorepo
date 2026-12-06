@@ -703,7 +703,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 					? { message: hold.message, held: true }
 					: { message: null, held: true, unconfirmed: true as const };
 			setState({ veto, cancelRequested: true });
-		} else if (!joined && !state.cancelRequested && deps.cancelRequests) {
+		} else if (!state.cancelRequested && deps.cancelRequests) {
 			// A cancel the store never recorded must not be forgotten by a reload (#4015).
 			const cancelled = await deps.cancelRequests.read(rowId).catch(() => null);
 			if (!active()) return;
