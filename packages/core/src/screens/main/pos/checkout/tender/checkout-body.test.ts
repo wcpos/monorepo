@@ -29,7 +29,7 @@ function flowWith(overrides: Partial<TenderFlow> = {}): TenderFlow {
 		balanceMinor: 1000,
 		unansweredAttempt: null,
 		state: initialTenderState,
-		commands: { dispatch: jest.fn() },
+		commands: { dispatch: jest.fn(), takeTender: jest.fn(async () => {}) },
 		...overrides,
 	} as TenderFlow;
 }
@@ -102,7 +102,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 	type Case = [
 		string,
 		Partial<TenderFlow>,
-		'leave' | 'request-cancel' | 'nothing',
+		'takeTender' | 'leave' | 'request-cancel' | 'nothing',
 		boolean,
 		CheckoutBody,
 	];
@@ -133,7 +133,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 		[
 			'a captured terminal payment alone lets the cashier leave',
 			{ ...retainedCard, balanceMinor: 0 },
-			'leave',
+			'takeTender',
 			false,
 			'done',
 		],
@@ -147,7 +147,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 		[
 			"a completed sale's counted cash is not cancelled on leave",
 			{ liveRows: [cash], retainedRows: [{ ...cash }], balanceMinor: 0 },
-			'leave',
+			'takeTender',
 			false,
 			'done',
 		],
@@ -212,6 +212,7 @@ describe('leaveOrCancel and offersCancelPayment', () => {
 		} else {
 			expect(flow.commands.dispatch).not.toHaveBeenCalled();
 		}
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(action === 'takeTender' ? 1 : 0);
 		expect(offersCancelPayment(flow)).toBe(offers);
 	});
 });
