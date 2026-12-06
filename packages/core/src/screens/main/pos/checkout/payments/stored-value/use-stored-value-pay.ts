@@ -22,6 +22,7 @@ import {
 	type StoredValueConfirmOutcome,
 } from './confirm';
 import { storedValueOfflineText, storedValueRefusalText } from './refusal';
+import { returnStoredValueSale } from './return-sale';
 
 import type { StoredValueContract } from '../../../../hooks/use-pos-contract';
 import type { StoredValueQuote } from './quote';
@@ -55,6 +56,7 @@ export function useStoredValuePay(input: {
 		onRefusal,
 	} = input;
 	const t = useT();
+	const removing = React.useRef(false);
 	const [sales, setSales] = React.useState<StoredValueSale[]>([]);
 	React.useEffect(() => {
 		if (!contract) return;
@@ -117,6 +119,38 @@ export function useStoredValuePay(input: {
 			);
 		} else checking();
 	}
+	async function remove(confirmKey: string) {
+		if (removing.current) return;
+		if (!online) return onRefusal(storedValueOfflineText(t));
+		if (input.hasLiveLeg || takenLegs(input.rows).length)
+			return onRefusal(storedValueRefusalText({ code: 'tender_taken' }, t));
+		removing.current = true;
+		try {
+			const sale = (await readStoredValueSales(storeDB, uuid)).find(
+				(entry) => entry.body.confirm_key === confirmKey
+			);
+			if (!sale) return;
+			const answer = await returnStoredValueSale(http, storeDB, sale);
+			if (answer.kind !== 'returned')
+				return onRefusal(
+					storedValueRefusalText(
+						{ code: answer.kind === 'refused' ? answer.code : 'host_error' },
+						t
+					)
+				);
+			if (orderId !== null) {
+				try {
+					await refreshOrderRecord(runtime.engine, orderId);
+				} catch (error) {
+					getLogger(['wcpos', 'pos', 'stored-value']).warn('Unconfirmed order refresh failed', {
+						context: { error },
+					});
+				}
+			}
+		} finally {
+			removing.current = false;
+		}
+	}
 	async function pay() {
 		if (!online) return onRefusal(storedValueOfflineText(t));
 		if (orderId === null) return onRefusal(t('pos_checkout.order_not_on_store_yet'));
@@ -162,6 +196,7 @@ export function useStoredValuePay(input: {
 	}
 	return {
 		sales,
+		remove,
 		settle,
 		pay,
 		get canPay() {

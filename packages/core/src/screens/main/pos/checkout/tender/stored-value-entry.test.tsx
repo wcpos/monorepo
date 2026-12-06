@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import { createTestT } from '../../../../../../jest/translate';
 import { StoredValueEntry } from './stored-value-entry';
@@ -10,6 +10,7 @@ const mockT = createTestT();
 jest.mock('../../../../../contexts/translations', () => ({ useT: () => mockT }));
 const entry = {
 	sales: [],
+	remove: jest.fn(),
 	code: '123',
 	checking: false,
 	quote: null,
@@ -108,4 +109,44 @@ it('check is disabled with an empty code', () => {
 	expect(screen.getByTestId('checkout-stored-value-check').getAttribute('aria-disabled')).toBe(
 		'true'
 	);
+});
+
+describe('Remove', () => {
+	const sale = {
+		orderUuid: 'order',
+		saleId: 'order:sv:0',
+		state: 'confirmed',
+		display: 'Gift card',
+		amount: '12.00',
+		balanceAfter: '0.00',
+		lineId: '1',
+		sentAt: '',
+		body: {
+			confirm_key: 'first',
+			order_id: 42,
+			draft_rev: 'rev',
+			redeem: '12.00',
+			instrument: { extension: 'pw', identifier_type: 'code', code: '1234', mode: 'follow' },
+		},
+	} as const;
+	it('Remove on a confirmed sale calls remove with its key', () => {
+		const sales = [
+			sale,
+			{ ...sale, saleId: 'order:sv:1', body: { ...sale.body, confirm_key: 'second' } },
+		];
+		render(<StoredValueEntry entry={{ ...entry, sales }} format={format} />);
+		const buttons = screen.getAllByTestId('checkout-stored-value-remove');
+		expect(buttons.map((button) => button.textContent)).toEqual(['Remove', 'Remove']);
+		fireEvent.click(buttons[1]);
+		expect(entry.remove.mock.calls).toEqual([['second']]);
+	});
+	it('a sent entry shows no Remove', () => {
+		render(
+			<StoredValueEntry
+				entry={{ ...entry, sales: [{ ...sale, state: 'sent', amount: null, lineId: null }] }}
+				format={format}
+			/>
+		);
+		expect(screen.queryByTestId('checkout-stored-value-remove')).toBeNull();
+	});
 });

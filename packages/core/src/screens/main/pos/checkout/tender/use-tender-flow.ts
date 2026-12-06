@@ -224,7 +224,7 @@ export interface TenderFlow extends LedgerView {
 	fieldErrors: Record<string, string>;
 	storedValue?:
 		| (NonNullable<ReturnType<typeof useStoredValue>> &
-				Pick<NonNullable<ReturnType<typeof useStoredValuePay>>, 'sales'>)
+				Pick<NonNullable<ReturnType<typeof useStoredValuePay>>, 'sales' | 'remove'>)
 		| null;
 	storedValuePay?: ReturnType<typeof useStoredValuePay>;
 
@@ -1879,7 +1879,12 @@ export function useTenderFlow(
 			saveState,
 			fieldValues,
 			fieldErrors,
-			storedValue: storedValue && { ...storedValue, sales: storedValuePay?.sales ?? [] },
+			storedValue: storedValue &&
+				storedValuePay && {
+					...storedValue,
+					sales: storedValuePay.sales,
+					remove: storedValuePay.remove,
+				},
 			storedValuePay,
 			invoiceSent,
 			unansweredAttempt,

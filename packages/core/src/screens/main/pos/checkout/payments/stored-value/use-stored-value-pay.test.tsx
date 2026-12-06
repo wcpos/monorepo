@@ -8,15 +8,20 @@ import type { StoreDatabase } from '@wcpos/database';
 import type { PaymentRow } from '@wcpos/order-math';
 import { storedValueRevision } from '@wcpos/query';
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
-import { readStoredValueSales, recordStoredValueSent } from '@wcpos/query/store-local';
+import {
+	markStoredValueConfirmed,
+	readStoredValueSales,
+	recordStoredValueSent,
+} from '@wcpos/query/store-local';
 import { getLogger } from '@wcpos/utils/logger';
 
-import { postStoredValueConfirm, replayStoredValueConfirm } from './confirm';
+import { postStoredValueConfirm, replayStoredValueConfirm, unconfirmStoredValue } from './confirm';
 import { useStoredValuePay } from './use-stored-value-pay';
 
 jest.mock('./confirm', () => ({
 	postStoredValueConfirm: jest.fn(),
 	replayStoredValueConfirm: jest.fn(),
+	unconfirmStoredValue: jest.fn(),
 }));
 jest.mock('@wcpos/query', () => ({ storedValueRevision: jest.fn() }));
 jest.mock('@wcpos/query/record-readers', () => ({ refreshOrderRecord: jest.fn() }));
@@ -362,4 +367,97 @@ it('contract null never touches the stored-value doc', () => {
 	expect(observe).not.toHaveBeenCalled();
 	expect(replay).not.toHaveBeenCalled();
 	expect(post).not.toHaveBeenCalled();
+});
+
+describe('remove', () => {
+	const key = frozen.body.confirm_key;
+	const unconfirm = jest.mocked(unconfirmStoredValue);
+	beforeEach(async () => {
+		await recordStoredValueSent(db, frozen);
+		await markStoredValueConfirmed(db, frozen.orderUuid, key, confirmed);
+		unconfirm.mockReset().mockResolvedValue({ kind: 'unconfirmed' });
+	});
+	function remove(overrides: Partial<Input> = {}, confirmKey = key) {
+		const { result } = mount(overrides);
+		return act(async () => {
+			await result.current!.remove(confirmKey);
+		});
+	}
+	function expectNoRequest() {
+		expect(unconfirm).not.toHaveBeenCalled();
+		expect(post).not.toHaveBeenCalled();
+		expect(replay).not.toHaveBeenCalled();
+		expect(revision).not.toHaveBeenCalled();
+		expect(refresh).not.toHaveBeenCalled();
+	}
+	it('remove returns the credit before any tender', async () => {
+		let entriesAtRefresh: Awaited<ReturnType<typeof sales>> | undefined;
+		refresh.mockImplementationOnce(async () => {
+			entriesAtRefresh = await sales();
+			return 'refreshed';
+		});
+		await remove();
+		expect(unconfirm).toHaveBeenCalledWith(http, frozen.saleId, key);
+		expect(await sales()).toEqual([]);
+		expect(refresh).toHaveBeenCalledWith(runtime.engine, 1842);
+		expect(entriesAtRefresh).toEqual([]);
+		expect(onRefusal).not.toHaveBeenCalled();
+		expect(post).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ rows: [{ method_id: 'cash', amount: '5.00', id: 'leg', status: 'captured' } as PaymentRow] },
+		{ hasLiveLeg: true },
+	])('a taken tender blocks remove', async (overrides) => {
+		const before = await sales();
+		await remove(overrides);
+		expectNoRequest();
+		expect(onRefusal).toHaveBeenCalledWith('pos_checkout.stored_value_tender_taken');
+		expect(await sales()).toEqual(before);
+	});
+	it('remove offline sends nothing', async () => {
+		const before = await sales();
+		await remove({ online: false, hasLiveLeg: true });
+		expectNoRequest();
+		expect(onRefusal).toHaveBeenCalledWith('pos_checkout.stored_value_offline');
+		expect(await sales()).toEqual(before);
+	});
+	it('a missing key sends nothing', async () => {
+		const before = await sales();
+		await remove({}, 'other');
+		expectNoRequest();
+		expect(onRefusal).not.toHaveBeenCalled();
+		expect(await sales()).toEqual(before);
+	});
+	it.each([
+		['tender_taken', 'tender_taken'],
+		['sale_completed', 'refused'],
+		['key_reused', 'key_reused'],
+		['busy', 'busy'],
+	])('a refused remove keeps the entry: %s', async (code, sentence) => {
+		const before = await sales();
+		unconfirm.mockResolvedValue({ kind: 'refused', code });
+		await remove();
+		expect(await sales()).toEqual(before);
+		expect(onRefusal).toHaveBeenCalledWith(`pos_checkout.stored_value_${sentence}`);
+		expect(refresh).not.toHaveBeenCalled();
+	});
+	it('an unanswered remove keeps the entry', async () => {
+		const before = await sales();
+		unconfirm.mockResolvedValue({ kind: 'unknown' });
+		await remove();
+		expect(await sales()).toEqual(before);
+		expect(onRefusal).toHaveBeenCalledWith('pos_checkout.stored_value_host_error');
+		expect(refresh).not.toHaveBeenCalled();
+	});
+	it('a second remove while one runs sends nothing', async () => {
+		const { result } = mount();
+		await act(async () => {
+			const first = result.current!.remove(key);
+			await result.current!.remove(key);
+			await first;
+		});
+		expect(unconfirm).toHaveBeenCalledTimes(1);
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(onRefusal).not.toHaveBeenCalled();
+	});
 });

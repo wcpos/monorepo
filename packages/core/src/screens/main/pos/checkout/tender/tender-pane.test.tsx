@@ -298,8 +298,15 @@ it('stored-value Pay: disabled without a quote, enabled with one', () => {
 			clear: jest.fn(),
 			setCode: jest.fn(),
 			sales: [],
+			remove: jest.fn(),
 		},
-		storedValuePay: { sales: [], settle: jest.fn(), pay: jest.fn(), canPay: false },
+		storedValuePay: {
+			sales: [],
+			remove: jest.fn(),
+			settle: jest.fn(),
+			pay: jest.fn(),
+			canPay: false,
+		},
 	};
 	const { rerender } = render(<TenderPane flow={flow} format={String} />);
 	expect(screen.getByTestId('checkout-commit').hasAttribute('disabled')).toBe(true);

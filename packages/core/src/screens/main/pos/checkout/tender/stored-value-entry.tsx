@@ -23,9 +23,18 @@ export function StoredValueEntry({
 		<View className="w-full max-w-md gap-3">
 			{entry.sales.map(({ state, body, display, amount }) =>
 				state === 'confirmed' ? (
-					<Text key={body.confirm_key} testID="checkout-stored-value-taken">
-						{t('pos_checkout.stored_value_taken', { display, amount: format(amount!) })}
-					</Text>
+					<View key={body.confirm_key} className="flex-row items-center gap-2">
+						<Text testID="checkout-stored-value-taken">
+							{t('pos_checkout.stored_value_taken', { display, amount: format(amount!) })}
+						</Text>
+						<Button
+							variant="outline"
+							testID="checkout-stored-value-remove"
+							onPress={() => void entry.remove(body.confirm_key)}
+						>
+							<ButtonText>{t('common.remove')}</ButtonText>
+						</Button>
+					</View>
 				) : (
 					<Text key={body.confirm_key}>{t('pos_checkout.stored_value_still_checking')}</Text>
 				)
