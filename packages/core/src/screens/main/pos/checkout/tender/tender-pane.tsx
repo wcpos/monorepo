@@ -1066,15 +1066,16 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 					testID="checkout-commit"
 					loading={saving || flow.running === 'takeTender'}
 					disabled={
-						!method ||
-						Boolean(flow.storedValue) ||
-						busy ||
-						// A cash due rounded to nothing still settles the sale.
-						(figures.entryAppliedMinor <= 0 && figures.roundingMinor === 0) ||
-						needsReader ||
-						Boolean(reason) ||
-						noChange ||
-						missing !== null
+						flow.storedValue
+							? !method || busy || !flow.storedValuePay?.canPay
+							: !method ||
+								busy ||
+								// A cash due rounded to nothing still settles the sale.
+								(figures.entryAppliedMinor <= 0 && figures.roundingMinor === 0) ||
+								needsReader ||
+								Boolean(reason) ||
+								noChange ||
+								missing !== null
 					}
 					onPress={() => void flow.commands.takeTender()}
 				>

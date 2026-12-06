@@ -7,13 +7,13 @@ import { Text } from '@wcpos/components/text';
 
 import { useT } from '../../../../../contexts/translations';
 
-import type { useStoredValue } from '../payments/stored-value/use-stored-value';
+import type { TenderFlow } from './use-tender-flow';
 
 export function StoredValueEntry({
 	entry,
 	format,
 }: {
-	entry: NonNullable<ReturnType<typeof useStoredValue>>;
+	entry: NonNullable<TenderFlow['storedValue']>;
 	format: (amount: string) => string;
 }) {
 	const t = useT();
@@ -21,6 +21,15 @@ export function StoredValueEntry({
 	const label = t('pos_checkout.stored_value_code');
 	return (
 		<View className="w-full max-w-md gap-3">
+			{entry.sales.map(({ state, body, display, amount }) =>
+				state === 'confirmed' ? (
+					<Text key={body.confirm_key} testID="checkout-stored-value-taken">
+						{t('pos_checkout.stored_value_taken', { display, amount: format(amount!) })}
+					</Text>
+				) : (
+					<Text key={body.confirm_key}>{t('pos_checkout.stored_value_still_checking')}</Text>
+				)
+			)}
 			<View className="gap-1">
 				<Text variant="help">{label}</Text>
 				<Input

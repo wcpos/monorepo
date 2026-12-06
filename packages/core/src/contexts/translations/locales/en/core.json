@@ -2954,6 +2954,8 @@
 	"pos_checkout.stored_value_title": "Gift card or store credit",
 	"pos_checkout.stored_value_code": "Card or credit code",
 	"pos_checkout.stored_value_check": "Check",
+	"pos_checkout.stored_value_taken": "{display}: {amount} taken",
+	"pos_checkout.stored_value_still_checking": "Still checking this code with the store. Press Pay again.",
 	"pos_checkout.stored_value_quote": "{display}: {applied} applied, {left} left",
 	"pos_checkout.stored_value_quote_no_balance": "{display}: {applied} applied",
 	"pos_checkout.stored_value_refused": "The store refused this card.",

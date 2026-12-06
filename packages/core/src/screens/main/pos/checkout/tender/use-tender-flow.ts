@@ -31,7 +31,11 @@ import {
 	useDocField,
 	useRecordField,
 } from '@wcpos/query';
-import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
+import {
+	observeStoredValueSales,
+	observeTenderGate,
+	resolveCompletionAttempt,
+} from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
@@ -82,6 +86,7 @@ import { useExclusive } from '../../../hooks/use-exclusive';
 import { usePaymentMethods } from '../../../hooks/use-payment-methods';
 import { STORED_VALUE_METHOD_ID, useWithStoredValue } from '../payments/stored-value/method';
 import { useStoredValue } from '../payments/stored-value/use-stored-value';
+import { useStoredValuePay } from '../payments/stored-value/use-stored-value-pay';
 import { usePaymentGateways } from '../../../hooks/use-payment-gateways';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
@@ -217,7 +222,11 @@ export interface TenderFlow extends LedgerView {
 	fieldValues: DeclaredValues;
 	/** `wcpos_fields_invalid` lines keyed by component id, `_form` for the gateway's own. */
 	fieldErrors: Record<string, string>;
-	storedValue?: ReturnType<typeof useStoredValue>;
+	storedValue?:
+		| (NonNullable<ReturnType<typeof useStoredValue>> &
+				Pick<NonNullable<ReturnType<typeof useStoredValuePay>>, 'sales'>)
+		| null;
+	storedValuePay?: ReturnType<typeof useStoredValuePay>;
 
 	terminal: TenderTerminal;
 	commands: TenderCommands;
@@ -636,6 +645,7 @@ export function useTenderFlow(
 	);
 
 	const storedValue = useStoredValue({
+		observeSales: () => observeStoredValueSales(storeDB, order.uuid),
 		contract: storedValueContract,
 		selected: method?.id === STORED_VALUE_METHOD_ID,
 		orderUuid: order.uuid,
@@ -881,6 +891,7 @@ export function useTenderFlow(
 		[exclusive, runRetry]
 	);
 
+	const confirmedZero = React.useRef(false);
 	const runPress = React.useCallback(async () => {
 		if (
 			unansweredCommand ||
@@ -892,6 +903,7 @@ export function useTenderFlow(
 		// Only a tile that settles later asks (rule 1); a disabled one is refused below, with its reason.
 		// A zero-balance press takes no money: it goes straight to the close, which refuses offline itself.
 		if (
+			!confirmedZero.current &&
 			balanceMinor !== 0 &&
 			tiles.find((tile) => tile.method.id === method?.id)?.settlesLater &&
 			method
@@ -970,7 +982,7 @@ export function useTenderFlow(
 								: 'terminal',
 				completing: sale.completing,
 				settledOrderStatus,
-				settledOrderGateway: method?.id,
+				settledOrderGateway: method?.capture.mode === 'stored_value' ? undefined : method?.id,
 			};
 			const saveProvenance = async (paymentId?: string) => {
 				if (!sale.completing) return;
@@ -1299,9 +1311,9 @@ export function useTenderFlow(
 					reachable,
 					amounts: {
 						kind: 'entry',
-						expectedBalanceMinor: balanceMinor,
-						amountMinor: enteredLegMinor,
-						tenderedMinor: entryMinor,
+						expectedBalanceMinor: confirmedZero.current ? 0 : balanceMinor,
+						amountMinor: confirmedZero.current ? 0 : enteredLegMinor,
+						tenderedMinor: confirmedZero.current ? 0 : entryMinor,
 						captureMode: method?.capture.mode ?? null,
 						reachable,
 					},
@@ -1383,9 +1395,62 @@ export function useTenderFlow(
 		tiles,
 		liveRows,
 	]);
+	const zeroBalance = balanceMinor === 0 && !unansweredAttempt && !terminalLeg;
+	const onRefusal = React.useCallback(
+		(sentence: string) => logger.info(sentence, { showToast: true, context: orderContext }),
+		[orderContext]
+	);
+	const storedValuePay = useStoredValuePay({
+		contract: storedValueContract,
+		runtime: ctx.runtime,
+		storeDB,
+		http,
+		order,
+		orderId: payload.id ?? null,
+		online: reachable,
+		zeroBalance,
+		rows,
+		hasLiveLeg: liveRows.length > 0,
+		quote: storedValue?.quote ?? null,
+		requote: () => storedValue?.check() ?? Promise.resolve(null),
+		onRefusal,
+		onConfirmed: async (remaining, refresh) => {
+			const latest = order.getLatest().payload;
+			if (
+				refresh === 'refreshed' &&
+				remaining.trim() &&
+				Number.isFinite(Number(remaining)) &&
+				toMinor(remaining, dp) === 0 &&
+				toMinor(derive(latest.total, readLedger(latest.meta_data), methods, { dp }).balance, dp) ===
+					0
+			) {
+				confirmedZero.current = true;
+				try {
+					return await runPress();
+				} finally {
+					confirmedZero.current = false;
+				}
+			}
+			storedValue?.clear();
+			splitting.leave({ type: 'back' });
+			setTenderMethod(order.uuid, null);
+		},
+	});
 	const takeTender = React.useCallback(
-		() => (storedValue ? Promise.resolve() : exclusive('takeTender', runPress)),
-		[exclusive, runPress, storedValue]
+		() =>
+			exclusive('takeTender', async () => {
+				if (zeroBalance) {
+					if (storedValuePay && !(await storedValuePay.settle({ dropNotFound: true }))) {
+						onRefusal(t('pos_checkout.stored_value_still_checking'));
+						return;
+					}
+				} else if (storedValue) {
+					if (balanceMinor > 0 && storedValuePay?.canPay) return storedValuePay.pay();
+					return;
+				}
+				await runPress();
+			}),
+		[exclusive, zeroBalance, storedValuePay, onRefusal, t, storedValue, balanceMinor, runPress]
 	);
 
 	// A mounted tender is a checkout member: a restart restores the tender from a live ledger
@@ -1814,7 +1879,8 @@ export function useTenderFlow(
 			saveState,
 			fieldValues,
 			fieldErrors,
-			storedValue,
+			storedValue: storedValue && { ...storedValue, sales: storedValuePay?.sales ?? [] },
+			storedValuePay,
 			invoiceSent,
 			unansweredAttempt,
 			unansweredCommand,
@@ -1868,6 +1934,7 @@ export function useTenderFlow(
 			setFieldValues,
 			fieldErrors,
 			storedValue,
+			storedValuePay,
 			invoiceSent,
 			cancelInvoice,
 			unansweredAttempt,

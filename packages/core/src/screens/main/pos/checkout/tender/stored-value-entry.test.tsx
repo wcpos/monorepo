@@ -9,6 +9,7 @@ import { StoredValueEntry } from './stored-value-entry';
 const mockT = createTestT();
 jest.mock('../../../../../contexts/translations', () => ({ useT: () => mockT }));
 const entry = {
+	sales: [],
 	code: '123',
 	checking: false,
 	quote: null,
@@ -18,6 +19,53 @@ const entry = {
 	setCode: jest.fn(),
 };
 const format = (amount: string) => `$${amount}`;
+
+it('taken rows list each confirmed sale', () => {
+	const sale = {
+		orderUuid: 'order',
+		saleId: 'order:sv:0',
+		state: 'confirmed' as const,
+		display: 'Gift card ••••1234',
+		amount: '12.00',
+		balanceAfter: '0.00',
+		lineId: '1',
+		sentAt: '',
+		body: {
+			confirm_key: 'first',
+			order_id: 42,
+			draft_rev: 'rev',
+			redeem: '12.00',
+			instrument: {
+				extension: 'pw',
+				identifier_type: 'code' as const,
+				code: '1234',
+				mode: 'follow' as const,
+			},
+		},
+	};
+	const sales = [
+		sale,
+		{
+			...sale,
+			body: { ...sale.body, confirm_key: 'second' },
+			display: 'Store credit',
+			amount: '7.00',
+		},
+		{
+			...sale,
+			body: { ...sale.body, confirm_key: 'pending' },
+			state: 'sent' as const,
+			amount: null,
+		},
+	];
+	render(<StoredValueEntry entry={{ ...entry, sales }} format={format} />);
+	expect(
+		screen.getAllByTestId('checkout-stored-value-taken').map((row) => row.textContent)
+	).toEqual(['Gift card ••••1234: $12.00 taken', 'Store credit: $7.00 taken']);
+	expect(
+		screen.getByText('Still checking this code with the store. Press Pay again.')
+	).toBeTruthy();
+});
 
 it('shows display, applied and balance left', () => {
 	const quote = {

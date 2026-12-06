@@ -8,6 +8,7 @@ import { TONE } from '@wcpos/components/lib/tone';
 import type { PaymentMethodDescriptor } from '@wcpos/order-math';
 
 import { method as deviceMethod } from '../payments/device/fixtures.test-utils';
+import { storedValueMethod } from '../payments/stored-value/method';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
 import { initialTenderState, type TenderFlowAction, tenderReducer } from './tender-state';
@@ -282,6 +283,51 @@ function makeFlow(count = 1): TenderFlow {
 		confirmDialog: null,
 	});
 }
+it('stored-value Pay: disabled without a quote, enabled with one', () => {
+	const card = storedValueMethod('Gift card');
+	const flow = {
+		...makeFlow(),
+		method: card,
+		saveState: null,
+		storedValue: {
+			code: '123',
+			checking: false,
+			quote: null,
+			refusal: null,
+			check: jest.fn(),
+			clear: jest.fn(),
+			setCode: jest.fn(),
+			sales: [],
+		},
+		storedValuePay: { sales: [], settle: jest.fn(), pay: jest.fn(), canPay: false },
+	};
+	const { rerender } = render(<TenderPane flow={flow} format={String} />);
+	expect(screen.getByTestId('checkout-commit').hasAttribute('disabled')).toBe(true);
+	const quote = {
+		kind: 'quoted' as const,
+		saleId: 'order:sv:0',
+		extension: 'pw',
+		code: '123',
+		display: 'Gift card',
+		applied: '12.00',
+		remaining: '80.95',
+		amountDue: '92.95',
+		balanceAfter: null,
+		orderRev: 'rev',
+	};
+	rerender(
+		<TenderPane
+			flow={{
+				...flow,
+				storedValue: { ...flow.storedValue, quote },
+				storedValuePay: { ...flow.storedValuePay, canPay: true },
+			}}
+			format={String}
+		/>
+	);
+	expect(screen.getByTestId('checkout-commit').hasAttribute('disabled')).toBe(false);
+});
+
 // The pane while saving is the keypad it is about to be, inert: the save settling must not
 // swap one layout for another under the cashier's eyes.
 it.each([0, 1])('draws the inert keypad while saving (%s tiles)', (count) => {

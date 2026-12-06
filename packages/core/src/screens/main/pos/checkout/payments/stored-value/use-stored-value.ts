@@ -1,5 +1,9 @@
 import * as React from 'react';
 
+import { firstValueFrom } from 'rxjs';
+
+import type { observeStoredValueSales } from '@wcpos/query/store-local';
+
 import { useT } from '../../../../../../contexts/translations';
 import { quoteStoredValue, type StoredValueQuote } from './quote';
 import { storedValueOfflineText, storedValueRefusalText } from './refusal';
@@ -19,6 +23,7 @@ export function useStoredValue({
 	contract,
 	selected,
 	orderUuid,
+	observeSales,
 	orderId,
 	online,
 	http,
@@ -27,6 +32,7 @@ export function useStoredValue({
 	contract: StoredValueContract | null;
 	selected: boolean;
 	orderUuid: string;
+	observeSales: () => ReturnType<typeof observeStoredValueSales>;
 	orderId: number | null;
 	online: boolean;
 	http: Parameters<typeof quoteStoredValue>[0];
@@ -34,7 +40,7 @@ export function useStoredValue({
 }) {
 	const t = useT();
 	const [state, setState] = React.useState(empty);
-	const saleId = contract && selected ? `${orderUuid}:sv:0` : null;
+	const saleId = contract && selected ? `${orderUuid}:sv` : null;
 	const [previousSale, setPreviousSale] = React.useState(saleId);
 	const request = React.useRef<symbol | null>(null);
 	if (previousSale !== saleId) {
@@ -55,29 +61,32 @@ export function useStoredValue({
 	}
 	async function check() {
 		const code = state.code.trim();
-		if (!code || state.checking || !contract || !saleId) return;
+		if (!code || state.checking || !contract || !saleId) return null;
 		if (!online || orderId === null) {
 			const refusal = !online
 				? storedValueOfflineText(t)
 				: t('pos_checkout.order_not_on_store_yet');
 			setState({ ...state, quote: null, refusal });
 			onQuoted(null);
-			return;
+			return null;
 		}
 		const current = Symbol();
 		request.current = current;
 		setState({ ...state, checking: true });
+		const sales = await firstValueFrom(observeSales());
+		if (current !== request.current) return null;
 		const answer = await quoteStoredValue(http, {
-			saleId,
+			saleId: `${saleId}:${sales.filter((sale) => sale.state === 'confirmed').length}`,
 			orderId,
 			code,
 			extensions: contract.extensions,
 		});
-		if (current !== request.current) return;
+		if (current !== request.current) return null;
 		const quote = answer.kind === 'quoted' ? answer : null;
 		const refusal = answer.kind === 'refused' ? storedValueRefusalText(answer, t) : null;
 		setState({ ...state, checking: false, quote, refusal });
 		onQuoted(quote?.applied ?? null);
+		return quote;
 	}
 	return { ...state, setCode, check, clear: () => setCode('') };
 }
