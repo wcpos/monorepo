@@ -130,10 +130,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let sequence = 0;
 	let vetoVoids = 0;
-	let cashierVoids = 0;
-	// A void that reached the server and failed with no store decision: the next status read
-	// decides whether it is re-sent (#4011).
-	let voidUnanswered = false;
 	let stopped = false;
 	let restored = !input.resume || !deps.vetoedHolds;
 	let captureAttempted = false;
@@ -237,18 +233,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 				return;
 			}
 		}
-		// A void the server never recorded is re-sent once a status read shows the leg still live,
-		// capped like a vetoed void (#3894); then the cashier may release the leg (#4011).
-		if (route === 'status' && voidUnanswered && !isFinalPaymentStatus(state.row.status)) {
-			if (state.row.void_requested_at) voidUnanswered = false;
-			else if (cashierVoids < VETO_VOID_MAX_ATTEMPTS) {
-				schedule(VETO_VOID_RETRY_MS, 'void');
-				return;
-			} else {
-				voidUnanswered = false;
-				setState({ releaseAvailable: true });
-			}
-		}
 		if (
 			state.row.status === 'authorized' &&
 			!state.cancelRequested &&
@@ -307,7 +291,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			}
 			vetoVoids++;
 		}
-		if (route === 'void' && !state.veto) cashierVoids++;
 		clearTimer();
 		const seq = ++sequence;
 		const url = `orders/${input.orderId}/payments/${state.row.id}/${route}`;
@@ -367,7 +350,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			if (seq === sequence) inFlight = null;
 		}
 		if (!applied) return;
-		if (route === 'void') voidUnanswered = false;
 		setState({
 			phase: 'polling',
 			capturing: false,
@@ -563,7 +545,6 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		if (route === 'capture') captureAttempted = false;
 		// An intent, or a void refused before it left the till, is re-sent: a status read cannot
 		// answer it, and would capture the authorization the cashier cancelled.
-		if (route === 'void' && refused === null && !state.veto) voidUnanswered = true;
 		const resend = route === 'intent' || (route === 'void' && refused !== null);
 		setState({
 			capturing: false,
