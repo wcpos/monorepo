@@ -28,7 +28,7 @@ import { DEVICE_ZONE, inZone } from '../../hooks/store-zone';
 import { useStoreDay } from '../../hooks/use-store-day';
 import { convertUTCStringToLocalDate } from '../../hooks/use-local-date';
 import { recordRegisterFact, useRegisterActor } from './audit';
-import { deriveRegisterState } from './register-state';
+import { deriveRegisterAllowed, deriveRegisterState } from './register-state';
 import { useStoreSession } from '../../contexts/app-state';
 import { useRegisterBinding } from '../register/use-register-binding';
 
@@ -125,6 +125,8 @@ export function useRegisterSession() {
 	const figuresPending = !!data?.figuresPending;
 	const loaded = !sessionsOn || data !== null;
 	const countingHere = !!data?.countingHere;
+	const canManageCash = !capabilities || capabilities.includes('manage_woocommerce_pos_cash');
+	const sessionUnreachable = !!data?.sessionUnreachable;
 	// Ask the existing bridge to refresh external state; it debounces requests across consumers.
 	const baselineStale = !!data?.baselineStale;
 	React.useEffect(() => {
@@ -162,7 +164,7 @@ export function useRegisterSession() {
 		closeTime,
 		binding,
 		blind: !capabilities?.includes('view_woocommerce_pos_reports'),
-		canManageCash: !capabilities || capabilities.includes('manage_woocommerce_pos_cash'),
+		canManageCash,
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
 		countingHere,
@@ -178,7 +180,16 @@ export function useRegisterSession() {
 			countingHere,
 			refusedClose,
 		}),
-		sessionUnreachable: !!data?.sessionUnreachable,
+		/** What the cashier may do here; the register panel and the count pane read it. */
+		allowed: deriveRegisterAllowed({
+			session,
+			countingHere,
+			refusedClose,
+			canManageCash,
+			figuresPending,
+			sessionUnreachable,
+		}),
+		sessionUnreachable,
 		countingBy,
 		closedElsewhere: data?.closedElsewhere ?? null,
 		salesCount: data?.salesCount ?? 0,

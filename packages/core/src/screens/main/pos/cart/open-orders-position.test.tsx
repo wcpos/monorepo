@@ -54,7 +54,7 @@ let mockSession: { session: unknown; sessionsOn: boolean; loaded?: boolean } = {
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => {
 		const value = { loaded: true, ...mockSession, overdue: false };
-		const { deriveRegisterState } = jest.requireActual(
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
 			'../../../../services/register-session/register-state'
 		);
 		return {
@@ -66,6 +66,14 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				session: value.session,
 				countingHere: false,
 				refusedClose: false,
+			}),
+			allowed: deriveRegisterAllowed({
+				session: value.session,
+				countingHere: false,
+				refusedClose: false,
+				canManageCash: false,
+				figuresPending: false,
+				sessionUnreachable: false,
 			}),
 		};
 	},

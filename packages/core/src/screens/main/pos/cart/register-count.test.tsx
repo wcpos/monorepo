@@ -129,6 +129,16 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 			.requireActual('../../../../../../query/src/register-session/drawer-rules')
 			.refusedCashOf(mockMovements),
 		figuresPending,
+		allowed: jest
+			.requireActual('../../../../services/register-session/register-state')
+			.deriveRegisterAllowed({
+				session: { status: mockSessionStatus },
+				countingHere: false,
+				refusedClose: mockRefusedClose,
+				canManageCash: true,
+				figuresPending,
+				sessionUnreachable: mockUnreachable,
+			}),
 		actions: { closeSession, backToSelling, setAsideSession },
 	}),
 }));

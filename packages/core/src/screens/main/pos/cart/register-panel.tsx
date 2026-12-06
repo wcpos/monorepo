@@ -37,7 +37,6 @@ import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { ClosurePanel } from '../../reports/closures/closure-panel';
 import { useStoreDayLabel } from '../../../../hooks/use-store-day-label';
 import { RegisterCount } from './register-count';
-import { mayAbandonCount } from '../../../../services/register-session/count-decision';
 import { RefusedCloseNotice } from './refused-close-notice';
 import { ageLabel } from './register-bar.helpers';
 import { Ticking } from './ticking';
@@ -71,7 +70,6 @@ export function RegisterPanel({
 		salesCount,
 		blind,
 		figuresPending,
-		countingHere,
 		overdue,
 		closeTime,
 		movements,
@@ -81,17 +79,13 @@ export function RegisterPanel({
 		lastClosure,
 		actions,
 		canManageCash,
+		allowed,
 	} = useRegisterSession();
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
 	// This device's own count, or a close awaiting its closure write, opens on the count pane;
 	// so does a close the store refused (#2016), whose count mark the close already cleared.
-	const landing =
-		canManageCash &&
-		((session?.status === 'counting' && (countingHere || refusedClose)) ||
-			session?.status === 'closed')
-			? 'count'
-			: 'register';
+	const landing = allowed.countPane ? 'count' : 'register';
 	const [pane, setPane] = React.useState<'register' | 'closure' | 'count' | 'written'>(landing);
 	const [ledgerOpen, setLedgerOpen] = React.useState(false);
 	const [othersOpen, setOthersOpen] = React.useState(false);
@@ -146,8 +140,7 @@ export function RegisterPanel({
 			// ×, Escape and an outside tap wait for a close in flight: resuming selling under it
 			// would write `open` over the closed session.
 			if (!next && countBusy) return;
-			if (!next && pane === 'count' && mayAbandonCount(session, refusedClose, sessionUnreachable))
-				await actions.backToSelling();
+			if (!next && pane === 'count' && allowed.abandonOnLeave) await actions.backToSelling();
 			if (!next) {
 				setPane('register');
 				setLedgerOpen(false);
@@ -180,7 +173,7 @@ export function RegisterPanel({
 	};
 	// Opening is an external request, not a subscription to changes during a count.
 	const openPane = React.useEffectEvent(() => {
-		if (canManageCash && initialPane === 'count' && session?.status === 'open' && !figuresPending)
+		if (initialPane === 'count' && allowed.startCount)
 			void attempt(async () => {
 				await actions.startCounting();
 				setPane('count');
@@ -201,7 +194,7 @@ export function RegisterPanel({
 	const refused = refusedMovements;
 	const closeForbidden = session?.sync_error === 'rest_forbidden';
 	// An unreachable session's only action writes on the device, so it is offered to every cashier (#3753, option A).
-	const mayShowRefusedClose = canManageCash || !closeForbidden || sessionUnreachable;
+	const mayShowRefusedClose = allowed.retryClose || !closeForbidden || allowed.setAside;
 	// Refused cash alone can open the panel (no session, no closure): then there is no stamp.
 	const stamp = session?.opened_at_gmt ?? lastClosure?.closed_at;
 	const openedDate = stamp ? convertUTCStringToLocalDate(stamp) : undefined;
@@ -352,11 +345,9 @@ export function RegisterPanel({
 					<RefusedCloseNotice
 						className="mx-4"
 						forbidden={closeForbidden}
-						onSetAside={
-							sessionUnreachable ? () => void attempt(actions.setAsideSession) : undefined
-						}
+						onSetAside={allowed.setAside ? () => void attempt(actions.setAsideSession) : undefined}
 						onRetry={
-							canManageCash
+							allowed.retryClose
 								? () =>
 										void attempt(async () => {
 											if (session.status === 'open') await actions.startCounting();

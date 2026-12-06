@@ -35,6 +35,22 @@ export type RegisterState = {
 	| { kind: 'own-count'; status: 'counting' | 'closed'; here: boolean; refused: boolean }
 );
 
+function ownsCountOf({
+	session,
+	countingHere,
+	refusedClose,
+}: Pick<RegisterStateInput, 'session' | 'countingHere' | 'refusedClose'>) {
+	const status = session?.status;
+	// A close the store refused (#2016) is this till's count too: its count mark went with the
+	// close. One back at open keeps selling: the panel's band offers the retry, nothing is forced.
+	return (
+		!!session &&
+		((status === 'counting' && countingHere) ||
+			status === 'closed' ||
+			(refusedClose && status !== 'open'))
+	);
+}
+
 export function deriveRegisterState({
 	binding,
 	sessionsOn,
@@ -43,14 +59,7 @@ export function deriveRegisterState({
 	countingHere,
 	refusedClose,
 }: RegisterStateInput): RegisterState {
-	const status = session?.status;
-	// A close the store refused (#2016) is this till's count too: its count mark went with the
-	// close. One back at open keeps selling: the panel's band offers the retry, nothing is forced.
-	const ownsCount =
-		!!session &&
-		((status === 'counting' && countingHere) ||
-			status === 'closed' ||
-			(refusedClose && status !== 'open'));
+	const ownsCount = ownsCountOf({ session, countingHere, refusedClose });
 	// No register answered for this store, or the directory could not be read while unbound
 	// (board 2A, 2026-10-21). A retry in flight keeps the gate it retries.
 	const failed = (binding.status === 'unknown' && binding.failed) || binding.retrying === 'failed';
@@ -72,5 +81,68 @@ export function deriveRegisterState({
 		here: countingHere,
 		refused: refusedClose,
 		ownsCount,
+	};
+}
+
+/**
+ * Whether leaving the count abandons it to selling (#2016): a count in progress does, and so
+ * does a close the store refused, the count kept. A closed session awaiting its closure write is
+ * not one to reopen; one already back at open needs no second abandon. The count's back and the
+ * panel's close share this rule.
+ */
+export const mayAbandonCount = (
+	session: { status?: string } | null | undefined,
+	refusedClose: boolean | undefined,
+	unreachable?: boolean
+) =>
+	!unreachable &&
+	(session?.status === 'counting' || (!!refusedClose && session?.status !== 'open'));
+
+export type RegisterAllowedInput = Pick<
+	RegisterStateInput,
+	'session' | 'countingHere' | 'refusedClose'
+> & {
+	canManageCash: boolean;
+	figuresPending: boolean;
+	/** The store no longer has the session (#3753). */
+	sessionUnreachable: boolean;
+};
+
+/**
+ * What the cashier may do at this register. Without the cash permission the store refuses every
+ * POST (REGISTER231), so nothing that sends one is offered.
+ */
+export type RegisterAllowed = {
+	/** The register panel opens on the count pane: this till owns a count. */
+	countPane: boolean;
+	/** An outside request starts the count: an open session whose figures are in (§ 4.9). */
+	startCount: boolean;
+	/** Leaving the count abandons it to selling (`mayAbandonCount`). */
+	abandonOnLeave: boolean;
+	/** The refused-close band offers Retry. */
+	retryClose: boolean;
+	/** A session the store no longer has is set aside, never closed or resent (#3753). */
+	setAside: boolean;
+	/** The cart offers Close register. */
+	close: boolean;
+};
+
+export function deriveRegisterAllowed({
+	session,
+	countingHere,
+	refusedClose,
+	canManageCash,
+	figuresPending,
+	sessionUnreachable,
+}: RegisterAllowedInput): RegisterAllowed {
+	return {
+		countPane: canManageCash && ownsCountOf({ session, countingHere, refusedClose }),
+		// The session's own status, not the kind: the panel opens over the gate card too.
+		startCount: canManageCash && session?.status === 'open' && !figuresPending,
+		abandonOnLeave: mayAbandonCount(session, refusedClose, sessionUnreachable),
+		retryClose: canManageCash && (refusedClose || sessionUnreachable),
+		// Set aside writes only on the device, so every cashier is offered it (#3753, option A).
+		setAside: sessionUnreachable,
+		close: canManageCash,
 	};
 }

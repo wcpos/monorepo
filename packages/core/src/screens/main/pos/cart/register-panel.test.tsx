@@ -123,6 +123,16 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		allowed: jest
+			.requireActual('../../../../services/register-session/register-state')
+			.deriveRegisterAllowed({
+				session: currentSession,
+				countingHere: mockCountingHere,
+				refusedClose: mockRefusedClose,
+				canManageCash: mockCanManageCash,
+				figuresPending: currentFiguresPending,
+				sessionUnreachable: mockUnreachable,
+			}),
 		overdue: mockOverdue,
 		closeTime: '17:30',
 		figuresPending: currentFiguresPending,

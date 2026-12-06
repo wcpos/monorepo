@@ -1,4 +1,10 @@
-import { deriveRegisterState, type RegisterStateInput } from './register-state';
+import {
+	deriveRegisterAllowed,
+	deriveRegisterState,
+	mayAbandonCount,
+	type RegisterAllowedInput,
+	type RegisterStateInput,
+} from './register-state';
 
 type Session = RegisterStateInput['session'];
 const bound = { status: 'bound', failed: false, retrying: false } as const;
@@ -114,4 +120,111 @@ describe('deriveRegisterState', () => {
 			ownsCount: true,
 		});
 	});
+});
+
+describe('deriveRegisterAllowed', () => {
+	const facts = (overrides: Partial<RegisterAllowedInput> = {}): RegisterAllowedInput => ({
+		session: null,
+		countingHere: false,
+		refusedClose: false,
+		canManageCash: true,
+		figuresPending: false,
+		sessionUnreachable: false,
+		...overrides,
+	});
+	const none = {
+		countPane: false,
+		startCount: false,
+		abandonOnLeave: false,
+		retryClose: false,
+		setAside: false,
+		close: true,
+	};
+
+	it.each([
+		['no session', facts(), none],
+		['open', facts({ session: open }), { ...none, startCount: true }],
+		['open, figures pending', facts({ session: open, figuresPending: true }), none],
+		[
+			'open after a refused close',
+			facts({ session: open, refusedClose: true }),
+			{ ...none, startCount: true, retryClose: true },
+		],
+		[
+			'counting here',
+			facts({ session: counting, countingHere: true }),
+			{ ...none, countPane: true, abandonOnLeave: true },
+		],
+		// #2016: the close cleared the count mark; a close the store refused is still this till's count.
+		[
+			'counting, refused close, not here',
+			facts({ session: counting, refusedClose: true }),
+			{ ...none, countPane: true, abandonOnLeave: true, retryClose: true },
+		],
+		['counting elsewhere', facts({ session: counting }), { ...none, abandonOnLeave: true }],
+		['closed, closure unwritten', facts({ session: closed }), { ...none, countPane: true }],
+		[
+			'closed, close refused',
+			facts({ session: closed, refusedClose: true }),
+			{ ...none, countPane: true, abandonOnLeave: true, retryClose: true },
+		],
+		// #3753: a session the store no longer has is set aside, never abandoned or resent.
+		[
+			'counting, the store no longer has the session',
+			facts({ session: counting, countingHere: true, sessionUnreachable: true }),
+			{ ...none, countPane: true, retryClose: true, setAside: true },
+		],
+		// Without the cash permission the store refuses every POST (REGISTER231).
+		[
+			'counting here, no cash permission',
+			facts({ session: counting, countingHere: true, canManageCash: false }),
+			{ ...none, abandonOnLeave: true, close: false },
+		],
+		[
+			'open, refused close, no cash permission',
+			facts({ session: open, refusedClose: true, canManageCash: false }),
+			{ ...none, close: false },
+		],
+		// The set-aside writes only on the device, so every cashier is offered it.
+		[
+			'unreachable, no cash permission',
+			facts({ session: open, sessionUnreachable: true, canManageCash: false }),
+			{ ...none, setAside: true, close: false },
+		],
+	] as const)('%s', (_name, value, allowed) => {
+		expect(deriveRegisterAllowed(value)).toEqual(allowed);
+	});
+
+	// The panel's landing rule before it read `allowed` (#3489 applied the permission), and the
+	// cart's `ownsCount`: one rule, on every combination.
+	it('lands on the count pane exactly when this till owns a count and may count', () => {
+		for (const session of [null, open, counting, closed])
+			for (const countingHere of [false, true])
+				for (const refusedClose of [false, true])
+					for (const canManageCash of [false, true]) {
+						const { ownsCount } = deriveRegisterState(
+							input({ session, countingHere, refusedClose })
+						);
+						const landing =
+							canManageCash &&
+							((session?.status === 'counting' && (countingHere || refusedClose)) ||
+								session?.status === 'closed');
+						const { countPane } = deriveRegisterAllowed(
+							facts({ session, countingHere, refusedClose, canManageCash })
+						);
+						expect(countPane).toBe(landing);
+						expect(countPane).toBe(canManageCash && ownsCount);
+					}
+	});
+});
+
+it.each([
+	['counting', false, true],
+	['counting', true, true],
+	['open', true, false],
+	['closed', true, true],
+	['open', false, false],
+	['closed', false, false],
+])('leaving the count at %s (refused %s) abandons it: %s', (status, refused, result) => {
+	expect(mayAbandonCount({ status }, refused)).toBe(result);
 });
