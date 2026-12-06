@@ -178,7 +178,11 @@ jest.mock('../register/use-register-binding', () => ({
 }));
 jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => mockStoreSession,
-	useAppState: () => ({ ...mockStoreSession, store: { timezone: 'America/Los_Angeles' } }),
+	useAppState: () => ({
+		...mockStoreSession,
+		store: { timezone: 'America/Los_Angeles' },
+		site: { wcpos_version: '2.1.0' },
+	}),
 }));
 jest.mock('@wcpos/query', () => ({
 	useQueryRuntime: () => mockRuntime,
