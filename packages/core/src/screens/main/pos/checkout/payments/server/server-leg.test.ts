@@ -2031,3 +2031,43 @@ it('a failed retirement is retried by the finality gate, not abandoned to a stat
 	expect(c.count('status')).toBe(0);
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
+
+it.each([
+	{
+		name: 'RC1 a reload after a cashier void the store failed (502) does not capture',
+		failure: refusal(502, 'wcpos_provider_error'),
+	},
+	{
+		name: 'RC2 a reload after a cashier void lost in transport does not capture',
+		failure: null,
+	},
+])('$name', async ({ failure }) => {
+	const holds = new Map<string, { message: string | null }>();
+	const vetoedHolds = {
+		read: async (id: string) => holds.get(id) ?? null,
+		record: async (id: string, message: string | null) => {
+			holds.set(id, { message });
+		},
+		clear: async (id: string) => {
+			holds.delete(id);
+		},
+	};
+	const cashierVoid = expect.objectContaining({ route: 'void', body: { reason: 'cashier' } });
+	const first = setup(true, {}, { vetoedHolds });
+	await tick();
+	if (failure) first.fail('void', failure);
+	else first.fail('void');
+	await first.leg.cancel();
+	await tick();
+	expect(first.count('void')).toBe(1);
+	expect(first.calls).toContainEqual(cashierVoid);
+	first.leg.stop();
+
+	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds });
+	resumed.answer('status', response({ status: 'authorized' }));
+	resumed.answer('void', response({ status: 'voided' }));
+	await tick(5000);
+	expect(resumed.count('capture')).toBe(0);
+	expect(resumed.calls).toContainEqual(cashierVoid);
+	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
