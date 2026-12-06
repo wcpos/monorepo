@@ -17,6 +17,8 @@ import {
 jest.mock('@wcpos/query', () => ({
 	useRecordField: <T,>(record: T, select: (value: T) => unknown) =>
 		record ? select(record) : undefined,
+	isSentAwayFromTill: jest.requireActual('../../../../../../../query/src/open-orders-scope')
+		.isSentAwayFromTill,
 }));
 
 jest.mock('expo-router', () => ({
