@@ -2124,3 +2124,18 @@ it('UV6 a re-sent void that answered is not re-sent again by later status reads'
 	expect(c.count('status')).toBeGreaterThanOrEqual(3);
 	expect(c.leg.getState().releaseAvailable).toBe(true);
 });
+
+it('UV7 a failed void whose status read shows the server recorded it offers release', async () => {
+	const c = setup(true);
+	c.fail('void', refusal(502, 'wcpos_provider_error'));
+	c.answer('status', response({ void_requested_at: '2026-01-01T00:00:00Z' }));
+	await c.leg.cancel();
+	expect(c.leg.getState().releaseAvailable).toBe(false);
+	await tick(2000);
+	expect(c.count('void')).toBe(1);
+	expect(c.count('status')).toBeGreaterThanOrEqual(1);
+	expect(c.leg.getState().releaseAvailable).toBe(true);
+	expect(c.leg.getState().outcome).toBeNull();
+	await c.leg.release();
+	expect(c.leg.getState().outcome).toBe('released');
+});

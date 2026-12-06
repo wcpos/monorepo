@@ -234,8 +234,10 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 		// A void the server never recorded is re-sent once a status read shows the leg still live,
 		// capped like a vetoed void (#3894); then the cashier may release the leg (#4011).
 		if (route === 'status' && voidUnanswered && !isFinalPaymentStatus(state.row.status)) {
-			if (state.row.void_requested_at) voidUnanswered = false;
-			else if (cashierVoids < VETO_VOID_MAX_ATTEMPTS) {
+			if (state.row.void_requested_at) {
+				voidUnanswered = false;
+				setState({ releaseAvailable: true });
+			} else if (cashierVoids < VETO_VOID_MAX_ATTEMPTS) {
 				schedule(VETO_VOID_RETRY_MS, 'void');
 				return;
 			} else {
