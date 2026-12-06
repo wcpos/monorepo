@@ -80,6 +80,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let vetoTimer: ReturnType<typeof setTimeout> | undefined;
 	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoVoids = 0;
+	let readBeforeVoid = false;
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
 	let collectHold: (() => void) | undefined;
@@ -157,6 +158,27 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
 			set({ veto: { ...state.veto, held: true, stalled: true } });
 			return;
+		}
+		if (readBeforeVoid) {
+			inFlight = true;
+			let answered = false;
+			try {
+				const response = await deps.get(url('status'));
+				await apply(response.data as ServerLegResponse);
+				answered = true;
+			} catch {
+				// Fall through: no void on a failed read.
+			} finally {
+				inFlight = false;
+			}
+			if (!active()) return;
+			if (!state.veto) return;
+			if (!answered) {
+				vetoVoids++;
+				set({ veto: { ...state.veto, held: true } });
+				vetoTimer = deps.setTimeout(() => void confirm(), RETIRE_RETRY_MS);
+				return;
+			}
 		}
 		vetoVoids++;
 		inFlight = true;
@@ -340,6 +362,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 				const hold = await readVetoedHoldWithRetry(deps.vetoedHolds, input.row.id, wait, active);
 				if (!active()) return;
 				if (hold.kind === 'hold' || (hold.kind === 'unreadable' && !storeCaptureVeto(input.row))) {
+					if (hold.kind === 'unreadable') readBeforeVoid = true;
 					cancelReason = 'vetoed';
 					const veto =
 						hold.kind === 'hold'
@@ -352,6 +375,7 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			// #3904: no local entry decided this leg, but the store marked the capture refused (M18).
 			const storeVeto = state.veto ? null : storeCaptureVeto(input.row);
 			if (storeVeto) {
+				readBeforeVoid = true;
 				cancelReason = 'vetoed';
 				set({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
 			}

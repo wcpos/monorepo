@@ -429,6 +429,8 @@ it('DV14 three rejected hold reads on a resumed pending row void unconfirmed, ne
 	await jest.advanceTimersByTimeAsync(5000);
 	await start;
 	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
 	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
 	expect(c.leg.getState().veto).toEqual({ message: null, held: true, unconfirmed: true });
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
@@ -527,20 +529,23 @@ it.each([
 		{ message: 'Local refusal' },
 		null,
 		{ message: 'Local refusal', held: true },
+		0,
 	],
 	[
 		'DV21 three failures void unconfirmed without capturing',
 		null,
 		null,
 		{ message: null, held: true, unconfirmed: true },
+		1,
 	],
 	[
 		'DV24 the store mark decides when all three hold reads fail',
 		null,
 		mark,
 		{ message: mark.message, held: true },
+		1,
 	],
-] as const)('%s', async (_name, hold, capture_veto, veto) => {
+] as const)('%s', async (_name, hold, capture_veto, veto, getCount) => {
 	const error = new Error('read failed');
 	const read = jest.fn().mockRejectedValue(error);
 	if (hold) read.mockRejectedValueOnce(error).mockRejectedValueOnce(error).mockResolvedValue(hold);
@@ -553,7 +558,11 @@ it.each([
 	await jest.advanceTimersByTimeAsync(5000);
 	await start;
 	expect(read).toHaveBeenCalledTimes(3);
-	expect(c.get).not.toHaveBeenCalled();
+	expect(c.get).toHaveBeenCalledTimes(getCount);
+	if (getCount) {
+		expect(c.get).toHaveBeenCalledWith('orders/42/payments/leg/status');
+		expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
+	}
 	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
 	expect(c.leg.getState().veto).toEqual(veto);
 	expect(c.leg.getState().outcome).toBe('voided');
@@ -600,7 +609,8 @@ it('VM12 a resumed pending row the store marked voids instead of ending reader_s
 	const c = setup(true, undefined, { ...row, capture_veto: mark });
 	await c.leg.start();
 	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
-	expect(c.get).not.toHaveBeenCalled();
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
 	expect(c.leg.getState()).toMatchObject({
 		phase: 'final',
 		outcome: 'voided',
@@ -613,7 +623,7 @@ it('VM12 a resumed pending row the store marked voids instead of ending reader_s
 	);
 });
 
-it('VM13 a resumed authorized marked row with no local entry voids instead of reading status', async () => {
+it('VM13 a resumed authorized marked row with no local entry reads status before voiding', async () => {
 	const read = jest.fn(async () => null);
 	const c = setup(
 		true,
@@ -622,10 +632,12 @@ it('VM13 a resumed authorized marked row with no local entry voids instead of re
 		undefined,
 		{ read, record: jest.fn(), clear: jest.fn() }
 	);
+	c.get.mockResolvedValueOnce({ data: { payment: { ...row, status: 'authorized' } } });
 	await c.leg.start();
 	expect(read).toHaveBeenCalledWith('leg');
 	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
-	expect(c.get).not.toHaveBeenCalled();
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
 	expect(c.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
 });
 
@@ -634,10 +646,192 @@ it('VM14 a marked row whose void meets invalid_transition and a captured status 
 	c.post.mockRejectedValueOnce({
 		response: { status: 409, data: { code: 'wcpos_invalid_transition' } },
 	});
-	c.get.mockResolvedValueOnce({ data: { payment: { ...row, status: 'captured' } } });
+	c.get
+		.mockResolvedValueOnce({ data: { payment: { ...row, status: 'authorized' } } })
+		.mockResolvedValueOnce({ data: { payment: { ...row, status: 'captured' } } });
 	await c.leg.start();
 	expect(c.leg.getState().outcome).toBe('captured');
 	expect(c.post.mock.calls.map(([url]) => url)).toEqual(['orders/42/payments/leg/void']);
+	expect(c.get.mock.calls).toEqual([
+		['orders/42/payments/leg/status'],
+		['orders/42/payments/leg/status'],
+	]);
+	expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
+	expect(c.post.mock.invocationCallOrder[0]).toBeLessThan(c.get.mock.invocationCallOrder[1]);
+});
+
+const stripeRow = {
+	...row,
+	provider: 'stripe',
+	provider_refs: { payment_intent: 'pi_3935' },
+	capture_veto: mark,
+};
+const sumupRow = {
+	...row,
+	provider: 'sumup',
+	provider_refs: { foreign_transaction_id: 'ftx-3935' },
+	capture_veto: mark,
+};
+const markedRows = [
+	['stripe', stripeRow],
+	['sumup', sumupRow],
+] as const;
+
+it.each(markedRows)(
+	'T1 %s mirrors a captured status and finishes without posting',
+	async (_shape, markedRow) => {
+		const c = setup(true, undefined, markedRow);
+		const captured = { ...markedRow, status: 'captured' };
+		c.get.mockResolvedValueOnce({ data: { payment: captured } });
+		await c.leg.start();
+		expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+		expect(c.post).not.toHaveBeenCalled();
+		expect(c.mirror).toHaveBeenCalledWith({ payment: captured });
+		expect(c.leg.getState().outcome).toBe('captured');
+		expect(c.onFinal).toHaveBeenCalledTimes(1);
+	}
+);
+
+describe.each(['pending', 'authorized'])('store answers %s', (status) => {
+	it.each(markedRows)(
+		'T2 %s reads status before sending the veto void',
+		async (_shape, markedRow) => {
+			const c = setup(true, undefined, markedRow);
+			c.get.mockResolvedValueOnce({ data: { payment: { ...markedRow, status } } });
+			await c.leg.start();
+			expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+			expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+			expect(c.get.mock.invocationCallOrder[0]).toBeLessThan(c.post.mock.invocationCallOrder[0]);
+			expect(c.leg.getState().outcome).toBe('voided');
+		}
+	);
+});
+
+describe.each(['voided', 'failed'])('store answers %s', (status) => {
+	it.each(markedRows)(
+		'T3 %s preserves the final status without posting',
+		async (_shape, markedRow) => {
+			const c = setup(true, undefined, markedRow);
+			c.get.mockResolvedValueOnce({ data: { payment: { ...markedRow, status } } });
+			await c.leg.start();
+			expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+			expect(c.post).not.toHaveBeenCalled();
+			expect(c.leg.getState().outcome).toBe(status);
+		}
+	);
+});
+
+describe.each([
+	['503', { response: { status: 503 } }],
+	['timeout', new Error('timeout')],
+])('status read rejects: %s', (_failure, error) => {
+	it.each(markedRows)('T4 %s retries the read without posting', async (_shape, markedRow) => {
+		const c = setup(true, undefined, markedRow);
+		c.get
+			.mockRejectedValueOnce(error)
+			.mockResolvedValueOnce({ data: { payment: { ...markedRow, status: 'captured' } } });
+		await c.leg.start();
+		expect(c.leg.getState()).toMatchObject({ veto: { held: true }, outcome: null });
+		expect(c.post).not.toHaveBeenCalled();
+		await jest.advanceTimersByTimeAsync(RETIRE_RETRY_MS - 1);
+		expect(c.get).toHaveBeenCalledTimes(1);
+		await jest.advanceTimersByTimeAsync(1);
+		expect(c.get.mock.calls).toEqual([
+			['orders/42/payments/leg/status'],
+			['orders/42/payments/leg/status'],
+		]);
+		expect(c.leg.getState().outcome).toBe('captured');
+		expect(c.post).not.toHaveBeenCalled();
+	});
+});
+
+it.each(markedRows)(
+	'T5 %s stalls at the failed-read cap and permits release',
+	async (_shape, markedRow) => {
+		const c = setup(true, undefined, markedRow);
+		c.get.mockRejectedValue(new Error('timeout'));
+		await c.leg.start();
+		await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * RETIRE_RETRY_MS);
+		expect(c.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS);
+		expect(c.leg.getState()).toMatchObject({ veto: { held: true, stalled: true }, outcome: null });
+		await c.leg.release();
+		expect(c.leg.getState().outcome).toBe('released');
+		expect(c.post).not.toHaveBeenCalled();
+	}
+);
+
+it.each(markedRows)(
+	'T6 %s re-reads after a refused void and finishes paid',
+	async (_shape, markedRow) => {
+		const c = setup(true, undefined, markedRow);
+		c.get
+			.mockResolvedValueOnce({ data: { payment: markedRow } })
+			.mockResolvedValueOnce({ data: { payment: { ...markedRow, status: 'captured' } } });
+		c.post.mockRejectedValueOnce(providerRefusal);
+		await c.leg.start();
+		expect(c.get).toHaveBeenCalledTimes(1);
+		expect(c.post).toHaveBeenCalledTimes(1);
+		expect(c.leg.getState().outcome).toBeNull();
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+		expect(c.get.mock.calls).toEqual([
+			['orders/42/payments/leg/status'],
+			['orders/42/payments/leg/status'],
+		]);
+		expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+		const state = c.leg.getState();
+		expect(state.outcome).toBe('captured');
+		expect(state.veto?.stalled).not.toBe(true);
+		expect(state.error).toBeNull();
+		expect(c.onFinal).toHaveBeenCalledTimes(1);
+		expect(c.onFinal).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'captured' }));
+	}
+);
+
+it('T7 a local hold takes precedence over a store mark and voids without a GET', async () => {
+	const c = setup(true, undefined, stripeRow, undefined, {
+		read: async () => ({ message: 'Local says no' }),
+		record: jest.fn(),
+		clear: jest.fn(),
+	});
+	await c.leg.start();
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+});
+
+it('T8 a live veto on a reader authorization voids without a GET', async () => {
+	const c = refusedCapture('authorized');
+	await c.leg.start();
+	expect(c.get).not.toHaveBeenCalled();
+	expect(c.routes()).toEqual(['intent', 'capture', 'void']);
+});
+
+it('T9 checkNow and capture cannot duplicate an in-flight status read or race its void', async () => {
+	const c = setup(true, undefined, stripeRow);
+	const status = deferred<{ data: unknown }>();
+	c.get.mockReturnValueOnce(status.promise);
+	const start = c.leg.start();
+	expect(c.get).toHaveBeenCalledTimes(1);
+	await c.leg.checkNow();
+	await c.leg.capture();
+	expect(c.get).toHaveBeenCalledTimes(1);
+	expect(c.post).not.toHaveBeenCalled();
+	status.resolve({ data: { payment: stripeRow } });
+	await start;
+	expect(c.post.mock.calls).toEqual([['orders/42/payments/leg/void', { reason: 'vetoed' }]]);
+	expect(c.leg.getState().outcome).toBe('voided');
+});
+
+it('T10 an unconfirmed hold reads status and finishes captured without posting', async () => {
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const c = setup(true, undefined, row, undefined, { read, record: jest.fn(), clear: jest.fn() });
+	c.get.mockResolvedValueOnce({ data: { payment: { ...row, status: 'captured' } } });
+	const start = c.leg.start();
+	await jest.advanceTimersByTimeAsync(5000);
+	await start;
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(c.post).not.toHaveBeenCalled();
+	expect(c.leg.getState()).toMatchObject({ outcome: 'captured', veto: { unconfirmed: true } });
 });
 
 it('VM15 a resumed pending row with a null mark still ends reader_session_lost', async () => {
