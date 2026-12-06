@@ -1,20 +1,38 @@
-import { readFileSync } from 'node:fs';
-
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import { Chip } from './index';
+import { DeviceScope } from '../lib/device';
+
+// jsdom has no matchMedia, which the press wash's pointer gate reads. No query matches (a
+// coarse pointer, as on a tablet); a test that needs a pointer names it with `DeviceScope`.
+window.matchMedia = (query: string) =>
+	({
+		matches: false,
+		media: query,
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	}) as unknown as MediaQueryList;
+const mockImpact = jest.fn();
+jest.mock('expo-haptics', () => ({
+	impactAsync: (...args: unknown[]) => mockImpact(...args),
+	ImpactFeedbackStyle: { Light: 'light' },
+}));
+beforeEach(() => mockImpact.mockClear());
 
 // Keep RNW press/focus behavior; expose classes because Jest does not compile Uniwind.
 jest.mock('react-native', () => {
 	const actual = jest.requireActual('react-native');
 	const presses = new Map();
 	const longPresses = new Map();
+	const received = new Map();
 	return {
 		...actual,
 		presses,
 		longPresses,
+		received,
 		View: ({ testID, ...props }: { testID?: string }) =>
 			React.createElement('div', { ...props, 'data-testid': testID }),
 		Pressable: ({
@@ -25,6 +43,7 @@ jest.mock('react-native', () => {
 		}) => {
 			presses.set(props.testID, props.onPress);
 			longPresses.set(props.testID, props.onLongPress);
+			received.set(props.testID, props);
 			return React.createElement(actual.Pressable, { ...props, dataSet: { classes: className } });
 		},
 		Text: ({ className, ...props }: import('react-native').TextProps) =>
@@ -86,7 +105,8 @@ it('gives each press target of a sm chip the 44 pt band, and a split root no pre
 	const onPress = jest.fn();
 	const { rerender } = render(<Chip label="Menu" testID="chip" size="sm" onPress={onPress} />);
 	expect(screen.getByTestId('chip').contains(screen.getByTestId('min-target-band'))).toBe(true);
-	expect(presses.get('chip')).toBe(onPress);
+	fireEvent.click(screen.getByTestId('chip'));
+	expect(onPress).toHaveBeenCalledTimes(1);
 	rerender(<Chip label="Menu" testID="chip" size="sm" onPress={onPress} onClear={() => {}} />);
 	for (const half of ['chip-label', 'chip-clear'])
 		expect(within(screen.getByTestId(half)).getByTestId('min-target-band')).toBeTruthy();
@@ -98,7 +118,11 @@ it.each([
 	[undefined, 'h-ctl', 'text-base'],
 	['sm' as const, 'h-8', 'text-sm'],
 ])('size %s sets the height and label size, keeping the on-state', (size, height, text) => {
-	render(<Chip label="Menu" testID="chip" size={size} on />);
+	render(
+		<DeviceScope pointer="fine">
+			<Chip label="Menu" testID="chip" size={size} on />
+		</DeviceScope>
+	);
 	const root = screen.getByTestId('chip').dataset.classes?.split(' ') ?? [];
 	expect(root).toEqual(
 		expect.arrayContaining([
@@ -228,16 +252,143 @@ it.each([{ dimmed: true }, { disabled: true }])('disables label and clear for %j
 });
 
 it('keeps the split wrapper out of the tree, floors the clear target and forwards a boolean disabled', () => {
-	// Per class and per prop, read from source: react-native-web compiles these classes away
-	// in this harness. Codex review on #2189.
-	const source = readFileSync(`${__dirname}/index.tsx`, 'utf8');
-	expect(source).toContain('accessible={trail ? false : undefined}');
-	expect(source).toContain('!!(disabled || dimmed)');
+	// What the press targets receive (ledger lines 6, 7, 8): react-native-web compiles
+	// `accessible` away in this harness. Codex review on #2189.
+	const { received } = jest.requireMock<{ received: Map<string, Record<string, unknown>> }>(
+		'react-native'
+	);
+	const classes = (id: string) => screen.getByTestId(id).dataset.classes?.split(' ') ?? [];
+	const { rerender } = render(<Chip label="Menu" testID="chip" onClear={jest.fn()} />);
+	expect(received.get('chip')?.accessible).toBe(false);
+	expect(screen.getByTestId('chip')).toHaveAttribute('tabindex', '-1');
+	for (const id of ['chip', 'chip-label', 'chip-clear'])
+		expect(received.get(id)?.disabled).toBe(false);
 	// The clear control is as wide as the chip is tall, at both sizes.
-	expect(source).toContain("sm ? '-mr-2.5 min-w-8' : 'min-w-ctl -mr-3'");
-	// The pill's own class line, found by a class only it carries.
-	const root = source.match(/'([^']*bg-chip[^']*)'/)?.[1]?.split(' ') ?? [];
-	expect(root).toContain('self-start');
+	expect(classes('chip-clear')).toEqual(expect.arrayContaining(['min-w-ctl', '-mr-3']));
+	expect(classes('chip')).toContain('self-start');
+	rerender(<Chip label="Menu" testID="chip" size="sm" dimmed onClear={jest.fn()} />);
+	expect(classes('chip-clear')).toEqual(expect.arrayContaining(['min-w-8', '-mr-2.5']));
+	for (const id of ['chip', 'chip-label', 'chip-clear'])
+		expect(received.get(id)?.disabled).toBe(true);
+	rerender(<Chip label="Menu" testID="chip" />);
+	expect(received.get('chip')?.accessible).toBeUndefined();
+	expect(received.get('chip')?.disabled).toBe(false);
+});
+
+describe('presses on the pressable surface', () => {
+	const classes = (id: string) => screen.getByTestId(id).dataset.classes ?? '';
+	const action = { icon: 'address' as const, onPress: jest.fn(), accessibilityLabel: 'Address' };
+	const shapes = [
+		['plain', {}, ['chip']],
+		['clear', { onClear: jest.fn() }, ['chip', 'chip-label', 'chip-clear']],
+		['action', { action }, ['chip', 'chip-label', 'chip-action']],
+	] as const;
+
+	// A coarse pointer keeps a hover after the tap: the wash stayed lit on touch web.
+	it.each(shapes)('a coarse pointer gets no hover on any press target (%s)', (_, shape, ids) => {
+		for (const on of [false, true]) {
+			const { unmount } = render(
+				<DeviceScope pointer="coarse">
+					<Chip label="Menu" testID="chip" on={on} onPress={jest.fn()} {...shape} />
+				</DeviceScope>
+			);
+			for (const id of ids) expect(classes(id)).not.toContain('hover:');
+			unmount();
+		}
+	});
+
+	it.each([
+		[false, 'web:hover:bg-accent', 'web:hover:bg-selected'],
+		[true, 'web:hover:bg-selected', 'web:hover:bg-accent'],
+	])('a fine pointer hovers the pill, or each cell of an action chip (on=%s)', (on, hover, not) => {
+		const fine = (props: object) =>
+			render(
+				<DeviceScope pointer="fine">
+					<Chip label="Menu" testID="chip" on={on} {...props} />
+				</DeviceScope>
+			);
+		const { unmount } = fine({});
+		expect(classes('chip').split(' ')).toContain(hover);
+		expect(classes('chip').split(' ')).not.toContain(not);
+		unmount();
+		fine({ action });
+		expect(classes('chip')).not.toMatch(/active:bg|hover:/);
+		for (const id of ['chip-label', 'chip-action']) {
+			expect(classes(id).split(' ')).toContain(hover);
+			expect(classes(id).split(' ')).not.toContain(not);
+		}
+	});
+
+	it('the clear halves press on opacity, never a wash', () => {
+		render(
+			<DeviceScope pointer="fine">
+				<Chip label="Menu" testID="chip" onClear={jest.fn()} />
+			</DeviceScope>
+		);
+		for (const id of ['chip-label', 'chip-clear']) {
+			expect(classes(id).split(' ')).toContain('active:opacity-70');
+			expect(classes(id)).not.toMatch(/active:bg|hover:/);
+		}
+		expect(classes('chip').split(' ')).toContain('web:hover:bg-accent');
+	});
+
+	describe('on native', () => {
+		const os = Platform.OS;
+		beforeEach(() => ((Platform as { OS: string }).OS = 'ios'));
+		afterEach(() => ((Platform as { OS: string }).OS = os));
+
+		// One light haptic per press, as every Button and row gives; a split root takes no press.
+		it.each([
+			['a plain chip', {}, 'chip'],
+			['the label half', { onClear: jest.fn() }, 'chip-label'],
+			['the clear control', { onClear: jest.fn() }, 'chip-clear'],
+			['the action cell', { action }, 'chip-action'],
+		])('one light haptic for a press on %s', (_, shape, id) => {
+			render(<Chip label="Menu" testID="chip" onPress={jest.fn()} {...shape} />);
+			fireEvent.click(screen.getByTestId(id));
+			expect(mockImpact).toHaveBeenCalledTimes(1);
+			expect(mockImpact).toHaveBeenCalledWith('light');
+		});
+
+		it.each([{ disabled: true }, { dimmed: true }])('no haptic when %j', (state) => {
+			const { unmount } = render(
+				<Chip label="Menu" testID="chip" onPress={jest.fn()} {...state} />
+			);
+			fireEvent.click(screen.getByTestId('chip'));
+			unmount();
+			render(<Chip label="Menu" testID="chip" {...state} onClear={jest.fn()} />);
+			fireEvent.click(screen.getByTestId('chip-label'));
+			fireEvent.click(screen.getByTestId('chip-clear'));
+			expect(mockImpact).not.toHaveBeenCalled();
+		});
+	});
+
+	// One disabled dim across the controls tier (`pressable-surface` line 4).
+	it.each([{ disabled: true }, { dimmed: true }])('%j dims the chip once', (state) => {
+		const { rerender } = render(<Chip label="Menu" testID="chip" {...state} />);
+		expect(classes('chip').split(' ')).toContain('opacity-45');
+		for (const [shape, trail] of [
+			[{ onClear: jest.fn() }, 'chip-clear'],
+			[{ action }, 'chip-action'],
+		] as const) {
+			rerender(<Chip label="Menu" testID="chip" {...state} {...shape} />);
+			expect(classes('chip').split(' ')).toContain('opacity-45');
+			for (const id of ['chip-label', trail]) {
+				expect(classes(id).split(' ')).toContain('opacity-100');
+				expect(classes(id).split(' ')).not.toContain('opacity-45');
+			}
+		}
+		rerender(<Chip label="Menu" testID="chip" />);
+		expect(classes('chip')).not.toContain('opacity-');
+	});
+
+	// A dimmed chip is a tooltip's trigger (the POS filter bar's "not in variations" hint), which
+	// opens on hover; and a disabled clear control still keeps its pointerdown off a trigger.
+	it.each([{ disabled: true }, { dimmed: true }])('%j keeps the pointer on web', (state) => {
+		render(<Chip label="Menu" testID="chip" {...state} onClear={jest.fn()} />);
+		for (const id of ['chip', 'chip-label', 'chip-clear'])
+			expect(classes(id)).not.toContain('pointer-events-none');
+	});
 });
 
 describe('action', () => {
@@ -318,11 +469,24 @@ describe('action', () => {
 		expect(classes('chip-label')).toContain('flex-1');
 		expect(classes('chip-label')).not.toContain('shrink');
 	});
-	it('fills each cell on its own, never the pill (read from source)', () => {
-		const source = readFileSync(`${__dirname}/index.tsx`, 'utf8');
-		expect(source).toContain("action ? 'gap-0 px-0' : 'active:bg-accent web:hover:bg-accent'");
-		expect(source).toContain(
-			"'border-chip-border active:bg-accent web:hover:bg-accent rounded-r-chip border-l-[length:var(--shape-ctl-border)]'"
+	it('fills each cell on its own, never the pill', () => {
+		render(
+			<DeviceScope pointer="fine">
+				<Chip label="Ada" testID="chip" action={action()} />
+			</DeviceScope>
+		);
+		const classes = (id: string) => screen.getByTestId(id).dataset.classes?.split(' ') ?? [];
+		expect(classes('chip')).toEqual(expect.arrayContaining(['gap-0', 'px-0']));
+		expect(classes('chip').join(' ')).not.toMatch(/active:bg|hover:/);
+		expect(classes('chip-address')).toEqual(
+			expect.arrayContaining([
+				'active:bg-accent',
+				'web:hover:bg-accent',
+				'rounded-r-chip',
+				'border-chip-border',
+				'border-l-[length:var(--shape-ctl-border)]',
+				'min-w-ctl',
+			])
 		);
 	});
 });

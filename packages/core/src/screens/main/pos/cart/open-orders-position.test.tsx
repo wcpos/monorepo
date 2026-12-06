@@ -36,6 +36,7 @@ jest.mock('./register-gate-card', () => ({
 jest.mock('./register-picker', () => ({ RegisterPicker: () => null }));
 jest.mock('./open-register-card', () => ({
 	OpenRegisterCard: () => <div data-testid="open-register-card" />,
+	CountingElsewhereCard: () => <div data-testid="counting-elsewhere-card" />,
 }));
 jest.mock('./register-count', () => ({ RegisterCount: () => null }));
 jest.mock('../../../../services/register/use-register-binding', () => ({
@@ -51,7 +52,23 @@ let mockSession: { session: unknown; sessionsOn: boolean; loaded?: boolean } = {
 	sessionsOn: false,
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => ({ loaded: true, ...mockSession, overdue: false }),
+	useRegisterSession: () => {
+		const value = { loaded: true, ...mockSession, overdue: false };
+		const { deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		return {
+			...value,
+			state: deriveRegisterState({
+				binding: { status: mockBindingStatus, failed: mockDirectoryFailed, retrying: mockRetrying },
+				sessionsOn: value.sessionsOn,
+				loaded: value.loaded,
+				session: value.session,
+				countingHere: false,
+				refusedClose: false,
+			}),
+		};
+	},
 }));
 jest.mock('../../contexts/ui-settings', () => ({
 	useUISettings: () => ({ uiSettings: { openOrdersPosition: mockPosition } }),
