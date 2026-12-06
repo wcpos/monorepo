@@ -19,7 +19,7 @@ import {
 import { observeTenderGate, type StoreLocalDatabase } from '@wcpos/query/store-local';
 import type { PaymentRow } from '@wcpos/order-math';
 
-import { TerminalPaymentsService } from './service';
+import { TerminalPaymentsService, type TerminalPaymentsServiceOptions } from './service';
 
 import type { RxDatabase } from 'rxdb';
 
@@ -166,6 +166,7 @@ function scheduler() {
 }
 
 const voidPosts = () => store.post.mock.calls.filter(([url]) => url.endsWith('/void')).length;
+const capturePosts = () => store.post.mock.calls.filter(([url]) => url.endsWith('/capture')).length;
 
 // #4026 soak: a cashier's void the store never answers is re-sent to the cap, Release is offered,
 // and Release must leave the tender usable. The released leg's journaled void must not keep the
@@ -225,4 +226,72 @@ it('Release after an unanswered cashier void leaves no tender gate behind', asyn
 	// The released leg is over: the tender is not gated on its void.
 	expect(await firstValueFrom(observeTenderGate(storeDB, 'order'))).toBe(false);
 	terminal.stop();
+});
+
+it('Release keeps the cashier cancel: a reload that finds the row authorized voids it, never captures', async () => {
+	const timers = scheduler();
+	const cancels = new Map<string, true>();
+	const holds = new Map<string, { message: string | null }>();
+	const options: TerminalPaymentsServiceOptions = {
+		cancelRequests: {
+			read: async (id) => cancels.get(id) ?? null,
+			record: async (id) => {
+				cancels.set(id, true);
+			},
+			clear: async (id) => {
+				cancels.delete(id);
+			},
+		},
+		vetoedHolds: {
+			read: async (id) => holds.get(id) ?? null,
+			record: async (id, message) => {
+				holds.set(id, { message });
+			},
+			clear: async (id) => {
+				holds.delete(id);
+			},
+		},
+		http: { get: store.get, post: store.post },
+		commandPoster: (orderUuid, { approval }) =>
+			moneyCommandPoster({
+				runtime,
+				storeDB,
+				orderUuid,
+				post: store.post,
+				approval: approval ?? { total: '10.00', currency: 'USD' },
+			}),
+		mirror: async (_orderUuid, { payment, order }, poster) => {
+			await poster.mirror({ payment, order });
+		},
+		setTimeout: timers.setTimeout,
+		clearTimeout: timers.clearTimeout,
+		now: () => Date.parse('2026-01-01T00:00:02Z'),
+	};
+	const order = { orderUuid: 'order', orderId: 42, orderNumber: '42' };
+	const terminal = new TerminalPaymentsService(options);
+	terminal.begin({
+		...order,
+		dp: 2,
+		row,
+		reader: 'reader',
+		approval: { total: '10.00', currency: 'USD' },
+	});
+	await timers.drain(() => terminal.get('order')?.phase === 'polling');
+	await terminal.leg('order')!.cancel('cashier');
+	await timers.drain(() => terminal.get('order')?.releaseAvailable === true);
+	expect(voidPosts()).toBe(6);
+	await terminal.leg('order')!.release();
+	await timers.drain(() => terminal.get('order')?.phase === 'final');
+	expect(terminal.get('order')).toMatchObject({ phase: 'final', outcome: 'released' });
+	terminal.stop();
+
+	store.leg = { ...store.leg, status: 'authorized' };
+	const before = voidPosts();
+	const reloaded = new TerminalPaymentsService(options);
+	reloaded.resume({ ...order, row: store.leg });
+	await timers.drain(() => voidPosts() > before);
+	expect(capturePosts()).toBe(0);
+	expect(voidPosts()).toBeGreaterThan(before);
+	expect(reloaded.get('order')).toMatchObject({ cancelRequested: true });
+	reloaded.stop();
 });
