@@ -28,6 +28,7 @@ import { DEVICE_ZONE, inZone } from '../../hooks/store-zone';
 import { useStoreDay } from '../../hooks/use-store-day';
 import { convertUTCStringToLocalDate } from '../../hooks/use-local-date';
 import { recordRegisterFact, useRegisterActor } from './audit';
+import { deriveRegisterState } from './register-state';
 import { useStoreSession } from '../../contexts/app-state';
 import { useRegisterBinding } from '../register/use-register-binding';
 
@@ -122,6 +123,8 @@ export function useRegisterSession() {
 	const { overdue, closeTime } = useOverdue(session);
 	const refusedClose = !!data?.refusedClose;
 	const figuresPending = !!data?.figuresPending;
+	const loaded = !sessionsOn || data !== null;
+	const countingHere = !!data?.countingHere;
 	// Ask the existing bridge to refresh external state; it debounces requests across consumers.
 	const baselineStale = !!data?.baselineStale;
 	React.useEffect(() => {
@@ -145,7 +148,7 @@ export function useRegisterSession() {
 		 * `session` is null both for a closed register and before the combined query first
 		 * emits; only this tells them apart, so an open register never flashes as closed.
 		 */
-		loaded: !sessionsOn || data !== null,
+		loaded,
 		movements: data?.movements ?? [],
 		refusedMovements: data?.refusedMovements ?? [],
 		refusedCash: data?.refusedCash ?? [],
@@ -162,11 +165,19 @@ export function useRegisterSession() {
 		canManageCash: !capabilities || capabilities.includes('manage_woocommerce_pos_cash'),
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
-		countingHere: !!data?.countingHere,
+		countingHere,
 		// The close cleared the count mark; a close the store refused is still this till's count.
-		countingElsewhere:
-			!!session && session.status === 'counting' && !data?.countingHere && !refusedClose,
+		countingElsewhere: !!session && session.status === 'counting' && !countingHere && !refusedClose,
 		refusedClose,
+		/** What the till shows for this register; the cart column reads it. */
+		state: deriveRegisterState({
+			binding,
+			sessionsOn,
+			loaded,
+			session,
+			countingHere,
+			refusedClose,
+		}),
 		sessionUnreachable: !!data?.sessionUnreachable,
 		countingBy,
 		closedElsewhere: data?.closedElsewhere ?? null,

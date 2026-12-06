@@ -85,7 +85,13 @@ import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
 import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
-import { attemptUnanswered, pressFailure, retryFailure, sayMoneyReport } from '../money-outcome';
+import {
+	attemptUnanswered,
+	pressFailure,
+	retryFailure,
+	sayMoneyReport,
+	storeSentence,
+} from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
@@ -812,7 +818,18 @@ export function useTenderFlow(
 				readLedger(order.getLatest().payload.meta_data).some(
 					(row) => samePaymentId(row.id, id) && isLivePaymentStatus(row.status)
 				);
-			sayMoneyReport(logger, retryFailure(failure, t, command, held), orderContext);
+			// The leg toasts a failed settlement only for the cashier's own take (`consumeOutcome`).
+			const legPresents = (id: string) => {
+				const leg = getTerminalPaymentsService()?.get(order.uuid);
+				return (
+					!!leg &&
+					leg.phase !== 'final' &&
+					intentRow.current === leg.intentId &&
+					[leg.intentId, leg.row.id].some((own) => samePaymentId(own, id))
+				);
+			};
+			const report = retryFailure(failure, t, command, held, legPresents);
+			sayMoneyReport(logger, report, orderContext);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
@@ -1472,11 +1489,9 @@ export function useTenderFlow(
 			attemptRef.current = null;
 			const outcome = await gateway.cancel(order, invoiceSent);
 			if (outcome.kind === 'refused') {
-				logger.error(outcome.message, {
-					code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-					showToast: true,
-					context: { ...orderContext, method: invoiceSent.method_id, refusal: outcome.code },
-				});
+				// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
+				const context = { method: invoiceSent.method_id, refusal: outcome.code };
+				sayMoneyReport(logger, storeSentence(outcome.message, context), orderContext);
 				return;
 			}
 			// Answered, but the order is not open again: the invoice stands (it may have been paid).
@@ -1644,8 +1659,8 @@ export function useTenderFlow(
 						voided: outcome.rows.length,
 					},
 				});
-				return false;
 			}
+			// Each kind of unvoided payment has its own report, whichever others the run holds.
 			if (retained.length > 0) {
 				logger.info(t('pos_checkout.cancel_refund_required'), {
 					showToast: true,
@@ -1656,9 +1671,8 @@ export function useTenderFlow(
 						voided: outcome.rows.length,
 					},
 				});
-				return false;
 			}
-			return outcome.rows.length;
+			return outcome.failed.length > 0 ? false : outcome.rows.length;
 		} catch (error) {
 			// `voidPayments` reports every send failure itself; what escapes it is a store answer
 			// this till could not mirror or settle. The void may well be applied: never "refund these".

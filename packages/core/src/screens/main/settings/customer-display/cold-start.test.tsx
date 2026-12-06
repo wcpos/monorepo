@@ -125,6 +125,7 @@ const startServiceAfterMount = () =>
 	new Promise<void>((resolve) => {
 		setTimeout(() => {
 			startCustomerDisplayService({
+				posKey: null,
 				http: async () => ({ data: [] }) as never,
 				deviceId: 'device-1',
 				storeId: 7,

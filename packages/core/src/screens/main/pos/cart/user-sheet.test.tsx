@@ -1365,6 +1365,34 @@ describe('switch confirmations and guards', () => {
 			mockDrawer.countingHere = previous;
 		}
 	});
+	// Pins today's sheet, unruled: the cart treats this as the till's own count (#2016) and asks for
+	// the count pane, while the sheet reads only the count mark, which went with the close.
+	it('a close the store refused back at counting reads as open here: register door, rows free', () => {
+		const previous = mockDrawer;
+		mockDrawer = {
+			...mockDrawer,
+			session: { ...mockDrawer.session!, status: 'counting' },
+			countingHere: false,
+			refusedClose: true,
+		} as typeof mockDrawer;
+		const onOpenRegister = jest.fn();
+		try {
+			render(<UserSheet open onOpenChange={jest.fn()} onOpenRegister={onOpenRegister} />);
+			expect(screen.getByTestId('user-sheet-drawer-verbs').textContent).toBe(
+				'Pay in · Pay out · Close register'
+			);
+			expect(screen.getByTestId('user-sheet-user-other').getAttribute('aria-disabled')).not.toBe(
+				'true'
+			);
+			expect(screen.getByTestId('user-sheet-switch-user').textContent).not.toContain(
+				'Finish or abandon the count first'
+			);
+			fireEvent.click(screen.getByTestId('user-sheet-drawer'));
+			expect(onOpenRegister).toHaveBeenLastCalledWith('register');
+		} finally {
+			mockDrawer = previous;
+		}
+	});
 	it('offline: store rows are held and Another account is hidden, a saved cashier is not', async () => {
 		const previous = mockOnline;
 		mockOnline = false;
