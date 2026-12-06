@@ -25,6 +25,8 @@ export {
 	hasUnverifiedMoney,
 	isCompletingStatus,
 } from './derive';
+export { readOrderPayments, takenLegs } from './order-payments';
+export type { OrderPayments } from './order-payments';
 export {
 	correctionOf,
 	isPlainManualMethod,
@@ -47,6 +49,7 @@ export {
 	isFinalPaymentStatus,
 	isFailedPaymentStatus,
 	isInMotionPaymentStatus,
+	storeCaptureVeto,
 	isOfflineDeviceAuthorization,
 	OFFLINE_DEVICE_AUTHORIZATION,
 	hasLiveSettlementLeg,
@@ -91,6 +94,7 @@ export type {
 	PaymentSource,
 	PaymentRefundEntry,
 	PaymentRow,
+	PaymentCaptureVeto,
 	PaymentHardware,
 	PaymentEvent,
 	OrderLedger,

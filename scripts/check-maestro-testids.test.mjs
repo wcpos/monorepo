@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +21,11 @@ function check(t, flow, source, evaluate) {
 	]) {
 		mkdirSync(path.join(root, dir), { recursive: true });
 	}
+	// The script parses with the repo's own `typescript`.
+	symlinkSync(
+		new URL('../node_modules', import.meta.url).pathname,
+		path.join(root, 'node_modules')
+	);
 	writeFileSync(path.join(root, 'scripts/check.mjs'), script);
 	writeFileSync(path.join(root, 'apps/main/.maestro/flows/test.yml'), flow);
 	writeFileSync(path.join(root, 'packages/core/src/test.tsx'), source);
@@ -114,6 +119,89 @@ test('preserves regex-tail and template-literal prefix matching', (t) => {
 		result.stderr,
 		'✖ Maestro flows reference testIDs missing from source:\n  - missing-.*\n'
 	);
+});
+
+test('derives FormSegmentedControl segment ids from its literal testID and segment values', (t) => {
+	// form/segmented-control.tsx draws each segment as `${testID}-${value}` unless the segment
+	// names its own testID; ensure-pos-ready.yml taps products-variations-style-inline this way.
+	const source = `<FormSegmentedControl
+	testID="style"
+	onChange={(next) => set(next)}
+	segments={[
+		{ value: 'drill', label: t('a') },
+		{ value: 'inline', label: grid ? t('b') : t('c') },
+		{ value: 'own', testID: 'custom-own', label: 'x' },
+	]}
+/>
+<SegmentedControl testID="raw" segments={[{ value: 'v', label: 'l' }]} />`;
+	const present = check(t, "id: 'style-drill'\nid: 'style-inline'\nid: 'custom-own'", source);
+	assert.equal(present.status, 0, present.stderr);
+	// A typo, a segment that names its own id, and the base SegmentedControl (which draws
+	// `${testID}-segment-${value}`) stay missing.
+	const missing = check(t, "id: 'style-inlne'\nid: 'style-own'\nid: 'raw-v'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n  - raw-v\n  - style-inlne\n  - style-own\n'
+	);
+});
+
+test('reads FormSegmentedControl segments past quoted and commented punctuation', (t) => {
+	const source = `<FormSegmentedControl
+	description="A > B"
+	// The cashier's pick ] }
+	testID="quoted"
+	label={\`x > \${y} ]\`}
+	/* a } brace > */
+	segments={[
+		// Don't reorder: [drill] first.
+		{ value: 'drill', label: t('a > b ]') },
+		{ value: 'inline', label: 'it\\'s }' },
+	]}
+/>`;
+	const present = check(t, "id: 'quoted-drill'\nid: 'quoted-inline'", source);
+	assert.equal(present.status, 0, present.stderr);
+});
+
+test('derives no segment id from a commented-out segment or a value that is not one literal', (t) => {
+	const source = `<FormSegmentedControl
+	testID="style"
+	segments={[
+		{ value: 'drill', label: 'a' },
+		// { value: 'line', label: 'b' },
+		/* { value: 'block', label: 'c' }, */
+		{ value: 'inline' + '-v2', label: 'd' },
+		{ value: \`tpl-\${kind}\`, label: 'e' },
+	]}
+/>
+// <FormSegmentedControl testID="gone" segments={[{ value: 'x' }]} />`;
+	const present = check(t, "id: 'style-drill'", source);
+	assert.equal(present.status, 0, present.stderr);
+	const missing = check(
+		t,
+		"id: 'style-line'\nid: 'style-block'\nid: 'style-inline'\nid: 'style-tpl-'\nid: 'gone-x'",
+		source
+	);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - gone-x\n  - style-block\n  - style-inline\n  - style-line\n  - style-tpl-\n'
+	);
+});
+
+test('finds a FormSegmentedControl after a string holding /*', (t) => {
+	const source = `const mime = 'image/*';
+const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label: 'x' }]} />;`;
+	const present = check(t, "id: 'after-one'", source);
+	assert.equal(present.status, 0, present.stderr);
+});
+
+test('finds a FormSegmentedControl after an apostrophe in JSX text', (t) => {
+	const source = `const a = <Text>Don't</Text>;
+const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label: 'x' }]} />;`;
+	const present = check(t, "id: 'after-one'", source);
+	assert.equal(present.status, 0, present.stderr);
 });
 
 test('checks every env assignment for a whole-variable id', (t) => {

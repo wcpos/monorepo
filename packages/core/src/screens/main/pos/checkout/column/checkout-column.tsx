@@ -18,6 +18,7 @@ import { TenderPane } from '../tender/tender-pane';
 import { useT } from '../../../../../contexts/translations';
 import { StorageOutageBanner } from '../../components/storage-outage-banner';
 import { TotalsChangedBanner } from '../../cart/totals-changed-banner';
+import { useCurrentOrderActions } from '../../contexts/current-order';
 
 export function CheckoutColumn({ order }: { order: EngineRecord<'orders'> }) {
 	// The POS screen's overlays paint in its "pos" host, as the cart's confirmations do.
@@ -29,8 +30,19 @@ export function CheckoutColumn({ order }: { order: EngineRecord<'orders'> }) {
 		[formatCurrency, flow.dp]
 	);
 	const t = useT();
+	const { setCurrentOrderID } = useCurrentOrderActions();
 	const leave = React.useCallback(() => leaveCheckout(order.uuid), [order.uuid]);
-	const back = React.useCallback(() => leaveOrCancel(flow, { leave }), [flow, leave]);
+	// A live row keeps the order at the checkout stage (resolveStage), so leaving it is moving to a
+	// new order, as the New-order tab does; the paid order keeps its tab (#4026).
+	const leaveBack = React.useCallback(() => {
+		if (flow.hasLiveLeg) setCurrentOrderID('');
+		else leaveCheckout(order.uuid);
+	}, [flow.hasLiveLeg, setCurrentOrderID, order.uuid]);
+	const doneTried = React.useRef<string | null>(null);
+	const back = React.useCallback(
+		() => leaveOrCancel(flow, { leave: leaveBack, sale: order.uuid, doneTried }),
+		[flow, leaveBack, order.uuid]
+	);
 	useCheckoutBack(back);
 
 	return (

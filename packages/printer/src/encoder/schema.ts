@@ -347,6 +347,12 @@ export const ReceiptDiscountSchema = z.object({
 	label: z.string().describe('Discount label / coupon code'),
 	code: z.string().optional().describe('Coupon code for this row (single code per row)'),
 	codes: z.string().optional().describe('Joined coupon codes (legacy / display fallback)'),
+	cashier_label: z
+		.string()
+		.optional()
+		.describe(
+			'Full cashier-facing row text (e.g. "Staff discount (10%)"); when set, the row prints it alone'
+		),
 	total: z
 		.number()
 		.nonnegative()

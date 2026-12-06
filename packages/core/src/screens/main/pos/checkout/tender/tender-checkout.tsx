@@ -68,13 +68,14 @@ export function TenderCheckout({ order }: Props) {
 	}, [router, order.uuid]);
 
 	// The receipt stage finishes the sale; otherwise close is the shared back decision.
+	const doneTried = React.useRef<string | null>(null);
 	const handleClose = React.useCallback(() => {
 		if (stage === 'receipt') {
 			finishSale();
 			return;
 		}
-		leaveOrCancel(flow, { leave });
-	}, [flow, leave, stage, finishSale]);
+		leaveOrCancel(flow, { leave, sale: order.uuid, doneTried });
+	}, [flow, leave, order.uuid, stage, finishSale]);
 
 	const lines = React.useMemo(
 		() =>

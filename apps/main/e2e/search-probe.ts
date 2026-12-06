@@ -499,7 +499,11 @@ type ProbeRequestOptions = {
  * actually has products instead of hard-coding one (see the E2E store-agnostic
  * policy in CLAUDE.md).
  */
-type ProbeRoute = WcRestCollection | 'products/categories' | `orders/${number}/refunds`;
+type ProbeRoute =
+	| WcRestCollection
+	| 'products/categories'
+	| `orders/${number}/refunds`
+	| `products/${number}/variations`;
 
 /**
  * Issue a wc/v3 request tolerating both permalink styles: try the pretty

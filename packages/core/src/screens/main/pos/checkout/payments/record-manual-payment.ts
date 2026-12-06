@@ -158,6 +158,65 @@ async function recordOffline(
 	return { kind: 'recorded', via: 'offline', row, order: null, notMirrored };
 }
 
+/** A record's refusal, for the press and Try again: a refused row, a closed order, or a throw. */
+export async function judgeRecordRefusal(
+	error: unknown,
+	row: PaymentRow,
+	deps: Pick<RecordManualPaymentDeps, 'raiseAttention' | 'fetchOrderStatus' | 'mirror'>
+): Promise<Extract<RecordManualPaymentOutcome, { kind: 'refused' }> | null> {
+	const refusal = moneyRefusalOf(error);
+	const refused = refusal?.data as
+		{ payment?: PaymentRow; order?: OrderPaymentSummary } | undefined;
+	const reason = refusal?.code
+		? (PAYMENT_ROW_REFUSALS as Record<string, RefusalReason | undefined>)[refusal.code]
+		: undefined;
+	if (reason) {
+		// The server STORED the refused row as `failed`; put the order in front of the
+		// cashier independently, then mirror the server's copy into the ledger.
+		const failedRow = refused?.payment ?? {
+			...row,
+			status: 'failed',
+			failure_reason: reason,
+		};
+		const serverOrder = refused?.order ?? null;
+		deps.raiseAttention({ row: failedRow, order: serverOrder, reason });
+		// A refusal IS the server saying our copy of the order is stale — it is already
+		// paid, or its balance is smaller than the one we held. Mirroring the failed row
+		// under the stale local status would leave a paid order sitting at `pending`, so
+		// when the refusal body omits the summary, ask the server for the order's status
+		// before mirroring. A failed refresh is not fatal: the row and the attention
+		// entry still land, the status is simply left untouched.
+		let authoritativeStatus = serverOrder?.status ?? null;
+		if (!authoritativeStatus) {
+			try {
+				authoritativeStatus = await deps.fetchOrderStatus();
+			} catch {
+				authoritativeStatus = null;
+			}
+		}
+		const status = authoritativeStatus ? { status: authoritativeStatus } : {};
+		// No "not synced" for a refusal: the store took nothing, and the attention row says so.
+		await deps.mirror({ payment: failedRow, ...status }, { accepted: false });
+		return { kind: 'refused', reason, row: failedRow, order: serverOrder };
+	}
+	if (refusal?.code && Object.hasOwn(ORDER_CLOSED_REFUSALS, refusal.code)) {
+		// The store had already closed the order and stored nothing: no mirror, no status
+		// read. The cash in the cashier's hand still needs a story (POS-338).
+		deps.raiseAttention({ row, order: null, reason: 'order_closed' });
+		return { kind: 'refused', reason: 'order_closed', row, order: null };
+	}
+	if (refusal?.code && isDefinitiveMoneyRefusal(refusal)) {
+		// A definitive refusal the server will repeat (conflict, unknown method, bad
+		// param): nothing is written — the caller decides.
+		throw new RecordManualPaymentError(
+			refusal.message ?? refusal.code,
+			refusal.code,
+			refusal.status
+		);
+	}
+	return null;
+}
+
 export async function recordManualPayment(
 	order: RecordManualPaymentOrder,
 	method: PaymentMethodDescriptor,
@@ -236,56 +295,8 @@ export async function recordManualPayment(
 				attempt--;
 				continue;
 			}
-			const refusal = moneyRefusalOf(error);
-			const refused = refusal?.data as
-				{ payment?: PaymentRow; order?: OrderPaymentSummary } | undefined;
-			const reason = refusal?.code
-				? (PAYMENT_ROW_REFUSALS as Record<string, RefusalReason | undefined>)[refusal.code]
-				: undefined;
-			if (reason) {
-				// The server STORED the refused row as `failed`; put the order in front of the
-				// cashier independently, then mirror the server's copy into the ledger.
-				const failedRow = refused?.payment ?? {
-					...row,
-					status: 'failed',
-					failure_reason: reason,
-				};
-				const serverOrder = refused?.order ?? null;
-				deps.raiseAttention({ row: failedRow, order: serverOrder, reason });
-				// A refusal IS the server saying our copy of the order is stale — it is already
-				// paid, or its balance is smaller than the one we held. Mirroring the failed row
-				// under the stale local status would leave a paid order sitting at `pending`, so
-				// when the refusal body omits the summary, ask the server for the order's status
-				// before mirroring. A failed refresh is not fatal: the row and the attention
-				// entry still land, the status is simply left untouched.
-				let authoritativeStatus = serverOrder?.status ?? null;
-				if (!authoritativeStatus) {
-					try {
-						authoritativeStatus = await deps.fetchOrderStatus();
-					} catch {
-						authoritativeStatus = null;
-					}
-				}
-				const status = authoritativeStatus ? { status: authoritativeStatus } : {};
-				// No "not synced" for a refusal: the store took nothing, and the attention row says so.
-				await deps.mirror({ payment: failedRow, ...status }, { accepted: false });
-				return { kind: 'refused', reason, row: failedRow, order: serverOrder };
-			}
-			if (refusal?.code && Object.hasOwn(ORDER_CLOSED_REFUSALS, refusal.code)) {
-				// The store had already closed the order and stored nothing: no mirror, no status
-				// read. The cash in the cashier's hand still needs a story (POS-338).
-				deps.raiseAttention({ row, order: null, reason: 'order_closed' });
-				return { kind: 'refused', reason: 'order_closed', row, order: null };
-			}
-			if (refusal?.code && isDefinitiveMoneyRefusal(refusal)) {
-				// A definitive refusal the server will repeat (conflict, unknown method, bad
-				// param): nothing is written — the caller decides.
-				throw new RecordManualPaymentError(
-					refusal.message ?? refusal.code,
-					refusal.code,
-					refusal.status
-				);
-			}
+			const judged = await judgeRecordRefusal(error, row, deps);
+			if (judged) return judged;
 			// No answer, a 5xx, a held lock, a session or proxy answer proves nothing: re-send the
 			// same journaled record.
 			if (attempt >= RECORD_UNKNOWN_RETRY_DELAYS_MS.length)

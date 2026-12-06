@@ -167,6 +167,31 @@ function orderFor(total = '4') {
 		},
 	} as EngineRecord<'orders'>;
 }
+it.each([
+	['a held boundary closes on the store total without a settle write', true],
+	['a held boundary whose allowed refuses is superseded and sends no close', false],
+] as const)('%s', async (_title, permitted) => {
+	const order = orderFor();
+	order.payload.total = '3';
+	order.payload.coupon_lines = [{ code: 'sc50', discount: '1' }];
+	const [payment] = readLedger(order.payload.meta_data);
+	order.payload.meta_data = withLedger([], [{ ...payment, amount: '3', refunded_amount: '0' }]);
+	const readers = { configForOrder: () => config, serverOwnsMoney: () => false };
+	const guard = { ...ctx, ...readers, bindingStatus: 'bound' as const, complete: jest.fn() };
+	const persist = (changes: PayloadChanges) => write({ document: order, changes });
+	const allowed = () => permitted;
+	const outcome = await enqueueOrderMutation(order.uuid, (queue) =>
+		commitAtBoundary(guard, { order, queue, held: true, allowed, write: persist })
+	);
+	if (permitted) {
+		expect(order.payload).toMatchObject({ status: 'completed', total: '3' });
+		expect(order.payload.coupon_lines[0].discount).toBe('1');
+	} else {
+		expect(outcome.kind).toBe('superseded');
+		expect(closeSale.close).not.toHaveBeenCalled();
+	}
+});
+
 it.each(['4', '3'])(
 	'completes %s in one stamped write, journals first and audits in the same slot',
 	async (total) => {
@@ -1217,13 +1242,16 @@ describe('one push per revision', () => {
 	});
 	function start(mode: 'slow' | 'rejected' | 'fresh') {
 		const order = orderFor();
+		order.payload.total = mode === 'fresh' ? '3' : '4';
 		const local = { dirty: mode !== 'fresh', pendingMutationIds: [] as string[] };
 		const sync = {
 			revision: 'r1',
 			adopted: mode === 'fresh' ? { revision: 'r1', at: 2 } : undefined,
 		};
 		Object.assign(order, { uuid: ctx.storeDB.name, local, sync });
-		order.payload.coupon_lines = [{ code: 'sc50', discount: '1', discount_tax: '0' }];
+		order.payload.coupon_lines = [
+			{ code: 'sc50', discount: mode === 'fresh' ? '1' : '0', discount_tax: '0' },
+		];
 		ctx.storeCalculatedTypes = new Set(['smart_coupon']);
 		jest.mocked(readCouponContext).mockResolvedValue({
 			coupons: new Map([['sc50', { code: 'sc50', discount_type: 'fixed_cart', amount: '0' }]]),
@@ -1259,6 +1287,8 @@ describe('one push per revision', () => {
 							local.pendingMutationIds = [];
 							local.dirty = false;
 							if (mode === 'slow') {
+								order.payload.coupon_lines = [{ code: 'sc50', discount: '1', discount_tax: '0' }];
+								order.payload.total = '3';
 								sync.adopted = { revision: sync.revision, at: Date.now() };
 								events.next({ type: 'write-acknowledged', mutationId: 'm1' });
 								openOrders$.next([order]);
@@ -1324,14 +1354,17 @@ describe('one push per revision', () => {
 		return { order, reconnected$, emissions, events };
 	}
 	it('a slow store gets exactly one push', async () => {
-		const { order, emissions, events } = start('slow');
+		const { order, emissions } = start('slow');
 		await jest.advanceTimersByTimeAsync(5001);
 		expect(readStoreCreditFacts).toHaveBeenCalled();
 		expect(pushRecord).toHaveBeenCalledTimes(1);
-		expect(events.observed).toBe(true);
 		expect(order.payload.status).toBe('pos-partial');
 		await jest.advanceTimersByTimeAsync(3000);
 		await jest.advanceTimersByTimeAsync(12000);
+		const results = await Promise.all(
+			jest.mocked(readStoreCreditFacts).mock.results.map(({ value }) => value)
+		);
+		expect(results[1]).toMatchObject({ needsConnection: false });
 		expect(order.payload.status).toBe('completed');
 		expect(pushRecord).toHaveBeenCalledTimes(1);
 		const warnings = jest

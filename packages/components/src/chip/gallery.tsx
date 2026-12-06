@@ -8,6 +8,7 @@ const examples: ({ id: string } & React.ComponentProps<typeof Chip>)[] = [
 	{ id: 'count', label: 'Morning menu', count: 2 },
 	{ id: 'clear', label: 'Morning menu', onClear: () => {} },
 	{ id: 'dimmed', label: 'Morning menu', dimmed: true },
+	{ id: 'disabled', label: 'Morning menu', disabled: true },
 	{ id: 'add', label: 'Add quick filter', add: true, icon: 'plus' },
 	{ id: 'sm', label: 'Morning menu', size: 'sm', onClear: () => {} },
 	{

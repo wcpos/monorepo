@@ -3,6 +3,7 @@ import {
 	derive,
 	getNetPaymentTotal,
 	hasLiveSettlementLeg,
+	isSettledPaymentRow,
 	readLedger,
 	serverOwnsMoney,
 	settlementPatch,
@@ -27,6 +28,12 @@ export function netPaidForBoundary(payload: OrderPayload, dp: number) {
 	);
 }
 
+/** A held store figure is covered when captured money reaches the store's own total (no re-settle). */
+export function heldCovers(payload: OrderPayload, dp: number): boolean {
+	const netPaid = toMinor(netPaidForBoundary(payload, dp), dp);
+	return payload.status === 'pos-partial' && netPaid > 0 && toMinor(payload.total, dp) <= netPaid;
+}
+
 export function crossesPaidBalanceBoundary({
 	payload,
 	result,
@@ -45,6 +52,15 @@ export function crossesPaidBalanceBoundary({
 	);
 }
 
+export function coveredPaidSale(payload: OrderPayload, dp: number): boolean {
+	const netPaid = netPaidForBoundary(payload, dp);
+	return (
+		payload.status !== 'pos-partial' &&
+		netPaid > 0 &&
+		toMinor(payload.total, dp) <= toMinor(netPaid, dp)
+	);
+}
+
 export type OrderLockReaders = {
 	serverOwnsMoney: (uuid: string) => boolean;
 	orderSaveState: (uuid: string) => { kind: string } | null;
@@ -55,22 +71,34 @@ export function orderLocked(
 	record: CurrentOrderRecord,
 	deps: OrderLockReaders,
 	dp: number,
-	options: { ignoreCheckout?: boolean; allowNew?: boolean; allowDurableHint?: boolean } = {}
+	options: {
+		ignoreCheckout?: boolean;
+		allowNew?: boolean;
+		allowDurableHint?: boolean;
+		/** Contract T6 (D1): `PosCouponContext.storeCalculated`; a declared line's ownership does not lock before payment. */
+		storeCalculated?: ReadonlyMap<string, string>;
+	} = {}
 ) {
-	const netPaid = netPaidForBoundary(payload, dp);
+	const declared = options.storeCalculated;
+	// Contract T6 (D1): a store-credit line must never strand the cashier before money is settled.
+	const creditBeforePayment =
+		!!declared?.size &&
+		!!payload.coupon_lines?.some(
+			(line) => line.code != null && declared.has(line.code.toLowerCase())
+		) &&
+		!readLedger(payload.meta_data).some(isSettledPaymentRow);
 	return Boolean(
 		!OPEN_ORDER_STATUSES.some((status) => status === payload.status) ||
 		(!options.allowNew && (record as { isNew?: boolean }).isNew) ||
 		hasLiveSettlementLeg(payload.meta_data) ||
 		activeAwaitingCustomer(payload.meta_data) ||
-		(payload.status !== 'pos-partial' &&
-			netPaid > 0 &&
-			toMinor(payload.total, dp) <= toMinor(netPaid, dp)) ||
+		coveredPaidSale(payload, dp) ||
 		['rejected', 'conflicted', 'needs-revision'].includes(
 			deps.orderSaveState(record.uuid)?.kind ?? ''
 		) ||
 		(!options.ignoreCheckout && deps.inCheckout(record.uuid)) ||
-		deps.serverOwnsMoney(record.uuid) ||
-		(!options.allowDurableHint && serverOwnsMoney(payload.meta_data))
+		(!creditBeforePayment &&
+			(deps.serverOwnsMoney(record.uuid) ||
+				(!options.allowDurableHint && serverOwnsMoney(payload.meta_data))))
 	);
 }

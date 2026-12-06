@@ -18,7 +18,7 @@ import { Text } from '@wcpos/components/text';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { type CarryTarget, readCarriedFrom } from '@wcpos/query/register-session';
 import { Notice } from '@wcpos/components/notice';
-import { useDocField } from '@wcpos/query';
+import { isSentAwayFromTill, useDocField } from '@wcpos/query';
 import type { ReadonlyStoreRecord, ReadonlyWpCredentialsRecord } from '@wcpos/query/user-db';
 
 import { credentialsListResource } from '../../../../hooks/user-db-list-resources';
@@ -81,7 +81,14 @@ export function SwitchConfirm({
 	// The cashier's open carts from the same handle the POS layout owns (the rail's sheet renders
 	// outside CurrentOrderProvider, so the context read would say none); never suspends.
 	const openOrders = useOpenOrdersHandle(wpCredentials.id, store.id, binding.registerId);
-	const carts = React.useSyncExternalStore(openOrders.subscribe, () => openOrders.value).count;
+	// A sent invoice has left the till (#3999): it is not a cart still open here.
+	const carts = React.useSyncExternalStore(
+		openOrders.subscribe,
+		() =>
+			openOrders.value.hits.filter(
+				(hit) => !isSentAwayFromTill(hit.record.payload as Parameters<typeof isSentAwayFromTill>[0])
+			).length
+	);
 	// The hand-over count is the cashier's day (the same read as the amount), never the register's.
 	const { count: salesCount } = useSalesToday();
 	// The target store's rows are asked fresh on every opening: another till may have opened or

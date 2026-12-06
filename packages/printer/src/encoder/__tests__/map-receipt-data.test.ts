@@ -357,6 +357,59 @@ describe('mapReceiptData', () => {
 		});
 	});
 
+	describe('discount cashier_label', () => {
+		it('prints a store cashier_label alone, dropping code and codes', () => {
+			const result = mapReceiptData({
+				...sampleReceiptData,
+				discounts: [
+					{
+						label: 'staff10',
+						code: 'staff10',
+						codes: 'staff10',
+						cashier_label: 'Staff discount (10%)',
+						total_incl: 1.5,
+						total_excl: 1.36,
+					},
+				],
+			});
+			expect(result.discounts[0]).toMatchObject({
+				label: 'Staff discount (10%)',
+				cashier_label: 'Staff discount (10%)',
+				total_incl: 1.5,
+				total_excl: 1.36,
+			});
+			expect(result.discounts[0]).not.toHaveProperty('code');
+			expect(result.discounts[0]).not.toHaveProperty('codes');
+			expect(ReceiptDataSchema.parse(result).discounts[0].cashier_label).toBe(
+				'Staff discount (10%)'
+			);
+		});
+
+		it('maps the row exactly as today when cashier_label is empty', () => {
+			const result = mapReceiptData({
+				...sampleReceiptData,
+				discounts: [
+					{
+						label: 'staff10',
+						code: 'staff10',
+						codes: 'staff10',
+						cashier_label: '',
+						total_incl: 1.5,
+						total_excl: 1.36,
+					},
+				],
+			});
+			expect(result.discounts[0]).toMatchObject({
+				label: 'staff10',
+				code: 'staff10',
+				codes: 'staff10',
+				total_incl: 1.5,
+				total_excl: 1.36,
+			});
+			expect(result.discounts[0]).not.toHaveProperty('cashier_label');
+		});
+	});
+
 	describe('Receipt Data v1.1 savings', () => {
 		it('does not copy bare display savings fields into tax-basis variants', () => {
 			const result = mapReceiptData({

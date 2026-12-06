@@ -70,7 +70,7 @@ function MockControlledField({ render, name, control }: any) {
 jest.mock('@wcpos/components/form', () => ({
 	Form: ({ children }: any) => <form>{children}</form>,
 	FormField: ({ render, name, control }: any) =>
-		name === 'custom_amount' || /^line_items\.\d+\.refund_qty$/.test(name) ? (
+		name === 'custom_amount' || name === 'reason' || /^line_items\.\d+\.refund_qty$/.test(name) ? (
 			<MockControlledField render={render} name={name} control={control} />
 		) : (
 			render({
@@ -1275,6 +1275,148 @@ describe('RefundOrderForm', () => {
 			fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
 			await waitFor(() => expect(refundCall).toHaveBeenCalledTimes(1));
 		}
+
+		describe('provider refusal', () => {
+			const message = 'The provider declined this refund.';
+			const confirm = () => fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+			function rejection(reason?: string) {
+				return {
+					response: {
+						status: 422,
+						data: {
+							code: 'wcpos_refund_refused',
+							message,
+							data: reason ? { status: 422, reason } : { status: 422 },
+						},
+					},
+				};
+			}
+
+			async function submitOriginal(
+				reason?: string,
+				details?: { quantity: string; reason: string }
+			) {
+				const refund = jest
+					.fn()
+					.mockRejectedValueOnce(rejection(reason))
+					.mockResolvedValueOnce(undefined);
+				mockUseRefundMutation.mockReturnValue(refund);
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? {
+									data: [
+										{ id: order.payment_method, capabilities: { supports_provider_refunds: true } },
+									],
+								}
+							: { data: order.refunds, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				const refundOrder = details
+					? {
+							...order,
+							line_items: [
+								{ id: 77, name: 'Belt', quantity: 2, total: '20.00', total_tax: '0.00', taxes: [] },
+							],
+						}
+					: order;
+				render(<RefundOrderForm order={refundOrder} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '5' } });
+				if (details) {
+					fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+						target: { value: details.quantity },
+					});
+					fireEvent.change(screen.getByLabelText('orders.refund_reason'), {
+						target: { value: details.reason },
+					});
+				}
+				const processButton = screen.getByTestId('process-refund-button');
+				await waitFor(() => expect(processButton).toBeEnabled());
+				fireEvent.click(processButton);
+				await act(async () => {
+					confirm();
+				});
+				return refund;
+			}
+
+			it('shows the provider’s reason and keeps the original refund form open', async () => {
+				const refund = await submitOriginal('provider_refused');
+				expect(screen.getByTestId('refund-provider-refused')).toHaveTextContent(message);
+				expect(back).not.toHaveBeenCalled();
+				expect(refund).toHaveBeenCalledTimes(1);
+				expect(refund).toHaveBeenCalledWith(
+					expect.objectContaining({ refundDestination: 'original_method' })
+				);
+			});
+
+			it('switches to cash and opens confirmation without sending another refund', async () => {
+				const refund = await submitOriginal('provider_refused');
+				const dialog = screen.getByTestId('refund-confirm-dialog');
+				expect(dialog).toHaveAttribute('data-open', 'false');
+				await act(async () => {
+					fireEvent.click(screen.getByTestId('refund-as-cash-instead'));
+				});
+				expect(dialog).toHaveAttribute('data-open', 'true');
+				expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'cash');
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+				expect(refund).toHaveBeenCalledTimes(1);
+			});
+
+			it('sends the confirmed cash refund and closes the form on success', async () => {
+				const refund = await submitOriginal('provider_refused');
+				fireEvent.click(screen.getByTestId('refund-as-cash-instead'));
+				confirm();
+				await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
+				expect(refund).toHaveBeenNthCalledWith(
+					2,
+					expect.objectContaining({ refundDestination: 'cash' })
+				);
+			});
+
+			it('N1 the cash refund sends the refused refund’s amount, line items and reason', async () => {
+				const refund = await submitOriginal('provider_refused', {
+					quantity: '1',
+					reason: 'Damaged',
+				});
+				fireEvent.click(screen.getByTestId('refund-as-cash-instead'));
+				confirm();
+				await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
+				const first = refund.mock.calls[0][0];
+				const second = refund.mock.calls[1][0];
+				expect(second.amount).toBe(first.amount);
+				expect(second.lineItems).toEqual(first.lineItems);
+				expect(second.lineItems).toHaveLength(1);
+				expect(second.reason).toBe(first.reason);
+				expect(second.reason).toBe('Damaged');
+				expect(first.refundDestination).toBe('original_method');
+				expect(second.refundDestination).toBe('cash');
+			});
+
+			it('N2 the refusal notice leaves once the cashier changes the amount', async () => {
+				const refund = await submitOriginal('provider_refused');
+				expect(screen.getByTestId('refund-provider-refused')).toBeInTheDocument();
+				fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '7' } });
+				await waitFor(() => expect(screen.queryByTestId('refund-provider-refused')).toBeNull());
+				expect(refund).toHaveBeenCalledTimes(1);
+			});
+
+			it('does not offer cash without the provider refusal reason', async () => {
+				await submitOriginal();
+				expect(error).toHaveBeenCalledWith('Refund failed', expect.anything());
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+			});
+
+			it('does not offer cash for a refund already submitted as cash', async () => {
+				const refund = jest.fn().mockRejectedValueOnce(rejection('provider_refused'));
+				await sendRefund(refund);
+				await waitFor(() => expect(warn).toHaveBeenCalledWith('Refund failed', expect.anything()));
+				expect(refund).toHaveBeenCalledWith(expect.objectContaining({ refundDestination: 'cash' }));
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+			});
+		});
 
 		it('an unconfirmed refund logs an error, logs no success and stays on the form', async () => {
 			await sendRefund(jest.fn().mockRejectedValue(new RefundUnconfirmedError(23858, 200)));

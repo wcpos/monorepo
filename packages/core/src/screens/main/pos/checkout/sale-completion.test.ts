@@ -1114,6 +1114,43 @@ it('audits the summary read after reconciliation, including counted payment legs
 		],
 	]);
 });
+it('counts a corrected leg once: the R- and the leg it reversed took no money (#3647)', async () => {
+	let latest = { ...payload, total: '0.00' };
+	const resident = { uuid: 'order', getLatest: () => ({ payload: latest }) } as never;
+	mockReconcile.mockImplementationOnce(async () => {
+		latest = {
+			...payload,
+			total: '10.00',
+			meta_data: withLedger(
+				[],
+				[
+					{ ...row, id: 'orig', status: 'captured' },
+					{
+						...row,
+						id: 'rminus',
+						amount: '-10.00',
+						status: 'captured',
+						entry: 'tender_correction',
+						reverses: 'orig',
+					},
+					{
+						...row,
+						id: 'rplus',
+						status: 'captured',
+						entry: 'tender_correction',
+						corrects: 'orig',
+					},
+				]
+			) as never[],
+		};
+	});
+	await completeSale(ctx, resident, manual, { host: 'modal', autoPrintReceipt: false });
+	expect(mockActionLog).toHaveBeenCalledWith(
+		'info',
+		'Sale order completed',
+		expect.objectContaining({ context: expect.objectContaining({ paymentLegs: 1 }) })
+	);
+});
 
 it.each([
 	['a', 'a', true],

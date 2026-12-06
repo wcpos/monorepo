@@ -21,6 +21,20 @@ describe('redactPersonalData', () => {
 		['+1 (555) 123-4567', '[PHONE]'],
 		['call 0412 345 678.', 'call [PHONE].'],
 		['2026-11-16 612 345 678', '2026-11-16 [PHONE]'],
+		// Date-shaped but not a date: month 23, day 45, or year 0612.
+		['0201-23-45-678', '[PHONE]'],
+		['0612-10-11-345', '[PHONE]'],
+		// A plausible year alone does not make it a date: month 23, then day 45.
+		['2026-23-15-678', '[PHONE]'],
+		['2026-12-45-678', '[PHONE]'],
+		// A rejected date-shaped lead on a run too long to be one phone: the digits after it are still masked.
+		['0201-23-45-612-345-678', '0201-23-45-[PHONE]'],
+		// A date or an address after a rejected date-shaped lead is still kept for diagnosis.
+		['0201-23-45 2026-11-16', '[PHONE] 2026-11-16'],
+		['0201-23-45 192.168.100.200', '[PHONE] 192.168.100.200'],
+		// A phone after an address is still a phone.
+		['0201-23-45 192.168.100.200 612 345 678', '[PHONE] 192.168.100.200 [PHONE]'],
+		['192.168.100.200 612 345 678', '192.168.100.200 [PHONE]'],
 		['call 612 345 678 699 111 222', 'call [PHONE]'],
 		['+34\u00a0612\u00a0345\u00a0678', '[PHONE]'],
 		['+34\u202f612\u202f345\u202f678', '[PHONE]'],
