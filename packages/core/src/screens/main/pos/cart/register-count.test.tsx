@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
+import { withAwaitingCustomer } from '@wcpos/order-math';
 
 import * as audit from '../../../../services/register-session/audit';
 import { createTestT } from '../../../../../jest/translate';
@@ -150,6 +151,8 @@ jest.mock('../../../../contexts/app-state', () => ({
 }));
 jest.mock('@wcpos/query', () => ({
 	useDocField: (doc: unknown, select: (doc: unknown) => unknown) => select(doc),
+	isSentAwayFromTill: jest.requireActual('../../../../../../query/src/open-orders-scope')
+		.isSentAwayFromTill,
 }));
 jest.mock('../../components/register-count/register-amount', () => ({
 	RegisterAmount: ({
@@ -637,7 +640,12 @@ it('requests approval again when the count changes after approval', () => {
 	expect(screen.getByTestId('approve-sheet')).toBeTruthy();
 });
 
-let mockCarts = { count: 0 };
+const openCarts = (n: number, meta_data: unknown[] = [], status = 'pos-open') =>
+	Array.from({ length: n }, (_, i) => ({
+		id: `c${i}`,
+		record: { payload: { status, meta_data } },
+	}));
+let mockCarts = { count: 0, hits: openCarts(0) };
 jest.mock('../contexts/current-order/use-open-orders-handle', () => ({
 	useOpenOrdersHandle: () => ({ subscribe: () => () => {}, value: mockCarts }),
 }));
@@ -656,7 +664,7 @@ it.each([0, 2])(
 	'shows the open-carts warning only for %s carts, without blocking close',
 	(count) => {
 		const previous = mockCarts;
-		mockCarts = { count };
+		mockCarts = { count, hits: openCarts(count) };
 		try {
 			render(<RegisterCount description="Shop · Pat" onBack={jest.fn()} onClosed={jest.fn()} />);
 			enter('480.80');
@@ -675,6 +683,25 @@ it.each([0, 2])(
 		}
 	}
 );
+it('does not count a sent order beside one open cart (#3999)', () => {
+	const sent = withAwaitingCustomer([], {
+		method_id: 'wcpos_email_invoice',
+		attempt_id: 'invoice-1',
+		destination: 'a@b.c',
+		sent_at_gmt: '2026-12-05T10:00:00Z',
+		cashier_id: 7,
+	});
+	const previous = mockCarts;
+	mockCarts = { count: 2, hits: [...openCarts(1), ...openCarts(1, sent, 'pending')] };
+	try {
+		render(<RegisterCount description="Shop · Pat" onBack={jest.fn()} onClosed={jest.fn()} />);
+		expect(screen.getByTestId('count-open-carts').textContent).toBe(
+			'1 cart still open · it waits for its cashier'
+		);
+	} finally {
+		mockCarts = previous;
+	}
+});
 it('backs out only after returning the session to selling', async () => {
 	const onBack = jest.fn();
 	render(<RegisterCount description="Shop" onBack={onBack} onClosed={jest.fn()} />);

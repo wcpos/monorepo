@@ -1366,6 +1366,7 @@ liveTest.describe('POS declared UI: a gateway that sends the customer away (live
 			await expect(page.getByTestId('receipt-paid-with')).toContainText(email);
 			await page.getByTestId('checkout-sent-new').click();
 			await expect(page.getByTestId('checkout-tender-pane')).toBeHidden({ timeout: 30_000 });
+			await expect(page.getByTestId(`open-order-tab-${uuid}`)).toHaveCount(0, { timeout: 30_000 });
 
 			let server = await pollOrder(
 				request,

@@ -2,6 +2,7 @@ import { deepEqual } from 'rxdb/plugins/utils';
 import { map, type Observable, of } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
+import { activeAwaitingCustomer, type MetaDataEntry } from '@wcpos/order-math';
 import { OPEN_CART_ORDER_STATUS, type RxdbSyncEngine } from '@wcpos/sync-engine';
 import { identityColumnFilter, NO_STORE, wooMetaCarrier } from '@wcpos/sync-core';
 
@@ -27,6 +28,17 @@ import type { MangoQuerySelector, MangoQuerySortPart } from 'rxdb';
 // leaves pos-open and would drop out of the tabs mid-checkout. Include pos-partial
 // and pending to keep the order and its tender reachable, including after reload.
 export const OPEN_ORDER_STATUSES = ['pos-open', 'pos-partial', 'pending'] as const;
+
+/**
+ * A `pending` order the customer holds a live link for (an active awaiting-customer stamp) is
+ * not an open cart of this till (#3999): it stays in the scope above, which a terminal leg in
+ * motion needs, and the till drops it from its tabs and counts. Orders still reaches it.
+ */
+export function isSentAwayFromTill(
+	payload: { status?: string | null; meta_data?: readonly MetaDataEntry[] | null } | undefined
+): boolean {
+	return payload?.status === 'pending' && activeAwaitingCustomer(payload.meta_data) !== null;
+}
 
 /** Creation order, oldest tab first; `uuid` keeps the order total when two share a second. */
 export const OPEN_ORDERS_SORT: MangoQuerySortPart<EngineDocument>[] = [

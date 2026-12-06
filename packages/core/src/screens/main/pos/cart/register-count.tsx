@@ -28,7 +28,7 @@ import { PressableSurface } from '@wcpos/components/pressable-surface';
 import { Text } from '@wcpos/components/text';
 import { TileGrid } from '@wcpos/components/tile-grid';
 import { fromMinor } from '@wcpos/order-math';
-import { useDocField } from '@wcpos/query';
+import { isSentAwayFromTill, useDocField } from '@wcpos/query';
 import { type CloseResult, countRecorded } from '@wcpos/query/register-session';
 
 import { useOpenOrdersHandle } from '../contexts/current-order/use-open-orders-handle';
@@ -82,7 +82,14 @@ export function RegisterCount({
 	} = useRegisterSession();
 	const { store, wpCredentials } = useStoreSession();
 	const openOrders = useOpenOrdersHandle(wpCredentials.id, store.id, binding.registerId);
-	const carts = React.useSyncExternalStore(openOrders.subscribe, () => openOrders.value).count;
+	// A sent invoice has left the till (#3999): it is not a cart still open here.
+	const carts = React.useSyncExternalStore(
+		openOrders.subscribe,
+		() =>
+			openOrders.value.hits.filter(
+				(hit) => !isSentAwayFromTill(hit.record.payload as Parameters<typeof isSentAwayFromTill>[0])
+			).length
+	);
 	const actor = useRegisterActor();
 	const phone = useIsPhone();
 	const currency = useDocField(store, (value) => value.currency);

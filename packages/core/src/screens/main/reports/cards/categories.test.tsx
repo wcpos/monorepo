@@ -58,10 +58,10 @@ it('names the lines without a local product', () => {
 	mockProducts.next([]);
 	render(<CategoriesCard />);
 	expect(screen.getByTestId('card-categories-unknown').textContent).toBe(
-		'1 of 1 lines have no local product'
+		'1 of 1 lines are for products not on this device'
 	);
 	expect(screen.getByTestId('card-categories-donut-row-unknown').textContent).toContain(
-		'Unknown product'
+		'Not on this device'
 	);
 });
 it('counts only real categories in the centre', () => {
