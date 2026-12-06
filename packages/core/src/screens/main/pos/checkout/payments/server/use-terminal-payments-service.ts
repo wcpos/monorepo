@@ -5,8 +5,11 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { type EngineRecord, moneyCommandPoster, useQueryRuntime } from '@wcpos/query';
 import { readResidentOrder } from '@wcpos/query/record-readers';
 import {
+	clearCancelRequest,
 	clearVetoedHold,
+	readCancelRequest,
 	readVetoedHold,
+	recordCancelRequest,
 	recordPaymentAttention,
 	recordVetoedHold,
 } from '@wcpos/query/store-local';
@@ -74,6 +77,11 @@ export function useTerminalPaymentsService(): void {
 				read: (id) => readVetoedHold(storeDB, id),
 				record: (id, message) => recordVetoedHold(storeDB, id, message),
 				clear: (id) => clearVetoedHold(storeDB, id),
+			},
+			cancelRequests: {
+				read: (id) => readCancelRequest(storeDB, id),
+				record: (id) => recordCancelRequest(storeDB, id),
+				clear: (id) => clearCancelRequest(storeDB, id),
 			},
 			onHoldMayRemain: ({ rowId, orderUuid, orderId, orderNumber, unconfirmed }) => {
 				const number = orderNumber || orderUuid.slice(0, 8);

@@ -202,6 +202,23 @@ it("TS1 legs get the service's vetoedHolds and a final leg clears its row's hold
 	service.stop();
 });
 
+it('SC1 a final leg clears its cashier cancel record', async () => {
+	const { options } = setup();
+	const clear = jest.fn(async () => {});
+	const service = new TerminalPaymentsService({
+		...options,
+		cancelRequests: { read: async () => null, record: jest.fn(), clear },
+	});
+	const leg = service.resume({
+		...input,
+		row: { ...row, void_requested_at: '2026-01-01T00:00:00Z' },
+	});
+	await leg?.release();
+	expect(leg?.getState()).toMatchObject({ phase: 'final', outcome: 'released' });
+	expect(clear).toHaveBeenCalledWith(row.id);
+	service.stop();
+});
+
 it('TS2 a hold is cleared only when the row is final', async () => {
 	const { options, http, summary } = setup();
 	const read = jest

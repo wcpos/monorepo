@@ -82,7 +82,7 @@ function deferred<T>() {
 function setup(
 	resume = false,
 	changes: Partial<PaymentRow> = {},
-	extra: Pick<ServerLegDeps, 'retire' | 'vetoedHolds'> = {}
+	extra: Pick<ServerLegDeps, 'retire' | 'vetoedHolds' | 'cancelRequests'> = {}
 ) {
 	const scripts: Record<string, (() => Promise<{ data: unknown }>)[]> = {};
 	const calls: { route: string; body?: unknown; at: number }[] = [];
@@ -2053,7 +2053,14 @@ it.each([
 		},
 	};
 	const cashierVoid = expect.objectContaining({ route: 'void', body: { reason: 'cashier' } });
-	const first = setup(true, {}, { vetoedHolds });
+	const entries = new Map<string, boolean>();
+	const cancelRequests = {
+		read: async (id: string) => entries.get(id) ?? null,
+		record: async (id: string) => {
+			entries.set(id, true);
+		},
+	};
+	const first = setup(true, {}, { vetoedHolds, cancelRequests });
 	await tick();
 	if (failure) first.fail('void', failure);
 	else first.fail('void');
@@ -2063,11 +2070,109 @@ it.each([
 	expect(first.calls).toContainEqual(cashierVoid);
 	first.leg.stop();
 
-	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds });
+	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds, cancelRequests });
 	resumed.answer('status', response({ status: 'authorized' }));
 	resumed.answer('void', response({ status: 'voided' }));
 	await tick(5000);
 	expect(resumed.count('capture')).toBe(0);
 	expect(resumed.calls).toContainEqual(cashierVoid);
 	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('RC3 a cashier cancel pressed while the status read is out survives a reload', async () => {
+	const entries = new Map<string, boolean>();
+	const cancelRequests = {
+		read: async (id: string) => entries.get(id) ?? null,
+		record: async (id: string) => {
+			entries.set(id, true);
+		},
+	};
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const first = setup(true, {}, { vetoedHolds, cancelRequests });
+	const status = deferred<{ data: unknown }>();
+	first.queue('status', () => status.promise);
+	await tick();
+	expect(first.count('status')).toBe(1);
+	void first.leg.cancel();
+	first.leg.stop();
+	expect(first.count('void')).toBe(0);
+
+	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds, cancelRequests });
+	resumed.answer('status', response({ status: 'authorized' }));
+	resumed.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(resumed.count('capture')).toBe(0);
+	expect(resumed.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'cashier' } })
+	);
+	expect(resumed.leg.getState()).toMatchObject({ phase: 'final', outcome: 'voided' });
+});
+
+it('RC4 a reload with no recorded cancel captures as before', async () => {
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const cancelRequests = { read: async () => null, record: jest.fn() };
+	const resumed = setup(true, { status: 'authorized' }, { vetoedHolds, cancelRequests });
+	resumed.answer('status', response({ status: 'authorized' }));
+	await tick();
+	expect(resumed.count('capture')).toBe(1);
+});
+
+it('RC5 a resumed row the server already marked void_requested_at does not read the cancel record', async () => {
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const read = jest.fn(async () => ({ rowId: row.id }));
+	const resumed = setup(
+		true,
+		{ status: 'pending', void_requested_at: '2026-01-01T00:00:00Z' },
+		{ vetoedHolds, cancelRequests: { read, record: jest.fn() } }
+	);
+	await tick();
+	expect(resumed.count('status')).toBe(1);
+	expect(read).not.toHaveBeenCalled();
+	expect(resumed.count('void')).toBe(0);
+	expect(resumed.count('capture')).toBe(0);
+});
+
+it('RC6 an unreadable cancel record proceeds as if none', async () => {
+	const vetoedHolds = { read: async () => null, record: jest.fn(), clear: jest.fn() };
+	const read = jest.fn().mockRejectedValue(new Error('read failed'));
+	const resumed = setup(
+		true,
+		{ status: 'authorized' },
+		{ vetoedHolds, cancelRequests: { read, record: jest.fn() } }
+	);
+	resumed.answer('status', response({ status: 'authorized' }));
+	await tick();
+	expect(read).toHaveBeenCalledWith(row.id);
+	expect(resumed.count('capture')).toBe(1);
+});
+
+it('RC7 a cancel record that cannot be written still sends the void at once', async () => {
+	const record = jest.fn().mockRejectedValue(new Error('write failed'));
+	const current = setup(true, {}, { cancelRequests: { read: async () => null, record } });
+	await tick();
+	void current.leg.cancel();
+	await tick();
+	expect(current.count('void')).toBe(1);
+	expect(log.warn).toHaveBeenCalledWith('Cashier cancel not persisted', {
+		context: { rowId: row.id },
+	});
+});
+
+it('RC8 a deadline cancel and a vetoed void record no cashier cancel', async () => {
+	const record = jest.fn();
+	const cancelRequests = { read: async () => null, record };
+	const expired = setup(true, { expires_at: new Date(epoch).toISOString() }, { cancelRequests });
+	expired.answer('void', response({ status: 'voided' }));
+	await tick();
+	expect(expired.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'deadline' } })
+	);
+	const vetoed = setup(true, {}, { cancelRequests });
+	vetoed.answer('status', response({ status: 'authorized' }));
+	vetoed.fail('capture', refusal(409, 'wcpos_payment_vetoed', { vetoed: true }));
+	await tick();
+	expect(vetoed.calls).toContainEqual(
+		expect.objectContaining({ route: 'void', body: { reason: 'vetoed' } })
+	);
+	expect(record).not.toHaveBeenCalled();
 });

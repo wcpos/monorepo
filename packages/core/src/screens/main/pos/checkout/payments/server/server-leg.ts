@@ -62,8 +62,14 @@ export interface VetoedHolds {
 	record: (rowId: string, message: string | null) => Promise<void>;
 	clear: (rowId: string) => Promise<void>;
 }
+/** The durable record of cashier cancels (#4015): a resumed leg that finds its row here voids, never captures. */
+export interface CancelRequests {
+	read: (rowId: string) => Promise<unknown | null>;
+	record: (rowId: string) => Promise<void>;
+}
 export interface ServerLegDeps {
 	vetoedHolds?: VetoedHolds;
+	cancelRequests?: CancelRequests;
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 	get: (url: string) => Promise<{ data: unknown }>;
 	setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -570,6 +576,10 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 			(state.phase !== 'polling' && state.phase !== 'creating')
 		)
 			return;
+		if (reason === 'cashier')
+			void deps.cancelRequests?.record(state.row.id).catch(() => {
+				log.warn('Cashier cancel not persisted', { context: { rowId: state.row.id } });
+			});
 		if (reason === 'cashier') event('Cancel requested by cashier');
 		if (inFlight === 'intent' || inFlight === 'status') {
 			// Keep the in-flight answer current: remember the cancel, void once it is mirrored.
@@ -668,6 +678,17 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 					? { message: hold.message, held: true }
 					: { message: null, held: true, unconfirmed: true as const };
 			setState({ veto, cancelRequested: true });
+		} else if (!joined && !state.cancelRequested && deps.cancelRequests) {
+			// A cancel the store never recorded must not be forgotten by a reload (#4015).
+			const cancelled = await deps.cancelRequests.read(rowId).catch(() => null);
+			if (!active()) return;
+			if (cancelled !== null) {
+				voidReason = 'cashier';
+				setState({ phase: 'cancelling', cancelRequested: true });
+				restored = true;
+				schedule(0, 'void');
+				return;
+			}
 		}
 		restored = true;
 		schedule(0, hold.kind === 'none' ? 'status' : 'void');

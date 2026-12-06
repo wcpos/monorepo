@@ -23,6 +23,7 @@ import { createRetryingVetoedHolds, type SessionVetoedHolds } from './retrying-v
 
 import type { OfflineSettlement } from '../payment-drivers/types';
 import type {
+	CancelRequests,
 	ServerLeg,
 	ServerLegDeps,
 	ServerLegResponse,
@@ -46,6 +47,8 @@ const hasProviderRefs = (refs: Record<string, unknown>) =>
 
 export interface TerminalPaymentsServiceOptions {
 	vetoedHolds?: VetoedHolds;
+	/** Cashier cancels survive reloads until the leg ends (#4015). */
+	cancelRequests?: CancelRequests & { clear: (rowId: string) => Promise<void> };
 	/** The app session's memory of vetoed holds, defaulting to the module's map; tests pass their own. */
 	sessionVetoedHolds?: SessionVetoedHolds;
 	/** Orders shows a vetoed leg the cashier released (#3894) or a vetoed hold the till could not write durably (#3902). */
@@ -494,6 +497,7 @@ export class TerminalPaymentsService {
 		this.holdFacts.set(input.row.id, { orderUuid, orderId, orderNumber });
 		const deps = {
 			vetoedHolds: this.vetoedHolds,
+			cancelRequests: this.options.cancelRequests,
 			get: this.options.http.get,
 			post: poster,
 			retire: (kind: 'intent', target: string) => poster.retire(kind, target),
@@ -516,6 +520,7 @@ export class TerminalPaymentsService {
 				}
 			},
 			onFinal: (state: ServerLegState | DeviceLegState) => {
+				void this.options.cancelRequests?.clear(state.row.id).catch(() => undefined);
 				// A released vetoed hold may still be unpersisted; its retries need these facts for the Orders attention (#3902).
 				if (!(state.outcome === 'released' && state.veto)) this.holdFacts.delete(state.row.id);
 				// A final row no longer needs its durable veto (#3893); a till-decided release keeps it.
