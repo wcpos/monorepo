@@ -8,6 +8,15 @@ on:
       - reopened
       - ready_for_review
 
+# One gate run per PR: a push supersedes the run judging the old head, which
+# would otherwise poll for up to 240 min on a head that can no longer merge
+# (and deploy.yml already cancels its own PR run the same way). Per-PR
+# cancel-in-progress is the one cross-run mechanism kept when the turnstile
+# was retired (2026-09-03); it never queues or cancels across PRs.
+concurrency:
+  group: merge-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   pull-requests: read
