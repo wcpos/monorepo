@@ -344,6 +344,15 @@ export const ReceiptShippingSchema = z.object({
 });
 
 export const ReceiptDiscountSchema = z.object({
+	stored_value: z
+		.boolean()
+		.optional()
+		.describe('Gift card or store credit row (#4035); printed by its label, not inside Discount'),
+	balance_after: z
+		.number()
+		.nonnegative()
+		.optional()
+		.describe("Stored-value balance left, from this till's quote"),
 	label: z.string().describe('Discount label / coupon code'),
 	code: z.string().optional().describe('Coupon code for this row (single code per row)'),
 	codes: z.string().optional().describe('Joined coupon codes (legacy / display fallback)'),

@@ -199,6 +199,17 @@ describe('useTemplateRenderer', () => {
 	});
 
 	describe('receiptData selection', () => {
+		it('local receipt build receives storedValueBalances', () => {
+			const storedValueBalances = { '418': '0.00' };
+			renderHook(() => useTemplateRenderer({ ...defaultOptions, storedValueBalances }));
+			expect(mockBuildReceiptData).toHaveBeenCalledWith(
+				defaultOptions.order,
+				expect.anything(),
+				2,
+				expect.objectContaining({ storedValueBalances })
+			);
+		});
+
 		it('uses API data when available', () => {
 			const apiData = { source: 'api', meta: { order_number: '123' } };
 			mockUseReceiptData.mockReturnValue({ data: apiData, isLoading: false });

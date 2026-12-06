@@ -12,6 +12,35 @@ vi.mock('../../logger', () => ({
 }));
 
 describe('encodeReceipt', () => {
+	it('stored-value rows print by label, not inside Discount', () => {
+		const data = structuredClone(sampleReceiptData);
+		data.discounts = [
+			{ label: 'Gift card H3TB', stored_value: true, total_incl: 30, total_excl: 30 },
+		];
+		for (const discount of [30, 35]) {
+			data.totals.discount_total = data.totals.discount_total_incl = discount;
+			const text = new TextDecoder().decode(encodeReceipt(data));
+			expect(text).toMatch(/Gift card H3TB\s+-\$30\.00/);
+			if (discount === 30) expect(text).not.toContain('Discount');
+			else expect(text).toMatch(/Discount\s+-\$5\.00[\s\S]*Gift card H3TB/);
+		}
+	});
+
+	it('stored-value Discount stays inclusive on an excl-display receipt', () => {
+		const data = structuredClone(sampleReceiptData);
+		data.presentation_hints.display_tax = 'excl';
+		data.discounts = [
+			{ label: 'Coupon', total: 10, total_incl: 11, total_excl: 10 },
+			{ label: 'Store credit 9Q7Z', stored_value: true, total: 20, total_incl: 20, total_excl: 20 },
+		];
+		data.totals.discount_total = data.totals.discount_total_excl = 30;
+		data.totals.discount_total_incl = 31;
+
+		const text = new TextDecoder().decode(encodeReceipt(data));
+		expect(text).toMatch(/Discount\s+-\$11\.00/);
+		expect(text).toMatch(/Store credit 9Q7Z\s+-\$20\.00/);
+	});
+
 	function encodeCurrency(currency: string): Uint8Array {
 		const data = structuredClone(sampleReceiptData);
 		data.order.currency = currency;

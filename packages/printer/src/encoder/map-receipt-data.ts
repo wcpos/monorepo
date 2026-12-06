@@ -440,6 +440,10 @@ function mapShippingLike(src: Record<string, any>, displayTax: DisplayTax): Rece
 }
 
 function mapDiscountLike(src: Record<string, any>, displayTax: DisplayTax): ReceiptDiscount {
+	const storedValue = {
+		...(src.stored_value === true && { stored_value: true }),
+		...(src.balance_after != null && { balance_after: toNum(src.balance_after) }),
+	};
 	const totalIncl = toNum(src.total_incl ?? src.total);
 	const totalExcl = 'total_excl' in src ? toNum(src.total_excl) : totalIncl - toNum(src.total_tax);
 	const total = displayTax === 'excl' ? totalExcl : totalIncl;
@@ -448,6 +452,7 @@ function mapDiscountLike(src: Record<string, any>, displayTax: DisplayTax): Rece
 		// A store-built cashier row (woocommerce-pos 2.1.0) is printed alone: no coupon code beside it.
 		return {
 			label: cashierLabel,
+			...storedValue,
 			cashier_label: cashierLabel,
 			total,
 			total_incl: totalIncl,
@@ -456,6 +461,7 @@ function mapDiscountLike(src: Record<string, any>, displayTax: DisplayTax): Rece
 	}
 
 	const discount: ReceiptDiscount = {
+		...storedValue,
 		label: toStr(src.label ?? src.name ?? src.title),
 		total,
 		total_incl: totalIncl,

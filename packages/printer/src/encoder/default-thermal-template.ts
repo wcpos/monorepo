@@ -12,6 +12,7 @@
  *   infoColLeft, infoColRight, nameColWidth, priceColWidth,
  *   formatted_lines[].{name, detail, line_total_fmt},
  *   subtotal_fmt, has_discount, discount_fmt,
+ *   stored_value[].{label, amount_fmt, has_balance_after, balance_after_fmt},
  *   show_tax, tax_lines[].{label, amount_fmt},
  *   total_fmt, has_total_saved, total_saved_fmt,
  *   payments[].{method_title, amount_fmt, has_tendered, tendered_fmt, change_fmt},
@@ -84,6 +85,18 @@ export const DEFAULT_THERMAL_TEMPLATE = `<receipt paper-width="{{columns}}">
     <col width="{{priceColWidth}}" align="right">{{discount_fmt}}</col>
   </row>
   {{/has_discount}}
+  {{#stored_value}}
+  <row>
+    <col width="{{nameColWidth}}">{{label}}</col>
+    <col width="{{priceColWidth}}" align="right">{{amount_fmt}}</col>
+  </row>
+  {{#has_balance_after}}
+  <row>
+    <col width="{{nameColWidth}}">  Balance left</col>
+    <col width="{{priceColWidth}}" align="right">{{balance_after_fmt}}</col>
+  </row>
+  {{/has_balance_after}}
+  {{/stored_value}}
   {{#show_tax}}
   {{#tax_lines}}
   <row>

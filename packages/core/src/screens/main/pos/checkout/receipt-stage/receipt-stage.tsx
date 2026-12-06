@@ -23,6 +23,7 @@ import { Platform } from '@wcpos/utils/platform';
 import { useEngineRecord } from '@wcpos/query/record-readers';
 
 import { useFinishSale } from './use-finish-sale';
+import { useStoredValueBalances } from '../payments/stored-value/use-stored-value-balances';
 import { finishReceipt } from '../checkout-mode';
 import { useCheckoutBack } from '../column/use-checkout-back';
 import { useTerminalLeg } from '../payments/server/use-terminal-leg';
@@ -171,7 +172,8 @@ function ReceiptStageDocument({
 	order: EngineRecord<'orders'>;
 	compact: boolean;
 }) {
-	const doc = useReceiptDocument({ order, autoPrintAllowed: true });
+	const storedValueBalances = useStoredValueBalances(order.uuid);
+	const doc = useReceiptDocument({ order, autoPrintAllowed: true, storedValueBalances });
 	const { sync, choices, dialog, print } = useReceiptActions(doc, order);
 	const leg = useTerminalLeg(order.uuid);
 	const { uiSettings } = useUISettings('pos-cart');

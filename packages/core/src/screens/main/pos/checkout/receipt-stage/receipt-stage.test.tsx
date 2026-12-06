@@ -13,6 +13,12 @@ import { openExternalURL } from '@wcpos/utils/open-external-url';
 import { enterReceipt, getCheckoutModeSnapshot, resetCheckoutMode } from '../checkout-mode';
 import { useTerminalLeg } from '../payments/server/use-terminal-leg';
 import { ReceiptStage } from './receipt-stage';
+import { useReceiptDocument } from '../../../receipt/use-receipt-document';
+import { useStoredValueBalances } from '../payments/stored-value/use-stored-value-balances';
+
+jest.mock('../payments/stored-value/use-stored-value-balances', () => ({
+	useStoredValueBalances: jest.fn(),
+}));
 
 jest.mock('../payments/server/use-terminal-leg', () => ({ useTerminalLeg: jest.fn() }));
 let mockAwaiting: boolean | null = false;
@@ -48,7 +54,10 @@ jest.mock('@wcpos/query', () => ({
 jest.mock('@wcpos/query/record-readers', () => ({ useEngineRecord: () => mockOrder }));
 jest.mock('observable-hooks', () => ({ useObservableSuspense: <T,>(value: T) => value }));
 jest.mock('../../../receipt/use-receipt-document', () => ({
-	useReceiptDocument: () => ({ printedTo: mockPrintedTo, autoPrintPending: mockAutoPrintPending }),
+	useReceiptDocument: jest.fn(() => ({
+		printedTo: mockPrintedTo,
+		autoPrintPending: mockAutoPrintPending,
+	})),
 }));
 jest.mock('../../../contexts/ui-settings', () => ({
 	useUISettings: () => ({ uiSettings: { autoPrintReceipt: mockAutoPrint } }),
@@ -161,6 +170,16 @@ jest.mock('@wcpos/components/button', () => ({
 		<span data-testid={testID}>{children}</span>
 	),
 }));
+
+it("hands the order's balances to the receipt document", () => {
+	const balances = { '418': '0.00' };
+	jest.mocked(useStoredValueBalances).mockReturnValueOnce(balances);
+	render(<ReceiptStage orderUuid="paid" compact={false} />);
+	expect(useStoredValueBalances).toHaveBeenCalledWith('paid');
+	expect(useReceiptDocument).toHaveBeenCalledWith(
+		expect.objectContaining({ storedValueBalances: balances })
+	);
+});
 
 beforeEach(() => {
 	jest.clearAllMocks();
