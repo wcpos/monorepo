@@ -5,6 +5,12 @@ const t = createTestT();
 const context = { readerLabel: 'Paul Solo', failureReason: null };
 const info = (message: string) => ({ message, level: 'info' as const });
 
+it('stored_value_offline text', () => {
+	expect(disabledReasonText('stored_value_offline', 'Gift card', t)).toBe(
+		'Gift cards and store credit need a connection to the store.'
+	);
+});
+
 // Every line Pro's Event_Log and the leg controllers write, as the cashier reads it. The ids a
 // message carried go to the detail line, never into the words (roadmap docs/prototypes/2026-10-05).
 it.each([

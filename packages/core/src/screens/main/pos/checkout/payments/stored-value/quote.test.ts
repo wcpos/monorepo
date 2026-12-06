@@ -131,6 +131,7 @@ it('malformed quoted is never a quote', async () => {
 		null,
 		{},
 		{ ...quoted, instrument: null },
+		{ ...quoted, instrument: { ...instrument, unavailable: { reason: 'expired' } } },
 		{ ...quoted, order_rev: null },
 		...[0, '0.00', '1e2', '0x10'].map((applied) => ({
 			...quoted,

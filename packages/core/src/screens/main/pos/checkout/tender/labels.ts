@@ -1,6 +1,8 @@
 import { isFailedPaymentStatus } from '@wcpos/order-math';
 import type { PaymentRow } from '@wcpos/order-math';
 
+import { storedValueOfflineText } from '../payments/stored-value/refusal';
+
 import type { TileDisabledReason } from './tiles';
 
 /** A captured cash row reads "Paid": the cashier took the money, nothing was captured. */
@@ -39,6 +41,8 @@ export function disabledReasonText(
 ): string {
 	if (typeof reason === 'object') return t('pos_checkout.reader_in_use', { title, ...reason });
 	switch (reason) {
+		case 'stored_value_offline':
+			return storedValueOfflineText((key) => t(key, {}));
 		case 'unsupported_mode':
 		case 'no_driver':
 		case 'unsupported_fields':

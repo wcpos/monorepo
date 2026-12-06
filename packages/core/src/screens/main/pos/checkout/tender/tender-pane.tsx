@@ -33,6 +33,7 @@ import { countedLegs, fromMinor, toMinor } from '@wcpos/order-math';
 
 import { firstMissingRequired } from './declared-fields';
 import { DeclaredFieldsView } from './declared-fields-view';
+import { StoredValueEntry } from './stored-value-entry';
 import { ReaderConnection } from './reader-connection';
 import { TerminalLegView } from './terminal-leg-view';
 import { selectableReaders } from './tiles';
@@ -367,7 +368,7 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 	const onKeyDown = (event: KeyDownEvent) => {
 		const { key, metaKey, ctrlKey, altKey } = event.nativeEvent;
 		if (showDone || pickList || busy || fixedAmount || metaKey || ctrlKey || altKey) return;
-		if (editable(event.target)) return;
+		if (flow.storedValue || editable(event.target)) return;
 		const name = keypadKeyName(key, PHYSICAL_KEYS);
 		if (!name) return;
 		event.preventDefault();
@@ -761,7 +762,13 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 				/>
 			) : null}
 
-			{showDone ? null : (
+			{flow.storedValue ? (
+				<StoredValueEntry
+					entry={flow.storedValue}
+					format={(amount) => format(toMinor(amount, flow.dp))}
+				/>
+			) : null}
+			{showDone || flow.storedValue ? null : (
 				<View testID="checkout-helpers" className="w-full flex-row flex-wrap justify-center gap-2">
 					{splitOn && phone ? (
 						<Chip
@@ -1032,7 +1039,7 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 				</View>
 			) : null}
 			{/* The opened payments and the phone's pick list take the keypad's place: gone, not shrunk. */}
-			{showDone || pickList ? null : (
+			{showDone || pickList || flow.storedValue ? null : (
 				<Keypad
 					rows={KEYPAD_ROWS.map((row) =>
 						row.map((key) => ({ ...key, disabled: busy || fixedAmount }))
@@ -1060,6 +1067,7 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 					loading={saving || flow.running === 'takeTender'}
 					disabled={
 						!method ||
+						Boolean(flow.storedValue) ||
 						busy ||
 						// A cash due rounded to nothing still settles the sale.
 						(figures.entryAppliedMinor <= 0 && figures.roundingMinor === 0) ||

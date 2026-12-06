@@ -80,6 +80,8 @@ import { useT } from '../../../../../contexts/translations';
 import { useCurrencyFormat } from '../../../hooks/use-currency-format';
 import { useExclusive } from '../../../hooks/use-exclusive';
 import { usePaymentMethods } from '../../../hooks/use-payment-methods';
+import { STORED_VALUE_METHOD_ID, useWithStoredValue } from '../payments/stored-value/method';
+import { useStoredValue } from '../payments/stored-value/use-stored-value';
 import { usePaymentGateways } from '../../../hooks/use-payment-gateways';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
@@ -215,6 +217,7 @@ export interface TenderFlow extends LedgerView {
 	fieldValues: DeclaredValues;
 	/** `wcpos_fields_invalid` lines keyed by component id, `_form` for the gateway's own. */
 	fieldErrors: Record<string, string>;
+	storedValue?: ReturnType<typeof useStoredValue>;
 
 	terminal: TenderTerminal;
 	commands: TenderCommands;
@@ -321,7 +324,12 @@ export function useTenderFlow(
 	const dp = useDocField(store, (value) => value.price_num_decimals) ?? 2;
 	const { format } = useCurrencyFormat({ currencySymbol: payload.currency_symbol });
 	const { confirm, dialog: confirmDialog, open: confirming } = useConfirm({ portalHost });
-	const { methods, byId, defaultMethodId } = usePaymentMethods();
+	const { methods: storeMethods, byId: storeById, defaultMethodId } = usePaymentMethods();
+	const {
+		methods,
+		byId,
+		contract: storedValueContract,
+	} = useWithStoredValue(storeMethods, storeById);
 	const titleOf = React.useCallback((id: string) => byId.get(id)?.title ?? id, [byId]);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const { blockIfDegraded } = useStorageMoneyPathGuard();
@@ -355,6 +363,7 @@ export function useTenderFlow(
 	// every action that opens or closes the keypad publishes the method back to the store.
 	const [initialState] = React.useState(() => {
 		const initialTiles = buildTenderTiles(methods, {
+			storedValue: storedValueContract !== null,
 			online: reachable,
 			readersInUse: service?.readersInUse(),
 			currentOrderUuid: order.uuid,
@@ -442,6 +451,7 @@ export function useTenderFlow(
 	// useTerminalLeg subscribes to the whole service snapshot, including other readers' holders.
 	const readersInUse = service?.readersInUse();
 	const tiles = buildTenderTiles(methods, {
+		storedValue: storedValueContract !== null,
 		online: reachable,
 		readersInUse,
 		currentOrderUuid: order.uuid,
@@ -624,6 +634,17 @@ export function useTenderFlow(
 			percentMinor,
 		]
 	);
+
+	const storedValue = useStoredValue({
+		contract: storedValueContract,
+		selected: method?.id === STORED_VALUE_METHOD_ID,
+		orderUuid: order.uuid,
+		orderId: payload.id ?? null,
+		online: reachable,
+		http,
+		onQuoted: (applied) =>
+			dispatch({ type: 'set-entry', minor: applied ? toMinor(applied, dp) : 0 }),
+	});
 
 	// A local preference can arrive after the tile tap; leave a cashier's choice alone.
 	React.useEffect(() => {
@@ -1363,8 +1384,8 @@ export function useTenderFlow(
 		liveRows,
 	]);
 	const takeTender = React.useCallback(
-		() => exclusive('takeTender', runPress),
-		[exclusive, runPress]
+		() => (storedValue ? Promise.resolve() : exclusive('takeTender', runPress)),
+		[exclusive, runPress, storedValue]
 	);
 
 	// A mounted tender is a checkout member: a restart restores the tender from a live ledger
@@ -1793,6 +1814,7 @@ export function useTenderFlow(
 			saveState,
 			fieldValues,
 			fieldErrors,
+			storedValue,
 			invoiceSent,
 			unansweredAttempt,
 			unansweredCommand,
@@ -1845,6 +1867,7 @@ export function useTenderFlow(
 			fieldValues,
 			setFieldValues,
 			fieldErrors,
+			storedValue,
 			invoiceSent,
 			cancelInvoice,
 			unansweredAttempt,

@@ -37,6 +37,7 @@ import {
 	TENDER_COMMIT_EVENT,
 } from '../../../../../extensions/actions';
 import { cashRounding } from '../cash-rounding-hook';
+import { useStoredValueContract } from '../../../hooks/use-pos-contract';
 import { useTerminalPaymentsService } from '../payments/server/use-terminal-payments-service';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
@@ -364,6 +365,9 @@ jest.mock('../../../hooks/use-payment-methods', () => ({
 		unsupportedSchema: false,
 	}),
 }));
+jest.mock('../../../hooks/use-pos-contract', () => ({
+	useStoredValueContract: jest.fn(() => null),
+}));
 jest.mock('@wcpos/hooks/use-online-status', () => ({
 	useOnlineStatus: () => ({ status: mockOnlineStatus }),
 }));
@@ -530,6 +534,59 @@ describe('useTenderFlow', () => {
 		mockCompleteOrderFlow.mockResolvedValue(undefined);
 		mockLocalPatch.mockResolvedValue({ document: order });
 	});
+	it('no stored-value tile without the contract', () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.tiles.map(({ method }) => method.id)).not.toContain('wcpos_stored_value');
+		expect(result.current.storedValue).toBeNull();
+	});
+
+	describe('stored-value entry', () => {
+		afterEach(() => {
+			jest.mocked(useStoredValueContract).mockReturnValue(null);
+		});
+		async function checkCard() {
+			jest.mocked(useStoredValueContract).mockReturnValue({
+				rev: '1',
+				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
+			});
+			mockManualPost.mockResolvedValueOnce({
+				status: 200,
+				data: {
+					status: 'quoted',
+					instrument: {
+						unavailable: null,
+						display: 'Card',
+						applied: '30.00',
+						balance_after: '0.00',
+					},
+					amount_due: '92.95',
+					remaining_to_collect_now: '62.95',
+					order_rev: 'rev',
+				},
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			act(() => result.current.storedValue!.setCode('code'));
+			await act(async () => result.current.storedValue!.check());
+			return result;
+		}
+		it('a quote sets the entry to applied', async () => {
+			const result = await checkCard();
+			expect(result.current.state.entryMinor).toBe(3000);
+			expect(result.current.storedValue?.quote?.saleId).toBe(`${order.uuid}:sv:0`);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockManualPost).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		});
+		it('editing the code clears the entry', async () => {
+			const result = await checkCard();
+			expect(result.current.storedValue?.quote?.applied).toBe('30.00');
+			act(() => result.current.storedValue!.setCode('another'));
+			expect(result.current.storedValue?.quote).toBeNull();
+			expect(result.current.state.entryMinor).toBe(0);
+		});
+	});
+
 	it('a mounted tender is a checkout member; a confirmed receipt is not re-entered', () => {
 		renderHook(() => useTenderFlow(order, hostAtWidth()));
 		expect(getCheckoutModeSnapshot().checkoutOrders.has(order.uuid)).toBe(true);

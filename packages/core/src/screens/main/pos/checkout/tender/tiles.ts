@@ -7,6 +7,7 @@ import {
 } from '@wcpos/order-math';
 
 import { getDriver } from '../../../../../services/payment-drivers/registry';
+import { STORED_VALUE_METHOD_ID } from '../payments/stored-value/method';
 
 export function deviceTransports(method: PaymentMethodDescriptor | null) {
 	const hardware = method?.capture.hardware;
@@ -29,6 +30,7 @@ export type TileDisabledReason =
 	| 'driver_not_logged_in'
 	/** The method needs the network and the till is offline. */
 	| 'offline'
+	| 'stored_value_offline'
 	/** A gateway runs the whole order; it cannot be one leg beside money already held. */
 	| 'not_with_split'
 	/** The `fields` block names a schema with value-bearing components this build cannot post. */
@@ -110,6 +112,7 @@ export function buildTenderTiles(
 	methods: readonly PaymentMethodDescriptor[],
 	options: {
 		online: boolean;
+		storedValue?: boolean;
 		readersInUse?: ReadersInUse;
 		currentOrderUuid?: string;
 		transports?: Record<string, PaymentTransport>;
@@ -151,7 +154,8 @@ export function buildTenderTiles(
 				else if (holder && holder.orderUuid !== options.currentOrderUuid)
 					reason = { type: 'reader_in_use', number: holder.orderNumber };
 			} else if (method.capture.mode === 'stored_value') {
-				reason = 'no_driver';
+				if (method.id !== STORED_VALUE_METHOD_ID || !options.storedValue) reason = 'no_driver';
+				else if (!options.online) reason = 'stored_value_offline';
 			} else if (method.capture.mode === 'gateway') {
 				if (!appCanDrive(method)) reason = 'unsupported_fields';
 				else if (!options.online) reason = 'offline';
