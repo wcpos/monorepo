@@ -150,20 +150,42 @@ describe('useUserValidation capabilities', () => {
 		expect(Object.keys(result)).not.toContain('capabilities');
 	});
 
-	it.each([403, 500])('clears stored capabilities when the store answers %s', async (status) => {
-		mockGet.mockRejectedValue({ response: { status } });
-		const wpUser = makeWpUser({ stores: [], capabilities: ['edit_products'] });
-		const { result } = renderHook(() =>
-			useUserValidation({ site: site as never, wpUser: wpUser as never })
+	it.each([403, 500])(
+		'clears stored capabilities on a registry store when the store answers %s',
+		async (status) => {
+			mockGet.mockRejectedValue({ response: { status } });
+			const wpUser = makeWpUser({ stores: [], capabilities: ['edit_products'] });
+			const registrySite = { ...site, wcpos_version: '2.1.0' };
+			const { result } = renderHook(() =>
+				useUserValidation({ site: registrySite as never, wpUser: wpUser as never })
+			);
+			await waitFor(() => expect(result.current.isValid).toBe(false));
+			expect(mockIncrementalModify).toHaveBeenCalledTimes(1);
+			const modify = mockIncrementalModify.mock.calls[0][0] as (
+				doc: Record<string, unknown>
+			) => Record<string, unknown>;
+			expect(modify({ uuid: 'cashier-1', capabilities: ['edit_products'] })).toEqual({
+				uuid: 'cashier-1',
+			});
+		}
+	);
+
+	describe.each([
+		['no version', site],
+		['2.0.9', { ...site, wcpos_version: '2.0.9' }],
+	] as const)('%s', (_version, preRegistrySite) => {
+		it.each([403, 500])(
+			'keeps stored capabilities on a pre-registry store when the store answers %s',
+			async (status) => {
+				mockGet.mockRejectedValue({ response: { status } });
+				const wpUser = makeWpUser({ stores: [], capabilities: ['edit_products'] });
+				const { result } = renderHook(() =>
+					useUserValidation({ site: preRegistrySite as never, wpUser: wpUser as never })
+				);
+				await waitFor(() => expect(result.current.isValid).toBe(false));
+				expect(mockIncrementalModify).not.toHaveBeenCalled();
+			}
 		);
-		await waitFor(() => expect(result.current.isValid).toBe(false));
-		expect(mockIncrementalModify).toHaveBeenCalledTimes(1);
-		const modify = mockIncrementalModify.mock.calls[0][0] as (
-			doc: Record<string, unknown>
-		) => Record<string, unknown>;
-		expect(modify({ uuid: 'cashier-1', capabilities: ['edit_products'] })).toEqual({
-			uuid: 'cashier-1',
-		});
 	});
 
 	it.each([
@@ -179,14 +201,17 @@ describe('useUserValidation capabilities', () => {
 		expect(mockIncrementalModify).not.toHaveBeenCalled();
 	});
 
-	it('clears stored capabilities when a successful response provides a non-array', async () => {
+	it('clears stored capabilities on a registry store when a successful response provides a non-array', async () => {
 		mockGet.mockResolvedValue({
 			status: 200,
 			data: { id: 7, capabilities: { edit_products: true } },
 		});
 		const wpUser = makeWpUser({ stores: [], capabilities: ['edit_products'] });
 		const { result } = renderHook(() =>
-			useUserValidation({ site: site as never, wpUser: wpUser as never })
+			useUserValidation({
+				site: { ...site, wcpos_version: '2.1.0' } as never,
+				wpUser: wpUser as never,
+			})
 		);
 		await waitFor(() => expect(mockIncrementalModify).toHaveBeenCalledTimes(1));
 		expect(result.current.isValid).toBe(true);

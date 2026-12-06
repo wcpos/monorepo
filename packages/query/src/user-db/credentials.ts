@@ -201,7 +201,11 @@ export async function recordCashierProfile(
 	userDB: UserDatabase,
 	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument,
 	data: any,
-	{ userUuid, siteUuid }: { userUuid: string | undefined; siteUuid: string | undefined }
+	{
+		userUuid,
+		siteUuid,
+		registry,
+	}: { userUuid: string | undefined; siteUuid: string | undefined; registry: boolean }
 ): Promise<void> {
 	const wpUser = credentials as WPCredentialsDocument;
 	const userId = wpUser.id;
@@ -235,7 +239,7 @@ export async function recordCashierProfile(
 			updateData.roles = [data.role];
 		}
 
-		// The store sends capabilities from plugin 1.10.0 on; absence denies every gate.
+		// The store sends capabilities from plugin 1.10.0 on.
 		if (Array.isArray(data.capabilities)) {
 			updateData.capabilities = [
 				...new Set(
@@ -258,7 +262,8 @@ export async function recordCashierProfile(
 			});
 		}
 
-		if (!Array.isArray(data.capabilities)) {
+		// On pre-registry (2.0.x) stores, as on main, only an absent list clears it: an unknown list grants there.
+		if (data.capabilities === undefined || (registry && !Array.isArray(data.capabilities))) {
 			await clearCashierCapabilities(wpUser);
 		}
 

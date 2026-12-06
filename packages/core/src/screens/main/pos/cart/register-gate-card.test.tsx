@@ -14,6 +14,7 @@ jest.mock('../../../../contexts/app-state', () => ({
 		site: { url: 'https://shop.example///' },
 	}),
 	useAppState: () => ({
+		site: { wcpos_version: '2.1.0' },
 		wpCredentials: mockCapabilities === undefined ? {} : { capabilities: mockCapabilities },
 	}),
 }));

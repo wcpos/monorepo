@@ -182,7 +182,7 @@ it('records cashier fields and clears omitted capabilities when merging stores',
 		db,
 		credentials,
 		{ display_name: 'Cashier', role: 'cashier', stores: [] },
-		{ userUuid: 'user', siteUuid: 'site' }
+		{ userUuid: 'user', siteUuid: 'site', registry: false }
 	);
 	expect(credentials.getLatest().display_name).toBe('Cashier');
 	expect(credentials.getLatest().roles).toEqual(['cashier']);
@@ -191,14 +191,14 @@ it('records cashier fields and clears omitted capabilities when merging stores',
 		db,
 		credentials,
 		{ roles: ['', 'manager', 1], capabilities: ['read', '', 'read'] },
-		{ userUuid: 'user', siteUuid: 'site' }
+		{ userUuid: 'user', siteUuid: 'site', registry: true }
 	);
 	expect(credentials.getLatest().roles).toEqual(['manager']);
 	expect(credentials.getLatest().capabilities).toEqual(['read']);
 });
 
 it.each([{ edit_products: true }, null, 'edit_products'])(
-	'clears stored capabilities when the cashier capability value is not an array: %p',
+	'clears stored capabilities on a registry store when the cashier capability value is not an array: %p',
 	async (capabilities) => {
 		const credentials = await db.wp_credentials.insert({
 			uuid: 'cashier',
@@ -208,9 +208,26 @@ it.each([{ edit_products: true }, null, 'edit_products'])(
 			db,
 			credentials,
 			{ capabilities },
-			{ userUuid: 'user', siteUuid: 'site' }
+			{ userUuid: 'user', siteUuid: 'site', registry: true }
 		);
 		expect(credentials.getLatest().toJSON()).not.toHaveProperty('capabilities');
+	}
+);
+
+it.each([{ edit_products: true }, null])(
+	'keeps stored capabilities on a pre-registry store when the cashier capability value is not an array: %p',
+	async (capabilities) => {
+		const credentials = await db.wp_credentials.insert({
+			uuid: 'cashier',
+			capabilities: ['edit_products'],
+		});
+		await recordCashierProfile(
+			db,
+			credentials,
+			{ capabilities },
+			{ userUuid: 'user', siteUuid: 'site', registry: false }
+		);
+		expect(credentials.getLatest().capabilities).toEqual(['edit_products']);
 	}
 );
 
@@ -223,7 +240,7 @@ it('never copies the server last_access over the local till stamp', async () => 
 		db,
 		credentials,
 		{ display_name: 'Cashier', last_access: '' },
-		{ userUuid: 'user', siteUuid: 'site' }
+		{ userUuid: 'user', siteUuid: 'site', registry: true }
 	);
 	expect(credentials.getLatest().display_name).toBe('Cashier');
 	expect(credentials.getLatest().last_access).toBe('2026-10-01T00:00:00.000Z');

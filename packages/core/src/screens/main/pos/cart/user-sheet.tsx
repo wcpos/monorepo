@@ -23,6 +23,7 @@ import { Icon } from '@wcpos/components/icon';
 import { IconButton } from '@wcpos/components/icon-button';
 import { PropertyList, PropertyRow, PropertyVerb } from '@wcpos/components/property-row';
 import { ToneDisc } from '@wcpos/components/tone-disc';
+import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 import { Platform } from '@wcpos/utils/platform';
 import { openExternalURL } from '@wcpos/utils/open-external-url';
 import { Loader } from '@wcpos/components/loader';
@@ -571,6 +572,7 @@ export function UserSheet({
 				await recordCashierProfile(userDB, credential, data, {
 					userUuid: user.uuid,
 					siteUuid: site.uuid,
+					registry: permissionRegistrySupported(site.wcpos_version),
 				});
 				next = await storeHere();
 				if (!next) {

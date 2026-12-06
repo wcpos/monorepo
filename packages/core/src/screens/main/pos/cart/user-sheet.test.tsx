@@ -447,6 +447,7 @@ describe('handing the till to a login this device has not validated', () => {
 			expect(mockRecordCashierProfile).toHaveBeenCalledWith(mockUserDB, other, profile, {
 				userUuid: 'user',
 				siteUuid: 'site',
+				registry: false,
 			});
 			expect(mockLogin).toHaveBeenCalledWith({
 				siteID: 'site',

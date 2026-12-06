@@ -1,5 +1,6 @@
 import { clearCashierCapabilities, recordCashierProfile } from '@wcpos/query/user-db';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 import type { useHttpClient } from '@wcpos/hooks/use-http-client';
 
 import { cashierRequest, recoverCashierBody } from '../../hooks/use-user-validation';
@@ -41,6 +42,7 @@ export async function readCashierPermissions({
 		await recordCashierProfile(userDB, wpCredentials, data, {
 			userUuid: user.uuid,
 			siteUuid: site.uuid,
+			registry: permissionRegistrySupported(site.wcpos_version),
 		});
 		const after = new Set(wpCredentials.getLatest().capabilities ?? []);
 		const granted = [...after].filter((capability) => !before.has(capability)).length;
@@ -48,7 +50,8 @@ export async function readCashierPermissions({
 		return granted || removed ? { kind: 'updated', granted, removed } : { kind: 'unchanged' };
 	} catch (error) {
 		const status = storeAnsweredWithStatus(error);
-		if (status !== null && status !== 401) {
+		// As on main, 2.0.x keeps the stored list on a store error because an unknown list grants access.
+		if (status !== null && status !== 401 && permissionRegistrySupported(site.wcpos_version)) {
 			try {
 				await clearCashierCapabilities(wpCredentials);
 			} catch (clearError) {
