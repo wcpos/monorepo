@@ -194,7 +194,7 @@ export function RegisterPanel({
 	const refused = refusedMovements;
 	const closeForbidden = session?.sync_error === 'rest_forbidden';
 	// An unreachable session's only action writes on the device, so it is offered to every cashier (#3753, option A).
-	const mayShowRefusedClose = allowed.retryClose || !closeForbidden || allowed.setAside;
+	const mayShowRefusedClose = canManageCash || !closeForbidden || sessionUnreachable;
 	// Refused cash alone can open the panel (no session, no closure): then there is no stamp.
 	const stamp = session?.opened_at_gmt ?? lastClosure?.closed_at;
 	const openedDate = stamp ? convertUTCStringToLocalDate(stamp) : undefined;

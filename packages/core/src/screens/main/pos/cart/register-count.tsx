@@ -505,7 +505,7 @@ export function RegisterCount({
 					testID: 'count-close',
 					loading: busy,
 					// A session the store no longer has is set aside, never closed (#3753).
-					disabled: !decision.closeAllowed || allowed.setAside,
+					disabled: !decision.closeAllowed || sessionUnreachable,
 					onPress: () => {
 						if (decision.overThreshold)
 							recordRegisterFact({
