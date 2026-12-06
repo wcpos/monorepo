@@ -1,4 +1,4 @@
-import { derive, readCompletions, readLedger, toMinor } from '@wcpos/order-math';
+import { readCompletions, readOrderPayments, toMinor } from '@wcpos/order-math';
 import type { CommandProvenance, ProvenanceCommand, ReadonlyEngineRecord } from '@wcpos/query';
 import type { MetaDataEntry } from '@wcpos/order-math';
 
@@ -36,15 +36,14 @@ function completesSale(
 ): boolean {
 	if (command.kind === 'close' || command.kind === 'submit') return true;
 	if (command.kind !== 'record' && command.kind !== 'capture') return false;
-	const rows = readLedger(payload.meta_data ?? []);
+	const { rows, balanceMinor } = readOrderPayments(payload, { dp, methods: [] });
 	const amount =
 		command.kind === 'record'
 			? (command.body.payment as { amount?: unknown } | undefined)?.amount
 			: ((command.body.context as { amount?: unknown } | undefined)?.amount ??
 				rows.find(({ id }) => id === command.target)?.amount);
 	if (amount === undefined || amount === null) return false;
-	const { balance } = derive(payload.total, rows, [], { dp });
-	return toMinor(amount as string, dp) >= toMinor(balance, dp);
+	return toMinor(amount as string, dp) >= balanceMinor;
 }
 
 /**
