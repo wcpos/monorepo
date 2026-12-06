@@ -2,7 +2,6 @@ import { createTestT } from '../../../../../jest/translate';
 import { salesFigures } from '../report/sales-figures';
 import { panelCsv } from './export-csv';
 import { panelSpec } from './specs';
-import { panelCsv } from './export-csv';
 
 import type { RefundRow, ReportOrder } from '../context';
 
