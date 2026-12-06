@@ -338,6 +338,19 @@ it('TV4 a released veto without an error still shows payment_hold_may_remain', (
 	);
 });
 
+it('TV5 a stalled store-marked veto shows PAYMENT201 and offers release', () => {
+	renderLeg({ veto: stalledVeto, error: outcomeUnknown });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(unknownWording);
+	expect(screen.getByTestId('checkout-terminal-release-held')).toBeTruthy();
+});
+
+it('TV6 a store-marked veto before the stall shows PAYMENT201 without offering release', () => {
+	renderLeg({ veto: { message: null, held: true }, error: outcomeUnknown });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(unknownWording);
+	expect(screen.queryByTestId('checkout-terminal-release-held')).toBeNull();
+	expect(screen.queryByText(/The card was not charged/)).toBeNull();
+});
+
 it('VC20 the way-out button releases the leg', () => {
 	const flow = renderLeg({
 		veto: { message: null, held: true, stalled: true },

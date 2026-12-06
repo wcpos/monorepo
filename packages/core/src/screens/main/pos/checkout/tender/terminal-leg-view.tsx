@@ -96,7 +96,7 @@ export function TerminalLegView({
 	if (leg.veto && leg.error?.code === ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN) {
 		const { code } = leg.error;
 		status = `${translateErrorSummary(t, code)} ${translateErrorAction(t, code)}`;
-		action = final ? 'vetoed' : 'release-held';
+		action = final ? 'vetoed' : leg.veto.stalled ? 'release-held' : 'none';
 	} else if (leg.veto?.unconfirmed && final && leg.outcome === 'voided') {
 		status = t('pos_checkout.payment_hold_released_unconfirmed');
 		action = 'vetoed';

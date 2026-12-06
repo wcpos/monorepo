@@ -973,6 +973,72 @@ it('T17 a local hold makes no status read at the cap or on release', async () =>
 	expect(device.get).not.toHaveBeenCalled();
 });
 
+it.each(markedRows)(
+	'T18a %s keeps PAYMENT201 when the release mirror fails without a status answer',
+	async (_, marked) => {
+		const device = await unreadStall(marked);
+		device.mirror.mockRejectedValueOnce(new Error('disk'));
+		await device.leg.release();
+		expect(device.leg.getState().phase).not.toBe('final');
+		expect(device.leg.getState().veto?.stalled).toBe(true);
+		expect(device.leg.getState().error?.code).toBe('PAYMENT201');
+	}
+);
+
+it.each(markedRows)(
+	'T18b %s keeps the release mirror error after an earlier pending answer',
+	async (_, marked) => {
+		const device = setup(true, undefined, marked);
+		device.get.mockResolvedValue({ data: { payment: marked } });
+		device.post.mockRejectedValue(providerRefusal);
+		await device.leg.start();
+		await jest.advanceTimersByTimeAsync((VETO_VOID_MAX_ATTEMPTS - 1) * VETO_VOID_RETRY_MS);
+		device.get.mockRejectedValue(new Error('timeout'));
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+		expect(device.leg.getState().veto?.stalled).toBe(true);
+		device.mirror.mockRejectedValueOnce(new Error('disk'));
+		await device.leg.release();
+		expect(device.leg.getState().error).toEqual({ code: 'device_error', message: 'disk' });
+	}
+);
+
+it.each(markedRows)(
+	'T19 %s refuses another read while the release mirror is pending',
+	async (_, marked) => {
+		const device = await unreadStall(marked);
+		const reads = device.get.mock.calls.length;
+		const mirror = deferred<void>();
+		device.get.mockResolvedValueOnce({ data: { payment: marked } });
+		device.mirror.mockResolvedValueOnce(undefined).mockReturnValueOnce(mirror.promise);
+		const released = device.leg.release();
+		await tick();
+		expect(device.mirror.mock.lastCall?.[0]).toMatchObject({
+			payment: { failure_reason: 'released' },
+		});
+		await device.leg.checkNow();
+		await device.leg.release();
+		expect(device.get).toHaveBeenCalledTimes(reads + 1);
+		expect(device.post).not.toHaveBeenCalled();
+		mirror.resolve();
+		await released;
+		expect(device.leg.getState()).toMatchObject({ outcome: 'released', error: null });
+	}
+);
+
+it.each(markedRows)('T20 %s shows PAYMENT201 until the first status answer', async (_, marked) => {
+	const device = setup(true, undefined, marked);
+	const status = deferred<{ data: unknown }>();
+	device.get.mockReturnValueOnce(status.promise);
+	device.post.mockRejectedValue(providerRefusal);
+	const started = device.leg.start();
+	await tick();
+	expect(device.leg.getState().error?.code).toBe('PAYMENT201');
+	expect(device.leg.getState().veto?.stalled).toBeFalsy();
+	status.resolve({ data: { payment: marked } });
+	await started;
+	expect(device.leg.getState().error).toBeNull();
+});
+
 it('VM15 a resumed pending row with a null mark still ends reader_session_lost', async () => {
 	const c = setup(true, undefined, { ...row, capture_veto: null });
 	await c.leg.start();

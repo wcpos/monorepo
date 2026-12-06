@@ -381,7 +381,11 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			if (storeVeto) {
 				readBeforeVoid = true;
 				cancelReason = 'vetoed';
-				set({ veto: { message: storeVeto.message, held: true }, cancelRequested: true });
+				set({
+					veto: { message: storeVeto.message, held: true },
+					cancelRequested: true,
+					error: unknown,
+				});
 			}
 			await confirm();
 			return;
@@ -526,22 +530,29 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	}
 	async function releaseHeld() {
 		if (!active() || !state.veto?.stalled || inFlight) return;
-		const unread = readBeforeVoid && !(await readStatus());
-		if (!active() || !state.veto) return;
-		const row: PaymentRow = { ...state.row, status: 'voided', failure_reason: 'released' };
+		inFlight = true;
 		try {
-			await deps.mirror({ payment: row, order: state.order });
-		} catch (error) {
-			if (active()) errorState(error);
-			return;
+			const unread = readBeforeVoid && !(await readStatus());
+			if (!active() || !state.veto) return;
+			const row: PaymentRow = { ...state.row, status: 'voided', failure_reason: 'released' };
+			try {
+				await deps.mirror({ payment: row, order: state.order });
+			} catch (error) {
+				if (!active()) return;
+				errorState(error);
+				if (readBeforeVoid && !readNotCaptured) set({ error: unknown });
+				return;
+			}
+			if (!active()) return;
+			if (unread)
+				log.error('Device hold released without a status answer', {
+					code: unknown.code,
+					context: { type: 'payment.void-unknown', rowId: state.row.id, orderId: input.orderId },
+				});
+			await finish('released', { row, ...(readBeforeVoid && { error: unread ? unknown : null }) });
+		} finally {
+			inFlight = false;
 		}
-		if (!active()) return;
-		if (unread)
-			log.error('Device hold released without a status answer', {
-				code: unknown.code,
-				context: { type: 'payment.void-unknown', rowId: state.row.id, orderId: input.orderId },
-			});
-		await finish('released', { row, ...(readBeforeVoid && { error: unread ? unknown : null }) });
 	}
 	function stop() {
 		stopped = true;
