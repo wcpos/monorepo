@@ -54,6 +54,7 @@ export function useVoidPayments(): (
 				},
 				{
 					post,
+					get: (url) => http.get(url),
 					isOnline: () => onlineStatus.status === 'online-website-available',
 					mirror: ({ payment, order: summary }) => post.mirror({ payment, order: summary }),
 				},

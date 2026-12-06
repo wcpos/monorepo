@@ -752,7 +752,7 @@ it.each(markedRows)(
 		c.get.mockRejectedValue(new Error('timeout'));
 		await c.leg.start();
 		await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * RETIRE_RETRY_MS);
-		expect(c.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS);
+		expect(c.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS + 1);
 		expect(c.leg.getState()).toMatchObject({ veto: { held: true, stalled: true }, outcome: null });
 		await c.leg.release();
 		expect(c.leg.getState().outcome).toBe('released');
@@ -832,6 +832,145 @@ it('T10 an unconfirmed hold reads status and finishes captured without posting',
 	expect(c.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
 	expect(c.post).not.toHaveBeenCalled();
 	expect(c.leg.getState()).toMatchObject({ outcome: 'captured', veto: { unconfirmed: true } });
+});
+
+it('T11 stopping during the status read sends no void', async () => {
+	const device = setup(true, undefined, stripeRow);
+	const status = deferred<{ data: unknown }>();
+	device.get.mockReturnValueOnce(status.promise);
+	const start = device.leg.start();
+	expect(device.get).toHaveBeenCalledWith('orders/42/payments/leg/status');
+	device.leg.stop();
+	status.resolve({ data: { payment: stripeRow } });
+	await start;
+	expect(device.post).not.toHaveBeenCalled();
+});
+
+it.each(markedRows)(
+	'T12 %s finds a capture after the last refused void',
+	async (_shape, marked) => {
+		const device = setup(true, undefined, marked);
+		device.get.mockResolvedValue({ data: { payment: marked } });
+		device.post.mockRejectedValue(providerRefusal);
+		await device.leg.start();
+		await jest.advanceTimersByTimeAsync((VETO_VOID_MAX_ATTEMPTS - 1) * VETO_VOID_RETRY_MS);
+		expect(device.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS);
+		device.get.mockResolvedValueOnce({ data: { payment: { ...marked, status: 'captured' } } });
+		await device.leg.checkNow();
+		expect(device.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS + 1);
+		expect(device.post).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS);
+		expect(device.onFinal).toHaveBeenCalledTimes(1);
+		expect(device.leg.getState().outcome).toBe('captured');
+	}
+);
+
+async function unreadStall(marked: typeof row) {
+	const device = setup(true, undefined, marked);
+	device.get.mockRejectedValue(new Error('timeout'));
+	await device.leg.start();
+	await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * RETIRE_RETRY_MS);
+	expect(device.leg.getState().veto?.stalled).toBe(true);
+	return device;
+}
+
+it.each(markedRows)('T13 %s reads once per stalled check-now', async (_shape, marked) => {
+	const device = await unreadStall(marked);
+	device.get.mockClear();
+	await device.leg.checkNow();
+	expect(device.get.mock.calls).toEqual([['orders/42/payments/leg/status']]);
+	expect(device.leg.getState().outcome).toBeNull();
+	device.get.mockResolvedValueOnce({ data: { payment: { ...marked, status: 'captured' } } });
+	await device.leg.checkNow();
+	expect(device.get).toHaveBeenCalledTimes(2);
+	expect(device.post).not.toHaveBeenCalled();
+	expect(device.leg.getState()).toMatchObject({ outcome: 'captured', error: null });
+});
+
+it.each(markedRows)(
+	'T14 %s reports an unknown outcome when no read answered',
+	async (_, marked) => {
+		const device = await unreadStall(marked);
+		expect(device.leg.getState().error?.code).toBe('PAYMENT201');
+	}
+);
+
+it.each(markedRows)(
+	'T15 %s remembers a pending answer through a failed cap read',
+	async (_, marked) => {
+		const device = setup(true, undefined, marked);
+		device.get.mockResolvedValue({ data: { payment: marked } });
+		device.post.mockRejectedValue(providerRefusal);
+		await device.leg.start();
+		await jest.advanceTimersByTimeAsync((VETO_VOID_MAX_ATTEMPTS - 1) * VETO_VOID_RETRY_MS);
+		device.get.mockRejectedValueOnce(new Error('timeout'));
+		await jest.advanceTimersByTimeAsync(VETO_VOID_RETRY_MS);
+		expect(device.get).toHaveBeenCalledTimes(VETO_VOID_MAX_ATTEMPTS + 1);
+		expect(device.leg.getState()).toMatchObject({ veto: { stalled: true }, error: null });
+	}
+);
+
+it.each(markedRows)(
+	'T16a %s release finds a capture without mirroring released',
+	async (_, marked) => {
+		const device = await unreadStall(marked);
+		const payment = { ...marked, status: 'captured' };
+		device.get.mockResolvedValueOnce({ data: { payment } });
+		await device.leg.release();
+		expect(device.mirror.mock.calls).toEqual([[{ payment }]]);
+		expect(device.leg.getState()).toMatchObject({ outcome: 'captured', error: null });
+	}
+);
+
+it.each(markedRows)('T16b %s release after a pending answer has no error', async (_, marked) => {
+	const device = await unreadStall(marked);
+	device.get.mockResolvedValueOnce({ data: { payment: marked } });
+	await device.leg.release();
+	expect(device.mirror.mock.calls).toMatchObject([
+		[{ payment: marked }],
+		[{ payment: { status: 'voided', failure_reason: 'released' } }],
+	]);
+	expect(device.leg.getState()).toMatchObject({ outcome: 'released', error: null });
+});
+
+it.each(markedRows)(
+	'T16c %s release after a failed read reports PAYMENT201 once',
+	async (_, marked) => {
+		const device = setup(true, undefined, marked);
+		device.get.mockResolvedValue({ data: { payment: marked } });
+		device.post.mockRejectedValue(providerRefusal);
+		await device.leg.start();
+		await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * VETO_VOID_RETRY_MS);
+		device.get.mockRejectedValueOnce(new Error('timeout'));
+		jest.mocked(log.error).mockClear();
+		await device.leg.release();
+		expect(device.leg.getState()).toMatchObject({
+			outcome: 'released',
+			error: { code: 'PAYMENT201' },
+		});
+		expect(device.mirror.mock.lastCall?.[0]).toMatchObject({
+			payment: { status: 'voided', failure_reason: 'released' },
+		});
+		expect(log.error).toHaveBeenCalledTimes(1);
+		expect(log.error).toHaveBeenCalledWith('Device hold released without a status answer', {
+			code: 'PAYMENT201',
+			context: { type: 'payment.void-unknown', rowId: marked.id, orderId: 42 },
+		});
+	}
+);
+
+it('T17 a local hold makes no status read at the cap or on release', async () => {
+	const device = setup(true, undefined, stripeRow, undefined, {
+		read: async () => ({ message: 'Local says no' }),
+		record: jest.fn(),
+		clear: jest.fn(),
+	});
+	device.post.mockRejectedValue(providerRefusal);
+	await device.leg.start();
+	await jest.advanceTimersByTimeAsync(VETO_VOID_MAX_ATTEMPTS * VETO_VOID_RETRY_MS);
+	expect(device.leg.getState().veto?.stalled).toBe(true);
+	await device.leg.release();
+	expect(device.leg.getState().outcome).toBe('released');
+	expect(device.get).not.toHaveBeenCalled();
 });
 
 it('VM15 a resumed pending row with a null mark still ends reader_session_lost', async () => {

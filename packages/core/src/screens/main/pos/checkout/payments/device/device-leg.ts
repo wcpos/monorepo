@@ -81,6 +81,8 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let readTimer: ReturnType<typeof setTimeout> | undefined;
 	let vetoVoids = 0;
 	let readBeforeVoid = false;
+	let readNotCaptured = false;
+	const unknown = { code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN, message: 'outcome_unknown' };
 	// The live-tab hold taken around collect(); released on finality as well as when collect
 	// settles, because a leg the cancel path ends may outlive a collect that never answers.
 	let collectHold: (() => void) | undefined;
@@ -91,6 +93,8 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	let intentRefused = false;
 	const active = () => !stopped && !finality.settling && state.phase !== 'final';
 	const set = (changes: Partial<DeviceLegState>) => {
+		if (changes.row && readBeforeVoid && state.error?.code === unknown.code)
+			changes = { error: null, ...changes };
 		state = { ...state, ...changes };
 		listeners.forEach((fn) => fn());
 	};
@@ -142,35 +146,35 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 		} else set(changes);
 	};
 	const url = (route: string) => `orders/${input.orderId}/payments/${input.row.id}/${route}`;
-	/** Read the store's row; true when it was final and the leg has finished on it. */
-	const settledOnStore = async () => {
+	const readStatus = async () => {
+		const wasInFlight = inFlight;
+		inFlight = true;
 		try {
 			const response = await deps.get(url('status'));
 			await apply(response.data as ServerLegResponse);
+			if (active() && readBeforeVoid && state.veto) readNotCaptured = true;
+			return true;
 		} catch {
 			return false;
+		} finally {
+			inFlight = wasInFlight;
 		}
-		return !active();
 	};
+	const settledOnStore = async () => (await readStatus()) && !active();
 	async function voidVetoed() {
 		if (!active() || !state.veto) return;
 		if (vetoTimer) deps.clearTimeout(vetoTimer);
 		if (vetoVoids >= VETO_VOID_MAX_ATTEMPTS) {
-			set({ veto: { ...state.veto, held: true, stalled: true } });
+			if (readBeforeVoid) await readStatus();
+			if (!active() || !state.veto) return;
+			set({
+				veto: { ...state.veto, held: true, stalled: true },
+				...(readBeforeVoid && !readNotCaptured && { error: unknown }),
+			});
 			return;
 		}
 		if (readBeforeVoid) {
-			inFlight = true;
-			let answered = false;
-			try {
-				const response = await deps.get(url('status'));
-				await apply(response.data as ServerLegResponse);
-				answered = true;
-			} catch {
-				// Fall through: no void on a failed read.
-			} finally {
-				inFlight = false;
-			}
+			const answered = await readStatus();
 			if (!active()) return;
 			if (!state.veto) return;
 			if (!answered) {
@@ -522,6 +526,8 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 	}
 	async function releaseHeld() {
 		if (!active() || !state.veto?.stalled || inFlight) return;
+		const unread = readBeforeVoid && !(await readStatus());
+		if (!active() || !state.veto) return;
 		const row: PaymentRow = { ...state.row, status: 'voided', failure_reason: 'released' };
 		try {
 			await deps.mirror({ payment: row, order: state.order });
@@ -530,7 +536,12 @@ export function createDeviceLeg(deps: DeviceLegDeps, input: DeviceLegInput) {
 			return;
 		}
 		if (!active()) return;
-		await finish('released', { row });
+		if (unread)
+			log.error('Device hold released without a status answer', {
+				code: unknown.code,
+				context: { type: 'payment.void-unknown', rowId: state.row.id, orderId: input.orderId },
+			});
+		await finish('released', { row, ...(readBeforeVoid && { error: unread ? unknown : null }) });
 	}
 	function stop() {
 		stopped = true;

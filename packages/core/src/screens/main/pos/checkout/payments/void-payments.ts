@@ -1,4 +1,8 @@
-import { isOfflineDeviceAuthorization, partitionVoidableRows } from '@wcpos/order-math';
+import {
+	isOfflineDeviceAuthorization,
+	partitionVoidableRows,
+	storeCaptureVeto,
+} from '@wcpos/order-math';
 import type { MetaDataEntry, OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
 import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 
@@ -14,6 +18,7 @@ export interface VoidPaymentsOrder {
 	meta_data: MetaDataEntry[];
 }
 export interface VoidPaymentsDeps {
+	get: (url: string) => Promise<{ data: unknown }>;
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 	isOnline: () => boolean;
 	/** Online void mirrors each answered row onto the latest resident; no second write. */
@@ -93,6 +98,22 @@ export async function voidPayments(
 	const failed: VoidPaymentsFailure[] = [...retained];
 	for (const row of liveRows) {
 		let accepted: { payment: PaymentRow; order: OrderPaymentSummary };
+		if (storeCaptureVeto(row)) {
+			try {
+				const response = await deps.get(`orders/${order.id}/payments/${row.id}/status`);
+				accepted = response.data as typeof accepted;
+			} catch {
+				failed.push({ paymentId: row.id, message: 'status_unread', refused: false });
+				continue;
+			}
+			await deps.mirror(accepted);
+			lastOrder = accepted.order;
+			const { status } = accepted.payment;
+			if (status === 'captured')
+				failed.push({ paymentId: row.id, message: 'captured_refund_required', refused: true });
+			if (status === 'voided') rows.push(accepted.payment);
+			if (status !== 'pending' && status !== 'authorized') continue;
+		}
 		try {
 			// The poster returns only the store's own answer: a malformed 2xx throws (money-command.ts).
 			const response = await deps.post(`orders/${order.id}/payments/${row.id}/void`, {});

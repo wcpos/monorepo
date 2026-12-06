@@ -13,12 +13,15 @@ import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import { toMinor } from '@wcpos/order-math';
 import { getLogger } from '@wcpos/utils/logger';
+import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { describeEvent, type EventTone, failureReasonLabel, providerErrorMessage } from './labels';
 import { CapturedUnfinishedNotice } from './captured-unfinished-notice';
 import { primaryServerHardware } from './tiles';
 import { useDriverStatus } from './use-driver-status';
 import { vetoSentence } from '../veto-sentence';
+import { translateErrorAction } from '../../../logs/generated/error-actions.generated';
+import { translateErrorSummary } from '../../../logs/generated/error-summaries.generated';
 import { readerName } from '../../../settings/card-readers/reader-name';
 import { getDriver } from '../../../../../services/payment-drivers/registry';
 import { useT } from '../../../../../contexts/translations';
@@ -90,7 +93,11 @@ export function TerminalLegView({
 	let action:
 		'cancel' | 'capture' | 'cancelling' | 'release' | 'release-held' | 'final' | 'vetoed' | 'none' =
 		'cancel';
-	if (leg.veto?.unconfirmed && final && leg.outcome === 'voided') {
+	if (leg.veto && leg.error?.code === ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN) {
+		const { code } = leg.error;
+		status = `${translateErrorSummary(t, code)} ${translateErrorAction(t, code)}`;
+		action = final ? 'vetoed' : 'release-held';
+	} else if (leg.veto?.unconfirmed && final && leg.outcome === 'voided') {
 		status = t('pos_checkout.payment_hold_released_unconfirmed');
 		action = 'vetoed';
 	} else if (leg.veto?.unconfirmed && final && leg.outcome !== 'captured') {

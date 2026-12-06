@@ -48,10 +48,12 @@ function order(rows: PaymentRow[], id: number | null = 42) {
 }
 
 function createDeps(online = true): VoidPaymentsDeps & {
+	get: jest.Mock;
 	post: jest.Mock;
 	mirror: jest.Mock;
 } {
 	return {
+		get: jest.fn(),
 		post: jest.fn(),
 		isOnline: () => online,
 		mirror: jest.fn(async () => undefined),
@@ -68,6 +70,75 @@ const answered = (url: string) => {
 		},
 	};
 };
+
+const marked = {
+	...payment('held', 'pending'),
+	capture_veto: { code: 'wcpos_payment_vetoed', message: 'Store says no', at: NOW },
+};
+
+it.each(['pending', 'authorized'] as const)(
+	'VP1 mirrors a %s read before the void',
+	async (status) => {
+		const deps = createDeps();
+		const answer = { payment: { ...marked, status }, order: { status: 'pos-partial' } };
+		deps.get.mockResolvedValue({ data: answer });
+		deps.post.mockResolvedValue(answered('orders/42/payments/held/void'));
+		const result = await voidPayments(order([marked]), deps);
+		expect(result).toMatchObject({ rows: [{ id: 'held', status: 'voided' }], failed: [] });
+		expect(deps.get.mock.calls).toEqual([['orders/42/payments/held/status']]);
+		expect(deps.mirror).toHaveBeenNthCalledWith(1, answer);
+		expect(deps.post.mock.calls).toEqual([['orders/42/payments/held/void', {}]]);
+		expect(deps.get.mock.invocationCallOrder[0]).toBeLessThan(
+			deps.mirror.mock.invocationCallOrder[0]
+		);
+		expect(deps.mirror.mock.invocationCallOrder[0]).toBeLessThan(
+			deps.post.mock.invocationCallOrder[0]
+		);
+	}
+);
+
+it('VP2 mirrors a captured answer and reports refund required without posting', async () => {
+	const deps = createDeps();
+	const answer = { payment: { ...marked, status: 'captured' }, order: { status: 'completed' } };
+	deps.get.mockResolvedValue({ data: answer });
+	expect(await voidPayments(order([marked]), deps)).toMatchObject({
+		rows: [],
+		failed: [{ paymentId: 'held', message: 'captured_refund_required', refused: true }],
+	});
+	expect(deps.mirror).toHaveBeenCalledWith(answer);
+	expect(deps.post).not.toHaveBeenCalled();
+});
+
+it('VP3 returns a marked row already voided without posting', async () => {
+	const deps = createDeps();
+	const answer = answered('orders/42/payments/held/void');
+	deps.get.mockResolvedValue(answer);
+	expect(await voidPayments(order([marked]), deps)).toMatchObject({
+		rows: [answer.data.payment],
+		order: answer.data.order,
+		failed: [],
+	});
+	expect(deps.mirror).toHaveBeenCalledWith(answer.data);
+	expect(deps.post).not.toHaveBeenCalled();
+});
+
+it('VP4 reports a failed read as unknown and sends no void', async () => {
+	const deps = createDeps();
+	deps.get.mockRejectedValue(new Error('timeout'));
+	expect(await voidPayments(order([marked]), deps)).toMatchObject({
+		rows: [],
+		failed: [{ paymentId: 'held', message: 'status_unread', refused: false }],
+	});
+	expect(deps.post).not.toHaveBeenCalled();
+});
+
+it('VP5 voids an unmarked pending row without reading', async () => {
+	const deps = createDeps();
+	deps.post.mockResolvedValue(answered('orders/42/payments/held/void'));
+	await voidPayments(order([payment('held', 'pending')]), deps);
+	expect(deps.get).not.toHaveBeenCalled();
+	expect(deps.post.mock.calls).toEqual([['orders/42/payments/held/void', {}]]);
+});
 
 describe('voidPayments', () => {
 	it('voids only the named live row', async () => {

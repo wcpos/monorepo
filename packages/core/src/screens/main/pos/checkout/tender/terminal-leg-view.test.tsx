@@ -307,6 +307,37 @@ it.each(
 		if (button) expect((button as HTMLButtonElement).disabled).toBe(changes.phase === 'cancelling');
 	}
 });
+const stalledVeto = { message: null, held: true, stalled: true } as const;
+const outcomeUnknown = { code: 'PAYMENT201', message: 'outcome_unknown' };
+const unknownWording =
+	'WCPOS could not confirm whether the terminal charged the payment. Check the terminal and provider dashboard before re-charging.';
+
+it('TV1 an unknown stalled veto shows the PAYMENT201 advice and release action', () => {
+	renderLeg({ veto: { ...stalledVeto, unconfirmed: true }, error: outcomeUnknown });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(unknownWording);
+	expect(screen.getByTestId('checkout-terminal-release-held')).toBeTruthy();
+});
+
+it('TV2 an unknown released veto never claims the card was not charged', () => {
+	renderLeg({ phase: 'final', outcome: 'released', veto: stalledVeto, error: outcomeUnknown });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(unknownWording);
+	expect(screen.queryByText(/The card was not charged/)).toBeNull();
+});
+
+it('TV3 a stalled veto without an error still shows payment_hold_stalled', () => {
+	renderLeg({ veto: stalledVeto, error: null });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days."
+	);
+});
+
+it('TV4 a released veto without an error still shows payment_hold_may_remain', () => {
+	renderLeg({ phase: 'final', outcome: 'released', veto: stalledVeto, error: null });
+	expect(screen.getByTestId('checkout-terminal-status').textContent).toBe(
+		"A card hold may remain. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days."
+	);
+});
+
 it('VC20 the way-out button releases the leg', () => {
 	const flow = renderLeg({
 		veto: { message: null, held: true, stalled: true },
