@@ -77,7 +77,7 @@ function CartColumn({
 	const { tear } = useThemeTraits();
 	const surface = isColumn ? 'bg-cart' : 'bg-background';
 	const { retry } = useRegisterBinding();
-	const { state, session, overdue, canManageCash } = useRegisterSession();
+	const { state, session, overdue, allowed } = useRegisterSession();
 	const { ownsCount } = state;
 	const [panelOpen, setPanelOpen] = React.useState(false);
 	const reopened = React.useRef<string | undefined>(undefined);
@@ -224,7 +224,7 @@ function CartColumn({
 								testID="cart-empty"
 								title={t('pos_cart.empty_cart_hint')}
 							/>
-							{overdue && canManageCash && (
+							{overdue && allowed.close && (
 								<Button
 									testID="checkout-close-register"
 									size="lg"
@@ -256,7 +256,7 @@ function CartColumn({
 								</ErrorBoundary>
 								<CartFoot
 									onOpenRegister={() => setPickingRegister(true)}
-									onCloseRegister={canManageCash ? () => requestRegisterPanel() : undefined}
+									onCloseRegister={allowed.close ? () => requestRegisterPanel() : undefined}
 									onOpenSheet={() => setEditingOrder(currentOrderRecord)}
 								/>
 							</View>

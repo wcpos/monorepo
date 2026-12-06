@@ -75,7 +75,7 @@ let mockSession: {
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => {
 		const value = { loaded: true, canManageCash: true, ...mockSession };
-		const { deriveRegisterState } = jest.requireActual(
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
 			'../../../../services/register-session/register-state'
 		);
 		return {
@@ -87,6 +87,14 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				session: value.session,
 				countingHere: !!value.countingHere,
 				refusedClose: !!value.refusedClose,
+			}),
+			allowed: deriveRegisterAllowed({
+				session: value.session,
+				countingHere: !!value.countingHere,
+				refusedClose: !!value.refusedClose,
+				canManageCash: value.canManageCash,
+				figuresPending: false,
+				sessionUnreachable: false,
 			}),
 		};
 	},

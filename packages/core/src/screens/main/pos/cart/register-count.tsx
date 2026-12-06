@@ -41,11 +41,7 @@ import { ApproveSheet } from './approve-sheet';
 import { RefusedCloseNotice } from './refused-close-notice';
 import { DenominationTile, RegisterAmount } from '../../components/register-count';
 import { denominations } from '../../../../services/register-session/count-denominations';
-import {
-	countDecision,
-	keptCount,
-	mayAbandonCount,
-} from '../../../../services/register-session/count-decision';
+import { countDecision, keptCount } from '../../../../services/register-session/count-decision';
 import {
 	countDecimals,
 	denominationTotal,
@@ -82,6 +78,7 @@ export function RegisterCount({
 		sessionUnreachable,
 		lastClosure,
 		refusedCash: refusedRows,
+		allowed,
 	} = useRegisterSession();
 	const { store, wpCredentials } = useStoreSession();
 	const openOrders = useOpenOrdersHandle(wpCredentials.id, store.id, binding.registerId);
@@ -213,7 +210,7 @@ export function RegisterCount({
 				<RefusedCloseNotice
 					forbidden={session?.sync_error === 'rest_forbidden'}
 					onSetAside={
-						sessionUnreachable
+						allowed.setAside
 							? () =>
 									attempt(async () => {
 										await actions.setAsideSession();
@@ -483,8 +480,7 @@ export function RegisterCount({
 					onPress={() =>
 						attempt(async () => {
 							// A session the store no longer has is never abandoned, only set aside (#3753).
-							if (mayAbandonCount(session, refusedClose, sessionUnreachable))
-								await actions.backToSelling();
+							if (allowed.abandonOnLeave) await actions.backToSelling();
 							onBack();
 						})
 					}
@@ -508,6 +504,7 @@ export function RegisterCount({
 					}[decision.intent],
 					testID: 'count-close',
 					loading: busy,
+					// A session the store no longer has is set aside, never closed (#3753).
 					disabled: !decision.closeAllowed || sessionUnreachable,
 					onPress: () => {
 						if (decision.overThreshold)
