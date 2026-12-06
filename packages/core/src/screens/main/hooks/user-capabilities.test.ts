@@ -191,6 +191,14 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps[flag]).toBe(expected);
 	});
 
+	it('denies edits and cash management to a known 2.0.x list without those capabilities', () => {
+		const result = deriveUserCapabilities(['read', 'access_woocommerce_pos'], { registry: false });
+		expect(result).toEqual({
+			known: true,
+			caps: { ...ALL_FALSE, canViewCosts: true },
+		});
+	});
+
 	it('gives an unknown list main’s unknown behaviour', () => {
 		expect(deriveUserCapabilities(undefined, { registry: false })).toEqual({
 			known: false,

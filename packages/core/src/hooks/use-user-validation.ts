@@ -19,6 +19,7 @@ import {
 	redactSensitiveText,
 } from '@wcpos/utils/logger';
 import { ERROR_CATALOGUE, ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
+import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 import { toPreambleSite } from '@wcpos/utils/request-preamble';
 import { deriveSyntheticPathBase, deriveSyntheticPathRoot } from '@wcpos/utils/rest-transport';
 import { useDocField } from '@wcpos/query';
@@ -350,7 +351,12 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 			} catch (error) {
 				if (!isAsleepBlock(error)) {
 					const status = storeAnsweredWithStatus(error);
-					if (status !== null && status !== 401) {
+					// As on main, 2.0.x keeps the stored list on a store error because an unknown list grants access.
+					if (
+						status !== null &&
+						status !== 401 &&
+						permissionRegistrySupported(site.wcpos_version)
+					) {
 						try {
 							await clearCashierCapabilities(wpUser);
 						} catch (clearError) {

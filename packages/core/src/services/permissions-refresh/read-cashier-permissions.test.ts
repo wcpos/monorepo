@@ -19,6 +19,7 @@ const site = {
 	wp_api_url: 'https://example.com/wp-json/',
 };
 type Cashier = { id: number; access_token: string; capabilities?: string[] };
+const registrySite = { ...site, wcpos_version: '2.1.0' };
 function makeWpUser() {
 	let latest: Cashier = { id: 7, access_token: 'fresh-token', capabilities: ['keep', 'remove'] };
 	const incrementalModify = jest.fn(async (modify: (data: Cashier) => Cashier) => {
@@ -35,10 +36,10 @@ function makeWpUser() {
 	};
 }
 let credentials: ReturnType<typeof makeWpUser>;
-const read = () =>
+const read = (readSite = site) =>
 	readCashierPermissions({
 		http,
-		site: site as never,
+		site: readSite as never,
 		wpCredentials: credentials as never,
 		userDB: {} as never,
 		user: { uuid: 'user-1' } as never,
@@ -73,11 +74,28 @@ it('reports unchanged capabilities, including recovered JSON after a PHP notice'
 	expect(getLogger(['wcpos', 'permissions']).warn).not.toHaveBeenCalled();
 });
 
-it.each([403, 404, 500])('clears the stored list when the store answers %s', async (status) => {
-	http.get.mockRejectedValue({ response: { status } });
-	await expect(read()).resolves.toEqual({ kind: 'refused', status });
-	expect(credentials.getLatest().capabilities).toBeUndefined();
-	expect(getLogger(['wcpos', 'permissions']).warn).toHaveBeenCalledTimes(1);
+it.each([403, 404, 500])(
+	'clears the stored list on a registry store when the store answers %s',
+	async (status) => {
+		http.get.mockRejectedValue({ response: { status } });
+		await expect(read(registrySite)).resolves.toEqual({ kind: 'refused', status });
+		expect(credentials.getLatest().capabilities).toBeUndefined();
+		expect(getLogger(['wcpos', 'permissions']).warn).toHaveBeenCalledTimes(1);
+	}
+);
+
+describe.each([
+	['no version', site],
+	['2.0.9', { ...site, wcpos_version: '2.0.9' }],
+] as const)('%s', (_version, preRegistrySite) => {
+	it.each([403, 404, 500])(
+		'keeps the stored list on a pre-registry store when the store answers %s',
+		async (status) => {
+			http.get.mockRejectedValue({ response: { status } });
+			await expect(read(preRegistrySite)).resolves.toEqual({ kind: 'refused', status });
+			expect(credentials.getLatest().capabilities).toEqual(['keep', 'remove']);
+		}
+	);
 });
 
 it('keeps capabilities when the session expires', async () => {
@@ -108,7 +126,7 @@ it.each([null, '<html>Bad gateway</html>', {}, { id: 99, capabilities: ['other']
 it('does not throw when clearing capabilities fails, and warns once', async () => {
 	credentials.getLatest().incrementalModify.mockRejectedValue(new Error('Write failed'));
 	http.get.mockRejectedValue({ response: { status: 403 } });
-	await expect(read()).resolves.toEqual({ kind: 'refused', status: 403 });
+	await expect(read(registrySite)).resolves.toEqual({ kind: 'refused', status: 403 });
 	expect(getLogger(['wcpos', 'permissions']).warn).toHaveBeenCalledTimes(1);
 });
 
