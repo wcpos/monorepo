@@ -11,6 +11,10 @@ import {
 } from '@wcpos/order-math';
 
 import { crossesPaidBalanceBoundary, netPaidForBoundary } from './paid-balance-boundary';
+import {
+	orderStoredValue,
+	storeHeldOf,
+} from '../checkout/payments/stored-value/order-stored-value';
 
 import type { OrderPayload } from './cart-config-for-order';
 
@@ -53,9 +57,16 @@ export function settlePayload({
 	)
 		return { kind: 'owned' };
 	const snapshot = snapshotFromOrderJSON(payload);
+	const storeHeld = storeHeldOf(orderStoredValue(payload as { stored_value?: unknown }), config.dp);
 	const result = coupons
-		? settleCart(snapshot, config, { coupons, taxStatusFor: coupons.taxStatusFor })
-		: settleAggregate(snapshot, config);
+		? settleCart(snapshot, config, {
+				coupons,
+				taxStatusFor: coupons.taxStatusFor,
+				...(storeHeld && { storeHeld }),
+			})
+		: storeHeld
+			? settleAggregate(snapshot, config, { storeHeld })
+			: settleAggregate(snapshot, config);
 	const { warnings } = result;
 	if ('error' in result) return { kind: 'error', error: result.error, warnings };
 	if (crossesPaidBalanceBoundary({ payload, result, dp: config.dp }))

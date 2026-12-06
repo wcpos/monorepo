@@ -410,6 +410,11 @@ export function useTenderFlow(
 		};
 	});
 	const [state, reducerDispatch] = React.useReducer(tenderReducer, initialState);
+	const [seenBalance, setSeenBalance] = React.useState(balanceMinor);
+	if (seenBalance !== balanceMinor) {
+		setSeenBalance(balanceMinor);
+		reducerDispatch({ type: 'balance-changed', balanceMinor });
+	}
 	// Every row this flow writes names the order it is about. Without it the Logs
 	// screen cannot answer "what happened on order 1041?", which is the only question
 	// a merchant actually asks of a checkout row.
