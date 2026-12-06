@@ -30,7 +30,11 @@ export function CheckoutColumn({ order }: { order: EngineRecord<'orders'> }) {
 	);
 	const t = useT();
 	const leave = React.useCallback(() => leaveCheckout(order.uuid), [order.uuid]);
-	const back = React.useCallback(() => leaveOrCancel(flow, { leave }), [flow, leave]);
+	const doneTried = React.useRef<string | null>(null);
+	const back = React.useCallback(
+		() => leaveOrCancel(flow, { leave, sale: order.uuid, doneTried }),
+		[flow, leave, order.uuid]
+	);
 	useCheckoutBack(back);
 
 	return (

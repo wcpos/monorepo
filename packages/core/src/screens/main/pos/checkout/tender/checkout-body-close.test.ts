@@ -11,6 +11,8 @@ import type { TenderFlow } from './use-tender-flow';
 function flowWith(overrides: Partial<TenderFlow> = {}): TenderFlow {
 	return {
 		unansweredCommand: false,
+		online: true,
+		saveState: null,
 		terminalLeg: null,
 		hasLiveTerminalLeg: false,
 		hasLiveLeg: false,
@@ -115,5 +117,71 @@ describe('leaveOrCancel on the Done body', () => {
 		);
 		expect(flow.commands.takeTender).toHaveBeenCalledTimes(action === 'takeTender' ? 1 : 0);
 		if (offersCancel !== undefined) expect(offersCancelPayment(flow)).toBe(offersCancel);
+	});
+});
+
+describe('X can never trap the cashier on a paid sale (#4026)', () => {
+	const retainedPaid = { ...paid, liveRows: [card], retainedRows: [card] };
+
+	it.each<[string, Partial<TenderFlow>]>([
+		['T1: offline', { online: false }],
+		['T2: saving', { saveState: { kind: 'saving' } }],
+		[
+			'T3: rejected',
+			{
+				saveState: {
+					kind: 'rejected',
+					status: 422,
+					reason: null,
+					message: null,
+					refused: null,
+					parked: false,
+				},
+			},
+		],
+	])('%s leaves without pressing Done', (_name, overrides) => {
+		const flow = flowWith({ ...retainedPaid, ...overrides });
+		const leave = jest.fn();
+		leaveOrCancel(flow, { leave });
+		expect(leave).toHaveBeenCalledTimes(1);
+		expect(flow.commands.takeTender).not.toHaveBeenCalled();
+		expect(flow.commands.dispatch).not.toHaveBeenCalled();
+	});
+
+	it('T4: after a refused Done (422), a second X leaves without retrying', () => {
+		const flow = flowWith(retainedPaid);
+		const close = { leave: jest.fn(), sale: 'order-1', doneTried: { current: null } };
+		leaveOrCancel(flow, close);
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(1);
+		expect(close.leave).not.toHaveBeenCalled();
+		leaveOrCancel(flow, close);
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(1);
+		expect(close.leave).toHaveBeenCalledTimes(1);
+		expect(flow.commands.dispatch).not.toHaveBeenCalled();
+	});
+
+	it('T5: X presses Done again on a new sale', () => {
+		const flow = flowWith(retainedPaid);
+		const close = { leave: jest.fn(), sale: 'order-1', doneTried: { current: null } };
+		leaveOrCancel(flow, close);
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(1);
+		leaveOrCancel(flow, { ...close, sale: 'order-2' });
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(2);
+		expect(close.leave).not.toHaveBeenCalled();
+		expect(flow.commands.dispatch).not.toHaveBeenCalled();
+	});
+
+	it('T6: X on the pane leaves and resets the Done attempt', () => {
+		const flow = flowWith(retainedPaid);
+		const close = { leave: jest.fn(), sale: 'order-1', doneTried: { current: null } };
+		leaveOrCancel(flow, close);
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(1);
+		expect(close.leave).not.toHaveBeenCalled();
+		leaveOrCancel({ ...flow, balanceMinor: 1000 }, close);
+		expect(close.leave).toHaveBeenCalledTimes(1);
+		leaveOrCancel(flow, close);
+		expect(flow.commands.takeTender).toHaveBeenCalledTimes(2);
+		expect(close.leave).toHaveBeenCalledTimes(1);
+		expect(flow.commands.dispatch).not.toHaveBeenCalled();
 	});
 });

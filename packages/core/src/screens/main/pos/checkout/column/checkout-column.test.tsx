@@ -297,6 +297,23 @@ it.each([
 	expect(done.hasAttribute('disabled')).toBe(true);
 });
 // A paid sale re-opened from Orders: its captured payments cover it, so Done completes it.
+it('tries Done on the first X and leaves the paid sale on the second X', () => {
+	mockFlow = makeFlow({
+		...reopenedPaid,
+		hasLiveLeg: true,
+		liveRows: reopenedPaid.rows,
+		retainedRows: reopenedPaid.rows,
+	});
+	mountColumn();
+	const close = screen.getByTestId('checkout-close');
+	fireEvent.click(close);
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(true);
+	fireEvent.click(close);
+	expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+	expect(getCheckoutModeSnapshot().checkoutOrders.has('order-1')).toBe(false);
+	expect(mockFlow.commands.dispatch).not.toHaveBeenCalled();
+});
 it('offers the completion action for a re-opened sale its payments cover', () => {
 	const takeTender = jest.fn();
 	mockFlow = makeFlow({ ...reopenedPaid, commands: { takeTender } });

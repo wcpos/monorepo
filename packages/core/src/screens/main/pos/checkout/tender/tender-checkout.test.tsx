@@ -525,6 +525,23 @@ describe('TenderCheckout', () => {
 		expect(takeTender).toHaveBeenCalledTimes(1);
 	});
 
+	it('tries Done on the first X and leaves the paid sale on the second X', () => {
+		mockFlow = makeFlow({
+			...reopenedPaid,
+			hasLiveLeg: true,
+			liveRows: reopenedPaid.rows,
+			retainedRows: reopenedPaid.rows,
+		});
+		render(<TenderCheckout order={order} />);
+		mockOnClose?.();
+		expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+		expect(mockBack).not.toHaveBeenCalled();
+		mockOnClose?.();
+		expect(mockFlow.commands.takeTender).toHaveBeenCalledTimes(1);
+		expect(mockBack).toHaveBeenCalledTimes(1);
+		expect(mockFlow.commands.dispatch).not.toHaveBeenCalled();
+	});
+
 	// A paid sale re-opened from Orders: its captured payments cover it, so Done completes it.
 	it('offers the completion action for a re-opened sale its payments cover', () => {
 		const takeTender = jest.fn();

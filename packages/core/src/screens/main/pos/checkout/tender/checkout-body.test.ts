@@ -21,6 +21,8 @@ const unansweredAttempt = {} as NonNullable<TenderFlow['unansweredAttempt']>;
 function flowWith(overrides: Partial<TenderFlow> = {}): TenderFlow {
 	return {
 		unansweredCommand: false,
+		online: true,
+		saveState: null,
 		terminalLeg: null,
 		hasLiveTerminalLeg: !!overrides.terminalLeg && overrides.terminalLeg.phase !== 'final',
 		liveRows: [],
