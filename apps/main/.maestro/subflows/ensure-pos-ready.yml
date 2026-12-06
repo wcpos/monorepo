@@ -141,6 +141,13 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # #3886: name a sheet that never opened, instead of failing 15 s later on the
+      # Variations scroll. app-console.log carries WCPOS_E2E ui-settings press / open committed.
+      - extendedWaitUntil:
+          visible:
+            id: "products-ui-settings"
+          timeout: 10000
+          label: "products settings sheet opened after the tap (#3886)"
       # On phones #3674's footer leaves the Variations row below the dialog
       # body's fold, so the tap landed on the footer (run 44903204312).
       - scrollUntilVisible:
