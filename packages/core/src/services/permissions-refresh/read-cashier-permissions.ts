@@ -42,6 +42,7 @@ export async function readCashierPermissions({
 		await recordCashierProfile(userDB, wpCredentials, data, {
 			userUuid: user.uuid,
 			siteUuid: site.uuid,
+			registry: permissionRegistrySupported(site.wcpos_version),
 		});
 		const after = new Set(wpCredentials.getLatest().capabilities ?? []);
 		const granted = [...after].filter((capability) => !before.has(capability)).length;

@@ -78,11 +78,11 @@ export function deriveUserCapabilities(
 			canAcceptReaderTerms: hasKnown('manage_woocommerce'),
 			canReassignSales: hasKnown('reassign_woocommerce_pos_sales'),
 			// The blind gates fail closed (reports/closures/index.tsx:78, closures/session-card.tsx:280,
-			// services/register-session/use-register-session.ts:161); reports/index.tsx:523 fails open.
+			// services/register-session/use-register-session.ts:164); reports/index.tsx:523 fails open.
 			canViewReports: hasKnown('view_woocommerce_pos_reports'),
 			// Ungated: the COGS cell is drawn for everyone (pos/products/cells-for-row.ts:29).
 			canViewCosts: !registry || has('view_woocommerce_pos_costs'),
-			// services/register-session/use-register-session.ts:162, unknown grants.
+			// services/register-session/use-register-session.ts:165, unknown grants.
 			canManageCash: has('manage_woocommerce_pos_cash'),
 			// reports/closures/recount-sheet.tsx:70, unknown denies.
 			canManageClosures: hasKnown('manage_woocommerce_pos_closures'),

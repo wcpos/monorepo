@@ -201,14 +201,17 @@ describe('useUserValidation capabilities', () => {
 		expect(mockIncrementalModify).not.toHaveBeenCalled();
 	});
 
-	it('clears stored capabilities when a successful response provides a non-array', async () => {
+	it('clears stored capabilities on a registry store when a successful response provides a non-array', async () => {
 		mockGet.mockResolvedValue({
 			status: 200,
 			data: { id: 7, capabilities: { edit_products: true } },
 		});
 		const wpUser = makeWpUser({ stores: [], capabilities: ['edit_products'] });
 		const { result } = renderHook(() =>
-			useUserValidation({ site: site as never, wpUser: wpUser as never })
+			useUserValidation({
+				site: { ...site, wcpos_version: '2.1.0' } as never,
+				wpUser: wpUser as never,
+			})
 		);
 		await waitFor(() => expect(mockIncrementalModify).toHaveBeenCalledTimes(1));
 		expect(result.current.isValid).toBe(true);

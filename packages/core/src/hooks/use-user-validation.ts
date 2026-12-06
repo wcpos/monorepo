@@ -339,6 +339,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 				await recordCashierProfile(userDB, wpUser, data, {
 					userUuid: user.uuid,
 					siteUuid: site.uuid,
+					registry: permissionRegistrySupported(site.wcpos_version),
 				});
 
 				appLogger.debug('[stores] validation complete, wpUser.stores after patch', {

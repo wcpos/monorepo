@@ -166,6 +166,15 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 	];
 	const CASHIER_20X = ['read', 'access_woocommerce_pos', 'manage_woocommerce_pos_cash'];
 
+	it('grants POS management, reader terms and sales reassignment to a known 2.0.x list', () => {
+		const list = ['manage_woocommerce', 'manage_woocommerce_pos', 'reassign_woocommerce_pos_sales'];
+		expect(deriveUserCapabilities(list, { registry: false }).caps).toMatchObject({
+			canManagePos: true,
+			canAcceptReaderTerms: true,
+			canReassignSales: true,
+		});
+	});
+
 	it('shows cost to a 2.0.x administrator, who is never granted view_woocommerce_pos_costs', () => {
 		expect(deriveUserCapabilities(ADMIN_20X, { registry: false }).caps.canViewCosts).toBe(true);
 	});
