@@ -1388,7 +1388,11 @@ test('native E2E probes the store before the flows and after a failure on both p
 		const after = steps.find(({ name }) => name === '🩺 Probe store health after a failure');
 		assert.ok(before, `${jobName}: no pre-flow probe`);
 		assert.ok(after, `${jobName}: no post-failure probe`);
-		assert.match(before.run, /probe-store-health\.mjs --wait-until-healthy "\$E2E_STORE_URL"/, jobName);
+		assert.match(
+			before.run,
+			/probe-store-health\.mjs --wait-until-healthy "\$E2E_STORE_URL"/,
+			jobName
+		);
 		const timeout = before['timeout-minutes'];
 		assert.ok(typeof timeout === 'number' && timeout > 10 && timeout <= 15, jobName);
 		assert.match(after.run, /probe-store-health\.mjs "\$E2E_STORE_URL"/, jobName);
