@@ -113,7 +113,8 @@ test('waits for a degraded store to recover and reports only its final health', 
 				'before the flows',
 				'--wait-until-healthy',
 				'--wait-interval-ms=50',
-				'--wait-budget-ms=1000',
+				'--wait-budget-ms=5000',
+				'--request-timeout-ms=400',
 				'--degraded-ms=50'
 			);
 			assert.equal(stdout.match(/samples:/g)?.length, 2);
@@ -125,13 +126,18 @@ test('waits for a degraded store to recover and reports only its final health', 
 	);
 });
 
-for (const [name, flags, waits] of [
+for (const [name, flags, shouldWait] of [
 	[
 		'gives up after the wait budget',
-		['--wait-until-healthy', '--wait-interval-ms=20', '--wait-budget-ms=60'],
-		3,
+		[
+			'--wait-until-healthy',
+			'--wait-interval-ms=20',
+			'--wait-budget-ms=2000',
+			'--request-timeout-ms=200',
+		],
+		true,
 	],
-	['does not wait without the flag', [], 0],
+	['does not wait without the flag', [], false],
 ]) {
 	test(name, async () => {
 		await withServer(
@@ -143,10 +149,38 @@ for (const [name, flags, waits] of [
 					'--degraded-ms=50',
 					...flags
 				);
+				const waits = stdout.match(/waiting /g)?.length ?? 0;
+				if (shouldWait) assert.ok(waits >= 1);
+				else assert.equal(waits, 0);
 				assert.equal(stdout.match(/samples:/g)?.length, waits + 1);
-				assert.equal(stdout.match(/waiting /g)?.length ?? 0, waits);
 				assert.match(stdout, /::warning title=E2E store degraded::/);
 			}
 		);
 	});
 }
+
+test('stops waiting in time when every request hangs, and still reports the store as saturated', async () => {
+	const responses = [];
+	await withServer(
+		(_request, response) => responses.push(response),
+		async (storeUrl) => {
+			try {
+				const started = Date.now();
+				const { stdout } = await runProbe(
+					storeUrl,
+					'before the flows',
+					'--wait-until-healthy',
+					'--wait-interval-ms=50',
+					'--wait-budget-ms=1000',
+					'--request-timeout-ms=100'
+				);
+				const elapsed = Date.now() - started;
+				assert.ok(elapsed < 2500, `probe took ${elapsed} ms`);
+				assert.match(stdout, /::error title=E2E store saturated::/);
+				assert.match(stdout, /waiting /);
+			} finally {
+				for (const response of responses) response.destroy();
+			}
+		}
+	);
+});

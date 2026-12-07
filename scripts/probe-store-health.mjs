@@ -14,7 +14,7 @@
  * failures are read.
  *
  * Usage: node scripts/probe-store-health.mjs [--wait-until-healthy] <storeUrl> [label] [phase]
- * Test-only overrides: --wait-interval-ms=<n>, --wait-budget-ms=<n>, --degraded-ms=<n>.
+ * Test-only overrides: --wait-interval-ms=<n>, --wait-budget-ms=<n>, --degraded-ms=<n>, --request-timeout-ms=<n>.
  */
 
 const SAMPLES = 3;
@@ -25,7 +25,7 @@ const DEGRADED_MS = 3_000;
 const SATURATED_MS = 8_000;
 /** Time between measurements of an unhealthy store. */
 const WAIT_INTERVAL_MS = 60_000;
-/** Maximum cumulative sleep before carrying on with the flows. */
+/** Maximum time the probe runs in wait mode, measurements included; the CI step is capped at 12 minutes. */
 const WAIT_BUDGET_MS = 600_000;
 
 function annotate(level, title, message) {
@@ -38,12 +38,12 @@ async function sample(url, fallbackUrl) {
 	try {
 		let response = await fetch(url, {
 			headers: { 'X-WCPOS': '1' },
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			signal: AbortSignal.timeout(requestTimeoutMs),
 		});
 		if (response.status === 404) {
 			response = await fetch(fallbackUrl, {
 				headers: { 'X-WCPOS': '1' },
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+				signal: AbortSignal.timeout(requestTimeoutMs),
 			});
 		}
 		// 401 is expected and fine — it proves PHP answered, which is what we measure.
@@ -61,6 +61,7 @@ let waitUntilHealthy = false;
 let interval = WAIT_INTERVAL_MS;
 let budget = WAIT_BUDGET_MS;
 let degradedMs = DEGRADED_MS;
+let requestTimeoutMs = REQUEST_TIMEOUT_MS;
 const [storeUrl, label = storeUrl, phase = 'at probe time'] = process.argv
 	.slice(2)
 	.filter((arg) => {
@@ -68,6 +69,7 @@ const [storeUrl, label = storeUrl, phase = 'at probe time'] = process.argv
 		else if (arg.startsWith('--wait-interval-ms=')) interval = Number(arg.split('=')[1]);
 		else if (arg.startsWith('--wait-budget-ms=')) budget = Number(arg.split('=')[1]);
 		else if (arg.startsWith('--degraded-ms=')) degradedMs = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--request-timeout-ms=')) requestTimeoutMs = Number(arg.split('=')[1]);
 		else return true;
 		return false;
 	});
@@ -101,14 +103,16 @@ async function measure() {
 	return { results, timings, median, notFound, failures, summary };
 }
 
+const worstMeasureMs = SAMPLES * 2 * requestTimeoutMs;
 console.log(`[store-health] ${label} ${endpoint}`);
+const started = Date.now();
 let { results, median, notFound, failures } = await measure();
 let waited = 0;
 while (
 	waitUntilHealthy &&
 	notFound !== results.length &&
 	(failures > 0 || median >= degradedMs) &&
-	waited + interval <= budget
+	Date.now() - started + interval + worstMeasureMs <= budget
 ) {
 	console.log(
 		`[store-health] median ${median}ms is not healthy; waiting ${interval / 1000} s ` +
