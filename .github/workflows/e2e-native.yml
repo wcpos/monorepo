@@ -1091,9 +1091,9 @@ jobs:
     # No cross-run serialisation — see the Android job's twin comment (owner
     # ruling 2026-09-03: PRs test at the same time).
     runs-on: macos-15
-    # 60, was 45: the dev-client architecture adds pnpm install (~3-5 min) and
-    # Metro's one-time bundle compile (~3-6 min) to the front of the job.
-    timeout-minutes: 60
+    # 90, was 60: run 47811774980 attempt 2 passed all ten phone flows on a slow runner
+    # but was cancelled at the 60-minute cap. 90 matches the Android Maestro step's limit.
+    timeout-minutes: 90
     strategy:
       # Both device classes of a platform run at once. max-parallel: 1 dated
       # from dev-pro's 4-worker php-fpm (181 pm.max_children warnings in six

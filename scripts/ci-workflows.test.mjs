@@ -2147,6 +2147,10 @@ test('the web E2E test step stops before the job limit so the reports still uplo
 	assert.ok(step['timeout-minutes'] < job['timeout-minutes']);
 });
 
+test('the native iOS job allows 90 minutes, so a slow runner that passes every flow is not cancelled', () => {
+	assert.equal(readWorkflow('e2e-native.yml').jobs.ios['timeout-minutes'], 90);
+});
+
 test('the shared-store queue stays removed', () => {
 	// A queue JOB that held the whole store for a run stays removed: the
 	// 2026-08-12 → 2026-08-18 one starved every merge gate under a 40-, then
@@ -3966,7 +3970,8 @@ test('native device jobs never queue behind another run (owner ruling 2026-09-03
 	}
 	// The wait budget (150 min) left the job timeouts with it. Android: 25 min
 	// AVD generation + 15 min Metro + the 90-min suite ceiling + collection.
-	assert.ok(workflow.jobs.ios['timeout-minutes'] <= 60);
+	// iOS: 90 since 2026-12-07 (a slow runner passed all ten phone flows and hit the 60-minute cap).
+	assert.ok(workflow.jobs.ios['timeout-minutes'] <= 90);
 	assert.ok(workflow.jobs.android['timeout-minutes'] <= 130);
 	assert.ok(workflow.jobs.android['timeout-minutes'] >= 25 + 15 + 90);
 });
