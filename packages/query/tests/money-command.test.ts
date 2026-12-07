@@ -1126,6 +1126,72 @@ describe('the answer chain and the post-answer refresh', () => {
 		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(b);
 	});
 
+	// CodeRabbit on #4002 (round 1): rule 1 is the proof, not the timestamps. An answer recorded
+	// during either refresh is not known to that refresh, whichever side of its adoption it is dated.
+	it('a close whose second refresh is overtaken by an answer dated before its adoption refuses revision_unavailable', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			const adoptedAt = (await residentJSON()).sync.adopted!.at;
+			await settleCommand(storeDB, 'order', null, {
+				answerRevision: `sha256:later-${call}`,
+				answeredAt: call === 1 ? Date.now() : adoptedAt - 1,
+			});
+		});
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(2);
+		expect(store.completions).toBe(0);
+	});
+
+	it('a close whose refresh is overtaken by an answer dated before its adoption refreshes once more', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			if (call === 1)
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: store.revision,
+					answeredAt: (await residentJSON()).sync.adopted!.at - 1,
+				});
+		});
+		requires = [];
+		await send('orders/5/close');
+		expect(readopts()).toHaveLength(2);
+		expect(store.completions).toBe(1);
+	});
+
+	// CodeRabbit on #4002 (round 1): a re-date another answer beat returns the chain that stands.
+	it('a command after a lost re-date goes out under the answer that beat it', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() }); // its refresh fails
+		clock -= 1_000; // the clock steps back behind the answer: the re-date is owed
+		refreshWorks = true;
+		let refreshed = false;
+		duringRefresh(async () => (refreshed = true));
+		const read = journal.readOrderCommands;
+		let beat: string | undefined;
+		// The refresh's re-read of the chain is the first read after its adoption: another sender's
+		// answer lands between it and the re-date's write.
+		jest.spyOn(journal, 'readOrderCommands').mockImplementation(async (...args) => {
+			const commands = await read(...args);
+			if (refreshed && !beat) {
+				store.n += 1; // another sender's command moved the order
+				beat = store.revision;
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: beat,
+					answeredAt: Date.now(),
+				});
+			}
+			return commands;
+		});
+		await send('orders/5/payments', { payment: cash('row-2', '10.00') });
+		expect(sentBodies()[1].revision).toBe(beat);
+	});
+
 	// A server-mode poll that settles the row moves the order on the store (routes §4.3).
 	/** The poll settled the row on the store, which moved the order to the revision it answers. */
 	async function pollSettles() {

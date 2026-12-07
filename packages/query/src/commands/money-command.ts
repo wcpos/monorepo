@@ -189,7 +189,9 @@ function approvalHolds(approval: OrderApproval, order: { total?: unknown; curren
  *    it ran may have come after the adopted document.
  * 2. Every chain it writes (here and in `settleMoneyCommand`) goes in only over the chain it read:
  *    a newer answer recorded since stands (`settleCommand`'s `read`).
- * 3. An approved pre-flight that another answer overtook refreshes once more (`chooseRevision`).
+ *    When the re-date loses to another answer, it returns the chain as it stands, not known.
+ * 3. An approved pre-flight that another answer overtook refreshes once more, and goes out only
+ *    when its last refresh knew the order's answer and holds it (`chooseRevision`).
  */
 async function readopt(
 	runtime: QueryRuntime,
@@ -213,9 +215,12 @@ async function readopt(
 	if (!chain || !adopted || !known || at === undefined || at > chain.answeredAt)
 		return { order, chain, adopted, known };
 	const recorded = { ...chain, answeredAt: at - 1 };
-	return (await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain)) // rule 2
-		? { order, chain: recorded, adopted, known }
-		: { order, chain, adopted, known: false };
+	// Rule 2: the re-date goes in only over the chain read. An answer that beat it stands, and the
+	// refresh returns that chain as it stands, which it never knew.
+	if (await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain))
+		return { order, chain: recorded, adopted, known };
+	const { chain: standing } = await readOrderCommands(storeDB, orderUuid);
+	return { order, chain: standing, adopted, known: false };
 }
 
 /** Pre-flight: push pending local work, choose the revision, re-check the approval. */
@@ -244,10 +249,11 @@ async function chooseRevision(
 	if (!holdsAuthority(order, chain) && (approved || !polled)) {
 		let read = await readopt(runtime, storeDB, entry.orderUuid, orderId);
 		// Rule 3: another answer was recorded during the refresh; once more, now that it is known.
-		if (approved && read.adopted && !read.known && !holdsAuthority(read.order, read.chain))
+		if (approved && read.adopted && !read.known)
 			read = await readopt(runtime, storeDB, entry.orderUuid, orderId);
 		({ order, chain } = read);
-		if (approved && !holdsAuthority(order, chain))
+		// Rule 1 is the proof: an answer recorded during the refresh is not held, however it is dated.
+		if (approved && (!read.known || !holdsAuthority(order, chain)))
 			throw new MoneyCommandError('revision_unavailable', entry);
 	}
 	const current = residentRevision(order).revision;
