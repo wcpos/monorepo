@@ -165,9 +165,12 @@ async function variationsRouteAdvertisesSearch(
  * Pre-wcpos/woocommerce-pos#1441 the route only knows include mode: it does not
  * register a `search` arg, and answers 400 (`woocommerce_pos_sync_missing_ids`)
  * when no ids are supplied. With the search mode deployed it registers the arg
- * and answers 200 with the usual `{documents, meta}` envelope. Both signals are
- * checked. The probe doubles as SEED DISCOVERY: it returns the full SKU of a
- * real matching variation, so the spec never hard-codes catalogue contents.
+ * and answers 200 with a bare array of stamped variation records (the same
+ * shape every `wcpos/v2` collection route answers; there is no `{documents}`
+ * envelope — reading one here skipped the cold spec on every store until
+ * 2026-12). Both signals are checked. The probe doubles as SEED DISCOVERY: it
+ * returns the full SKU of a real matching variation, so the spec never
+ * hard-codes catalogue contents.
  *
  * Runs through Playwright's APIRequestContext, which is not affected by the
  * page's route stubs.
@@ -219,10 +222,8 @@ export async function probeVariationSearch(
 	if (!response.ok()) {
 		return { supported: false, reason: `probe returned HTTP ${response.status()}` };
 	}
-	const body = (await response.json().catch(() => null)) as {
-		documents?: { payload?: { sku?: unknown } }[];
-	} | null;
-	const sku = body?.documents?.[0]?.payload?.sku;
+	const body = (await response.json().catch(() => null)) as { sku?: unknown }[] | null;
+	const sku = Array.isArray(body) ? body[0]?.sku : undefined;
 	if (typeof sku !== 'string' || sku.length === 0) {
 		return { supported: false, reason: `no variation on this store matches "${term}"` };
 	}
