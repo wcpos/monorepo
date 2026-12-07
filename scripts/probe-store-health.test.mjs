@@ -81,6 +81,24 @@ test('a 404 on both route forms is reported as a missing store, never as healthy
 	);
 });
 
+test('does not wait when both routes return 404 for every sample', async () => {
+	await withServer(
+		(_request, response) => response.writeHead(404).end(),
+		async (storeUrl) => {
+			const { stdout } = await runProbe(
+				storeUrl,
+				'before the flows',
+				'--wait-until-healthy',
+				'--wait-interval-ms=20',
+				'--wait-budget-ms=200'
+			);
+			assert.equal(stdout.match(/^\[store-health\] samples:/gm)?.length, 1);
+			assert.doesNotMatch(stdout, /\bwaiting\b/);
+			assert.match(stdout, /::error title=E2E store not found::/);
+		}
+	);
+});
+
 test('waits for a degraded store to recover and reports only its final health', async () => {
 	let requests = 0;
 	await withServer(
