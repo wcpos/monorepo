@@ -785,6 +785,19 @@ test('release workflows require green main with an explicit typed override', () 
 	assert.equal(buildGate.with.override, '${{ inputs.override_release_gate }}');
 	assert.match(buildGate.if, /profile == 'production'/);
 	assert.match(buildGate.if, /profile == 'adhoc'/);
+	// `!` and never `!= false`: a direct dispatch has no such input (null), and
+	// `null != false` is false in GitHub expressions, which would hide the phrase.
+	const overrideField = '${{ !inputs.no_override_field }}';
+	assert.equal(buildGate.with.override_field, overrideField);
+	const mobile = readWorkflow('publish-mobile-update.yml');
+	const mobileGate = findStep(mobile, 'publish', '🟢 Require green main verification');
+	assert.equal(mobileGate.with.override_field, overrideField);
+	for (const workflow of [build, mobile]) {
+		assert.deepEqual(workflow.on.workflow_call.inputs.no_override_field, {
+			type: 'boolean',
+			default: false,
+		});
+	}
 
 	const publishGate = findStep(publish, 'publish', '🟢 Require green main verification');
 	const resolveSha = findStep(publish, 'publish', '🔎 Resolve the requested monorepo SHA');
@@ -892,19 +905,31 @@ test('release-native checks the web lane before routing', () => {
 });
 
 test('release-native calls build.yml and publish-mobile-update.yml with the release SHA', () => {
-	const { ota, store } = readWorkflow('release-native.yml').jobs;
+	const workflow = readWorkflow('release-native.yml');
+	const { ota, store } = workflow.jobs;
 	const sha = '${{ needs.preflight.outputs.sha }}';
 	assert.equal(ota.uses, './.github/workflows/publish-mobile-update.yml');
 	const otaPlatform = '${{ needs.route.outputs.ota_platform }}';
-	assert.deepEqual(ota.with, { monorepo_ref: sha, channel: 'production', platform: otaPlatform });
+	assert.deepEqual(ota.with, {
+		monorepo_ref: sha,
+		channel: 'production',
+		platform: otaPlatform,
+		no_override_field: true,
+	});
 	assert.equal(store.uses, './.github/workflows/build.yml');
 	const platform = '${{ needs.route.outputs.store_platform }}';
-	assert.deepEqual(store.with, { sha, profile: 'production', submit: true, platform });
+	assert.deepEqual(store.with, {
+		sha,
+		profile: 'production',
+		submit: true,
+		platform,
+		no_override_field: true,
+	});
 	assert.equal(ota.secrets, 'inherit');
 	assert.equal(store.secrets, 'inherit');
 	for (const [file, keys] of [
-		['build.yml', ['platform', 'profile', 'sha', 'submit']],
-		['publish-mobile-update.yml', ['channel', 'monorepo_ref', 'platform']],
+		['build.yml', ['no_override_field', 'platform', 'profile', 'sha', 'submit']],
+		['publish-mobile-update.yml', ['channel', 'monorepo_ref', 'no_override_field', 'platform']],
 	]) {
 		assert.deepEqual(Object.keys(readWorkflow(file).on.workflow_call.inputs).sort(), keys);
 		const raw = readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8');
@@ -915,6 +940,48 @@ test('release-native calls build.yml and publish-mobile-update.yml with the rele
 	assert.match(publish.run, /--platform "\$PLATFORM"/);
 	const checkout = findStep(readWorkflow('build.yml'), 'main', '🏗 Setup repository');
 	assert.equal(checkout.with.ref, '${{ inputs.sha || github.sha }}');
+	// release-native has no field for the override phrase, and gets none.
+	const dispatchInputs = Object.keys(workflow.on.workflow_dispatch.inputs);
+	assert.deepEqual(
+		dispatchInputs.filter((key) => /override/.test(key)),
+		[]
+	);
+});
+
+test('release-native writes how it starts before it checks the tag', (t) => {
+	const workflow = readWorkflow('release-native.yml');
+	const steps = workflow.jobs.preflight.steps.map(({ name }) => name);
+	const step = findStep(workflow, 'preflight', '📝 How this run starts');
+	assert.equal(
+		steps.indexOf('📝 How this run starts'),
+		steps.indexOf('🔒 Check the tag and the dry run') - 1
+	);
+	assert.equal(step.if, undefined);
+	const dir = mkdtempSync(path.join(tmpdir(), 'wcpos-release-native-starts-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const summary = path.join(dir, 'summary');
+	const result = runShell(step.run, { env: { GITHUB_STEP_SUMMARY: summary } });
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout, '');
+	assert.equal(
+		readFileSync(summary, 'utf8'),
+		"release-native starts only from a release published by a person or by a GitHub App token; a release published with a workflow's GITHUB_TOKEN does not start it.\n" +
+			'A tag older than this workflow starts nothing when its release is published; dispatch release-native from main with that tag instead.\n'
+	);
+});
+
+test("release-native's route table has a desktop row and desktop still needs only preflight", () => {
+	const workflow = readWorkflow('release-native.yml');
+	const step = findStep(workflow, 'route', '🧭 Route each platform');
+	const header = step.run.indexOf('| platform | route | runtime | build |');
+	const desktop = step.run.indexOf('| desktop |');
+	const loop = step.run.indexOf('for p in android ios');
+	assert.ok(
+		header >= 0 && header < desktop && desktop < loop,
+		'desktop row between header and loop'
+	);
+	assert.equal(step.env.DRY_RUN, '${{ needs.preflight.outputs.dry_run }}');
+	assert.equal(workflow.jobs.desktop.needs, 'preflight');
 });
 
 test('the web-bundle retention keeps the previous build inventory; a root file the build does not carry is dropped', () => {
@@ -1182,17 +1249,23 @@ test('the release gate requires the push verification of the SHA and fails close
 		{ mode: 0o755 }
 	);
 	const gate = (conclusion) => ({ jobs: [{ name: '🎭 E2E Tests', conclusion }] });
-	const run = ({ runs = [], jobs = gate('success'), override = '' }) =>
-		runShell(step.run, {
+	const summary = path.join(workspace, 'summary');
+	const run = ({ runs = [], jobs = gate('success'), override = '', overrideField }) => {
+		writeFileSync(summary, '');
+		return runShell(step.run, {
 			env: {
 				PATH: `${binDir}:${process.env.PATH}`,
 				GITHUB_REPOSITORY: 'wcpos/monorepo',
+				GITHUB_STEP_SUMMARY: summary,
 				RELEASE_SHA: '0123456789abcdef',
 				RELEASE_OVERRIDE: override,
 				GH_RUNS: JSON.stringify({ workflow_runs: runs }),
 				GH_JOBS: JSON.stringify(jobs),
+				...(overrideField === undefined ? {} : { OVERRIDE_FIELD: overrideField }),
 			},
+			unsetEnv: overrideField === undefined ? ['OVERRIDE_FIELD'] : [],
 		});
+	};
 	const completed = (id, created_at) => ({ id, status: 'completed', created_at });
 
 	try {
@@ -1207,6 +1280,8 @@ test('the release gate requires the push verification of the SHA and fails close
 		assert.notEqual(failure.status, 0);
 		assert.match(failure.stdout + failure.stderr, /0123456789abcdef: failure \(run 3\)/);
 		assert.match(failure.stdout + failure.stderr, /I accept a red main/);
+		// The refusal reaches the step summary whether or not there is a field.
+		assert.match(readFileSync(summary, 'utf8'), /I accept a red main/);
 
 		const inProgress = run({
 			runs: [{ id: 4, status: 'in_progress', created_at: '2026-08-29T11:00:00Z' }],
@@ -1221,6 +1296,44 @@ test('the release gate requires the push verification of the SHA and fails close
 		const overridden = run({ override: 'I accept a red main' });
 		assert.equal(overridden.status, 0, overridden.stdout + overridden.stderr);
 		assert.match(overridden.stdout, /::warning::release gate overridden/);
+
+		// Called from release-native there is no field to type the phrase into,
+		// so each refusal says what to do instead and never names the phrase.
+		assert.equal(action.inputs.override_field.default, 'true');
+		const noField = { overrideField: 'false' };
+		const redShard =
+			/Re-run the failed E2E shard of Deploy run 3 for 0123456789abcdef, then re-run the failed jobs of this run\./;
+		const red = run({
+			...noField,
+			runs: [completed(3, '2026-08-29T10:00:00Z')],
+			jobs: gate('failure'),
+		});
+		assert.notEqual(red.status, 0);
+		assert.match(red.stdout + red.stderr, redShard);
+		assert.doesNotMatch(red.stdout + red.stderr, /I accept a red main/);
+		assert.match(readFileSync(summary, 'utf8'), redShard);
+
+		const waiting = run({
+			...noField,
+			runs: [{ id: 4, status: 'in_progress', created_at: '2026-08-29T11:00:00Z' }],
+		});
+		assert.notEqual(waiting.status, 0);
+		assert.match(
+			waiting.stdout + waiting.stderr,
+			/Wait for Deploy run 4 to finish, then re-run the failed jobs of this run\./
+		);
+		assert.doesNotMatch(waiting.stdout + waiting.stderr, /I accept a red main/);
+
+		const absent = run(noField);
+		assert.notEqual(absent.status, 0);
+		assert.match(
+			absent.stdout + absent.stderr,
+			/Release a SHA that main's push Deploy run verified\./
+		);
+		assert.doesNotMatch(absent.stdout + absent.stderr, /I accept a red main/);
+
+		const green = run({ ...noField, runs: [completed(2, '2026-08-29T10:00:00Z')] });
+		assert.equal(green.status, 0, green.stdout + green.stderr);
 	} finally {
 		rmSync(workspace, { recursive: true, force: true });
 	}

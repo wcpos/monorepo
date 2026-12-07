@@ -21,6 +21,7 @@ on:
       monorepo_ref: {type: string, required: true}
       channel: {type: string, required: true}
       platform: {type: string, required: true}
+      no_override_field: {type: boolean, default: false}
   workflow_dispatch:
     inputs:
       platform: {type: choice, options: [all, android, ios], default: all}
@@ -80,6 +81,7 @@ jobs:
         with:
           sha: ${{ steps.monorepo-sha.outputs.sha }}
           override: ${{ inputs.override_release_gate }}
+          override_field: ${{ !inputs.no_override_field }}
 
       - name: 📥 Check out monorepo
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

@@ -8,6 +8,9 @@ inputs:
   override:
     description: Explicit release-gate override
     default: ''
+  override_field:
+    description: false when the caller has no field for the override phrase (the release-native call path)
+    default: 'true'
 
 runs:
   using: composite
@@ -17,9 +20,11 @@ runs:
       env:
         RELEASE_SHA: ${{ inputs.sha }}
         RELEASE_OVERRIDE: ${{ inputs.override }}
+        OVERRIDE_FIELD: ${{ inputs.override_field }}
       run: |
         set -euo pipefail
         phrase='I accept a red main'
+        refuse() { echo "::error::$1"; echo "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit 1; }
 
         if [ "$RELEASE_OVERRIDE" = "$phrase" ]; then
           echo "::warning::release gate overridden for $RELEASE_SHA"
@@ -36,12 +41,12 @@ runs:
         run_id=$(jq -r '[.workflow_runs[]] | sort_by(.created_at) | last | .id // empty' <<<"$runs" 2>/dev/null || true)
         run_status=$(jq -r '[.workflow_runs[]] | sort_by(.created_at) | last | .status // empty' <<<"$runs" 2>/dev/null || true)
         if [ -z "$run_id" ]; then
-          echo "::error::release refused for $RELEASE_SHA: no main verification found (no push Deploy run for this SHA). Type '$phrase' to override."
-          exit 1
+          hint="Type '$phrase' to override."; [ "${OVERRIDE_FIELD:-}" != false ] || hint="Release a SHA that main's push Deploy run verified."
+          refuse "release refused for $RELEASE_SHA: no main verification found (no push Deploy run for this SHA). $hint"
         fi
         if [ "$run_status" != "completed" ]; then
-          echo "::error::release refused for $RELEASE_SHA: main verification still $run_status (run $run_id). Wait for it, or type '$phrase' to override."
-          exit 1
+          hint="Wait for it, or type '$phrase' to override."; [ "${OVERRIDE_FIELD:-}" != false ] || hint="Wait for Deploy run $run_id to finish, then re-run the failed jobs of this run."
+          refuse "release refused for $RELEASE_SHA: main verification still $run_status (run $run_id). $hint"
         fi
         if ! jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=50"); then
           jobs=''
@@ -53,5 +58,5 @@ runs:
         fi
 
         found=${conclusion:-no verification found}
-        echo "::error::release refused for $RELEASE_SHA: $found (run $run_id). Type '$phrase' to override."
-        exit 1
+        hint="Type '$phrase' to override."; [ "${OVERRIDE_FIELD:-}" != false ] || hint="Re-run the failed E2E shard of Deploy run $run_id for $RELEASE_SHA, then re-run the failed jobs of this run."
+        refuse "release refused for $RELEASE_SHA: $found (run $run_id). $hint"

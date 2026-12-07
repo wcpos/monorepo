@@ -25,6 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with: {fetch-depth: 0, persist-credentials: false}
+      - name: 📝 How this run starts
+        run: |
+          printf '%s\n' "release-native starts only from a release published by a person or by a GitHub App token; a release published with a workflow's GITHUB_TOKEN does not start it." \
+            'A tag older than this workflow starts nothing when its release is published; dispatch release-native from main with that tag instead.' >> "$GITHUB_STEP_SUMMARY"
       - name: 🔒 Check the tag and the dry run
         id: gate
         env: {TAG: '${{ github.event.release.tag_name || inputs.tag }}', EVENT_NAME: '${{ github.event_name }}', DRY_RUN_INPUT: '${{ inputs.dry_run }}'}
@@ -78,7 +82,7 @@ jobs:
       - name: 🧭 Route each platform
         id: route
         working-directory: apps/main
-        env: {EXPO_TOKEN: '${{ secrets.EXPO_TOKEN }}', EAS_BUILD_PROFILE: production, SHA: '${{ needs.preflight.outputs.sha }}'}
+        env: {EXPO_TOKEN: '${{ secrets.EXPO_TOKEN }}', EAS_BUILD_PROFILE: production, SHA: '${{ needs.preflight.outputs.sha }}', DRY_RUN: '${{ needs.preflight.outputs.dry_run }}'}
         run: |
           set -euo pipefail
           # The release tree may predate the routing script.
@@ -86,6 +90,8 @@ jobs:
           fp="$RUNNER_TEMP/fp.json"; builds="$RUNNER_TEMP/builds.json"
           declare -A platforms=([ota]='' [store]='')
           printf '| platform | route | runtime | build |\n|---|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          desktop='electron dispatch (needs only preflight; not gated by ota or store)'; [[ "$DRY_RUN" != true ]] || desktop='none (dry run)'
+          printf '| desktop | %s | n/a | n/a |\n' "$desktop" >> "$GITHUB_STEP_SUMMARY"
           for p in android ios; do
             eas fingerprint:generate --platform "$p" --build-profile production --json --non-interactive > "$fp"
             eas build:list --platform "$p" --build-profile production --limit 20 --json --non-interactive > "$builds"
@@ -107,13 +113,13 @@ jobs:
     needs: [preflight, route]
     if: ${{ needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.ota_platform != '' }}
     uses: ./.github/workflows/publish-mobile-update.yml
-    with: {monorepo_ref: '${{ needs.preflight.outputs.sha }}', channel: production, platform: '${{ needs.route.outputs.ota_platform }}'}
+    with: {monorepo_ref: '${{ needs.preflight.outputs.sha }}', channel: production, platform: '${{ needs.route.outputs.ota_platform }}', no_override_field: true}
     secrets: inherit
   store:
     needs: [preflight, route]
     if: ${{ needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.store_platform != '' }}
     uses: ./.github/workflows/build.yml
-    with: {platform: '${{ needs.route.outputs.store_platform }}', profile: production, submit: true, sha: '${{ needs.preflight.outputs.sha }}'}
+    with: {platform: '${{ needs.route.outputs.store_platform }}', profile: production, submit: true, sha: '${{ needs.preflight.outputs.sha }}', no_override_field: true}
     secrets: inherit
   desktop:
     needs: preflight
