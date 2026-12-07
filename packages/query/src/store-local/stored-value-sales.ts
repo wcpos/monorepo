@@ -28,12 +28,17 @@ const ID = 'stored-value-sales';
 
 async function update(
 	db: StoreLocalDatabase,
-	uuid: string,
+	order: string | { uuid: string; confirmedLineId: string },
 	change: (sales: StoredValueSale[]) => StoredValueSale[],
 	lineId: string | null = null
 ) {
+	const uuid = typeof order === 'string' ? order : order.uuid;
 	const doc = await ensureLocalDocument<Sales>(db, ID, { orders: {} });
 	await doc.incrementalModify((data) => {
+		if (typeof order !== 'string' && data.returned?.[uuid]) {
+			data.returned[uuid] = data.returned[uuid].filter((id) => id !== order.confirmedLineId);
+			if (!data.returned[uuid].length) delete data.returned[uuid];
+		}
 		if (lineId !== null && !data.returned?.[uuid]?.includes(lineId))
 			((data.returned ??= {})[uuid] ??= []).push(lineId);
 		data.orders[uuid] = change(data.orders[uuid] ?? []).sort((first, second) =>
@@ -57,7 +62,7 @@ export function markStoredValueConfirmed(
 	key: string,
 	line: { lineId: string; amount: string }
 ) {
-	return update(db, uuid, (sales) =>
+	return update(db, { uuid, confirmedLineId: line.lineId }, (sales) =>
 		sales.map((sale) =>
 			sale.body.confirm_key === key ? { ...sale, ...line, state: 'confirmed' } : sale
 		)

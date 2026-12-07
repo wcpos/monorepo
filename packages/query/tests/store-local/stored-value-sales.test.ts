@@ -6,9 +6,11 @@ import { filter, firstValueFrom } from 'rxjs';
 import type { StoreDatabase } from '@wcpos/database';
 
 import {
+	dropReturnedStoredValueSale,
 	dropStoredValueSale,
 	markStoredValueConfirmed,
 	observeStoredValueSales,
+	readReturnedStoredValueLines,
 	readStoredValueSales,
 	recordStoredValueSent,
 } from '../../src/store-local';
@@ -63,14 +65,35 @@ it('records sent before any answer', async () => {
 	expect(await readStoredValueSales(db, 'order')).toEqual([expect.objectContaining(revised)]);
 });
 
+const line = { lineId: '418', amount: '30.00' };
+
 it('marks confirmed with the line', async () => {
 	await recordStoredValueSent(db, sale('key'));
 	const [sent] = await readStoredValueSales(db, 'order');
-	const line = { lineId: '418', amount: '30.00' };
 	await markStoredValueConfirmed(db, 'order', 'key', line);
 	expect(await readStoredValueSales(db, 'order')).toEqual([
 		{ ...sent, ...line, state: 'confirmed' },
 	]);
+});
+
+it('a confirm takes its line off the returned list', async () => {
+	await dropReturnedStoredValueSale(db, 'order', 'old', line.lineId);
+	expect(await readReturnedStoredValueLines(db, 'order')).toEqual([line.lineId]);
+	await recordStoredValueSent(db, sale('key'));
+	const [sent] = await readStoredValueSales(db, 'order');
+	await markStoredValueConfirmed(db, 'order', 'key', line);
+	const doc = await db.getLocal<{ returned: Record<string, string[]> }>('stored-value-sales');
+	expect(doc!.toJSON(true).data.returned).not.toHaveProperty('order');
+	expect(await readStoredValueSales(db, 'order')).toEqual([
+		{ ...sent, ...line, state: 'confirmed' },
+	]);
+});
+
+it('a confirm of another line keeps the returned mark', async () => {
+	await dropReturnedStoredValueSale(db, 'order', 'old', line.lineId);
+	await recordStoredValueSent(db, sale('key'));
+	await markStoredValueConfirmed(db, 'order', 'key', { ...line, lineId: '419' });
+	expect(await readReturnedStoredValueLines(db, 'order')).toEqual([line.lineId]);
 });
 
 it('drop removes only that key', async () => {

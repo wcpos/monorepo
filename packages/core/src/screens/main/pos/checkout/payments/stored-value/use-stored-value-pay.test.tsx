@@ -523,6 +523,15 @@ describe('remove', () => {
 			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
 		}
 	);
+	it('a card redeemed again after a Remove with the same line id is not refused', async () => {
+		refresh.mockResolvedValueOnce('failed');
+		const { result } = mount({ latestPayload: () => ({ stored_value: [line] }) });
+		await act(async () => result.current!.remove(key));
+		expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
+		await recordStoredValueSent(db, frozen);
+		await markStoredValueConfirmed(db, frozen.orderUuid, key, confirmed);
+		await expect(result.current!.ready()).resolves.toBe(true);
+	});
 	it.each(['Remove', 'ready'])(
 		'ready refreshes once, then forgets a returned entry the order no longer carries (%s refresh)',
 		async (clearedBy) => {
