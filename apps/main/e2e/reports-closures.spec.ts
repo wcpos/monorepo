@@ -495,6 +495,11 @@ async function walkSales(page: Page) {
 	await expect(page.getByTestId('reports-bar')).toBeVisible();
 	await expect(page.getByTestId('reports-scope')).toBeVisible();
 	await expect(page.getByTestId('hero-total')).toBeVisible();
+	// While the comparison read (yesterday's orders) is in flight the hero draws
+	// `hero-delta-loading`, not `hero-delta`; on a busy store that read outlives the
+	// 5 s expect default (run 47817097348 shard 3: both phone walks red, the hero
+	// otherwise complete). Wait the skeleton out first.
+	await expect(page.getByTestId('hero-delta-loading')).toHaveCount(0, { timeout: 60_000 });
 	// The delta line is a figure or the no-comparison dash; its wording is the catalogue's.
 	await expect(page.getByTestId('hero-delta')).toHaveText(/\S/);
 	await page.getByTestId('hero-chip-status').click();
