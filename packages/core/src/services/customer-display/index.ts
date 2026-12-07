@@ -24,11 +24,11 @@ export const notifyCustomerDisplayServiceStart = (): void => {
 
 export function isSupportedDisplayAdvertisement(
 	display: unknown
-): display is { contract: 1; signaling: string } {
+): display is { contract: 1 | 2; signaling: string } {
 	if (!display || typeof display !== 'object') return false;
 	const advertisement = display as { contract?: unknown; signaling?: unknown };
 	return (
-		advertisement.contract === 1 &&
+		(advertisement.contract === 1 || advertisement.contract === 2) &&
 		typeof advertisement.signaling === 'string' &&
 		advertisement.signaling.startsWith(WCPOS_V2_PREFIX)
 	);

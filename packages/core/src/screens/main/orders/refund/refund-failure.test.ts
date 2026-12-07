@@ -152,6 +152,49 @@ describe('classifyRefundFailure', () => {
 		});
 	});
 
+	describe('provider refusal', () => {
+		const message = 'The provider declined this refund.';
+		function refusal(status: number, reason?: string) {
+			return {
+				response: {
+					status,
+					data: {
+						code: 'wcpos_refund_refused',
+						message,
+						data: reason ? { status, reason } : { status },
+					},
+				},
+			};
+		}
+
+		it('offers cash for a definitive provider refusal', () => {
+			expect(classifyRefundFailure(refusal(422, 'provider_refused'), t)).toEqual({
+				level: 'warn',
+				code: 'SYNC211',
+				title: message,
+				text2: 'orders.refund_provider_refused_check',
+				offerCash: true,
+			});
+		});
+
+		it.each([undefined, 'other'])('keeps the generic refusal for reason %s', (reason) => {
+			expect(classifyRefundFailure(refusal(422, reason), t)).toEqual({
+				level: 'error',
+				code: 'SYNC211',
+				title: message,
+			});
+		});
+
+		it.each([500, 409])('keeps the outcome unknown for HTTP %i', (status) => {
+			expect(classifyRefundFailure(refusal(status, 'provider_refused'), t)).toEqual({
+				level: 'error',
+				code: 'PAYMENT311',
+				title: 'orders.refund_outcome_unknown',
+				text2: 'orders.refund_check_before_retry',
+			});
+		});
+	});
+
 	// Each retry mints a new idempotency key, so a lost reply must never read as
 	// "failed, try again" — that is a double refund.
 	it.each([

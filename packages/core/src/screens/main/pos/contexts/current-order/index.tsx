@@ -2,7 +2,12 @@ import * as React from 'react';
 
 import { useRouter } from 'expo-router';
 
-import { type QueryHandle, type QueryResult, useRecordField } from '@wcpos/query';
+import {
+	isSentAwayFromTill,
+	type QueryHandle,
+	type QueryResult,
+	useRecordField,
+} from '@wcpos/query';
 import { useQuerySnapshot } from '@wcpos/query/query-state';
 
 import {
@@ -71,12 +76,21 @@ export function CurrentOrderProvider({
 }: CurrentOrderContextProviderProps) {
 	const { newOrder } = useNewOrder(defaultCustomerResource);
 	const { hits } = useQuerySnapshot(handle, ['hits']);
-	const openOrders = hits as OpenOrderHit[];
 	const router = useRouter();
 
 	// Internal state is the source of truth, initialized from route param
 	const [internalOrderId, setInternalOrderId] = React.useState<string | undefined>(
 		currentOrderUUID
+	);
+
+	// A sent invoice has left the till's tabs (#3999), unless it is the current order: the sent
+	// receipt moment keeps it until the cashier moves on. Orders still reaches it.
+	const openOrders = React.useMemo(
+		() =>
+			(hits as OpenOrderHit[]).filter(
+				(hit) => hit.id === internalOrderId || !isSentAwayFromTill(hit.record.payload)
+			),
+		[hits, internalOrderId]
 	);
 
 	// Sync from route param to internal state ONLY when route param has a value

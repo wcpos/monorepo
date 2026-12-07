@@ -197,6 +197,26 @@ const test = authenticatedTest.extend<{ freeLicense: boolean; probe: Probe }>({
 							json: [],
 						});
 					}
+					// A ranged read's sale-day step and paid-earlier step answer empty: the probe sale
+					// is the creation walk's below. Left to the shared store, their serial round trips
+					// held the comparison past the hero's wait (#3934).
+					if (
+						request.method() === 'GET' &&
+						path === '/wcpos/v2/orders' &&
+						(url.searchParams.has('pos_sale_day_after') ||
+							(url.searchParams.has('modified_after') && url.searchParams.has('before')))
+					) {
+						return route.fulfill({
+							status: 200,
+							headers: {
+								'access-control-allow-origin': '*',
+								'x-wp-total': '0',
+								'x-wp-totalpages': '0',
+								'access-control-expose-headers': 'X-WP-Total, X-WP-TotalPages',
+							},
+							json: [],
+						});
+					}
 					// A local midnight sale in each requested range makes the Sales comparison
 					// deterministic, including on an empty store. No order writes reach the server.
 					if (
@@ -475,6 +495,11 @@ async function walkSales(page: Page) {
 	await expect(page.getByTestId('reports-bar')).toBeVisible();
 	await expect(page.getByTestId('reports-scope')).toBeVisible();
 	await expect(page.getByTestId('hero-total')).toBeVisible();
+	// While the comparison read (yesterday's orders) is in flight the hero draws
+	// `hero-delta-loading`, not `hero-delta`; on a busy store that read outlives the
+	// 5 s expect default (run 47817097348 shard 3: both phone walks red, the hero
+	// otherwise complete). Wait the skeleton out first.
+	await expect(page.getByTestId('hero-delta-loading')).toHaveCount(0, { timeout: 60_000 });
 	// The delta line is a figure or the no-comparison dash; its wording is the catalogue's.
 	await expect(page.getByTestId('hero-delta')).toHaveText(/\S/);
 	await page.getByTestId('hero-chip-status').click();

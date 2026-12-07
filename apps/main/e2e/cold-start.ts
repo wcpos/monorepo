@@ -41,7 +41,7 @@ import {
 	isRouteTeardownError,
 	type StoreAuthorization,
 } from './fixtures';
-import { resolveProbeAuthorization } from './probe-credential';
+import { resolveProbeAuthorization, storeRequestOptions } from './probe-credential';
 import { quarantineGate } from './quarantine';
 
 /**
@@ -165,9 +165,12 @@ async function variationsRouteAdvertisesSearch(
  * Pre-wcpos/woocommerce-pos#1441 the route only knows include mode: it does not
  * register a `search` arg, and answers 400 (`woocommerce_pos_sync_missing_ids`)
  * when no ids are supplied. With the search mode deployed it registers the arg
- * and answers 200 with the usual `{documents, meta}` envelope. Both signals are
- * checked. The probe doubles as SEED DISCOVERY: it returns the full SKU of a
- * real matching variation, so the spec never hard-codes catalogue contents.
+ * and answers 200 with a bare array of stamped variation records (the same
+ * shape every `wcpos/v2` collection route answers; there is no `{documents}`
+ * envelope — reading one here skipped the cold spec on every store until
+ * 2026-12). Both signals are checked. The probe doubles as SEED DISCOVERY: it
+ * returns the full SKU of a real matching variation, so the spec never
+ * hard-codes catalogue contents.
  *
  * Runs through Playwright's APIRequestContext, which is not affected by the
  * page's route stubs.
@@ -198,16 +201,14 @@ export async function probeVariationSearch(
 		route: '/wcpos/v2/products',
 	});
 	const endpoint = `${storeUrl.replace(/\/+$/, '')}/wp-json/wcpos/v2/variations`;
+	// The same marked, protocol-stamped, credentialed options the proof read used:
+	// a marked request with no `X-WCPOS-Protocol` is refused 426 by the plugin's
+	// protocol gate, which a hand-rolled header set here read as "unsupported" on
+	// every store (dev-pro, main run 47813115745).
+	const options = storeRequestOptions(authorization);
 	const response = await request.get(endpoint, {
-		params: {
-			search: term,
-			per_page: 1,
-			...(authorization.transport === 'query' ? { authorization: authorization.value } : {}),
-		},
-		headers: {
-			...(authorization.transport === 'header' ? { Authorization: authorization.value } : {}),
-			'X-WCPOS': '1',
-		},
+		...options,
+		params: { ...options.params, search: term, per_page: '1' },
 		failOnStatusCode: false,
 	});
 	if (response.status() === 400) {
@@ -219,10 +220,8 @@ export async function probeVariationSearch(
 	if (!response.ok()) {
 		return { supported: false, reason: `probe returned HTTP ${response.status()}` };
 	}
-	const body = (await response.json().catch(() => null)) as {
-		documents?: { payload?: { sku?: unknown } }[];
-	} | null;
-	const sku = body?.documents?.[0]?.payload?.sku;
+	const body = (await response.json().catch(() => null)) as { sku?: unknown }[] | null;
+	const sku = Array.isArray(body) ? body[0]?.sku : undefined;
 	if (typeof sku !== 'string' || sku.length === 0) {
 		return { supported: false, reason: `no variation on this store matches "${term}"` };
 	}

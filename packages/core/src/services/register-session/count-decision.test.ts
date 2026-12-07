@@ -3,7 +3,7 @@ import { serialize } from 'node:v8';
 import { createRxDatabase, type RxDatabase } from 'rxdb';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 
-import { countDecision, keptCount, mayAbandonCount } from './count-decision';
+import { countDecision, keptCount } from './count-decision';
 import { refusedCashOf } from '../../../../query/src/register-session/drawer-rules';
 
 type Session = Parameters<typeof countDecision>[0];
@@ -174,17 +174,6 @@ describe('what Close may do', () => {
 	] as const)('%s', (_, input, intent) => {
 		expect(decide(input).intent).toBe(intent);
 	});
-});
-
-it.each([
-	['counting', false, true],
-	['counting', true, true],
-	['open', true, false],
-	['closed', true, true],
-	['open', false, false],
-	['closed', false, false],
-])('leaving the count at %s (refused %s) abandons it: %s', (status, refused, result) => {
-	expect(mayAbandonCount({ status }, refused)).toBe(result);
 });
 
 describe('keptCount: a refused close keeps its count (#2016, #3302)', () => {

@@ -31,6 +31,7 @@ export {
 	OPEN_ORDER_STATUSES,
 	acquireOpenOrdersQueryHandle,
 	inOpenOrdersScope,
+	isSentAwayFromTill,
 } from './open-orders-scope';
 export { acquireOrderRefundsQueryHandle } from './order-refunds';
 export { NOT_ATTEMPTED, queryHandleAnswers$, queryHandleResults$ } from './query-handle';

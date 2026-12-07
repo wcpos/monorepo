@@ -2434,6 +2434,55 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	// CodeRabbit on #3989: each kind of unvoided payment in one cancel gets its own report, whichever
+	// others are present. The press has not re-read the order, so every refused payment (live in its
+	// ledger or already ended there) is PAYMENT221, and a payment kept for a refund is always named.
+	it.each(
+		[
+			['ended', 'held'],
+			['ended', 'kept'],
+			['held', 'kept'],
+			['ended', 'held', 'kept'],
+		].map((kinds) => [kinds.join(' + '), kinds])
+	)('a cancel with %s payments reports each', async (_label, kinds) => {
+		const legs = {
+			held: payment({ id: 'h' }),
+			ended: payment({ id: 'e', status: 'voided' }),
+			kept: payment({ id: 'k', method_id: 'card', capture_mode: 'server' }),
+		};
+		const failures = {
+			held: { paymentId: 'h', message: 'Provider refused', refused: true },
+			ended: { paymentId: 'e', message: 'Payment transition is invalid.', refused: true },
+			kept: { paymentId: 'k', message: 'captured_refund_required', refused: true },
+		};
+		const present = kinds as (keyof typeof legs)[];
+		mockPayload.meta_data = withLedger(
+			[],
+			present.map((kind) => legs[kind])
+		);
+		mockVoidPayments.mockResolvedValue({
+			rows: [],
+			failed: present.map((kind) => failures[kind]),
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		const said = [...mockError.mock.calls, ...mockWarn.mock.calls, ...mockInfo.mock.calls].map(
+			([message, options]) => [message, options?.code ?? null, options?.context?.paymentId]
+		);
+		const refused = (['ended', 'held'] as const)
+			.filter((kind) => present.includes(kind))
+			.map((kind) => failures[kind].paymentId)
+			.join(', ');
+		expect(said).toEqual([
+			['pos_checkout.void_failed', 'PAYMENT221', refused],
+			...(present.includes('kept') ? [['pos_checkout.cancel_refund_required', null, 'k']] : []),
+		]);
+		expect(result.current.state.view).toBe('cancel');
+	});
+
 	it('a cancel whose only remaining legs the store keeps for a refund is reported once, as information', async () => {
 		// `voidPayments` never sends a captured card leg a void; it reports it retained. The confirm
 		// announced that leg as a refund, so it is not a failed void and "Try again" is wrong advice.

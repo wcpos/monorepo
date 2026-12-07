@@ -4,11 +4,11 @@ import {
 	activeAwaitingCustomer,
 	type AwaitingCustomerStamp,
 	isCompletingStatus,
-	isSettledPaymentRow,
 	type MetaDataEntry,
 	type OrderPaymentSummary,
 	type PaymentRow,
 	readLedger,
+	takenLegs,
 	toMinor,
 	withMetaReplaced,
 } from '@wcpos/order-math';
@@ -523,7 +523,7 @@ async function finishSale(
 			orderUUID: order.uuid,
 			orderNumber: latest.number ?? null,
 			total: latest.total ?? null,
-			paymentLegs: readLedger(latest.meta_data).filter(isSettledPaymentRow).length,
+			paymentLegs: takenLegs(readLedger(latest.meta_data)).length,
 		},
 	};
 }
