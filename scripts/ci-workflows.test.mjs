@@ -60,10 +60,13 @@ function evaluateExpression(expression, context) {
 			return JSON.stringify(context[reference]);
 		})
 		.replace(/\bformat\(/g, '__format(')
+		.replace(/\bstartsWith\(/g, '__startsWith(')
 		.replace(/==|!=/g, (operator) => (operator === '==' ? '===' : '!=='));
 	const format = (template, ...args) =>
 		template.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)]));
-	return new Function('__format', `return (${rewritten});`)(format);
+	const startsWith = (value, prefix) =>
+		String(value).toLowerCase().startsWith(String(prefix).toLowerCase());
+	return new Function('__format', '__startsWith', `return (${rewritten});`)(format, startsWith);
 }
 
 function readAction(filename) {
@@ -778,8 +781,8 @@ test('release workflows require green main with an explicit typed override', () 
 
 	const buildGate = findStep(build, 'main', '🟢 Require green main verification');
 	assert.equal(buildGate.uses, './.github/actions/require-green-main');
-	assert.equal(buildGate.with.sha, '${{ github.sha }}');
-	assert.equal(buildGate.with.override, '${{ github.event.inputs.override_release_gate }}');
+	assert.equal(buildGate.with.sha, '${{ inputs.sha || github.sha }}');
+	assert.equal(buildGate.with.override, '${{ inputs.override_release_gate }}');
 	assert.match(buildGate.if, /profile == 'production'/);
 	assert.match(buildGate.if, /profile == 'adhoc'/);
 
@@ -797,6 +800,121 @@ test('release workflows require green main with an explicit typed override', () 
 		steps.indexOf('🟢 Require green main verification') < steps.indexOf('📥 Check out monorepo'),
 		'the release gate must run before monorepo_ref replaces the workspace'
 	);
+});
+
+test('release-native acts only on published non-prerelease v2 tags', () => {
+	const workflow = readWorkflow('release-native.yml');
+	assert.deepEqual(workflow.on.release.types, ['published']);
+	for (const [event, tag, prerelease, allowed] of [
+		['release', 'v2.0.5', false, true],
+		['workflow_dispatch', '', null, true],
+		['release', 'v2.0.6', true, false],
+		['release', 'v1.11.12', false, false],
+		['release', 'v3.0.0', false, false],
+	]) {
+		const actual = evaluateExpression(workflow.jobs.preflight.if, {
+			'github.event_name': event,
+			'github.event.release.prerelease': prerelease,
+			'github.event.release.tag_name': tag,
+		});
+		assert.equal(actual, allowed, `${event} ${tag}`);
+	}
+});
+
+test('release-native refuses a malformed tag and is a dry run unless told otherwise', (t) => {
+	const workflow = readWorkflow('release-native.yml');
+	const gate = findStep(workflow, 'preflight', '🔒 Check the tag and the dry run');
+	assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true);
+	const dir = mkdtempSync(path.join(tmpdir(), 'wcpos-release-native-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const output = path.join(dir, 'output');
+	const run = (TAG, EVENT_NAME, DRY_RUN_INPUT) =>
+		runShell(gate.run, { env: { TAG, EVENT_NAME, DRY_RUN_INPUT, GITHUB_OUTPUT: output } });
+	for (const tag of ['v2.0.5-beta.1', 'v1.11.12', 'v3.0.0', '2.0.5']) {
+		const result = run(tag, 'release', 'false');
+		assert.notEqual(result.status, 0, tag);
+		assert.match(result.stdout, /::error::/);
+	}
+	for (const [event, input, expected] of [
+		['workflow_dispatch', '', true],
+		['workflow_dispatch', 'true', true],
+		['workflow_dispatch', 'nonsense', true],
+		['unknown', 'false', true],
+		['workflow_dispatch', 'false', false],
+		['release', '', false],
+	]) {
+		writeFileSync(output, '');
+		const result = run('v2.0.5', event, input);
+		assert.equal(result.status, 0, result.stderr);
+		const lines = readFileSync(output, 'utf8').trim().split('\n').sort();
+		assert.deepEqual(lines, [`dry_run=${expected}`, 'tag=v2.0.5', 'version=2.0.5']);
+	}
+});
+
+test('a release-native dry run cannot publish, build, submit or dispatch', () => {
+	const jobs = Object.entries(readWorkflow('release-native.yml').jobs);
+	const guard = "needs.preflight.outputs.dry_run == 'false'";
+	const gated = jobs.filter(([, job]) => job.if?.includes(guard));
+	const publishing = jobs.filter(
+		([, job]) =>
+			/\/(build|publish-mobile-update)\.yml$/.test(job.uses) ||
+			/dispatches/.test(JSON.stringify(job.steps))
+	);
+	for (const entries of [gated, publishing]) {
+		assert.deepEqual(entries.map(([id]) => id).sort(), ['desktop', 'ota', 'store']);
+	}
+	for (const [, job] of gated) assert.doesNotMatch(job.if, /\|\|/);
+	const write = /eas (update|submit)|eas build(?!:)|--auto-submit/;
+	for (const [, job] of jobs) {
+		for (const step of job.steps ?? []) assert.doesNotMatch(step.run ?? '', write);
+	}
+});
+
+test('release-native routes with native-route.mjs and fails closed', () => {
+	const workflow = readWorkflow('release-native.yml');
+	const { run } = findStep(workflow, 'route', '🧭 Route each platform');
+	assert.match(run, /set -euo pipefail/);
+	assert.match(run, /native-route\.mjs" route/);
+	assert.doesNotMatch(run, /\|\|\s*true/);
+	for (const job of ['ota', 'store']) assert.ok(workflow.jobs[job].needs.includes('route'));
+	const tag = '${{ github.event.release.tag_name || inputs.tag }}';
+	assert.equal(workflow.concurrency.group, `release-native-${tag}`);
+	assert.equal(workflow.concurrency['cancel-in-progress'], false);
+});
+
+test('release-native checks the web lane before routing', () => {
+	const workflow = readWorkflow('release-native.yml');
+	const { run } = findStep(workflow, 'preflight', '🌐 Require the web lane to serve this version');
+	assert.match(run, /source scripts\/release\/tag-web-bundle\.sh/);
+	assert.match(run, /highest_patch_on_lane/);
+	assert.match(run, /monorepo_sha_from_message/);
+	assert.equal(workflow.jobs.route.needs, 'preflight');
+});
+
+test('release-native calls build.yml and publish-mobile-update.yml with the release SHA', () => {
+	const { ota, store } = readWorkflow('release-native.yml').jobs;
+	const sha = '${{ needs.preflight.outputs.sha }}';
+	assert.equal(ota.uses, './.github/workflows/publish-mobile-update.yml');
+	const otaPlatform = '${{ needs.route.outputs.ota_platform }}';
+	assert.deepEqual(ota.with, { monorepo_ref: sha, channel: 'production', platform: otaPlatform });
+	assert.equal(store.uses, './.github/workflows/build.yml');
+	const platform = '${{ needs.route.outputs.store_platform }}';
+	assert.deepEqual(store.with, { sha, profile: 'production', submit: true, platform });
+	assert.equal(ota.secrets, 'inherit');
+	assert.equal(store.secrets, 'inherit');
+	for (const [file, keys] of [
+		['build.yml', ['platform', 'profile', 'sha', 'submit']],
+		['publish-mobile-update.yml', ['channel', 'monorepo_ref', 'platform']],
+	]) {
+		assert.deepEqual(Object.keys(readWorkflow(file).on.workflow_call.inputs).sort(), keys);
+		const raw = readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8');
+		assert.doesNotMatch(raw, /github\.event\.inputs/);
+	}
+	const mobile = readWorkflow('publish-mobile-update.yml');
+	const publish = findStep(mobile, 'publish', '🚀 Publish mobile update');
+	assert.match(publish.run, /--platform "\$PLATFORM"/);
+	const checkout = findStep(readWorkflow('build.yml'), 'main', '🏗 Setup repository');
+	assert.equal(checkout.with.ref, '${{ inputs.sha || github.sha }}');
 });
 
 test('the web-bundle retention keeps the previous build inventory; a root file the build does not carry is dropped', () => {

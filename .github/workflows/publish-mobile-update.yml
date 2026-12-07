@@ -16,8 +16,14 @@ name: Publish Mobile Update
 # Downloaded updates apply on the next cold start without delaying POS startup.
 
 on:
+  workflow_call:
+    inputs:
+      monorepo_ref: {type: string, required: true}
+      channel: {type: string, required: true}
+      platform: {type: string, required: true}
   workflow_dispatch:
     inputs:
+      platform: {type: choice, options: [all, android, ios], default: all}
       monorepo_ref:
         description: Monorepo branch/ref to publish from (use a SHA for branch names containing "/")
         required: true
@@ -61,7 +67,7 @@ jobs:
         id: monorepo-sha
         env:
           GH_TOKEN: ${{ github.token }}
-          MONOREPO_REF: ${{ github.event.inputs.monorepo_ref }}
+          MONOREPO_REF: ${{ inputs.monorepo_ref }}
         run: |
           sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${MONOREPO_REF}" --jq .sha)
           [ -n "$sha" ] || { echo "::error::could not resolve monorepo_ref '$MONOREPO_REF'"; exit 1; }
@@ -73,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           sha: ${{ steps.monorepo-sha.outputs.sha }}
-          override: ${{ github.event.inputs.override_release_gate }}
+          override: ${{ inputs.override_release_gate }}
 
       - name: 📥 Check out monorepo
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -98,6 +104,7 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
           # app.config.ts keys bundle id, scheme and plugins off this; the exported manifest must
           # describe the binary the channel targets (channel names equal profile names).
           EAS_BUILD_PROFILE: ${{ inputs.channel }}
@@ -106,8 +113,9 @@ jobs:
           EAS_ENVIRONMENT: ${{ inputs.channel == 'adhoc' && 'preview' || 'production' }}
           SHA: ${{ steps.monorepo-sha.outputs.sha }}
         run: |
+          case "$PLATFORM" in all|android|ios) ;; *) echo "::error::Invalid platform: $PLATFORM"; exit 1 ;; esac
           APP_VERSION=$(node -p "require('./package.json').version")
-          eas update --channel "$CHANNEL" --environment "$EAS_ENVIRONMENT" --message "app v${APP_VERSION} ${SHA:0:8}" --non-interactive
+          eas update --platform "$PLATFORM" --channel "$CHANNEL" --environment "$EAS_ENVIRONMENT" --message "app v${APP_VERSION} ${SHA:0:8}" --non-interactive
 
       - name: 🔎 Is Sentry configured?
         id: sentry
