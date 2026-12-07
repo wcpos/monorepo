@@ -21,8 +21,8 @@ async function withServer(handler, callback) {
 	}
 }
 
-async function runProbe(storeUrl, phase) {
-	return execFileAsync(process.execPath, [probeScript.pathname, storeUrl, 'test store', phase]);
+async function runProbe(storeUrl, phase, ...flags) {
+	return execFileAsync(process.execPath, [probeScript.pathname, ...flags, storeUrl, 'test store', phase]);
 }
 
 test('retries the auth probe with the plain-permalink route after a pretty-route 404', async () => {
@@ -74,3 +74,40 @@ test('a 404 on both route forms is reported as a missing store, never as healthy
 		}
 	);
 });
+
+test('waits for a degraded store to recover and reports only its final health', async () => {
+	let requests = 0;
+	await withServer(
+		(_request, response) => {
+			requests += 1;
+			if (requests <= 3) setTimeout(() => response.writeHead(401).end(), 100);
+			else response.writeHead(401).end();
+		},
+		async (storeUrl) => {
+			const { stdout } = await runProbe(storeUrl, 'before the flows', '--wait-until-healthy',
+				'--wait-interval-ms=50', '--wait-budget-ms=1000', '--degraded-ms=50');
+			assert.equal(stdout.match(/samples:/g)?.length, 2);
+			assert.equal(stdout.match(/waiting /g)?.length, 1);
+			assert.match(stdout, /waited 0\.05 s for the store before the flows/);
+			assert.match(stdout, /test store healthy/);
+			assert.doesNotMatch(stdout, /::warning|::error/);
+		}
+	);
+});
+
+for (const [name, flags, waits] of [
+	['gives up after the wait budget', ['--wait-until-healthy', '--wait-interval-ms=20', '--wait-budget-ms=60'], 3],
+	['does not wait without the flag', [], 0],
+]) {
+	test(name, async () => {
+		await withServer(
+			(_request, response) => setTimeout(() => response.writeHead(401).end(), 100),
+			async (storeUrl) => {
+				const { stdout } = await runProbe(storeUrl, 'before the flows', '--degraded-ms=50', ...flags);
+				assert.equal(stdout.match(/samples:/g)?.length, waits + 1);
+				assert.equal(stdout.match(/waiting /g)?.length ?? 0, waits);
+				assert.match(stdout, /::warning title=E2E store degraded::/);
+			}
+		);
+	});
+}

@@ -13,6 +13,19 @@ const commands = parseAllDocuments(
 	.at(-1)
 	.toJS();
 
+test('Connect waits up to 120 seconds for the add-user button', () => {
+	function findConnectWait(steps) {
+		for (const [index, step] of steps.entries()) {
+			if (step.tapOn?.id === 'connect-store-button') return steps[index + 1]?.extendedWaitUntil;
+			if (step.runFlow?.commands) {
+				const wait = findConnectWait(step.runFlow.commands);
+				if (wait) return wait;
+			}
+		}
+	}
+	assert.deepEqual(findConnectWait(commands), { visible: { id: 'add-user-button' }, timeout: 120000 });
+});
+
 test('the logged add-user re-tap is optional but the following sign-in wait is required', () => {
 	const index = commands.findIndex((step) =>
 		step.runFlow?.when?.notVisible?.includes?.('Use without an account')
