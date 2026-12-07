@@ -88,7 +88,7 @@ jobs:
           # The release tree may predate the routing script.
           git show "$GITHUB_SHA:scripts/release/native-route.mjs" > "$RUNNER_TEMP/native-route.mjs"
           fp="$RUNNER_TEMP/fp.json"; builds="$RUNNER_TEMP/builds.json"
-          declare -A platforms=([ota]='' [store]='')
+          declare -A platforms=([ota]='' [store]=''); waiting=''
           printf '| platform | route | runtime | build |\n|---|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
           desktop='electron dispatch (needs only preflight; not gated by ota or store)'; [[ "$DRY_RUN" != true ]] || desktop='none (dry run)'
           printf '| desktop | %s | n/a | n/a |\n' "$desktop" >> "$GITHUB_STEP_SUMMARY"
@@ -105,19 +105,28 @@ jobs:
             printf '| %s | %s | %s | %s |\n' "$p" "$route" "${fields[runtime]}" "${fields[build_id]}" >> "$GITHUB_STEP_SUMMARY"
             case "$route" in
               ota|store) if [[ -z "${platforms[$route]}" ]]; then platforms[$route]=$p; else platforms[$route]=all; fi ;;
+              wait)
+                msg="$p: a production build ${fields[build_id]} with this runtime is still building at ${fields[build_sha]}; when it finishes, re-run the failed jobs of this run and the release goes out as an update"
+                echo "::error::$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"; waiting="${waiting:+$waiting }$p" ;;
               none) ;; *) exit 1 ;;
             esac
           done
-          printf 'ota_platform=%s\nstore_platform=%s\n' "${platforms[ota]}" "${platforms[store]}" >> "$GITHUB_OUTPUT"
+          printf 'ota_platform=%s\nstore_platform=%s\nwaiting=%s\n' "${platforms[ota]}" "${platforms[store]}" "$waiting" >> "$GITHUB_OUTPUT"
+      - name: ⏳ Hold a platform whose runtime is still building
+        if: ${{ steps.route.outputs.waiting != '' }}
+        env: {WAITING: '${{ steps.route.outputs.waiting }}'}
+        run: |
+          echo "::error::Release held for $WAITING: a production build with this runtime is still building. When it finishes, re-run the failed jobs of this run."
+          exit 1
   ota:
     needs: [preflight, route]
-    if: ${{ needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.ota_platform != '' }}
+    if: ${{ !cancelled() && needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.ota_platform != '' }}
     uses: ./.github/workflows/publish-mobile-update.yml
     with: {monorepo_ref: '${{ needs.preflight.outputs.sha }}', channel: production, platform: '${{ needs.route.outputs.ota_platform }}', no_override_field: true}
     secrets: inherit
   store:
     needs: [preflight, route]
-    if: ${{ needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.store_platform != '' }}
+    if: ${{ !cancelled() && needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.store_platform != '' }}
     uses: ./.github/workflows/build.yml
     with: {platform: '${{ needs.route.outputs.store_platform }}', profile: production, submit: true, sha: '${{ needs.preflight.outputs.sha }}', no_override_field: true}
     secrets: inherit

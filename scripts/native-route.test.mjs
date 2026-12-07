@@ -57,7 +57,11 @@ test('nativeRoute is none when a build of this exact commit is finished or on it
 			buildId: 'base',
 		});
 	}
+});
+
+test('nativeRoute waits when a build with this runtime is in flight at another commit', () => {
 	const base = build({ fingerprint: other });
+	const waiting = { route: 'wait', runtime: fingerprint.hash, buildId: 'pending' };
 	for (const status of ['NEW', 'IN_QUEUE', 'IN_PROGRESS']) {
 		const pending = build({
 			id: 'pending',
@@ -65,12 +69,37 @@ test('nativeRoute is none when a build of this exact commit is finished or on it
 			createdAt: '2026-02-01T00:00:00Z',
 			status,
 		});
-		assert.deepEqual(route([base, pending]), {
-			route: 'none',
-			runtime: fingerprint.hash,
-			buildId: 'pending',
-		});
+		assert.deepEqual(route([base, pending]), { ...waiting, buildSha: 'd'.repeat(40) });
 	}
+	// The newest finished build already has this runtime, but the build in flight
+	// carries another commit's JS, so the release still waits for it.
+	const unrelated = build({
+		id: 'pending',
+		gitCommitHash: 'd'.repeat(40),
+		status: 'IN_PROGRESS',
+		createdAt: '2026-02-01T00:00:00Z',
+	});
+	assert.deepEqual(route([build(), unrelated]), { ...waiting, buildSha: 'd'.repeat(40) });
+	const unknown = build({
+		id: 'pending',
+		status: 'IN_PROGRESS',
+		createdAt: '2026-02-01T00:00:00Z',
+	});
+	assert.deepEqual(route([base, unknown]), { ...waiting, buildSha: 'an unknown commit' });
+});
+
+test('nativeRoute is ota on the re-run once the build with this runtime has finished', () => {
+	const base = build({ fingerprint: other });
+	const finished = build({
+		id: 'pending',
+		gitCommitHash: 'd'.repeat(40),
+		createdAt: '2026-02-01T00:00:00Z',
+	});
+	assert.deepEqual(route([base, finished]), {
+		route: 'ota',
+		runtime: fingerprint.hash,
+		buildId: 'pending',
+	});
 });
 
 test('nativeRoute is ota when the newest finished build has this fingerprint', () => {
@@ -138,6 +167,19 @@ test('the CLI prints GITHUB_OUTPUT lines and exits 1 on bad input', (context) =>
 	const routed = cli('route', sha, hashPath, file('builds.json', JSON.stringify([build()])));
 	assert.equal(routed.status, 0, routed.stderr);
 	assert.equal(routed.stdout, `route=ota\nruntime=${fingerprint.hash}\nbuild_id=base\n`);
+	const pending = build({
+		id: 'pending',
+		gitCommitHash: 'd'.repeat(40),
+		status: 'IN_PROGRESS',
+		createdAt: '2026-02-01T00:00:00Z',
+	});
+	const waitBuilds = JSON.stringify([build({ fingerprint: other }), pending]);
+	const waited = cli('route', sha, hashPath, file('builds.json', waitBuilds));
+	assert.equal(waited.status, 0, waited.stderr);
+	assert.equal(
+		waited.stdout,
+		`route=wait\nruntime=${fingerprint.hash}\nbuild_id=pending\nbuild_sha=${'d'.repeat(40)}\n`
+	);
 	const floor = cli('floor', file('current.ts', floorLine), file('previous.ts', floorLine));
 	assert.equal(floor.status, 0, floor.stderr);
 	assert.equal(floor.stdout, 'current=1.2.3\nprevious=1.2.3\nmoved=false\n');

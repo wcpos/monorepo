@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
@@ -982,6 +983,115 @@ test("release-native's route table has a desktop row and desktop still needs onl
 	);
 	assert.equal(step.env.DRY_RUN, '${{ needs.preflight.outputs.dry_run }}');
 	assert.equal(workflow.jobs.desktop.needs, 'preflight');
+});
+
+test('release-native holds a platform whose runtime is still building and ships the other', (t) => {
+	const workflow = readWorkflow('release-native.yml');
+	const { run } = findStep(workflow, 'route', '🧭 Route each platform');
+	// The real path: the script runs main() only when argv[1] is its own resolved
+	// path, and macOS tmpdir() sits behind the /var symlink.
+	const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'wcpos-release-native-wait-')));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const [bin, fake, runnerTemp] = ['bin', 'fake', 'runner'].map((name) => path.join(dir, name));
+	for (const folder of [bin, fake, runnerTemp]) mkdirSync(folder);
+	const command = (name, body) => {
+		writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
+		chmodSync(path.join(bin, name), 0o755);
+	};
+	command('git', 'cat "$REAL_ROUTE"');
+	command(
+		'eas',
+		[
+			'case "$1" in',
+			'  fingerprint:generate) cat "$FAKE/fp.json" ;;',
+			'  build:list) while [[ $# -gt 0 && "$1" != --platform ]]; do shift; done; cat "$FAKE/builds-$2.json" ;;',
+			'  *) exit 1 ;;',
+			'esac',
+		].join('\n')
+	);
+	const sha = 'a'.repeat(40);
+	const hash = 'b'.repeat(40);
+	const output = path.join(dir, 'output');
+	const summaryPath = path.join(dir, 'summary');
+	const env = {
+		PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`,
+		REAL_ROUTE: path.join(ROOT, 'scripts', 'release', 'native-route.mjs'),
+		FAKE: fake,
+		GITHUB_SHA: sha,
+		SHA: sha,
+		DRY_RUN: 'false',
+		RUNNER_TEMP: runnerTemp,
+		GITHUB_OUTPUT: output,
+		GITHUB_STEP_SUMMARY: summaryPath,
+	};
+	const finished = (fingerprint) => ({
+		id: 'base',
+		status: 'FINISHED',
+		createdAt: '2026-01-01T00:00:00Z',
+		fingerprint: { hash: fingerprint },
+	});
+	const routeWith = (builds) => {
+		writeFileSync(path.join(fake, 'fp.json'), JSON.stringify({ hash }));
+		for (const [platform, list] of Object.entries(builds)) {
+			writeFileSync(path.join(fake, `builds-${platform}.json`), JSON.stringify(list));
+		}
+		writeFileSync(output, '');
+		writeFileSync(summaryPath, '');
+		const result = runShell(run, { cwd: dir, env });
+		assert.equal(result.status, 0, result.stderr);
+		const lines = readFileSync(output, 'utf8').split('\n');
+		return { stdout: result.stdout, lines, summary: readFileSync(summaryPath, 'utf8') };
+	};
+
+	const buildSha = 'd'.repeat(40);
+	const pending = {
+		id: 'pending',
+		status: 'IN_PROGRESS',
+		createdAt: '2026-02-01T00:00:00Z',
+		gitCommitHash: buildSha,
+		fingerprint: { hash },
+	};
+	const held = routeWith({
+		android: [finished('c'.repeat(40)), pending],
+		ios: [finished('c'.repeat(40))],
+	});
+	for (const line of [
+		'android_route=wait',
+		`android_build_sha=${buildSha}`,
+		'ios_route=store',
+		'ota_platform=',
+		'store_platform=ios',
+		'waiting=android',
+	]) {
+		assert.ok(held.lines.includes(line), `${line} in GITHUB_OUTPUT:\n${held.lines.join('\n')}`);
+	}
+	assert.match(held.summary, /^\| android \| wait \|/m);
+	const message = `android: a production build pending with this runtime is still building at ${buildSha}; when it finishes, re-run the failed jobs of this run and the release goes out as an update`;
+	assert.ok(held.summary.split('\n').includes(message), held.summary);
+	assert.ok(held.stdout.includes(`::error::${message}`), held.stdout);
+
+	const ready = routeWith({ android: [finished(hash)], ios: [finished(hash)] });
+	for (const line of ['ota_platform=all', 'store_platform=', 'waiting=']) {
+		assert.ok(ready.lines.includes(line), `${line} in GITHUB_OUTPUT:\n${ready.lines.join('\n')}`);
+	}
+	assert.doesNotMatch(ready.stdout, /::error::/);
+});
+
+test('release-native fails the route job on a hold and still ships the ready platform', () => {
+	const workflow = readWorkflow('release-native.yml');
+	const steps = workflow.jobs.route.steps.map(({ name }) => name);
+	const holdName = '⏳ Hold a platform whose runtime is still building';
+	assert.equal(steps[steps.indexOf('🧭 Route each platform') + 1], holdName);
+	const hold = findStep(workflow, 'route', holdName);
+	assert.equal(hold.if, "${{ steps.route.outputs.waiting != '' }}");
+	const result = runShell(hold.run, { env: { WAITING: 'android' } });
+	assert.notEqual(result.status, 0);
+	assert.match(result.stdout, /re-run the failed jobs of this run/);
+	// A hold leaves route red; the other platform's job must still run.
+	for (const job of ['ota', 'store']) {
+		assert.ok(workflow.jobs[job].if.startsWith('${{ !cancelled() && '), job);
+		assert.doesNotMatch(workflow.jobs[job].if, /\|\|/);
+	}
 });
 
 test('the web-bundle retention keeps the previous build inventory; a root file the build does not carry is dropped', () => {

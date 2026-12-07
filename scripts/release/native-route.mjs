@@ -42,7 +42,13 @@ export function nativeRoute({ sha, fingerprint, builds }) {
 			inFlight.includes(build.status) &&
 			(build.fingerprint?.hash ?? build.runtime?.version) === runtime
 	);
-	if (pending) return { route: 'none', runtime, buildId: pending.id };
+	if (pending)
+		return {
+			route: 'wait',
+			runtime,
+			buildId: pending.id,
+			buildSha: pending.gitCommitHash ?? 'an unknown commit',
+		};
 	const base = builds
 		.filter((build) => build.status === 'FINISHED')
 		.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
@@ -64,8 +70,9 @@ function main([command, ...args]) {
 		const [sha, fingerprintPath, buildsPath] = args;
 		const fingerprint = JSON.parse(read(fingerprintPath));
 		const builds = JSON.parse(read(buildsPath));
-		const { route, runtime, buildId } = nativeRoute({ sha, fingerprint, builds });
+		const { route, runtime, buildId, buildSha } = nativeRoute({ sha, fingerprint, builds });
 		console.log(`route=${route}\nruntime=${runtime}\nbuild_id=${buildId}`);
+		if (route === 'wait') console.log(`build_sha=${buildSha}`);
 	} else {
 		console.error(
 			'Usage: native-route.mjs version <tag> <package.json> | floor <current.ts> <previous.ts> | route <sha> <fingerprint.json> <builds.json>'
