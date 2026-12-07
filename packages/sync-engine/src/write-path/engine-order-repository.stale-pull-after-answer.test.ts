@@ -58,7 +58,7 @@ describe('a pull is adopted as of its request', () => {
 		const listRequestedAt = 1_000; // an ordinary list pull goes out
 		const answeredAt = 2_000; // the paying answer arrives; the poster mirrors it and stamps r2
 		const resident = await h.orders.findOne(UUID).exec();
-		await resident!.incrementalModify((current: any) => ({
+		await resident!.incrementalModify((current) => ({
 			...current,
 			payload: { ...current.payload, status: 'processing' },
 		}));
