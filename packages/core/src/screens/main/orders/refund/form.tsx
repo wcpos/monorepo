@@ -55,6 +55,7 @@ import { resolvePriceNumDecimals } from '../../contexts/tax-rates/resolve-price-
 import {
 	deriveRefundDestinationOptions,
 	RefundDestination,
+	supportsOriginalMethodRefund,
 } from '../../hooks/payment-gateway-contract';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentGateways } from '../../hooks/use-payment-gateways';
@@ -101,7 +102,7 @@ function createRefundFormSchema(dp: number) {
 				.default('')
 				.refine((v) => v === '' || decimalPattern.test(v), 'Invalid amount'),
 			reason: z.string().optional().default(''),
-			refund_destination: z.enum(['original_method', 'cash']).default('cash'),
+			refund_destination: z.enum(['original_method', 'cash', 'manual']).default('cash'),
 		})
 		.superRefine(({ line_items }, ctx) => {
 			line_items.forEach((item, index) => {
@@ -197,7 +198,11 @@ export function RefundOrderForm({ order }: Props) {
 		? 'cash'
 		: originalEnabled
 			? 'original_method'
-			: 'cash';
+			: gatewaysLoading || gatewaysError
+				? 'cash'
+				: !supportsOriginalMethodRefund(gateway)
+					? 'manual'
+					: 'cash';
 
 	React.useEffect(() => {
 		let mounted = true;
@@ -342,8 +347,8 @@ export function RefundOrderForm({ order }: Props) {
 	}, [form, initialLineItems, refundDetailsLoading]);
 
 	React.useEffect(() => {
-		// A choice made before the unverified row arrived cannot stay.
-		if (originalBlocked) {
+		// An original-method choice made before the unverified row arrived cannot stay.
+		if (originalBlocked && form.getValues('refund_destination') === 'original_method') {
 			form.setValue('refund_destination', 'cash');
 			return;
 		}
@@ -471,7 +476,9 @@ export function RefundOrderForm({ order }: Props) {
 			? t('orders.process_refund')
 			: refundDestination === 'cash'
 				? t('orders.submit_refund_cash', { amount: formattedRefundTotal })
-				: t('orders.submit_refund_original', { amount: formattedRefundTotal });
+				: refundDestination === 'manual'
+					? t('orders.submit_refund_manual', { amount: formattedRefundTotal })
+					: t('orders.submit_refund_original', { amount: formattedRefundTotal });
 
 	const handleSubmit = React.useCallback(async () => {
 		setProviderRefusal(null);
@@ -794,10 +801,20 @@ export function RefundOrderForm({ order }: Props) {
 									label: t('orders.refund_to_cash'),
 									testID: 'refund-destination-cash',
 								},
+								{
+									value: 'manual',
+									label: t('orders.refund_record_only'),
+									testID: 'refund-destination-manual',
+								},
 							]}
 						/>
 						{originalEnabled ? null : (
 							<Text variant="help">{t('orders.original_method_refund_unavailable')}</Text>
+						)}
+						{refundDestination === 'manual' && (
+							<Text variant="help" testID="refund-destination-manual-help">
+								{t('orders.refund_manual_help')}
+							</Text>
 						)}
 					</VStack>
 				) : null}

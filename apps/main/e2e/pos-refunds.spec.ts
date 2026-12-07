@@ -99,7 +99,10 @@ async function createRefundableOrder(page: Page) {
 	return { orderUuid: uuid, total: Number(total) };
 }
 
-async function interceptRefundDependencies(page: Page) {
+async function interceptRefundDependencies(
+	page: Page,
+	{ providerRefunds = true }: { providerRefunds?: boolean } = {}
+) {
 	const unsupportedProviderRefundGatewayId = 'unsupported_provider_refunds';
 	let orderRevision = 0;
 	let heldDocument: Record<string, unknown> | undefined;
@@ -135,7 +138,7 @@ async function interceptRefundDependencies(page: Page) {
 					id,
 					title: id || 'Default payment gateway',
 					capabilities: {
-						supports_provider_refunds: id !== unsupportedProviderRefundGatewayId,
+						supports_provider_refunds: providerRefunds && id !== unsupportedProviderRefundGatewayId,
 						supports_checkout: true,
 					},
 				}))
@@ -191,8 +194,8 @@ async function interceptRefundDependencies(page: Page) {
 	});
 }
 
-async function openRefundModalForNewOrder(page: Page) {
-	await interceptRefundDependencies(page);
+async function openRefundModalForNewOrder(page: Page, options?: { providerRefunds?: boolean }) {
+	await interceptRefundDependencies(page, options);
 	const { orderUuid, total } = await createRefundableOrder(page);
 	// The reload re-pulls the (stubbed) gateway list, and the original-method destination stays
 	// disabled until it lands; on a slow queue that pull leaves well after the modal paints.
@@ -283,6 +286,48 @@ test.describe('POS refunds (Pro)', () => {
 		await page.getByTestId('confirm-process-refund-button').click();
 
 		await expect.poll(() => captured.refund?.refund_destination, { timeout: 15_000 }).toBe('cash');
+		expect(captured.refund?.api_refund).toBe(false);
+	});
+
+	test('submits refund_destination=manual by default when the method has no provider refund (pos_card)', async ({
+		posPage: page,
+	}) => {
+		const captured: { refund: RefundRequestPayload | null } = { refund: null };
+		await page.route(isOrderRefundsUrl, async (route) => {
+			if (route.request().method() !== 'POST') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					headers: { 'x-wp-totalpages': '1' },
+					body: JSON.stringify([]),
+				});
+				return;
+			}
+
+			captured.refund = route.request().postDataJSON() as RefundRequestPayload;
+			await route.fulfill({
+				status: 201,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					id: 999,
+					refund_id: 999,
+					refund_result: { destination: 'manual', mode: 'manual' },
+				}),
+			});
+		});
+
+		await openRefundModalForNewOrder(page, { providerRefunds: false });
+		await expect(page.getByTestId('refund-destination-manual')).toBeChecked({ timeout: 15_000 });
+		await expect(page.getByTestId('refund-destination-original_method')).toBeDisabled();
+		await page.getByTestId('process-refund-button').click();
+		await expect(page.getByTestId('confirm-process-refund-button')).toBeVisible({
+			timeout: 10_000,
+		});
+		await page.getByTestId('confirm-process-refund-button').click();
+
+		await expect
+			.poll(() => captured.refund?.refund_destination, { timeout: 15_000 })
+			.toBe('manual');
 		expect(captured.refund?.api_refund).toBe(false);
 	});
 
