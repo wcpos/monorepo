@@ -41,7 +41,7 @@ import {
 	isRouteTeardownError,
 	type StoreAuthorization,
 } from './fixtures';
-import { resolveProbeAuthorization } from './probe-credential';
+import { resolveProbeAuthorization, storeRequestOptions } from './probe-credential';
 import { quarantineGate } from './quarantine';
 
 /**
@@ -201,16 +201,14 @@ export async function probeVariationSearch(
 		route: '/wcpos/v2/products',
 	});
 	const endpoint = `${storeUrl.replace(/\/+$/, '')}/wp-json/wcpos/v2/variations`;
+	// The same marked, protocol-stamped, credentialed options the proof read used:
+	// a marked request with no `X-WCPOS-Protocol` is refused 426 by the plugin's
+	// protocol gate, which a hand-rolled header set here read as "unsupported" on
+	// every store (dev-pro, main run 47813115745).
+	const options = storeRequestOptions(authorization);
 	const response = await request.get(endpoint, {
-		params: {
-			search: term,
-			per_page: 1,
-			...(authorization.transport === 'query' ? { authorization: authorization.value } : {}),
-		},
-		headers: {
-			...(authorization.transport === 'header' ? { Authorization: authorization.value } : {}),
-			'X-WCPOS': '1',
-		},
+		...options,
+		params: { ...options.params, search: term, per_page: '1' },
 		failOnStatusCode: false,
 	});
 	if (response.status() === 400) {

@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { SYNC_PROTOCOL_VERSION } from '@wcpos/utils/sync-protocol';
+
 import { expect, test } from './test';
 import {
 	findVariableProduct,
@@ -415,12 +417,14 @@ test.describe('search-probe pure logic', () => {
 		// `GET /wcpos/v2/variations?search=` answers `[ {…stamped record…} ]`, never a
 		// `{documents}` envelope — the envelope read made every store look unsupported.
 		const urls: string[] = [];
+		let searchOptions: { headers?: Record<string, string>; params?: Record<string, string> } = {};
 		const request = {
-			get: async (url: string) => {
+			get: async (url: string, options: typeof searchOptions) => {
 				urls.push(url);
 				if (url.endsWith('/wp-json/wcpos/v2')) return variationsIndex({ search: {} });
 				// resolveProbeAuthorization's proof read on the probe's own namespace.
 				if (url.endsWith('/wp-json/wcpos/v2/products')) return response(200, []);
+				searchOptions = options;
 				return response(200, [{ id: 43, sku: 'zx3-red', _rxdb_revision: '1-a' }]);
 			},
 		} as unknown as APIRequestContext;
@@ -430,6 +434,14 @@ test.describe('search-probe pure logic', () => {
 
 		expect(probe).toEqual({ supported: true, sku: 'zx3-red' });
 		expect(urls.at(-1)).toBe('https://example.test/wp-json/wcpos/v2/variations');
+		// The search is a marked, protocol-stamped, credentialed request like the proof
+		// read before it — without the protocol header the plugin's gate answers 426.
+		expect(searchOptions.headers).toMatchObject({
+			'X-WCPOS': '1',
+			'X-WCPOS-Protocol': String(SYNC_PROTOCOL_VERSION),
+			Authorization: 'Basic abc',
+		});
+		expect(searchOptions.params).toMatchObject({ search: 'zx3', per_page: '1' });
 	});
 
 	test('an empty record array means no variation matches, not a malformed answer', async () => {
