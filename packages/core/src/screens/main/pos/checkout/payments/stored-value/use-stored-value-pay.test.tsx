@@ -276,6 +276,16 @@ it('a refused frozen re-send drops the entry and never re-quotes', async () => {
 	expect(onRefusal).toHaveBeenCalledWith(orderChanged);
 });
 
+it('the paying marker is not held while the quote is redone', async () => {
+	post.mockResolvedValueOnce({ kind: 'order_changed' });
+	requote.mockImplementationOnce(async () => {
+		expect(storedValuePaying('order')).toBe(false);
+		return null;
+	});
+	await mount().pay();
+	expect(requote).toHaveBeenCalledTimes(1);
+});
+
 it('order changed re-quotes once', async () => {
 	post.mockResolvedValueOnce({ kind: 'order_changed' });
 	requote.mockResolvedValueOnce({ ...quote, applied: '25.00', amountDue: '25.00' });
