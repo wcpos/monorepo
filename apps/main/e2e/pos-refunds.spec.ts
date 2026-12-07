@@ -291,7 +291,7 @@ test.describe('POS refunds (Pro)', () => {
 
 	test('submits refund_destination=manual by default when the method has no provider refund (pos_card)', async ({
 		posPage: page,
-	}) => {
+	}, testInfo) => {
 		const captured: { refund: RefundRequestPayload | null } = { refund: null };
 		await page.route(isOrderRefundsUrl, async (route) => {
 			if (route.request().method() !== 'POST') {
@@ -319,6 +319,23 @@ test.describe('POS refunds (Pro)', () => {
 		await openRefundModalForNewOrder(page, { providerRefunds: false });
 		await expect(page.getByTestId('refund-destination-manual')).toBeChecked({ timeout: 15_000 });
 		await expect(page.getByTestId('refund-destination-original_method')).toBeDisabled();
+		const viewport = page.viewportSize();
+		// PR evidence: the record-only default at tablet and phone width, kept in the blob report.
+		for (const { name, width, height } of [
+			{ name: 'tablet', width: 1024, height: 768 },
+			{ name: 'phone', width: 390, height: 844 },
+		]) {
+			await page.setViewportSize({ width, height });
+			await expect(page.getByTestId('refund-destination-manual')).toBeVisible();
+			await expect(page.getByTestId('refund-destination-manual-help')).toBeVisible();
+			await testInfo.attach(`refund-record-only--${name}.png`, {
+				body: await page.screenshot({ fullPage: false }),
+				contentType: 'image/png',
+			});
+		}
+		if (viewport) {
+			await page.setViewportSize(viewport);
+		}
 		await page.getByTestId('process-refund-button').click();
 		await expect(page.getByTestId('confirm-process-refund-button')).toBeVisible({
 			timeout: 10_000,
