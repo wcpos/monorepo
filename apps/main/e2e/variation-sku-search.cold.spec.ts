@@ -116,14 +116,16 @@ test.describe('Cold start — variation SKU search', () => {
 
 			await ensureTableView(page);
 			await page.getByTestId('variable-product-expand').first().click();
-			const cartLines = page.getByTestId('cart-quantity-input');
-			const cartLineCount = await cartLines.count();
-			const addVariationButton = page.getByTestId('add-variation-to-cart-button').first();
-			await expect(addVariationButton).toBeVisible({
+			// The pulled variation is a row of its own with its add action: the record
+			// arrived and hydrated, which is the remote lane's whole claim. The add itself
+			// is not asserted here: a cold page has no till open, and under the 2.0
+			// register rule Add is a price-lookup no-op until one is ("only price lookups
+			// until the register is opened" — main run 47831161599, the search having
+			// worked and the cart staying empty). Adding from an open till is
+			// pos-variations.spec's warm path, which opens the suite's register first.
+			await expect(page.getByTestId('add-variation-to-cart-button').first()).toBeVisible({
 				timeout: 30_000,
 			});
-			await addVariationButton.click();
-			await expect(cartLines).toHaveCount(cartLineCount + 1, { timeout: 30_000 });
 		} finally {
 			if (writer && runPrivateProduct) {
 				await deleteSearchProbe({
