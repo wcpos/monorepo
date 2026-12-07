@@ -141,6 +141,15 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # On tablets the tree can lag the open sheet (run 47800391307; #3886 R16).
+      # If the first find misses, scrollUntilVisible swipes from the centre,
+      # hitting the backdrop and closing the sheet. The wait is optional:
+      # if the sheet never opens, the scroll below still fails.
+      - extendedWaitUntil:
+          visible:
+            id: "products-variations-style-inline"
+          timeout: 5000
+          optional: true
       # On phones #3674's footer leaves the Variations row below the dialog
       # body's fold, so the tap landed on the footer (run 44903204312).
       - scrollUntilVisible:

@@ -1506,8 +1506,15 @@ test('native E2E probes the store before the flows and after a failure on both p
 		const after = steps.find(({ name }) => name === '🩺 Probe store health after a failure');
 		assert.ok(before, `${jobName}: no pre-flow probe`);
 		assert.ok(after, `${jobName}: no post-failure probe`);
+		assert.match(
+			before.run,
+			/probe-store-health\.mjs --wait-until-healthy "\$E2E_STORE_URL"/,
+			jobName
+		);
+		const timeout = before['timeout-minutes'];
+		assert.ok(typeof timeout === 'number' && timeout > 10 && timeout <= 15, jobName);
+		assert.match(after.run, /probe-store-health\.mjs "\$E2E_STORE_URL"/, jobName);
 		for (const step of [before, after]) {
-			assert.match(step.run, /probe-store-health\.mjs "\$E2E_STORE_URL"/, jobName);
 			assert.equal(step['continue-on-error'], true, `${jobName}: the probe reports, never gates`);
 		}
 		assert.equal(after.if, 'failure()', jobName);
@@ -2263,6 +2270,10 @@ test('the web E2E test step stops before the job limit so the reports still uplo
 	assert.equal(typeof step['timeout-minutes'], 'number');
 	assert.equal(job['timeout-minutes'], 60);
 	assert.ok(step['timeout-minutes'] < job['timeout-minutes']);
+});
+
+test('the native iOS job allows 90 minutes, so a slow runner that passes every flow is not cancelled', () => {
+	assert.equal(readWorkflow('e2e-native.yml').jobs.ios['timeout-minutes'], 90);
 });
 
 test('the shared-store queue stays removed', () => {
@@ -4084,7 +4095,8 @@ test('native device jobs never queue behind another run (owner ruling 2026-09-03
 	}
 	// The wait budget (150 min) left the job timeouts with it. Android: 25 min
 	// AVD generation + 15 min Metro + the 90-min suite ceiling + collection.
-	assert.ok(workflow.jobs.ios['timeout-minutes'] <= 60);
+	// iOS: 90 since 2026-12-07 (a slow runner passed all ten phone flows and hit the 60-minute cap).
+	assert.ok(workflow.jobs.ios['timeout-minutes'] <= 90);
 	assert.ok(workflow.jobs.android['timeout-minutes'] <= 130);
 	assert.ok(workflow.jobs.android['timeout-minutes'] >= 25 + 15 + 90);
 });
