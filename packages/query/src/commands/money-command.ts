@@ -32,6 +32,7 @@ import {
 	type RevisionChain,
 	settleCommand,
 } from '../store-local/money-commands';
+import { recordVetoAnswer } from './veto-answers';
 
 import type { QueryRuntime } from '../provider';
 import type { StoreLocalDatabase } from '../reads/store-local';
@@ -107,6 +108,14 @@ export type MoneyCommandPoster = Post & {
 
 /** The entry whose re-send a refusal answered, so a recovery reads that entry's own row. */
 const refusedEntries = new WeakMap<object, MoneyCommandEntry>();
+
+/** The command a Try again refusal answered: its kind, its row (a void's payment id), its body. */
+export function refusedCommand(
+	error: unknown
+): Pick<MoneyCommandEntry, 'kind' | 'target' | 'body'> | null {
+	const entry = error instanceof Error ? refusedEntries.get(error) : undefined;
+	return entry ? { kind: entry.kind, target: entry.target, body: entry.body } : null;
+}
 
 /** The cashier's approval is re-checked for the commands that move money on a total. */
 const APPROVED_KINDS = new Set<MoneyCommandKind>(['intent', 'submit', 'close']);
@@ -342,11 +351,18 @@ export async function sendMoneyCommand(
 			// Every named 4xx refusal is the server's decision (sync-core's money answer rule).
 			if (isDefinitiveMoneyRefusal(failure)) {
 				const current = failure?.data?.current;
-				if (vetoed && current && typeof current === 'object')
-					await runtime.engine.adoptOrderSnapshot({
+				if (vetoed && current && typeof current === 'object') {
+					const currentRevision = failure.data?.currentRevision;
+					const adopted = await runtime.engine.adoptOrderSnapshot({
 						...current,
-						_rxdb_revision: failure.data?.currentRevision,
+						_rxdb_revision: currentRevision,
 					});
+					if (adopted === 'applied' && typeof currentRevision === 'string')
+						recordVetoAnswer(entry.orderUuid, {
+							revision: currentRevision,
+							detail: failure.data?.detail,
+						});
+				}
 				const payment = failure?.data?.payment as PaymentRow | undefined;
 				if (payment)
 					await mirrorMoneyAnswer(runtime, entry.orderUuid, { payment, sentRevision: revision });

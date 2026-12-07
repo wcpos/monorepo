@@ -87,9 +87,28 @@ export function TerminalLegView({
 	const failureReason = row.failure_reason ?? legReason;
 	const reason = providerErrorMessage(leg.error) ?? failureReasonLabel(failureReason, t);
 	let status = t('pos_checkout.waiting_for_terminal');
-	let action: 'cancel' | 'capture' | 'cancelling' | 'release' | 'final' | 'vetoed' | 'none' =
+	let action:
+		'cancel' | 'capture' | 'cancelling' | 'release' | 'release-held' | 'final' | 'vetoed' | 'none' =
 		'cancel';
-	if (leg.veto && !final) {
+	if (leg.veto?.unconfirmed && final && leg.outcome === 'voided') {
+		status = t('pos_checkout.payment_hold_released_unconfirmed');
+		action = 'vetoed';
+	} else if (leg.veto?.unconfirmed && final && leg.outcome !== 'captured') {
+		status = t('pos_checkout.payment_hold_unconfirmed_may_remain');
+		action = 'vetoed';
+	} else if (leg.veto?.unconfirmed && !final && leg.veto.stalled) {
+		status = t('pos_checkout.payment_hold_unconfirmed_may_remain');
+		action = 'release-held';
+	} else if (leg.veto?.unconfirmed && !final) {
+		status = t('pos_checkout.terminal_cancelling');
+		action = 'none';
+	} else if (leg.veto?.stalled && !final) {
+		status = t('pos_checkout.payment_hold_stalled');
+		action = 'release-held';
+	} else if (leg.veto && final && leg.outcome === 'released') {
+		status = t('pos_checkout.payment_hold_may_remain');
+		action = 'vetoed';
+	} else if (leg.veto && !final) {
 		status = leg.veto.held ? t('pos_checkout.payment_vetoed_hold') : vetoSentence(leg.veto, t)!;
 		action = 'none';
 	} else if (leg.veto && final && leg.outcome !== 'captured') {
@@ -309,6 +328,15 @@ export function TerminalLegView({
 						onPress={flow.terminal.releaseTerminalLeg}
 					>
 						<ButtonText>{t('pos_checkout.release_this_payment')}</ButtonText>
+					</Button>
+				) : null}
+				{action === 'release-held' ? (
+					<Button
+						variant="outline"
+						testID="checkout-terminal-release-held"
+						onPress={flow.terminal.releaseTerminalLeg}
+					>
+						<ButtonText>{t('pos_checkout.release_held_payment')}</ButtonText>
 					</Button>
 				) : null}
 				{action === 'final' || action === 'vetoed' ? (

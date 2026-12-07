@@ -9,6 +9,7 @@ import {
 	type DisplayConfigInput,
 	getCustomerDisplayService,
 	getDeviceId,
+	getDisplayPosKey,
 	type HttpFunction,
 	type HttpRequest,
 	isSupportedDisplayAdvertisement,
@@ -99,23 +100,27 @@ export function useCustomerDisplayService(): void {
 		serviceHttpRef.current = httpBinding;
 		const http: HttpFunction = async <T>(request: HttpRequest): Promise<{ data: T }> => {
 			const client = httpBinding.client;
+			const headers = request.headers && { headers: request.headers };
+			const config = { params: request.params, ...headers };
 			if (request.method === 'GET') {
-				return (await client.get(request.url, { params: request.params })) as { data: T };
+				return (await client.get(request.url, config)) as { data: T };
 			}
 			if (request.method === 'POST') {
+				if (headers) return (await client.post(request.url, request.data, headers)) as { data: T };
 				return (await client.post(request.url, request.data)) as { data: T };
 			}
-			return (await client.delete(request.url, { params: request.params })) as { data: T };
+			return (await client.delete(request.url, config)) as { data: T };
 		};
 
 		let cancelled = false;
 		let startedService: ReturnType<typeof startCustomerDisplayService> | null = null;
-		void getDeviceId()
-			.then((deviceId) => {
+		void Promise.all([getDeviceId(), display.contract === 2 ? getDisplayPosKey() : null])
+			.then(([deviceId, posKey]) => {
 				if (cancelled) return;
 				startedService = startCustomerDisplayService({
 					http,
 					deviceId,
+					posKey,
 					storeId: fields.id ?? 0,
 					siteRestRoot: signaling.slice(WCPOS_V2_PREFIX.length),
 					iceServers: iceServers ?? undefined,

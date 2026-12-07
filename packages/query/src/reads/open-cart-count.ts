@@ -4,7 +4,11 @@ import { identityColumnFilter, NO_STORE, wooMetaCarrier } from '@wcpos/sync-core
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 
 import { observeEngineQuery } from '../engine-query';
-import { OPEN_ORDER_STATUSES, type OpenOrdersScope } from '../open-orders-scope';
+import {
+	isSentAwayFromTill,
+	OPEN_ORDER_STATUSES,
+	type OpenOrdersScope,
+} from '../open-orders-scope';
 
 /** A cashier's open carts on this store and register (`openOrdersSelector`'s scope); local only, no demand. */
 export function observeOpenCartCount(
@@ -24,5 +28,14 @@ export function observeOpenCartCount(
 				? wooMetaCarrier.identityFilter({ registerId })
 				: {}),
 		},
-	}).pipe(map((result) => result.hits.length));
+	}).pipe(
+		// A sent invoice has left the till (#3999): the cashier's open carts do not count it.
+		map(
+			(result) =>
+				result.hits.filter(
+					(hit) =>
+						!isSentAwayFromTill(hit.record.payload as Parameters<typeof isSentAwayFromTill>[0])
+				).length
+		)
+	);
 }

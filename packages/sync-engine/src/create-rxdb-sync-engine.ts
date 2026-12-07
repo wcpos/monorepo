@@ -299,6 +299,8 @@ export type RxdbSyncEnginePorts = {
 	hostVisible?: () => boolean;
 	/** Pause automatic pull lanes only; writes and explicit sync() remain available. */
 	pullsPaused?: () => boolean;
+	/** The coupon types the store declares `calc:"store"`, or null while unknown. Read at each order ack. */
+	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
 	/**
 	 * The host's authored default product sort (initial-settings), for the work
 	 * the engine does BEFORE any grid declares a window: the boot browse-window
@@ -1662,6 +1664,7 @@ export function createRxdbSyncEngine(
 		mintUuid: uuid,
 		now: nowMs,
 		diagnostics,
+		storeCalculatedCouponTypes: ports.storeCalculatedCouponTypes,
 		onStatusChanged: scheduleStatusChange,
 		connectivity: () => {
 			try {

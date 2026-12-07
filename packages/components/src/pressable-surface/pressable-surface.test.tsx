@@ -90,6 +90,7 @@ it.each([
 it.each([
 	[undefined, 'active:bg-accent', 'web:hover:bg-accent'],
 	['accent', 'active:bg-accent', 'web:hover:bg-accent'],
+	['selected', 'active:bg-selected', 'web:hover:bg-selected'],
 	['rail', 'active:bg-rail-accent', 'web:hover:bg-rail-accent'],
 	['card', 'active:bg-card', 'web:hover:bg-card'],
 	['destructive', 'active:bg-destructive/10', 'web:hover:bg-destructive/10'],

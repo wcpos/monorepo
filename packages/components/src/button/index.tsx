@@ -57,8 +57,12 @@ const buttonVariants = cva(
 				 * Ghost buttons. Plain `ghost` is the quiet button: no surface at rest,
 				 * a muted label that turns to the foreground with the hover/press
 				 * surface — navigation, escapes and "more" sitting after the primary.
+				 * A press is one rung deeper than the hover (`--accent` is step 3, `--selected` step 4), so
+				 * a mouse sees the press (§ Design 2: a press shows within 100 ms). The `web:active` twin is
+				 * not noise: Uniwind's `web` is a custom variant and sorts after every built-in one, so a
+				 * plain `active:` loses to `web:hover:` while the pointer is down (ledger line 24).
 				 */
-				ghost: 'web:hover:bg-accent active:bg-accent',
+				ghost: 'web:hover:bg-accent active:bg-selected web:active:bg-selected',
 				'ghost-destructive': 'bg-destructive/15 web:hover:bg-destructive active:bg-destructive',
 
 				/**

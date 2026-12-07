@@ -101,6 +101,7 @@ export const SYNC_EVENT_TYPES = [
 	'push.money-divergence',
 	'push.outcome',
 	'push.rejected',
+	'push.store-calculated-coupon',
 	'queue.drain.progress',
 	'queue.scheduler.drain',
 	'queue.write.ack-failed',
@@ -944,6 +945,13 @@ export const EVENT_LABELS: Record<SyncEventType, EventLabelEntry> = {
 		descriptionKey: 'health.logs.event_description.push_rejected',
 		description: 'Your store refused this change. It needs attention before it can be sent.',
 		introducedIn: '1.10.0',
+	},
+	'push.store-calculated-coupon': {
+		type: 'push.store-calculated-coupon',
+		domain: 'CHECKOUT',
+		key: 'health.logs.event.push_store_calculated_coupon',
+		label: 'Your store calculated a coupon on this order',
+		introducedIn: '2.0.7',
 	},
 	'queue.drain.progress': {
 		type: 'queue.drain.progress',

@@ -34,7 +34,6 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@wcpos/order-math": "workspace:*",
 		"@date-fns/tz": "^1.5.0",
 		"@date-fns/utc": "^2.1.1",
 		"@wcpos/database": "workspace:*",

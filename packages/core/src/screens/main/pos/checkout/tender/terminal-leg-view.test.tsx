@@ -146,8 +146,37 @@ const base: TerminalLegState = {
 	reader: 'reader',
 	orderNumber: '42',
 };
-const actions = ['cancel', 'capture-retry', 'release', 'retry', 'another'];
+const actions = ['cancel', 'capture-retry', 'release', 'release-held', 'retry', 'another'];
+const unconfirmed = { message: null, held: true, unconfirmed: true } as const;
+const unconfirmedMayRemain =
+	'The till could not confirm this payment or that its card hold was released. The hold may still be on the card: check this payment in Stripe.';
 const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
+	[
+		{ veto: { message: null, held: true, stalled: true }, cancelRequested: true },
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC17',
+	],
+	[
+		{
+			veto: { message: null, held: true, stalled: true },
+			cancelRequested: true,
+			releaseAvailable: true,
+		},
+		"The store refused this payment and the till could not release the card hold. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['release-held'],
+		'VC18',
+	],
+	[
+		{
+			phase: 'final',
+			outcome: 'released',
+			veto: { message: 'Store says no', held: true, stalled: true },
+		},
+		"A card hold may remain. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
+		['another'],
+		'VC19',
+	],
 	[
 		{ veto: { message: 'Store says no', held: false }, phase: 'cancelling' },
 		'Store says no',
@@ -178,6 +207,27 @@ const cases: [Partial<TerminalLegState>, string, string[], string?][] = [
 		[],
 		'V5',
 	],
+	[{ veto: unconfirmed, cancelRequested: true }, 'Cancelling…', [], 'V6'],
+	[
+		{ phase: 'final', outcome: 'voided', veto: unconfirmed },
+		'The till could not confirm this payment, so it released the hold. The card was not charged.',
+		['another'],
+		'V7',
+	],
+	[{ veto: { ...unconfirmed, stalled: true } }, unconfirmedMayRemain, ['release-held'], 'V8'],
+	[
+		{ phase: 'final', outcome: 'released', veto: { ...unconfirmed, stalled: true } },
+		unconfirmedMayRemain,
+		['another'],
+		'V9',
+	],
+	[
+		{ phase: 'final', outcome: 'failed', veto: unconfirmed },
+		unconfirmedMayRemain,
+		['another'],
+		'V10',
+	],
+	[{ phase: 'final', outcome: 'captured', veto: unconfirmed }, '', [], 'V11'],
 	[{ phase: 'creating' }, 'Starting the terminal…', ['cancel']],
 	[{}, 'Waiting for the customer on the terminal', ['cancel']],
 	[{ unstable: true }, 'Waiting for the customer on the terminal', ['cancel']],
@@ -256,6 +306,16 @@ it.each(
 		expect(Boolean(button)).toBe(present.includes(action));
 		if (button) expect((button as HTMLButtonElement).disabled).toBe(changes.phase === 'cancelling');
 	}
+});
+it('VC20 the way-out button releases the leg', () => {
+	const flow = renderLeg({
+		veto: { message: null, held: true, stalled: true },
+		cancelRequested: true,
+	});
+	const button = screen.getByTestId('checkout-terminal-release-held');
+	expect(button.textContent).toBe('Stop and pay another way');
+	fireEvent.click(button);
+	expect(flow.terminal.releaseTerminalLeg).toHaveBeenCalledTimes(1);
 });
 // The wobble is a line in the log, not a second sentence under the status (said once).
 it('reads the connection warning as a log line', () => {

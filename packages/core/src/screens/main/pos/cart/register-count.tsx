@@ -28,7 +28,7 @@ import { PressableSurface } from '@wcpos/components/pressable-surface';
 import { Text } from '@wcpos/components/text';
 import { TileGrid } from '@wcpos/components/tile-grid';
 import { fromMinor } from '@wcpos/order-math';
-import { useDocField } from '@wcpos/query';
+import { isSentAwayFromTill, useDocField } from '@wcpos/query';
 import { type CloseResult, countRecorded } from '@wcpos/query/register-session';
 
 import { useOpenOrdersHandle } from '../contexts/current-order/use-open-orders-handle';
@@ -41,11 +41,7 @@ import { ApproveSheet } from './approve-sheet';
 import { RefusedCloseNotice } from './refused-close-notice';
 import { DenominationTile, RegisterAmount } from '../../components/register-count';
 import { denominations } from '../../../../services/register-session/count-denominations';
-import {
-	countDecision,
-	keptCount,
-	mayAbandonCount,
-} from '../../../../services/register-session/count-decision';
+import { countDecision, keptCount } from '../../../../services/register-session/count-decision';
 import {
 	countDecimals,
 	denominationTotal,
@@ -82,10 +78,18 @@ export function RegisterCount({
 		sessionUnreachable,
 		lastClosure,
 		refusedCash: refusedRows,
+		allowed,
 	} = useRegisterSession();
 	const { store, wpCredentials } = useStoreSession();
 	const openOrders = useOpenOrdersHandle(wpCredentials.id, store.id, binding.registerId);
-	const carts = React.useSyncExternalStore(openOrders.subscribe, () => openOrders.value).count;
+	// A sent invoice has left the till (#3999): it is not a cart still open here.
+	const carts = React.useSyncExternalStore(
+		openOrders.subscribe,
+		() =>
+			openOrders.value.hits.filter(
+				(hit) => !isSentAwayFromTill(hit.record.payload as Parameters<typeof isSentAwayFromTill>[0])
+			).length
+	);
 	const actor = useRegisterActor();
 	const phone = useIsPhone();
 	const currency = useDocField(store, (value) => value.currency);
@@ -213,7 +217,7 @@ export function RegisterCount({
 				<RefusedCloseNotice
 					forbidden={session?.sync_error === 'rest_forbidden'}
 					onSetAside={
-						sessionUnreachable
+						allowed.setAside
 							? () =>
 									attempt(async () => {
 										await actions.setAsideSession();
@@ -483,8 +487,7 @@ export function RegisterCount({
 					onPress={() =>
 						attempt(async () => {
 							// A session the store no longer has is never abandoned, only set aside (#3753).
-							if (mayAbandonCount(session, refusedClose, sessionUnreachable))
-								await actions.backToSelling();
+							if (allowed.abandonOnLeave) await actions.backToSelling();
 							onBack();
 						})
 					}
@@ -508,6 +511,7 @@ export function RegisterCount({
 					}[decision.intent],
 					testID: 'count-close',
 					loading: busy,
+					// A session the store no longer has is set aside, never closed (#3753).
 					disabled: !decision.closeAllowed || sessionUnreachable,
 					onPress: () => {
 						if (decision.overThreshold)

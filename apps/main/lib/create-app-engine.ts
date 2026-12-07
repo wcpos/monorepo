@@ -71,6 +71,7 @@ import {
 
 import { getEngineConnectivity } from './connectivity';
 import { getPullsPaused, setPullsPaused } from './pulls-paused';
+import { getStoreCalculatedCouponTypes } from './store-calculated-coupon-types';
 import { createE2eEngineLedgerObserver } from './e2e-engine-ledger';
 import {
 	createEngineFetcher,
@@ -933,6 +934,7 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 			onUserActivity,
 			hostVisible: hostIsVisible,
 			pullsPaused: getPullsPaused,
+			storeCalculatedCouponTypes: getStoreCalculatedCouponTypes,
 			onHostVisibilityChange,
 			diagnostics: composeObservers(
 				appMetricsObserver,

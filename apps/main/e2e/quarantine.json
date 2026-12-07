@@ -3,18 +3,6 @@
 	"entries": [
 		{
 			"project": "free-authenticated",
-			"file": "pos-variations.spec.ts",
-			"title": "POS Variations › should render the variation image the server sent",
-			"group": "G2"
-		},
-		{
-			"project": "pro-authenticated",
-			"file": "pos-variations.spec.ts",
-			"title": "POS Variations › should render the variation image the server sent",
-			"group": "G2"
-		},
-		{
-			"project": "free-authenticated",
 			"file": "pos-cart.spec.ts",
 			"title": "POS Cart › should add a product to the cart and show checkout button",
 			"group": "G7"
@@ -88,15 +76,13 @@
 			"project": "free-authenticated",
 			"file": "search-latency.spec.ts",
 			"title": "a single-word search meets the latency budgets on a slow host",
-			"group": "G8",
-			"trunkOnly": true
+			"group": "G8"
 		},
 		{
 			"project": "pro-authenticated",
 			"file": "search-latency.spec.ts",
 			"title": "a single-word search meets the latency budgets on a slow host",
-			"group": "G8",
-			"trunkOnly": true
+			"group": "G8"
 		},
 		{
 			"project": "free-authenticated",

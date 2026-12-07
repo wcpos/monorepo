@@ -614,6 +614,12 @@
 		"introducedIn": "1.10.0"
 	},
 	{
+		"type": "push.store-calculated-coupon",
+		"domain": "CHECKOUT",
+		"label": "Your store calculated a coupon on this order",
+		"introducedIn": "2.0.7"
+	},
+	{
 		"type": "queue.drain.progress",
 		"domain": "SYNC",
 		"label": "Still loading records",

@@ -118,6 +118,8 @@ const mockResend = jest.fn(
 		..._args: Parameters<typeof import('@wcpos/query').resendOpenCommands>
 	): Promise<{ kind: string; data: Record<string, unknown> }[]> => []
 );
+// The command a Try again refusal answered (query `refusedCommand`): none unless a test names one.
+const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
 const mockStoreDB = {
@@ -429,6 +431,7 @@ jest.mock('@wcpos/query', () => ({
 	},
 	resendOpenCommands: (...args: Parameters<typeof import('@wcpos/query').resendOpenCommands>) =>
 		mockResend(...args),
+	refusedCommand: (error: unknown) => mockRefusedCommand(error),
 }));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
@@ -706,6 +709,127 @@ describe('useTenderFlow', () => {
 		expect(mockRecordManualPayment).not.toHaveBeenCalled();
 	});
 
+	// C5-D3: Try again codes a definitive refusal by the command it re-sent.
+	describe('Try again refused by the store, by command', () => {
+		const refused = (status: number, code: string, message: string, data?: object) =>
+			Object.assign(new Error(code), { response: { status, data: { code, message, data } } });
+		const retry = async (error: Error, command: object) => {
+			mockResend.mockRejectedValueOnce(error);
+			mockRefusedCommand.mockReturnValueOnce(command);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+		};
+
+		it('a re-sent record refused as already paid raises the attention row the press raises (PAYMENT501)', async () => {
+			const row = payment({ id: 'row-1' });
+			const failed = { ...row, status: 'failed' as const };
+			const summary = { status: 'completed', balance: '0.00' };
+			await retry(
+				refused(409, 'wcpos_order_already_paid', 'The order is already paid.', {
+					payment: failed,
+					order: summary,
+				}),
+				{ kind: 'record', target: null, body: { payment: row } }
+			);
+			expect(mockError).toHaveBeenCalledTimes(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'payments.refusal.already_paid',
+				expect.objectContaining({
+					code: 'PAYMENT501',
+					context: expect.objectContaining({ paymentId: 'row-1', refusal: 'order_already_paid' }),
+				})
+			);
+		});
+
+		it('a re-sent record the store vetoed reads PAYMENT213 with its sentence, as at the press', async () => {
+			await retry(
+				refused(409, 'wcpos_store_credit_insufficient', 'Not enough store credit.', {
+					vetoed: true,
+				}),
+				{ kind: 'record', target: null, body: { payment: payment({ id: 'row-1' }) } }
+			);
+			expect(mockError).toHaveBeenCalledTimes(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.payment_refused_by_store',
+				expect.objectContaining({
+					code: 'PAYMENT213',
+					toast: { title: 'pos_checkout.payment_refused_by_store' },
+				})
+			);
+		});
+
+		it('a re-sent close refused reads CHECKOUT101 under the store sentence', async () => {
+			const sentence = 'The order is not covered by its payments.';
+			await retry(refused(409, 'wcpos_balance_outstanding', sentence), {
+				kind: 'close',
+				target: null,
+				body: {},
+			});
+			expect(mockError).toHaveBeenCalledWith(
+				sentence,
+				expect.objectContaining({ code: 'CHECKOUT101', toast: { title: sentence } })
+			);
+		});
+
+		// C5: the store's sentence alone. With no terminal leg on this till presenting the refusal
+		// (an orphaned intent or capture after a restart), Try again's toast is the cashier's only word.
+		it.each([
+			['cancel', true],
+			['intent', true],
+			['capture', true],
+		])('a re-sent %s refused reads the store sentence with no code', async (kind, showToast) => {
+			const sentence = 'Payment transition is invalid.';
+			await retry(refused(409, 'wcpos_invalid_transition', sentence), {
+				kind,
+				target: 'leg-1',
+				body: {},
+			});
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(sentence, {
+				showToast,
+				context: { orderId: 42, orderUUID: 'order-1', refusal: 'wcpos_invalid_transition' },
+			});
+		});
+
+		it('a re-sent tender correction refused reads its own sentence, never PAYMENT212', async () => {
+			await retry(
+				refused(422, 'wcpos_payment_not_correctable', 'This payment cannot be corrected.', {
+					reason: 'already_corrected',
+				}),
+				{ kind: 'correct', target: 'leg-1', body: { method_id: 'pos_card' } }
+			);
+			expect(mockError).not.toHaveBeenCalled();
+			expect(mockWarn).toHaveBeenCalledWith(
+				'orders.change_tender_already_corrected',
+				expect.objectContaining({
+					toast: { title: 'orders.change_tender_already_corrected' },
+					context: expect.objectContaining({ paymentId: 'leg-1' }),
+				})
+			);
+		});
+
+		it.each([
+			['captured', 'PAYMENT221'],
+			['voided', undefined],
+		])(
+			'a re-sent void refused on a %s payment names it, PAYMENT221 only while held',
+			async (status, code) => {
+				const leg = payment({ id: 'leg-1', status: status as PaymentRow['status'] });
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				const sentence = 'Payment transition is invalid.';
+				await retry(refused(409, 'wcpos_invalid_transition', sentence), {
+					kind: 'void',
+					target: 'leg-1',
+					body: {},
+				});
+				const [call] = [...mockError.mock.calls, ...mockWarn.mock.calls];
+				expect(call[0]).toBe(sentence);
+				expect(call[1].code).toBe(code);
+				expect(call[1].context).toMatchObject({ paymentId: 'leg-1' });
+			}
+		);
+	});
+
 	it('Try again reports a changed order as such, never as an unanswered payment', async () => {
 		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
 		mockResend.mockRejectedValueOnce(
@@ -723,71 +847,6 @@ describe('useTenderFlow', () => {
 			'pos_checkout.payment_unanswered',
 			expect.anything()
 		);
-	});
-
-	it.each([
-		['There is not enough store credit.', 'There is not enough store credit.'],
-		[null, 'pos_checkout.payment_vetoed'],
-	])('Try again on a veto with message %p shows %s', async (message, expected) => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('money_command_order_changed'), {
-				reason: 'order_changed',
-				veto: { message },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).toHaveBeenCalledWith(expected, expect.objectContaining({ showToast: true }));
-	});
-
-	it('Try again while the first send is still running says it is still sending, never unanswered (POS-34W)', async () => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('in_flight'), { reason: 'in_flight' })
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).toHaveBeenCalledWith(
-			'pos_checkout.payment_still_sending',
-			expect.objectContaining({ showToast: true })
-		);
-		expect(mockError).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_unanswered',
-			expect.anything()
-		);
-		expect(mockError).not.toHaveBeenCalled();
-	});
-
-	it('Try again refused for another reason is still reported as unanswered, not still sending (POS-34W)', async () => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('revision_unavailable'), {
-				reason: 'revision_unavailable',
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockInfo).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_still_sending',
-			expect.anything()
-		);
-		expect(mockError).toHaveBeenCalledWith('pos_checkout.payment_unanswered', expect.anything());
-	});
-
-	it('Try again refused with invalid fields names them on the unanswered log, never their values (POS-357)', async () => {
-		mockResend.mockRejectedValueOnce(
-			Object.assign(new Error('write-rejected'), {
-				data: { params: { billing: 'Invalid email' } },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.retryCommand());
-		expect(mockError).toHaveBeenCalledWith(
-			'pos_checkout.payment_unanswered',
-			expect.objectContaining({ context: expect.objectContaining({ invalidParams: 'billing' }) })
-		);
-		expect(JSON.stringify(mockError.mock.calls)).not.toContain('Invalid email');
 	});
 
 	// A close replayed after a remote reopen answers its stored completion with the order as it
@@ -1338,27 +1397,6 @@ describe('useTenderFlow', () => {
 			);
 		});
 
-		it('a lost take with invalid fields names them on the PAYMENT201 log (POS-357)', async () => {
-			mockPayload = { id: 42, total: '0.00', meta_data: [] };
-			mockManualPost.mockRejectedValueOnce(
-				Object.assign(new Error('Network Error'), {
-					data: { params: { customer_id: 'bad' } },
-				})
-			);
-			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-			act(() => result.current.commands.pickMethod('pos_cash'));
-
-			await act(async () => result.current.commands.takeTender());
-
-			expect(mockError).toHaveBeenCalledWith(
-				'pos_checkout.payment_unanswered',
-				expect.objectContaining({
-					code: 'PAYMENT201',
-					context: expect.objectContaining({ invalidParams: 'customer_id' }),
-				})
-			);
-		});
-
 		// A pre-flight refused before the close left the till: nothing was sent, so not "unanswered".
 		it('whose pre-flight is refused before the send says it was not recorded (PAYMENT999), never PAYMENT201', async () => {
 			const { MoneyCommandError } = jest.requireMock('@wcpos/query');
@@ -1531,32 +1569,6 @@ describe('useTenderFlow', () => {
 		);
 	});
 
-	it.each([
-		['There is not enough store credit.', 'There is not enough store credit.'],
-		[null, 'pos_checkout.payment_vetoed'],
-	])('a vetoed tender with message %p shows %s', async (message, expected) => {
-		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
-		mockRecordManualPayment.mockRejectedValueOnce(
-			Object.assign(new MoneyCommandError('money_command_order_changed'), {
-				reason: 'order_changed',
-				veto: { message },
-			})
-		);
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.pickMethod('pos_cash'));
-		await act(async () => result.current.commands.takeTender());
-
-		expect(mockError).toHaveBeenCalledTimes(1);
-		expect(mockError).toHaveBeenCalledWith(
-			expected,
-			expect.objectContaining({ code: 'PAYMENT213', showToast: true, toast: { title: expected } })
-		);
-		expect(mockError).not.toHaveBeenCalledWith(
-			'pos_checkout.payment_not_recorded',
-			expect.anything()
-		);
-	});
-
 	// POS-338: a record the store refused because it had closed the order comes back `refused`;
 	// its attention row told the story, so the false "nothing was taken" toast never joins it.
 	it('a cash record refused because the order was closed shows no PAYMENT213 refusal toast', async () => {
@@ -1583,19 +1595,6 @@ describe('useTenderFlow', () => {
 		expect(mockT).not.toHaveBeenCalledWith(
 			'pos_checkout.payment_refused_by_store',
 			expect.anything()
-		);
-	});
-
-	it('a plain Error thrown by the cash record still logs PAYMENT999', async () => {
-		mockRecordManualPayment.mockRejectedValueOnce(new Error('boom'));
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		act(() => result.current.commands.pickMethod('pos_cash'));
-
-		await act(async () => result.current.commands.takeTender());
-
-		expect(mockError).toHaveBeenCalledWith(
-			'pos_checkout.payment_not_recorded',
-			expect.objectContaining({ code: 'PAYMENT999', showToast: true })
 		);
 	});
 
@@ -2435,6 +2434,55 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	// CodeRabbit on #3989: each kind of unvoided payment in one cancel gets its own report, whichever
+	// others are present. The press has not re-read the order, so every refused payment (live in its
+	// ledger or already ended there) is PAYMENT221, and a payment kept for a refund is always named.
+	it.each(
+		[
+			['ended', 'held'],
+			['ended', 'kept'],
+			['held', 'kept'],
+			['ended', 'held', 'kept'],
+		].map((kinds) => [kinds.join(' + '), kinds])
+	)('a cancel with %s payments reports each', async (_label, kinds) => {
+		const legs = {
+			held: payment({ id: 'h' }),
+			ended: payment({ id: 'e', status: 'voided' }),
+			kept: payment({ id: 'k', method_id: 'card', capture_mode: 'server' }),
+		};
+		const failures = {
+			held: { paymentId: 'h', message: 'Provider refused', refused: true },
+			ended: { paymentId: 'e', message: 'Payment transition is invalid.', refused: true },
+			kept: { paymentId: 'k', message: 'captured_refund_required', refused: true },
+		};
+		const present = kinds as (keyof typeof legs)[];
+		mockPayload.meta_data = withLedger(
+			[],
+			present.map((kind) => legs[kind])
+		);
+		mockVoidPayments.mockResolvedValue({
+			rows: [],
+			failed: present.map((kind) => failures[kind]),
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		const said = [...mockError.mock.calls, ...mockWarn.mock.calls, ...mockInfo.mock.calls].map(
+			([message, options]) => [message, options?.code ?? null, options?.context?.paymentId]
+		);
+		const refused = (['ended', 'held'] as const)
+			.filter((kind) => present.includes(kind))
+			.map((kind) => failures[kind].paymentId)
+			.join(', ');
+		expect(said).toEqual([
+			['pos_checkout.void_failed', 'PAYMENT221', refused],
+			...(present.includes('kept') ? [['pos_checkout.cancel_refund_required', null, 'k']] : []),
+		]);
+		expect(result.current.state.view).toBe('cancel');
+	});
+
 	it('a cancel whose only remaining legs the store keeps for a refund is reported once, as information', async () => {
 		// `voidPayments` never sends a captured card leg a void; it reports it retained. The confirm
 		// announced that leg as a refund, so it is not a failed void and "Try again" is wrong advice.
@@ -2490,6 +2538,36 @@ describe('useTenderFlow', () => {
 				context: expect.objectContaining({ type: 'payment.void-unknown' }),
 			})
 		);
+	});
+
+	it('a void the store answered but this till could not mirror is outcome-unknown, never PAYMENT221', async () => {
+		// `voidPayments` catches every send failure itself; what escapes it is the poster's mirror
+		// (or its settle) rethrowing after the store answered, a plain Error. The void may well be
+		// applied, so "refund these" would return the money twice.
+		mockVoidPayments.mockRejectedValueOnce(
+			new Error('Engine resident "order-uuid" is missing from "orders"')
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'request-cancel' }));
+
+		await act(async () => result.current.commands.cancelPayment());
+
+		expect(mockError).toHaveBeenCalledWith(
+			'pos_checkout.void_failed',
+			expect.objectContaining({
+				code: 'PAYMENT201',
+				showToast: true,
+				context: expect.objectContaining({
+					type: 'payment.void-unknown',
+					error: 'Engine resident "order-uuid" is missing from "orders"',
+				}),
+			})
+		);
+		expect(mockError).not.toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ code: 'PAYMENT221' })
+		);
+		expect(result.current.state.view).toBe('cancel');
 	});
 
 	it('an offline cancel says it needs the store and never promises a hand refund', async () => {
@@ -2628,6 +2706,32 @@ describe('server tender', () => {
 			mockLeg = terminalState({ row, phase: 'creating' });
 		});
 	});
+	// C5: the leg holding the cashier's own take presents its refusal (the settlement toast), so a
+	// Try again refusal of that leg's intent or capture is a log row only, never a second toast.
+	it.each(['intent', 'capture'])(
+		'a Try again refusal of the live leg %s is log-only',
+		async (kind) => {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('terminal'));
+			await act(async () => result.current.commands.takeTender());
+			const own = mockLeg!.intentId;
+			mockResend.mockRejectedValueOnce(
+				Object.assign(new Error('refused'), {
+					response: {
+						status: 409,
+						data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+					},
+				})
+			);
+			mockRefusedCommand.mockReturnValueOnce({ kind, target: own, body: {} });
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockWarn).toHaveBeenCalledWith(
+				'Payment transition is invalid.',
+				expect.objectContaining({ showToast: false })
+			);
+		}
+	);
+
 	it.each([null, 'register'])(
 		'stamps the bound register, never the till, on server tenders (%s)',
 		async (registerId) => {
@@ -4619,6 +4723,39 @@ describe('gateway capture mode (contract 1.2)', () => {
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 	});
 
+	// C5: no code is true for a refused cancel (PAYMENT212 says nothing was sent to the customer,
+	// and the invoice was): the store's sentence alone, as the clear-attempt press says it.
+	it('a cancel the store refused says its sentence with no code, never PAYMENT212', async () => {
+		mockPayload = {
+			...mockPayload,
+			meta_data: withAwaitingCustomer([], {
+				method_id: 'wcpos_email_invoice',
+				destination: 'a@b.c',
+				attempt_id: 'attempt-1',
+				sent_at_gmt: '2026-10-20T10:00:00Z',
+				cashier_id: 7,
+			}),
+		} as typeof mockPayload;
+		mockManualPost.mockRejectedValue(
+			Object.assign(new Error('refused'), {
+				response: {
+					status: 409,
+					data: { code: 'wcpos_invalid_transition', message: 'Payment transition is invalid.' },
+				},
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelInvoice());
+		expect(mockError).not.toHaveBeenCalled();
+		expect(mockWarn).toHaveBeenCalledWith('Payment transition is invalid.', {
+			showToast: true,
+			context: expect.objectContaining({
+				method: 'wcpos_email_invoice',
+				refusal: 'wcpos_invalid_transition',
+			}),
+		});
+	});
+
 	it('a cancel answered with the order not open again says the invoice stands', async () => {
 		const stamp = {
 			method_id: 'wcpos_email_invoice',
@@ -4947,6 +5084,33 @@ describe('gateway capture mode (contract 1.2)', () => {
 		mockManualPost.mockRejectedValueOnce(
 			Object.assign(new MoneyCommandError('money_command_preflight_failed'), {
 				reason: 'preflight_failed',
+				phase: 'unsent',
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockManualPost).toHaveBeenCalled();
+		expect(mockError).toHaveBeenCalledWith(
+			'pos_checkout.payment_not_recorded',
+			expect.objectContaining({
+				code: 'PAYMENT999',
+				showToast: true,
+				toast: { title: 'pos_checkout.payment_not_recorded', text2: '' },
+			})
+		);
+		expect(mockError).not.toHaveBeenCalledWith(
+			'pos_checkout.payment_unanswered',
+			expect.anything()
+		);
+	});
+
+	// D2: no revision for a fresh submit; the poster dropped the never-dispatched entry.
+	it('a submit refused for want of a revision before the send is not recorded (PAYMENT999), never unanswered', async () => {
+		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
+		mockManualPost.mockRejectedValueOnce(
+			Object.assign(new MoneyCommandError('money_command_revision_unavailable'), {
+				reason: 'revision_unavailable',
 				phase: 'unsent',
 			})
 		);

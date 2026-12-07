@@ -155,6 +155,11 @@ export function RefundOrderForm({ order }: Props) {
 	});
 	const [loading, setLoading] = React.useState(false);
 	const [confirmOpen, setConfirmOpen] = React.useState(false);
+	const [providerRefusal, setProviderRefusal] = React.useState<{
+		title: string;
+		customAmount: string;
+		quantities: string;
+	} | null>(null);
 	const orderData = useRecordField(order, (record) => record.payload);
 	const [refundDetails, setRefundDetails] = React.useState<RefundDetail[]>(() =>
 		normalizeRefundDetails(orderData.refunds || [])
@@ -429,6 +434,13 @@ export function RefundOrderForm({ order }: Props) {
 		control: form.control,
 		name: 'refund_destination',
 	});
+	// The notice promises the same amount, so show it only while the form holds what was refused.
+	const refusalNotice =
+		providerRefusal !== null &&
+		providerRefusal.customAmount === (watchedCustomAmount || '') &&
+		providerRefusal.quantities === watchedLineItems.map((item) => item.refund_qty).join(',')
+			? providerRefusal.title
+			: null;
 
 	const lineItemRefunds = React.useMemo(() => {
 		return watchedLineItems.map((item) =>
@@ -462,6 +474,7 @@ export function RefundOrderForm({ order }: Props) {
 				: t('orders.submit_refund_original', { amount: formattedRefundTotal });
 
 	const handleSubmit = React.useCallback(async () => {
+		setProviderRefusal(null);
 		// Gateways still loading: the destination is not known yet (it must not default
 		// to cash and refund the wrong way), so nothing is submitted. A POS cash order
 		// needs no gateway contract — its refund is always cash.
@@ -487,10 +500,9 @@ export function RefundOrderForm({ order }: Props) {
 		if (!valid) return;
 		setConfirmOpen(false);
 		setLoading(true);
+		const values = form.getValues();
 
 		try {
-			const values = form.getValues();
-
 			const freshLineItemRefunds = values.line_items.map((item) =>
 				calculateLineItemRefund({
 					quantity: item.quantity,
@@ -550,6 +562,12 @@ export function RefundOrderForm({ order }: Props) {
 			if (isStorageBlockedError(err)) return;
 
 			const report = classifyRefundFailure(err, t);
+			if (report.offerCash && values.refund_destination === 'original_method')
+				setProviderRefusal({
+					title: report.title,
+					customAmount: values.custom_amount || '',
+					quantities: values.line_items.map((item) => item.refund_qty).join(','),
+				});
 			const options = {
 				showToast: true,
 				toast: {
@@ -589,6 +607,15 @@ export function RefundOrderForm({ order }: Props) {
 		t,
 		dp,
 	]);
+	const cashInstead = {
+		label: t('orders.refund_as_cash_instead'),
+		testID: 'refund-as-cash-instead',
+		onPress: () => {
+			form.setValue('refund_destination', 'cash', { shouldDirty: true });
+			setProviderRefusal(null);
+			setConfirmOpen(true);
+		},
+	};
 
 	return (
 		<Form {...form}>
@@ -734,6 +761,15 @@ export function RefundOrderForm({ order }: Props) {
 					)}
 				/>
 
+				{refusalNotice !== null && (
+					<Notice
+						tone="warning"
+						testID="refund-provider-refused"
+						title={refusalNotice}
+						description={t('orders.refund_provider_refused_check')}
+						actions={[cashInstead]}
+					/>
+				)}
 				{!isPosCash ? (
 					<VStack space="sm">
 						<Text>{t('orders.refund_destination')}</Text>

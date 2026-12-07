@@ -29,6 +29,7 @@ import {
 	type SaleOutcome,
 } from '../checkout/sale-completion';
 import { landAnswer } from './land-answer';
+import { netPaidForBoundary } from './paid-balance-boundary';
 import { settlePayload } from './settle-payload';
 import { writeZeroBalanceCompletion } from './zero-balance-completion';
 
@@ -91,11 +92,13 @@ export async function commitAtBoundary(
 		order,
 		coupons,
 		allowed,
+		held,
 		queue,
 		write,
 	}: {
 		write: Parameters<typeof writeZeroBalanceCompletion>[1]['write'];
 		coupons?: CouponContext;
+		held?: boolean;
 		allowed?: (payload: OrderPayload, ignoreCheckout?: boolean) => boolean;
 		order: EngineRecord<'orders'>;
 		queue: OrderMutationContext;
@@ -200,6 +203,15 @@ export async function commitAtBoundary(
 					}
 					// Before `allowed`: a live leg never marks the pass aggregate-only.
 					if (hasLiveSettlementLeg(payload.meta_data)) return null;
+					// A held store figure completes as held: no settle, no re-zero (ADR 0040 D2 boundary on the store's total).
+					if (held) {
+						if (!allowed?.(payload)) return null;
+						const dp = ctx.configForOrder(payload).dp;
+						const netPaid = netPaidForBoundary(payload, dp);
+						if (toMinor(payload.total, dp) < toMinor(netPaid, dp))
+							overpaid = { orderId: order.uuid, total: String(payload.total), netPaid };
+						return {};
+					}
 					if (allowed && !allowed(payload)) {
 						if (!allowed(payload, true)) return null;
 						aggregateOnly = true;
