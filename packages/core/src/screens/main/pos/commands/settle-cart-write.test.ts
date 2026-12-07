@@ -14,7 +14,11 @@ import { compareOrderMoney } from '../../../../../../sync-engine/src/write-path/
 import { cartConfigForOrder, type OrderPayload } from './cart-config-for-order';
 import { retaxForCustomerWrite } from './retax-for-customer-write';
 import { type BoundaryCommit, type CartWriteCoupons, settleCartWrite } from './settle-cart-write';
-import { STORED_VALUE_LOCKED } from '../checkout/payments/stored-value/order-stored-value';
+import {
+	markStoredValuePaying,
+	STORED_VALUE_CHECKING,
+	STORED_VALUE_LOCKED,
+} from '../checkout/payments/stored-value/order-stored-value';
 
 import type { CurrentOrderRecord } from '../contexts/current-order';
 import type { OrderMutationContext } from '../hooks/order-mutation-queue';
@@ -579,6 +583,17 @@ describe('stored-value lock', () => {
 		);
 		return { resident, before, commitAtBoundary, result };
 	}
+	it('a paying order refuses an existing-cart write with the still-checking refusal', async () => {
+		const release = markStoredValuePaying('target');
+		try {
+			const { resident, before, commitAtBoundary, result } = await write(cases[0][1], false);
+			expect(result).toEqual(STORED_VALUE_CHECKING);
+			expect(resident).toEqual(before);
+			expect(commitAtBoundary).not.toHaveBeenCalled();
+		} finally {
+			release();
+		}
+	});
 	it('a closed order carrying stored value still answers order_changed_retry, not the stored-value lock', async () => {
 		const { resident, before, commitAtBoundary, result } = await write(
 			cases[0][1],

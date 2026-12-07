@@ -49,8 +49,11 @@ export function useOrderRecord() {
 			const pending = readUnsettled(order);
 			const unsettled = pending && (await pending);
 			const lock = (payload: Record<string, unknown>, patch: Partial<OrderPayload>) =>
-				storedValue.storedValueLocks(payload, patch, unsettled) &&
-				storedValue.storedValueLockKey(payload);
+				storedValue.storedValueLocks(
+					payload,
+					patch,
+					unsettled || storedValue.storedValuePaying(order.uuid)
+				) && storedValue.storedValueLockKey(payload);
 			let locked: ReturnType<typeof lock> = false;
 			if (typeof data === 'function') {
 				let refused = false;

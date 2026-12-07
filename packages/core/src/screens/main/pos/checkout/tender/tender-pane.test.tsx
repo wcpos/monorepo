@@ -408,6 +408,27 @@ it('renders the refusal, not a skeleton, for a rejected save', () => {
 	expect(screen.getByTestId('checkout-refused').textContent).toContain('rest_invalid_param');
 	expect(screen.getByTestId('checkout-refused-store-health')).toBeTruthy();
 });
+it('a refused save with reason tender_taken shows the stored-value lock sentence', () => {
+	render(
+		<TenderPane
+			flow={{
+				...makeFlow(),
+				saveState: {
+					kind: 'rejected',
+					status: 422,
+					reason: 'tender_taken',
+					message: 'Raw store refusal',
+					refused: null,
+					parked: false,
+				},
+			}}
+			format={String}
+		/>
+	);
+	const refusal = screen.getByTestId('checkout-refused').textContent;
+	expect(refusal).toContain('Remove the gift card or store credit before changing this order.');
+	expect(refusal).not.toContain('Raw store refusal');
+});
 it('selects methods without committing and folds unavailable reasons', () => {
 	const flow: TenderFlow = {
 		...makeFlow(),

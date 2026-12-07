@@ -17,6 +17,7 @@ import { getLogger } from '@wcpos/utils/logger';
 
 import { postStoredValueConfirm, replayStoredValueConfirm, unconfirmStoredValue } from './confirm';
 import { useStoredValuePay } from './use-stored-value-pay';
+import { storedValuePaying } from './order-stored-value';
 
 jest.mock('./confirm', () => ({
 	postStoredValueConfirm: jest.fn(),
@@ -188,6 +189,37 @@ it.each(['refreshed', 'timed-out', 'failed'] as const)(
 		expect(onRefusal).not.toHaveBeenCalled();
 	}
 );
+
+it('the paying marker covers the revision read and the confirm POST and is released before finish', async () => {
+	revision.mockImplementationOnce(async () => {
+		expect(storedValuePaying('order')).toBe(true);
+		return { revision: 'r1', total: quote.amountDue };
+	});
+	post.mockImplementationOnce(async () => {
+		expect(await sales()).toHaveLength(1);
+		expect(storedValuePaying('order')).toBe(true);
+		return confirmed;
+	});
+	onConfirmed.mockImplementationOnce(async () => {
+		expect(storedValuePaying('order')).toBe(false);
+	});
+	await mount().pay();
+	expect(onConfirmed).toHaveBeenCalledWith(confirmed.remaining, 'refreshed');
+});
+
+it('the paying marker is released when the revision read fails or throws', async () => {
+	const error = new Error('revision failed');
+	revision.mockResolvedValueOnce(null).mockRejectedValueOnce(error);
+	onRefusal.mockImplementationOnce(() => expect(storedValuePaying('order')).toBe(false));
+	const { pay, result } = mount();
+	await pay();
+	expect(onRefusal).toHaveBeenCalledWith(checking);
+	await act(async () => {
+		await expect(result.current!.pay()).rejects.toBe(error);
+	});
+	expect(storedValuePaying('order')).toBe(false);
+	expect(post).not.toHaveBeenCalled();
+});
 
 it('the key is written before the POST', async () => {
 	post.mockImplementationOnce(async (_http, saleId, body) => {

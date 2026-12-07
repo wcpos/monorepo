@@ -8,6 +8,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { useOrderRecord } from './use-order-record';
+import { markStoredValuePaying } from '../../pos/checkout/payments/stored-value/order-stored-value';
 
 const storeData = { calc_taxes: 'yes' };
 const mockStore = { get: () => storeData, $: of(storeData) };
@@ -147,6 +148,30 @@ describe('the Orders command never stamps this device on an order (Edit tab writ
 		}
 		expect(mockWrite).not.toHaveBeenCalled();
 		expect(mockStored.payload.billing).toEqual({ country: 'US' });
+	});
+	it('Orders edit: a pay that starts after the sales read refuses billing', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', billing: { country: 'US' } });
+		const { result } = renderHook(useOrderRecord);
+		let release: (() => void) | undefined;
+		try {
+			const written = await result.current.saveOrderFields(order, () => {
+				release = markStoredValuePaying('order-uuid');
+				return { billing: { country: 'GB' } };
+			});
+			expect(written).toBe(false);
+			expect(getLogger(['test']).warn).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				{
+					showToast: true,
+					context: { orderId: 'order-uuid' },
+				}
+			);
+			expect(mockWrite).not.toHaveBeenCalled();
+			expect(mockStored.payload.billing).toEqual({ country: 'US' });
+		} finally {
+			release?.();
+		}
 	});
 	it('Orders edit: customer note still saves', async () => {
 		seed([]);

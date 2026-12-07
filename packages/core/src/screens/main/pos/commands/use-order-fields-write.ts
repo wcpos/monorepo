@@ -24,7 +24,11 @@ export function useOrderFieldsWrite() {
 				(unsettled: boolean): PayloadChanges =>
 				(payload, document) => {
 					const patch = typeof changes === 'function' ? changes(payload, document) : changes;
-					refused = storedValue.storedValueLocks(payload, patch, unsettled);
+					refused = storedValue.storedValueLocks(
+						payload,
+						patch,
+						unsettled || storedValue.storedValuePaying(order.uuid)
+					);
 					if (refused) key = storedValue.storedValueLockKey(payload);
 					return refused ? {} : patch;
 				};

@@ -19,11 +19,23 @@ type Payload = { status?: unknown; stored_value?: unknown; meta_data?: MetaDataE
 export const storedValueLockKey = (payload: Payload) =>
 	(orderStoredValue(payload).length ? STORED_VALUE_LOCKED : STORED_VALUE_CHECKING).deny.reasonKey;
 
+const paying = new Set<string>();
+/** Held by the Pay press from the revision read to the confirm answer; returns the release. */
+export function markStoredValuePaying(uuid: string): () => void {
+	paying.add(uuid);
+	return () => paying.delete(uuid);
+}
+
+export function storedValuePaying(uuid: string): boolean {
+	return paying.has(uuid);
+}
+
 export async function storedValueUnsettled(
 	storeDB: Parameters<typeof readStoredValueSales>[0],
 	uuid: string,
 	payload: Payload
 ): Promise<boolean> {
+	if (storedValuePaying(uuid)) return true;
 	try {
 		const { readStoredValueSales } = await import('@wcpos/query/store-local');
 		const sales = await readStoredValueSales(storeDB, uuid);

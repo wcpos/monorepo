@@ -41,6 +41,7 @@ import { disabledReasonText } from './labels';
 import { evenSplitShareMinor, type PlanLeg, type TenderKey, unitsMinor } from './tender-state';
 import { UnitStepper } from './unit-stepper';
 import { useDriverStatus } from './use-driver-status';
+import { orderRefusalText } from '../order-refusal-text';
 import { getDriver } from '../../../../../services/payment-drivers/registry';
 import { CARD_READER_DOCS_URL } from '../../../settings/card-readers/docs';
 import { useT } from '../../../../../contexts/translations';
@@ -146,9 +147,7 @@ function RefusedPane({ rejection }: { rejection: Extract<OrderSaveState, { kind:
 			testID="checkout-refused"
 			tone="bad"
 			title={t('pos_checkout.order_refused')}
-			description={
-				rejection.message ?? rejection.reason ?? t('pos_checkout.order_refused_no_reason')
-			}
+			description={orderRefusalText(rejection, t)}
 			actions={[
 				{
 					label: t('pos_checkout.open_store_health'),

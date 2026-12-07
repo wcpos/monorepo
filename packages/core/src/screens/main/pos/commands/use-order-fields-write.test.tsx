@@ -8,6 +8,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { useOrderFieldsWrite } from './use-order-fields-write';
+import { markStoredValuePaying } from '../checkout/payments/stored-value/order-stored-value';
 
 const mockLocalPatch = jest.fn();
 jest.mock('../../hooks/mutations/use-local-mutation', () => ({
@@ -69,6 +70,26 @@ it('an unsettled sale refuses a currency change with the still-checking sentence
 		showToast: true,
 		context: { orderId: 'order-1' },
 	});
+});
+
+it('a pay that starts after the sales read refuses a currency change', async () => {
+	delete payload.stored_value;
+	const { result } = renderHook(useOrderFieldsWrite);
+	let release: (() => void) | undefined;
+	try {
+		const written = await result.current.writeOrderFields(order, () => {
+			release = markStoredValuePaying('order-1');
+			return { currency: 'EUR' };
+		});
+		expect(written).toBe(false);
+		expect(patch).toEqual({});
+		expect(warn).toHaveBeenCalledWith('Still checking this code with the store. Press Pay again.', {
+			showToast: true,
+			context: { orderId: 'order-1' },
+		});
+	} finally {
+		release?.();
+	}
 });
 
 it('a completed order with stored value saves a currency change', async () => {

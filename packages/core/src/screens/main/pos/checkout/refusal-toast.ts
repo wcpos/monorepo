@@ -1,5 +1,7 @@
 import { Toast } from '@wcpos/components/toast';
 
+import { orderRefusalText } from './order-refusal-text';
+
 import type { useRouter } from 'expo-router';
 import type { useT } from '../../../../contexts/translations';
 import type { CheckoutRejection } from './hooks/use-checkout-save';
@@ -16,7 +18,7 @@ export function showOrderRefusedToast({
 	Toast.show({
 		type: 'error',
 		title: t('pos_checkout.order_refused'),
-		description: rejection.message ?? rejection.reason ?? t('pos_checkout.order_refused_no_reason'),
+		description: orderRefusalText(rejection, t),
 		action: {
 			label: t('pos_checkout.open_store_health'),
 			onClick: () => router.push('/health/database'),

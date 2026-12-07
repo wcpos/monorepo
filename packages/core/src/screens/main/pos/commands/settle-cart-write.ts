@@ -65,9 +65,12 @@ export function settleCartWrite<T>(
 			closed = !OPEN_ORDER_STATUSES.some((status) => status === currentPayload.status);
 			boundary = false;
 			refusal = undefined;
-			if (deps.commitAtBoundary && !closed && storedValue.orderStoredValue(currentPayload).length) {
-				refusal = storedValue.STORED_VALUE_LOCKED;
-				return {};
+			if (deps.commitAtBoundary && !closed) {
+				if (storedValue.orderStoredValue(currentPayload).length)
+					refusal = storedValue.STORED_VALUE_LOCKED;
+				else if (storedValue.storedValuePaying(input.document.uuid))
+					refusal = storedValue.STORED_VALUE_CHECKING;
+				if (refusal) return {};
 			}
 			const data = typeof input.data === 'function' ? input.data(currentPayload) : input.data;
 			if (isActionRefusal(data)) {

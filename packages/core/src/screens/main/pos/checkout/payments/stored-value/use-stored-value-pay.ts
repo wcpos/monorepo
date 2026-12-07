@@ -21,7 +21,7 @@ import {
 	replayStoredValueConfirm,
 	type StoredValueConfirmOutcome,
 } from './confirm';
-import { orderStoredValue } from './order-stored-value';
+import { markStoredValuePaying, orderStoredValue } from './order-stored-value';
 import { storedValueOfflineText, storedValueRefusalText } from './refusal';
 import { returnStoredValueSale } from './return-sale';
 
@@ -192,10 +192,18 @@ export function useStoredValuePay(input: {
 		let quote = input.quote;
 		if (!quote) return;
 		const key = uuidv4();
-		for (let attempt = 0; quote && attempt < 2; attempt++) {
-			const revision = await storedValueRevision(runtime, storeDB, uuid, orderId);
-			if (!revision) return checking();
-			if (Number(revision.total) === Number(quote.amountDue)) {
+		let answer: StoredValueConfirmOutcome | null = { kind: 'order_changed' };
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (attempt) quote = await input.requote();
+			if (!quote) break;
+			const release = markStoredValuePaying(uuid);
+			try {
+				const revision = await storedValueRevision(runtime, storeDB, uuid, orderId);
+				if (!revision) {
+					answer = null;
+					break;
+				}
+				if (Number(revision.total) !== Number(quote.amountDue)) continue;
 				const { saleId, applied, extension, code, display, balanceAfter } = quote;
 				const body: StoredValueSale['body'] = {
 					confirm_key: key,
@@ -211,12 +219,13 @@ export function useStoredValuePay(input: {
 					display,
 					balanceAfter,
 				});
-				const answer = await postStoredValueConfirm(http, saleId, body);
-				if (answer.kind !== 'order_changed') return finish(key, answer);
+				answer = await postStoredValueConfirm(http, saleId, body);
+				if (answer.kind !== 'order_changed') break;
+			} finally {
+				release();
 			}
-			if (!attempt) quote = await input.requote();
 		}
-		return finish(key, { kind: 'order_changed' });
+		return answer ? finish(key, answer) : checking();
 	}
 	return {
 		sales,

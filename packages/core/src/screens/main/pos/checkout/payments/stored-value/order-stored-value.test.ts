@@ -2,6 +2,7 @@ import { log } from '@wcpos/utils/logger';
 import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import {
+	markStoredValuePaying,
 	orderStoredValue,
 	type OrderStoredValueEntry,
 	storedValueLocks,
@@ -114,6 +115,20 @@ it('storedValueUnsettled: sent, confirmed-unreflected and a failed read are unse
 	read.mockRejectedValueOnce(new Error('read failed')).mockResolvedValueOnce([]);
 	await expect(check()).resolves.toBe(true);
 	await expect(check()).resolves.toBe(false);
+	expect(read).toHaveBeenCalledWith(db, 'target');
+});
+
+it('a paying order is unsettled without reading the sales doc; release clears it', async () => {
+	const read = jest.mocked(readStoredValueSales).mockClear().mockResolvedValue([]);
+	const db = {} as Parameters<typeof readStoredValueSales>[0];
+	const release = markStoredValuePaying('target');
+	try {
+		await expect(storedValueUnsettled(db, 'target', {})).resolves.toBe(true);
+		expect(read).not.toHaveBeenCalled();
+	} finally {
+		release();
+	}
+	await expect(storedValueUnsettled(db, 'target', {})).resolves.toBe(false);
 	expect(read).toHaveBeenCalledWith(db, 'target');
 });
 
