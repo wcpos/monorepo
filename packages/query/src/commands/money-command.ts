@@ -30,6 +30,7 @@ import {
 	retireChain,
 	retireRoute,
 	type RevisionChain,
+	sameAnswer,
 	settleCommand,
 } from '../store-local/money-commands';
 import { recordVetoAnswer } from './veto-answers';
@@ -182,32 +183,39 @@ function approvalHolds(approval: OrderApproval, order: { total?: unknown; curren
 
 /**
  * The corrective refresh: re-adopts the document even under an equal stamp. Another sender can
- * record an answer at any await, so its writes to the order's revision chain keep two rules:
- * 1. Only an answer recorded before the refresh began is dated behind its adoption (the clock-step
- *    correction); one recorded while it ran came after the adopted document.
- * 2. Every chain it writes (here and in `settleMoneyCommand`) goes in only while the chain it read
- *    is still the order's: a newer answer recorded since stands (`settleCommand`'s `read`).
+ * record an answer at any await, so the refresh keeps three rules:
+ * 1. It vouches only for the answer it knew before it began: only that answer is dated behind its
+ *    adoption (the clock-step correction) or `known`, which the barrier needs. One recorded while
+ *    it ran may have come after the adopted document.
+ * 2. Every chain it writes (here and in `settleMoneyCommand`) goes in only over the chain it read:
+ *    a newer answer recorded since stands (`settleCommand`'s `read`).
+ * 3. An approved pre-flight that another answer overtook refreshes once more (`chooseRevision`).
  */
 async function readopt(
 	runtime: QueryRuntime,
 	storeDB: StoreLocalDatabase,
 	orderUuid: string,
 	orderId: number
-): Promise<{ order: ResidentOrder; chain: RevisionChain | null; adopted: boolean }> {
-	const before = (await readOrderCommands(storeDB, orderUuid)).chain; // rule 1
+): Promise<{
+	order: ResidentOrder;
+	chain: RevisionChain | null;
+	adopted: boolean;
+	known: boolean;
+}> {
+	const before = (await readOrderCommands(storeDB, orderUuid)).chain;
 	// The engine's proof: this refresh's own task wrote the document, never another drain's read.
 	const adopted = await runtime.engine.orderRevision.readopt(orderId);
 	const { order } = await readOrder(runtime, orderUuid);
 	const { chain } = await readOrderCommands(storeDB, orderUuid);
 	const at = residentRevision(order).adopted?.at;
+	const known = sameAnswer(chain, before); // rule 1
 	// A clock step back dates a known answer ahead of this adoption (as a claim, 926d62a59c).
-	const known =
-		chain?.answeredAt === before?.answeredAt && chain?.answerRevision === before?.answerRevision;
 	if (!chain || !adopted || !known || at === undefined || at > chain.answeredAt)
-		return { order, chain, adopted };
+		return { order, chain, adopted, known };
 	const recorded = { ...chain, answeredAt: at - 1 };
-	await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain); // rule 2
-	return { order, chain: recorded, adopted };
+	return (await settleCommand(storeDB, orderUuid, null, recorded, undefined, chain)) // rule 2
+		? { order, chain: recorded, adopted, known }
+		: { order, chain, adopted, known: false };
 }
 
 /** Pre-flight: push pending local work, choose the revision, re-check the approval. */
@@ -234,7 +242,11 @@ async function chooseRevision(
 	// kind still re-adopts, so its approval is checked against a fresh document.
 	const polled = residentRevision(order).polledAfter(chain?.answeredAt);
 	if (!holdsAuthority(order, chain) && (approved || !polled)) {
-		({ order, chain } = await readopt(runtime, storeDB, entry.orderUuid, orderId));
+		let read = await readopt(runtime, storeDB, entry.orderUuid, orderId);
+		// Rule 3: another answer was recorded during the refresh; once more, now that it is known.
+		if (approved && read.adopted && !read.known && !holdsAuthority(read.order, read.chain))
+			read = await readopt(runtime, storeDB, entry.orderUuid, orderId);
+		({ order, chain } = read);
 		if (approved && !holdsAuthority(order, chain))
 			throw new MoneyCommandError('revision_unavailable', entry);
 	}
@@ -404,7 +416,7 @@ export async function settleMoneyCommand(
 	// An order the store has not created has no revision and no chain: nothing to settle.
 	if (!order.payload.id) return;
 	const read = await readopt(runtime, storeDB, orderUuid, order.payload.id);
-	if (read.chain && read.adopted && holdsAuthority(read.order, read.chain))
+	if (read.known && read.chain && read.adopted && holdsAuthority(read.order, read.chain))
 		await settleCommand(
 			storeDB,
 			orderUuid,

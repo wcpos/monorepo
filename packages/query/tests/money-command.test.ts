@@ -1036,6 +1036,96 @@ describe('the answer chain and the post-answer refresh', () => {
 		expect(await residentHoldsAnswer(runtime, storeDB, 'order')).toBe(false);
 	});
 
+	/** Another sender's work that lands inside each engine refresh, after its adoption: `call` is 1, 2, … */
+	function duringRefresh(during: (call: number) => Promise<unknown>) {
+		const engine = runtime.engine as unknown as {
+			require: (requirement: { readopt?: boolean }) => { ready: Promise<unknown> };
+		};
+		const refresh = engine.require;
+		let calls = 0;
+		engine.require = (requirement) => {
+			const run = refresh(requirement);
+			const call = (calls += 1);
+			return { ...run, ready: run.ready.then(async (result) => (await during(call), result)) };
+		};
+	}
+	const readopts = () => requires.filter((requirement) => requirement.readopt === true);
+
+	// The reviewer's liveness history on #4002 (pullrequestreview-6205414599): the store already
+	// held another sender's answer when the close's refresh fetched, but the till journaled it while
+	// that refresh ran. Nothing re-presses a close for the cashier, so its pre-flight looks again.
+	it('a close whose pre-flight refresh another answer overtook refreshes once more and goes out', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() }); // its refresh fails
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			if (call === 1)
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: store.revision,
+					answeredAt: Date.now(),
+				});
+		});
+		requires = [];
+		await send('orders/5/close');
+		expect(store.completions).toBe(1);
+		expect(readopts()).toHaveLength(2);
+	});
+
+	it('the pre-flight refreshes at most twice: a close overtaken by an answer in both refreshes refuses revision_unavailable', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh((call) =>
+			settleCommand(storeDB, 'order', null, {
+				answerRevision: `sha256:later-${call}`,
+				answeredAt: Date.now(),
+			})
+		);
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(2);
+		expect(store.post).toHaveBeenCalledTimes(1);
+		expect(await entries()).toEqual([]);
+	});
+
+	it('a pre-flight refresh that could not adopt is not repeated, even when an answer landed during it', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async () => {
+			await settleCommand(storeDB, 'order', null, {
+				answerRevision: 'sha256:later',
+				answeredAt: Date.now(),
+			});
+			throw new Error('offline');
+		});
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(1);
+	});
+
+	// An answer whose response came back before the refresh wrote its adoption is dated behind it,
+	// so the timestamps alone cannot say whether the adopted document holds it: the refresh that
+	// did not know of it records no barrier for it. That answer's own refresh does.
+	it('the post-answer refresh records no barrier for an answer journaled while it ran, even when its adoption is later', async () => {
+		const { data } = await send('orders/5/payments', { payment: cash() });
+		await settleCommand(storeDB, 'order', 'row-1', {
+			answerRevision: data.revision!,
+			answeredAt: Date.now(),
+		});
+		let b = { answerRevision: 'sha256:b', answeredAt: 0 };
+		duringRefresh(async () => {
+			b = { ...b, answeredAt: (await residentJSON()).sync.adopted!.at - 5 };
+			await settleCommand(storeDB, 'order', null, b);
+		});
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(b);
+	});
+
 	// A server-mode poll that settles the row moves the order on the store (routes §4.3).
 	/** The poll settled the row on the store, which moved the order to the revision it answers. */
 	async function pollSettles() {
