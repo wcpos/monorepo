@@ -411,6 +411,44 @@ test.describe('search-probe pure logic', () => {
 		expect(urls).toEqual(['https://example.test/wp-json/wcpos/v2']);
 	});
 
+	test('the matching SKU is read from the bare record array the variations route answers', async () => {
+		// `GET /wcpos/v2/variations?search=` answers `[ {…stamped record…} ]`, never a
+		// `{documents}` envelope — the envelope read made every store look unsupported.
+		const urls: string[] = [];
+		const request = {
+			get: async (url: string) => {
+				urls.push(url);
+				if (url.endsWith('/wp-json/wcpos/v2')) return variationsIndex({ search: {} });
+				// resolveProbeAuthorization's proof read on the probe's own namespace.
+				if (url.endsWith('/wp-json/wcpos/v2/products')) return response(200, []);
+				return response(200, [{ id: 43, sku: 'zx3-red', _rxdb_revision: '1-a' }]);
+			},
+		} as unknown as APIRequestContext;
+		const authorization = () => ({ transport: 'header' as const, value: 'Basic abc' });
+
+		const probe = await probeVariationSearch(request, 'https://example.test', authorization, 'zx3');
+
+		expect(probe).toEqual({ supported: true, sku: 'zx3-red' });
+		expect(urls.at(-1)).toBe('https://example.test/wp-json/wcpos/v2/variations');
+	});
+
+	test('an empty record array means no variation matches, not a malformed answer', async () => {
+		const request = {
+			get: async (url: string) => {
+				if (url.endsWith('/wp-json/wcpos/v2')) return variationsIndex({ search: {} });
+				return response(200, []);
+			},
+		} as unknown as APIRequestContext;
+		const authorization = () => ({ transport: 'header' as const, value: 'Basic abc' });
+
+		const probe = await probeVariationSearch(request, 'https://example.test', authorization, 'zx4');
+
+		expect(probe).toEqual({
+			supported: false,
+			reason: 'no variation on this store matches "zx4"',
+		});
+	});
+
 	test('writer credentials must be either fully configured or fully absent', () => {
 		expect(productWriterCredentialsDecision(undefined, undefined)).toBe(false);
 		expect(productWriterCredentialsDecision('writer', 'secret')).toBe(true);
