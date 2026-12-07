@@ -23,7 +23,10 @@ test('Connect waits up to 120 seconds for the add-user button', () => {
 			}
 		}
 	}
-	assert.deepEqual(findConnectWait(commands), { visible: { id: 'add-user-button' }, timeout: 120000 });
+	assert.deepEqual(findConnectWait(commands), {
+		visible: { id: 'add-user-button' },
+		timeout: 120000,
+	});
 });
 
 test('the logged add-user re-tap is optional but the following sign-in wait is required', () => {
@@ -31,15 +34,20 @@ test('the logged add-user re-tap is optional but the following sign-in wait is r
 		step.runFlow?.when?.notVisible?.includes?.('Use without an account')
 	);
 	assert.ok(index >= 0);
-	const retry = commands[index].runFlow.commands.find((step) =>
-		step.runFlow?.when?.visible?.id === 'add-user-button'
+	const retry = commands[index].runFlow.commands.find(
+		(step) => step.runFlow?.when?.visible?.id === 'add-user-button'
 	)?.runFlow;
 	assert.deepEqual(retry?.when.visible, { id: 'add-user-button' });
-	assert.ok(retry.commands.some((step) =>
-		/WCPOS_E2E add-user tap did not open sign-in within 20 s, tapping again/.test(step.evalScript ?? '')
-	));
+	assert.ok(
+		retry.commands.some((step) =>
+			/WCPOS_E2E add-user tap did not open sign-in within 20 s, tapping again/.test(
+				step.evalScript ?? ''
+			)
+		)
+	);
 	assert.deepEqual(retry.commands.find((step) => step.tapOn)?.tapOn, {
-		id: 'add-user-button', optional: true,
+		id: 'add-user-button',
+		optional: true,
 	});
 	const wait = commands[index + 1].extendedWaitUntil;
 	assert.equal(wait?.timeout, 60000);

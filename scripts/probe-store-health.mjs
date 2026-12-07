@@ -61,14 +61,16 @@ let waitUntilHealthy = false;
 let interval = WAIT_INTERVAL_MS;
 let budget = WAIT_BUDGET_MS;
 let degradedMs = DEGRADED_MS;
-const [storeUrl, label = storeUrl, phase = 'at probe time'] = process.argv.slice(2).filter((arg) => {
-	if (arg === '--wait-until-healthy') waitUntilHealthy = true;
-	else if (arg.startsWith('--wait-interval-ms=')) interval = Number(arg.split('=')[1]);
-	else if (arg.startsWith('--wait-budget-ms=')) budget = Number(arg.split('=')[1]);
-	else if (arg.startsWith('--degraded-ms=')) degradedMs = Number(arg.split('=')[1]);
-	else return true;
-	return false;
-});
+const [storeUrl, label = storeUrl, phase = 'at probe time'] = process.argv
+	.slice(2)
+	.filter((arg) => {
+		if (arg === '--wait-until-healthy') waitUntilHealthy = true;
+		else if (arg.startsWith('--wait-interval-ms=')) interval = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--wait-budget-ms=')) budget = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--degraded-ms=')) degradedMs = Number(arg.split('=')[1]);
+		else return true;
+		return false;
+	});
 if (!storeUrl) {
 	console.log('probe-store-health: no store URL given, nothing to probe');
 	process.exit(0);
@@ -103,12 +105,14 @@ console.log(`[store-health] ${label} ${endpoint}`);
 let { results, median, notFound, failures } = await measure();
 let waited = 0;
 while (
-	waitUntilHealthy && notFound !== results.length &&
-	(failures > 0 || median >= degradedMs) && waited + interval <= budget
+	waitUntilHealthy &&
+	notFound !== results.length &&
+	(failures > 0 || median >= degradedMs) &&
+	waited + interval <= budget
 ) {
 	console.log(
 		`[store-health] median ${median}ms is not healthy; waiting ${interval / 1000} s ` +
-		`and probing again (${waited / 1000} s of ${budget / 1000} s waited)`
+			`and probing again (${waited / 1000} s of ${budget / 1000} s waited)`
 	);
 	await new Promise((resolve) => setTimeout(resolve, interval));
 	waited += interval;
