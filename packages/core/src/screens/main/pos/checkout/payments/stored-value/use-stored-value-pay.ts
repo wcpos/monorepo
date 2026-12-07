@@ -7,8 +7,10 @@ import { storedValueRevision } from '@wcpos/query';
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
 	dropStoredValueSale,
+	forgetReturnedStoredValueLines,
 	markStoredValueConfirmed,
 	observeStoredValueSales,
+	readReturnedStoredValueLines,
 	readStoredValueSales,
 	recordStoredValueSent,
 	type StoredValueSale,
@@ -99,6 +101,21 @@ export function useStoredValuePay(input: {
 	});
 	if (!contract) return null;
 	async function ready() {
+		const returned = await readReturnedStoredValueLines(storeDB, uuid);
+		const carried = () => orderStoredValue(input.latestPayload()).map((line) => line.line_id);
+		let lines = returned.length ? carried() : [];
+		if (online && orderId !== null && returned.some((id) => lines.includes(id))) {
+			try {
+				await refreshOrderRecord(runtime.engine, orderId);
+			} catch (error) {
+				const logger = getLogger(['wcpos', 'pos', 'stored-value']);
+				logger.warn('Unconfirmed order refresh failed', { context: { error } });
+			}
+			lines = carried();
+		}
+		const absent = returned.filter((id) => !lines.includes(id));
+		await forgetReturnedStoredValueLines(storeDB, uuid, absent);
+		if (absent.length !== returned.length) return false;
 		const entries = await readStoredValueSales(storeDB, uuid);
 		if (!entries.some(({ state }) => state === 'sent' || state === 'confirmed')) return true;
 		if (!(await settle({ dropNotFound: true }))) return false;

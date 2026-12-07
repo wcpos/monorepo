@@ -1,6 +1,6 @@
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
-	dropStoredValueSale,
+	dropReturnedStoredValueSale,
 	readStoredValueSales,
 	type StoredValueSale,
 } from '@wcpos/query/store-local';
@@ -16,7 +16,7 @@ export type ReturnedSale =
 
 export async function returnStoredValueSale(
 	http: Parameters<typeof unconfirmStoredValue>[0],
-	storeDB: Parameters<typeof dropStoredValueSale>[0],
+	storeDB: Parameters<typeof dropReturnedStoredValueSale>[0],
 	sale: StoredValueSale
 ): Promise<ReturnedSale> {
 	const {
@@ -28,7 +28,7 @@ export async function returnStoredValueSale(
 	if (sale.state === 'sent') {
 		const replay = await replayStoredValueConfirm(http, saleId, key);
 		if (replay.kind === 'not_found' || replay.kind === 'cancelled' || replay.kind === 'refused') {
-			await dropStoredValueSale(storeDB, orderUuid, key);
+			await dropReturnedStoredValueSale(storeDB, orderUuid, key, null);
 			return { kind: 'returned', lineId: null };
 		}
 		if (replay.kind !== 'confirmed') return { kind: 'unknown' };
@@ -36,11 +36,12 @@ export async function returnStoredValueSale(
 	}
 	const answer = await unconfirmStoredValue(http, saleId, key);
 	if (answer.kind === 'unknown') return answer;
+	const returnedLine = lineId;
 	if (answer.kind === 'refused') {
 		if (answer.code !== 'not_found' && answer.code !== 'not_confirmed') return answer;
 		lineId = null;
 	}
-	await dropStoredValueSale(storeDB, orderUuid, key);
+	await dropReturnedStoredValueSale(storeDB, orderUuid, key, returnedLine);
 	return { kind: 'returned', lineId };
 }
 

@@ -22,17 +22,20 @@ export interface StoredValueSale {
 	readonly amount: string | null;
 	readonly sentAt: string;
 }
-type Sales = { orders: Record<string, StoredValueSale[]> };
+type Sales = { orders: Record<string, StoredValueSale[]>; returned?: Record<string, string[]> };
 type Sent = Omit<StoredValueSale, 'state' | 'lineId' | 'amount' | 'sentAt'>;
 const ID = 'stored-value-sales';
 
 async function update(
 	db: StoreLocalDatabase,
 	uuid: string,
-	change: (sales: StoredValueSale[]) => StoredValueSale[]
+	change: (sales: StoredValueSale[]) => StoredValueSale[],
+	lineId: string | null = null
 ) {
 	const doc = await ensureLocalDocument<Sales>(db, ID, { orders: {} });
 	await doc.incrementalModify((data) => {
+		if (lineId !== null && !data.returned?.[uuid]?.includes(lineId))
+			((data.returned ??= {})[uuid] ??= []).push(lineId);
 		data.orders[uuid] = change(data.orders[uuid] ?? []).sort((first, second) =>
 			first.sentAt.localeCompare(second.sentAt)
 		);
@@ -62,7 +65,36 @@ export function markStoredValueConfirmed(
 }
 
 export function dropStoredValueSale(db: StoreLocalDatabase, uuid: string, key: string) {
-	return update(db, uuid, (sales) => sales.filter((sale) => sale.body.confirm_key !== key));
+	return dropReturnedStoredValueSale(db, uuid, key, null);
+}
+
+export function dropReturnedStoredValueSale(
+	db: StoreLocalDatabase,
+	uuid: string,
+	key: string,
+	lineId: string | null
+) {
+	return update(db, uuid, (sales) => sales.filter((row) => row.body.confirm_key !== key), lineId);
+}
+
+export async function readReturnedStoredValueLines(db: StoreLocalDatabase, uuid: string) {
+	return (await storeDatabase(db).getLocal<Sales>(ID))?.toJSON(true).data.returned?.[uuid] ?? [];
+}
+
+export async function forgetReturnedStoredValueLines(
+	db: StoreLocalDatabase,
+	uuid: string,
+	lineIds: readonly string[]
+) {
+	if (!lineIds.length) return;
+	const doc = await storeDatabase(db).getLocal<Sales>(ID);
+	await doc?.incrementalModify((data) => {
+		if (data.returned?.[uuid]) {
+			data.returned[uuid] = data.returned[uuid].filter((id) => !lineIds.includes(id));
+			if (!data.returned[uuid].length) delete data.returned[uuid];
+		}
+		return data;
+	});
 }
 
 export async function readStoredValueSales(db: StoreLocalDatabase, uuid: string) {

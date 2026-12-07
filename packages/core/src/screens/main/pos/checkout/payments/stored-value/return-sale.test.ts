@@ -1,3 +1,5 @@
+/** @jest-environment jsdom */
+import { renderHook } from '@testing-library/react';
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
@@ -6,6 +8,7 @@ import type { StoreDatabase } from '@wcpos/database';
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
 	markStoredValueConfirmed,
+	readReturnedStoredValueLines,
 	readStoredValueSales,
 	recordStoredValueSent,
 } from '@wcpos/query/store-local';
@@ -13,8 +16,12 @@ import {
 import { replayStoredValueConfirm, unconfirmStoredValue } from './confirm';
 import { storedValueOfflineText, storedValueRefusalText } from './refusal';
 import { returnStoredValueSale, returnStoredValueSales } from './return-sale';
+import { useStoredValuePay } from './use-stored-value-pay';
 
 jest.mock('@wcpos/query/record-readers', () => ({ refreshOrderRecord: jest.fn() }));
+jest.mock('@wcpos/query', () => ({ storedValueRevision: jest.fn() }));
+jest.mock('uuid', () => ({ v4: jest.requireActual('node:crypto').randomUUID }));
+jest.mock('../../../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 
 jest.mock('./confirm', () => ({
 	replayStoredValueConfirm: jest.fn(),
@@ -76,12 +83,16 @@ it('a confirmed entry is unconfirmed and returns its line', async () => {
 	expect((await sales()).map((entry) => entry.body.confirm_key)).toEqual(['other']);
 });
 
-it.each(['not_confirmed', 'not_found'])('%s drops with nothing returned', async (code) => {
-	await markConfirmed();
-	unconfirm.mockResolvedValue({ kind: 'refused', code });
-	expect(await run()).toEqual({ kind: 'returned', lineId: null });
-	expect(await sales()).toEqual([]);
-});
+it.each(['not_confirmed', 'not_found'])(
+	'an unconfirm that finds the sale already returned still marks its line returned (%s)',
+	async (code) => {
+		await markConfirmed();
+		unconfirm.mockResolvedValue({ kind: 'refused', code });
+		expect(await run()).toEqual({ kind: 'returned', lineId: null });
+		expect(await sales()).toEqual([]);
+		expect(await readReturnedStoredValueLines(db, orderUuid)).toEqual(['418']);
+	}
+);
 
 it('a refusal keeps the entry', async () => {
 	await markConfirmed();
@@ -103,13 +114,17 @@ it.each([
 	{ kind: 'not_found' },
 	{ kind: 'cancelled' },
 	{ kind: 'refused', code: 'busy', reason: null },
-] as const)('a sent entry $kind is dropped and never unconfirmed', async (answer) => {
-	replay.mockResolvedValue(answer);
-	expect(await run()).toEqual({ kind: 'returned', lineId: null });
-	expect(replay).toHaveBeenCalledWith(http, saleId, key);
-	expect(unconfirm).not.toHaveBeenCalled();
-	expect(await sales()).toEqual([]);
-});
+] as const)(
+	'a sent sale the store never confirmed is dropped without a returned mark ($kind)',
+	async (answer) => {
+		replay.mockResolvedValue(answer);
+		expect(await run()).toEqual({ kind: 'returned', lineId: null });
+		expect(replay).toHaveBeenCalledWith(http, saleId, key);
+		expect(unconfirm).not.toHaveBeenCalled();
+		expect(await sales()).toEqual([]);
+		expect(await readReturnedStoredValueLines(db, orderUuid)).toEqual([]);
+	}
+);
 
 it('a sent entry confirmed is unconfirmed', async () => {
 	replay.mockResolvedValue({
@@ -122,6 +137,7 @@ it('a sent entry confirmed is unconfirmed', async () => {
 	expect(replay).toHaveBeenCalledWith(http, saleId, key);
 	expect(unconfirm).toHaveBeenCalledWith(http, saleId, key);
 	expect(await sales()).toEqual([]);
+	expect(await readReturnedStoredValueLines(db, orderUuid)).toEqual(['419']);
 });
 
 it.each(['pending', 'order_changed', 'unknown'] as const)(
@@ -216,7 +232,8 @@ describe('returnStoredValueSales', () => {
 		expect(await sales()).toEqual([]);
 	});
 
-	it('a refusal after a return stops and refreshes the order', async () => {
+	it('a partial return marks the returned sale so the tender stays refused', async () => {
+		jest.mocked(refreshOrderRecord).mockResolvedValueOnce('failed');
 		await markConfirmed();
 		await addConfirmed('419');
 		await addConfirmed('420');
@@ -234,6 +251,36 @@ describe('returnStoredValueSales', () => {
 		expect((await sales()).map((entry) => entry.lineId)).toEqual(['419', '420']);
 		expect(refreshOrderRecord).toHaveBeenCalledTimes(1);
 		expect(refreshOrderRecord).toHaveBeenCalledWith(engine, 1842);
+		expect(await readReturnedStoredValueLines(db, orderUuid)).toEqual(['418']);
+		const { result, unmount } = renderHook(() =>
+			useStoredValuePay({
+				...input(),
+				contract: { rev: '1', extensions: [] },
+				runtime: { engine } as Parameters<typeof useStoredValuePay>[0]['runtime'],
+				order: { uuid: orderUuid },
+				online: false,
+				latestPayload: () => ({
+					stored_value: ['418', '419', '420'].map((line_id) => ({
+						extension: 'pw',
+						order_shape: 'reduces_total',
+						kind: 'pw_gift_card',
+						line_id,
+						code: '1234',
+						display: 'Card',
+						amount: '30.00',
+					})),
+				}),
+				zeroBalance: false,
+				rows: [],
+				hasLiveLeg: false,
+				quote: null,
+				requote: async () => null,
+				onConfirmed: jest.fn(),
+				onRefusal: jest.fn(),
+			})
+		);
+		expect(await result.current!.ready()).toBe(false);
+		unmount();
 	});
 
 	it('an unknown answer refuses without a refresh', async () => {

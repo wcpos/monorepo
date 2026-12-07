@@ -61,12 +61,12 @@ import {
 import * as checkoutMode from '../checkout-mode';
 import * as tenderCommand from '../commit-sale';
 import * as provenance from '../sale-completion';
+import * as storedPay from '../payments/stored-value/use-stored-value-pay';
 import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { useTenderFlow } from './use-tender-flow';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
 
-import type { useStoredValuePay } from '../payments/stored-value/use-stored-value-pay';
 import type {
 	TerminalLegState,
 	TerminalPaymentsService,
@@ -201,13 +201,14 @@ const mockRecordManualPayment = jest.fn();
 let mockUseRealManual = false;
 let mockUseRealVoid = false;
 const mockManualPost = jest.fn();
-type StoredPayInput = Parameters<typeof useStoredValuePay>[0];
+type StoredPayInput = Parameters<typeof storedPay.useStoredValuePay>[0];
 const mockPay = jest.fn(async (_input: StoredPayInput) => {});
 const mockReady = jest.fn(async () => true);
-const mockSales$ = new BehaviorSubject<NonNullable<ReturnType<typeof useStoredValuePay>>['sales']>(
-	[]
-);
+const mockSales$ = new BehaviorSubject<
+	NonNullable<ReturnType<typeof storedPay.useStoredValuePay>>['sales']
+>([]);
 jest.mock('../payments/stored-value/use-stored-value-pay', () => ({
+	__esModule: true,
 	useStoredValuePay: (input: StoredPayInput) =>
 		input.contract && {
 			sales: mockSales$.value,
@@ -638,14 +639,16 @@ describe('useTenderFlow', () => {
 			await act(async () => result.current.commands.takeTender());
 			expectNoGatewayClose();
 		});
-		it('covering credit with a failed refresh does not complete', async () => {
+		it('a confirm whose refresh failed does not complete the sale at zero balance', async () => {
 			const result = await checkCard();
+			mockManualPost.mockClear();
 			mockPay.mockImplementationOnce(async ({ onConfirmed }) => {
 				mockPayload = { ...mockPayload, total: '0.00' };
 				await onConfirmed('0.00', 'failed');
 			});
 			await act(async () => result.current.commands.takeTender());
 			expect(result.current.state.view).toBe('select');
+			expect(mockManualPost).not.toHaveBeenCalled();
 			expect(provenance.recordSaleAttempt).not.toHaveBeenCalled();
 			expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 		});
@@ -705,6 +708,67 @@ describe('useTenderFlow', () => {
 				expect.objectContaining({ id: 'pos_cash' }),
 				expect.anything()
 			);
+		});
+		it('a quick-cash tile is refused with still_checking while ready is false', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'quick-tender', minor: 10000 }));
+			expect(result.current.state.entryMinor).toBe(10000);
+			mockReady.mockResolvedValueOnce(false);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				expect.objectContaining({ showToast: true })
+			);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		});
+		it('Try again is refused with still_checking while ready is false', async () => {
+			const result = await checkCard();
+			act(() => mockGate$.next(true));
+			mockManualPost.mockClear();
+			mockReady.mockResolvedValueOnce(false);
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				expect.objectContaining({ showToast: true })
+			);
+			expect(mockResend).not.toHaveBeenCalled();
+			expect(mockManualPost).not.toHaveBeenCalled();
+		});
+		it('Try again resends once ready is true', async () => {
+			const result = await checkCard();
+			act(() => mockGate$.next(true));
+			mockReady.mockResolvedValueOnce(true);
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockReady).toHaveBeenCalledTimes(1);
+			expect(mockResend).toHaveBeenCalledTimes(1);
+		});
+		it('Remove is refused while a terminal leg is live', async () => {
+			const actual = jest.requireActual<typeof storedPay>(
+				'../payments/stored-value/use-stored-value-pay'
+			);
+			const pay = jest
+				.spyOn(storedPay, 'useStoredValuePay')
+				.mockImplementation(actual.useStoredValuePay);
+			try {
+				const result = await checkCard();
+				mockManualPost.mockClear();
+				mockLeg = terminalState({
+					captureFailed: true,
+					row: payment({ method_id: 'terminal', capture_mode: 'server', status: 'authorized' }),
+				});
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [mockLeg.row]) };
+				act(() => result.current.commands.dispatch({ type: 'back' }));
+				await act(async () => result.current.storedValuePay!.remove('original-key'));
+				expect(mockInfo).toHaveBeenCalledWith(
+					'pos_checkout.stored_value_tender_taken',
+					expect.objectContaining({ showToast: true })
+				);
+				expect(mockManualPost).not.toHaveBeenCalled();
+			} finally {
+				mockLeg = null;
+				pay.mockRestore();
+			}
 		});
 		it('zero balance still refuses with still_checking when ready is false', async () => {
 			const result = await doneWithCredit();
@@ -4616,6 +4680,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	retainCompletionAttempt: jest.fn(async () => {}),
 	observeTenderGate: () => mockGate$,
 	observeStoredValueSales: () => mockSales$,
+	readStoredValueSales: async () => mockSales$.value,
 	readAwaitingAnswer: jest.fn(async () => []),
 	readJournaledRecordIds: jest.fn(async () => new Set()),
 	recordPaymentAttention: jest.fn(async () => {}),

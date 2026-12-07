@@ -10,6 +10,7 @@ import { storedValueRevision } from '@wcpos/query';
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
 	markStoredValueConfirmed,
+	readReturnedStoredValueLines,
 	readStoredValueSales,
 	recordStoredValueSent,
 } from '@wcpos/query/store-local';
@@ -481,6 +482,15 @@ it('ready is false offline with a sent sale', async () => {
 
 describe('remove', () => {
 	const key = frozen.body.confirm_key;
+	const line = {
+		extension: pw,
+		order_shape: 'reduces_total',
+		kind: 'pw_gift_card',
+		line_id: confirmed.lineId,
+		code: quote.code,
+		display: quote.display,
+		amount: confirmed.amount,
+	};
 	const unconfirm = jest.mocked(unconfirmStoredValue);
 	beforeEach(async () => {
 		await recordStoredValueSent(db, frozen);
@@ -500,6 +510,44 @@ describe('remove', () => {
 		expect(revision).not.toHaveBeenCalled();
 		expect(refresh).not.toHaveBeenCalled();
 	}
+	it.each(['failed', 'timed-out', 'throws'] as const)(
+		'after a Remove whose refresh fails, ready is false while the order still carries the returned entry (%s)',
+		async (outcome) => {
+			if (outcome === 'throws') refresh.mockRejectedValue(new Error('refresh failed'));
+			else refresh.mockResolvedValue(outcome);
+			const { result } = mount({ latestPayload: () => ({ stored_value: [line] }) });
+			await act(async () => result.current!.remove(key));
+			expect(await sales()).toEqual([]);
+			expect(await result.current!.ready()).toBe(false);
+			expect(refresh).toHaveBeenCalledTimes(2);
+			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
+		}
+	);
+	it.each(['Remove', 'ready'])(
+		'ready refreshes once, then forgets a returned entry the order no longer carries (%s refresh)',
+		async (clearedBy) => {
+			let lines = [line];
+			const { result } = mount({ latestPayload: () => ({ stored_value: lines }) });
+			if (clearedBy === 'ready') refresh.mockResolvedValueOnce('timed-out');
+			refresh.mockImplementationOnce(async () => {
+				lines = [];
+				return 'refreshed';
+			});
+			await act(async () => result.current!.remove(key));
+			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
+			expect(await result.current!.ready()).toBe(true);
+			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([]);
+			expect(refresh).toHaveBeenCalledTimes(clearedBy === 'ready' ? 2 : 1);
+		}
+	);
+	it('ready is false offline while the order carries a returned entry', async () => {
+		refresh.mockResolvedValueOnce('failed');
+		await remove();
+		refresh.mockClear();
+		const { result } = mount({ online: false, latestPayload: () => ({ stored_value: [line] }) });
+		expect(await result.current!.ready()).toBe(false);
+		expect(refresh).not.toHaveBeenCalled();
+	});
 	it('remove returns the credit before any tender', async () => {
 		let entriesAtRefresh: Awaited<ReturnType<typeof sales>> | undefined;
 		refresh.mockImplementationOnce(async () => {

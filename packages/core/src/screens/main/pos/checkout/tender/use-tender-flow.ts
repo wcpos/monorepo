@@ -891,10 +891,6 @@ export function useTenderFlow(
 			});
 		}
 	}, [recordLedger, ctx, storeDB, order, http, t, land, dp, balanceMinor, orderContext, titleOf]);
-	const retryCommand = React.useCallback(
-		() => exclusive('retryCommand', runRetry),
-		[exclusive, runRetry]
-	);
 
 	const confirmedZero = React.useRef(false);
 	const runPress = React.useCallback(async () => {
@@ -1457,6 +1453,17 @@ export function useTenderFlow(
 				await runPress();
 			}),
 		[exclusive, zeroBalance, storedValuePay, onRefusal, t, storedValue, balanceMinor, runPress]
+	);
+	const retryCommand = React.useCallback(
+		() =>
+			exclusive('retryCommand', async () => {
+				if (storedValuePay && !(await storedValuePay.ready())) {
+					onRefusal(t('pos_checkout.stored_value_still_checking'));
+					return;
+				}
+				await runRetry();
+			}),
+		[exclusive, storedValuePay, onRefusal, t, runRetry]
 	);
 
 	// A mounted tender is a checkout member: a restart restores the tender from a live ledger
