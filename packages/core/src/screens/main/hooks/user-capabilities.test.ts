@@ -16,6 +16,7 @@ const ALL_FALSE = {
 	canReassignSales: false,
 	canViewReports: false,
 	canViewCosts: false,
+	canViewOthersSales: false,
 	canManageCash: false,
 	canManageClosures: false,
 	canManagePos: false,
@@ -36,6 +37,7 @@ const ALL_TRUE = {
 	canReassignSales: true,
 	canViewReports: true,
 	canViewCosts: true,
+	canViewOthersSales: true,
 	canManageCash: true,
 	canManageClosures: true,
 	canManagePos: true,
@@ -60,6 +62,7 @@ describe('deriveUserCapabilities', () => {
 	it.each([
 		['canViewReports', 'view_woocommerce_pos_reports'],
 		['canViewCosts', 'view_woocommerce_pos_costs'],
+		['canViewOthersSales', 'view_others_woocommerce_pos_sales'],
 		['canManageCash', 'manage_woocommerce_pos_cash'],
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
@@ -97,6 +100,7 @@ describe('deriveUserCapabilities', () => {
 					'reassign_woocommerce_pos_sales',
 					'view_woocommerce_pos_reports',
 					'view_woocommerce_pos_costs',
+					'view_others_woocommerce_pos_sales',
 					'manage_woocommerce_pos_cash',
 					'manage_woocommerce_pos_closures',
 					'manage_woocommerce_pos',
@@ -204,8 +208,23 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		const result = deriveUserCapabilities(['read', 'access_woocommerce_pos'], { registry: false });
 		expect(result).toEqual({
 			known: true,
-			caps: { ...ALL_FALSE, canViewCosts: true },
+			caps: { ...ALL_FALSE, canViewCosts: true, canViewOthersSales: true },
 		});
+	});
+
+	it('shows every cashier’s sales on a 2.0.x plugin, which has no scope', () => {
+		expect(deriveUserCapabilities(ADMIN_20X, { registry: false }).caps.canViewOthersSales).toBe(
+			true
+		);
+		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps.canViewOthersSales).toBe(
+			true
+		);
+	});
+
+	it('scopes a registry plugin list without view_others_woocommerce_pos_sales to own sales', () => {
+		expect(deriveUserCapabilities(CASHIER_20X, { registry: true }).caps.canViewOthersSales).toBe(
+			false
+		);
 	});
 
 	it('gives an unknown list main’s unknown behaviour', () => {
