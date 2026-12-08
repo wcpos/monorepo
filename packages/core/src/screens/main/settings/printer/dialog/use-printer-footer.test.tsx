@@ -145,11 +145,53 @@ it('keeps printer actions leading, loading independently, and dismisses once wit
 	expect(screen.queryByTestId('add-printer-open-drawer-button')).toBeNull();
 });
 
-const allCaps = (value: boolean) => ({ canOpenDrawer: value });
+const allCaps = (value: boolean) => ({ canOpenDrawer: value, canManageCash: value });
 let mockCaps: Record<string, boolean> = allCaps(true);
+let mockRegistry = true;
 jest.mock('../../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+	useUserCapabilities: () => ({ known: true, registry: mockRegistry, caps: mockCaps }),
 }));
+
+function renderDrawerFooter() {
+	render(
+		<DeviceScope phone={false}>
+			<Dialog open onOpenChange={jest.fn()}>
+				<Footer
+					showOpenDrawer
+					testLoading={false}
+					drawerLoading={false}
+					onOpenDrawer={jest.fn()}
+					onTestPrint={jest.fn()}
+				/>
+			</Dialog>
+		</DeviceScope>
+	);
+}
+
+describe('Open drawer by plugin line (627A)', () => {
+	afterEach(() => {
+		mockCaps = allCaps(true);
+		mockRegistry = true;
+	});
+
+	it('on a 2.0.x plugin without manage_woocommerce_pos_cash the Open drawer stays, as on main', () => {
+		mockRegistry = false;
+		mockCaps = { ...allCaps(true), canManageCash: false, canOpenDrawer: false };
+		renderDrawerFooter();
+		expect(screen.getByTestId('add-printer-open-drawer-button')).toBeTruthy();
+	});
+
+	it('on a registry plugin without open_woocommerce_pos_drawer there is no Open drawer', () => {
+		mockCaps = { ...allCaps(true), canOpenDrawer: false };
+		renderDrawerFooter();
+		expect(screen.queryByTestId('add-printer-open-drawer-button')).toBeNull();
+	});
+
+	it('on a registry plugin with open_woocommerce_pos_drawer the Open drawer shows', () => {
+		renderDrawerFooter();
+		expect(screen.getByTestId('add-printer-open-drawer-button')).toBeTruthy();
+	});
+});
 
 it('without open_woocommerce_pos_drawer the printer footer has no Open drawer', () => {
 	mockCaps = { ...allCaps(true), canOpenDrawer: false };

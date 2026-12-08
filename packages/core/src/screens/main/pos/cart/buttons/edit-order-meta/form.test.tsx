@@ -868,6 +868,31 @@ describe('the hand-over box', () => {
 		expect(stamped('_pos_user')).toBe('9');
 	});
 
+	it('a status staged before edit_woocommerce_pos_order_status was lost shows the order’s own', async () => {
+		const props = formProps({ ...payload, cashier_id: '7' });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		await stage({ status: 'on-hold' });
+		expect(statusProps().value).toBe('on-hold');
+		mockCaps = { ...allCaps(true), canEditOrderStatus: false };
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(statusProps().value).toBe('pos-open');
+	});
+
+	it('a store staged before the reassign capability was lost shows the order’s own', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		const props = formProps({ ...payload, cashier_id: '7' });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		await choose('order-meta-store-select', '6');
+		expect(selectProps('order-meta-store-select')!.value).toBe('6');
+		mockCaps = { ...allCaps(true), canReassignSales: false };
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(selectProps('order-meta-store-select')!.value).toBe('2');
+	});
+
 	it('a staged cashier is dropped when the reassign capability is lost while the sheet is open', async () => {
 		// Without reassign the store is held, so the send is a register change at the order's store.
 		mockDirectories = {

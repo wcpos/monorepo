@@ -19,12 +19,12 @@ export function usePrinterFooter({
 	onTestPrint,
 }: PrinterFooterProps): DialogFooterProps {
 	const t = useT();
-	// The drawer button follows open_woocommerce_pos_drawer (Q4).
-	const { caps } = useUserCapabilities();
+	// Registry: follows open_woocommerce_pos_drawer (Q4); on 2.0.x, hardware only, as on main.
+	const { caps, registry } = useUserCapabilities();
 	return {
 		record: [
 			showOpenDrawer &&
-				caps.canOpenDrawer && {
+				(!registry || caps.canOpenDrawer) && {
 					label: t('settings.open_drawer'),
 					testID: 'add-printer-open-drawer-button',
 					onPress: onOpenDrawer,

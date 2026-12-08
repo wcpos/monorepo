@@ -503,6 +503,8 @@ export function EditOrderMetaForm({
 												allowed={allowedStatuses}
 												tone={tone('status')}
 												{...field}
+												// Shows what will be sent: a status staged before the capability went is not.
+												value={effectiveStatus}
 												disabled={!statusPushable || !canEditOrderStatus}
 											/>
 										</View>
@@ -551,6 +553,7 @@ export function EditOrderMetaForm({
 													triggerTestID="order-meta-store-select"
 													tone={tone('store')}
 													{...field}
+													value={effectiveStoreId}
 													disabled={!canReassignSales}
 													onChange={(next: string) => {
 														// The phone sheet reports a re-pick of the same store: keep the register.

@@ -34,8 +34,18 @@ const CART = 'screens/main/pos/cart';
 const CELLS = `${CART}/cells`;
 const ORDERS = 'screens/main/orders';
 
+/** register-panel.tsx builds each movement button's testID from its type with this template. */
+const MOVEMENT_ID = "testID={`register-panel-${type.replace('_', '-')}`}";
+
+interface GateSite {
+	file: string;
+	testID: string;
+	/** A movement button: the type literal its exact `testID` is built from by MOVEMENT_ID. */
+	movement?: 'paid_in' | 'paid_out';
+}
+
 /** Every row's gate sites (§3 "Gates"): a template testID is its static prefix or suffix. */
-const GATE_SITES: Record<ActionCapability, readonly { file: string; testID: string }[]> = {
+const GATE_SITES: Record<ActionCapability, readonly GateSite[]> = {
 	apply_woocommerce_pos_discounts: [
 		{ file: `${CART}/add-cart-items-menu.tsx`, testID: 'menu-add-discount' },
 		{ file: `${CART}/add-discount-sheet.tsx`, testID: 'add-discount-kind' },
@@ -114,7 +124,8 @@ const GATE_SITES: Record<ActionCapability, readonly { file: string; testID: stri
 		{ file: 'screens/main/coupons/cells/actions.tsx', testID: 'coupon-open-button' },
 	],
 	manage_woocommerce_pos_cash: [
-		{ file: `${CART}/register-panel.tsx`, testID: 'register-panel-no-' },
+		{ file: `${CART}/register-panel.tsx`, testID: 'register-panel-paid-in', movement: 'paid_in' },
+		{ file: `${CART}/register-panel.tsx`, testID: 'register-panel-paid-out', movement: 'paid_out' },
 	],
 	open_woocommerce_pos_drawer: [
 		{ file: `${CART}/register-panel.tsx`, testID: 'register-panel-' },
@@ -168,7 +179,13 @@ describe('action permissions registry', () => {
 			for (const site of GATE_SITES[row.capability]) {
 				const source = fs.readFileSync(path.join(CORE_SRC, site.file), 'utf8');
 				if (!source.includes(row.flag)) missing.push(`${site.file}: ${row.flag}`);
-				if (!source.includes(site.testID)) missing.push(`${site.file}: ${site.testID}`);
+				if (site.movement) {
+					// The source builds the ID: it must carry the template and the type, and the
+					// template must yield exactly the named testID.
+					const built = `register-panel-${site.movement.replace('_', '-')}`;
+					const found = source.includes(MOVEMENT_ID) && source.includes(`'${site.movement}'`);
+					if (!found || built !== site.testID) missing.push(`${site.file}: ${site.testID}`);
+				} else if (!source.includes(site.testID)) missing.push(`${site.file}: ${site.testID}`);
 			}
 		}
 		expect(missing).toEqual([]);

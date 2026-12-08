@@ -58,6 +58,8 @@ export interface UserCapabilities {
 export interface DerivedUserCapabilities {
 	caps: UserCapabilities;
 	known: boolean;
+	/** The plugin has the permission registry (2.1+): the `registry` the caps were derived with. */
+	registry: boolean;
 }
 
 /**
@@ -81,6 +83,7 @@ export function deriveUserCapabilities(
 
 	return {
 		known,
+		registry,
 		caps: {
 			canEditProducts,
 			canEditVariations: canEditProducts && has('edit_product'),

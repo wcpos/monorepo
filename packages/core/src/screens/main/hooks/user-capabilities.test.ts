@@ -69,6 +69,7 @@ describe('deriveUserCapabilities', () => {
 	it('denies every gate when capabilities are unknown', () => {
 		expect(deriveUserCapabilities(undefined, { registry: true })).toEqual({
 			known: false,
+			registry: true,
 			caps: ALL_FALSE,
 		});
 	});
@@ -151,7 +152,7 @@ describe('deriveUserCapabilities', () => {
 				],
 				{ registry: true }
 			)
-		).toEqual({ known: true, caps: ALL_TRUE });
+		).toEqual({ known: true, registry: true, caps: ALL_TRUE });
 	});
 
 	it('lets manage_woocommerce accept reader terms', () => {
@@ -173,6 +174,7 @@ describe('deriveUserCapabilities', () => {
 	it('closes every gate for a known empty capability list', () => {
 		expect(deriveUserCapabilities([], { registry: true })).toEqual({
 			known: true,
+			registry: true,
 			caps: ALL_FALSE,
 		});
 	});
@@ -263,10 +265,15 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps[flag]).toBe(expected);
 	});
 
+	it.each([true, false])('passes registry = %s through to its result', (registry) => {
+		expect(deriveUserCapabilities(CASHIER_20X, { registry }).registry).toBe(registry);
+	});
+
 	it('denies edits and cash management to a known 2.0.x list without those capabilities', () => {
 		const result = deriveUserCapabilities(['read', 'access_woocommerce_pos'], { registry: false });
 		expect(result).toEqual({
 			known: true,
+			registry: false,
 			caps: { ...ALL_FALSE, ...UNGATED_BEFORE_REGISTRY, canViewCosts: true },
 		});
 	});
@@ -274,6 +281,7 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 	it('gives an unknown list main’s unknown behaviour', () => {
 		expect(deriveUserCapabilities(undefined, { registry: false })).toEqual({
 			known: false,
+			registry: false,
 			caps: {
 				...ALL_TRUE,
 				canAcceptReaderTerms: false,
