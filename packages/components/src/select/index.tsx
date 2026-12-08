@@ -16,13 +16,14 @@ import {
 } from './select-multi';
 import { fieldBox } from '../field-box';
 import { Icon } from '../icon';
-import { useLayoutWidth } from './use-layout-width';
 import {
 	AnchoredOverlay,
 	CONTENT_LETS_CHILDREN_SCROLL,
 	type OverlayAnchor,
 	type OverlayScrimProps,
+	TriggerWidthScope,
 	useOverlayPresentation,
+	useTriggerLayout,
 } from '../lib/overlay';
 import { MenuRow } from '../menu-row';
 import { Text } from '../text';
@@ -37,12 +38,7 @@ import type { Option, SelectRootProps, SelectSingleRootProps, SelectValueProps }
  */
 const MultiModeContext = React.createContext<boolean>(false);
 
-const SelectWidthContext = React.createContext<number | undefined>(undefined);
-const SelectLayoutContext = React.createContext<((e: any) => void) | undefined>(undefined);
-
 function Select({ multiple, ...props }: SelectRootProps) {
-	const { width: triggerWidth, onLayout } = useLayoutWidth();
-
 	const content = multiple ? (
 		<MultiModeContext.Provider value={true}>
 			<SelectMultiRoot {...(props as any)} multiple />
@@ -53,11 +49,7 @@ function Select({ multiple, ...props }: SelectRootProps) {
 		</MultiModeContext.Provider>
 	);
 
-	return (
-		<SelectWidthContext.Provider value={triggerWidth}>
-			<SelectLayoutContext.Provider value={onLayout}>{content}</SelectLayoutContext.Provider>
-		</SelectWidthContext.Provider>
-	);
+	return <TriggerWidthScope>{content}</TriggerWidthScope>;
 }
 
 const useRootContext = SelectPrimitive.useRootContext;
@@ -119,15 +111,7 @@ function SelectTrigger({
 	...props
 }: SelectTriggerProps) {
 	const isMulti = React.useContext(MultiModeContext);
-	const layoutHandler = React.useContext(SelectLayoutContext);
-
-	const handleLayout = React.useCallback(
-		(e: import('react-native').LayoutChangeEvent) => {
-			layoutHandler?.(e);
-			onLayoutProp?.(e);
-		},
-		[layoutHandler, onLayoutProp]
-	);
+	const handleLayout = useTriggerLayout(onLayoutProp);
 
 	const Trigger = isMulti ? SelectMultiTrigger : SingleSelectTrigger;
 	return (
@@ -159,8 +143,6 @@ function SelectSingleContent({
 	...props
 }: SelectPrimitive.ContentProps & { portalHost?: string; matchWidth?: boolean; inline?: boolean }) {
 	const { open, onOpenChange } = SelectPrimitive.useRootContext();
-	const triggerWidth = React.useContext(SelectWidthContext);
-
 	const native = Platform.OS !== 'web';
 
 	if (!open) return null;
@@ -175,40 +157,18 @@ function SelectSingleContent({
 				// made trigger-width rows inside a trigger-width box, overflowing its padding and border.
 				// Web only: native has no such variable, and the class still displaced `min-w-32`.
 				position === 'popper' && !native && 'min-w-(--radix-select-trigger-width)',
-				// Native, pinned to a trigger narrower than `min-w-32`: the pin wins, not the fallback.
-				native && matchWidth && triggerWidth && 'min-w-0',
 				position === 'popper' &&
 					'data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1'
 			)}
 			// Options in a group: a listbox promises arrow keys a touch sheet lacks (CodeRabbit, #2215).
 			list="group"
-			content={{
-				position,
-				...props,
-				style: listStyle(anchoredListWidth(triggerWidth, matchWidth, native), props.style),
-			}}
+			// Native: at least as wide as the trigger, or exactly it under `matchWidth` (line 24).
+			fit={matchWidth ? 'trigger' : 'at-least-trigger'}
+			content={{ position, ...props }}
 			sheetStyle={props.style}
 		/>
 	);
 }
-
-/**
- * Native: the list is at least as wide as its trigger. A row's label is `flex-1 min-w-0`, so it
- * lends the shrink-to-fit list no width: without a floor the list was its padding and the check
- * slot, about 60 points of blank card with every label at zero width (merchant, iPad, 2026-11-24).
- */
-function anchoredListWidth(triggerWidth: number | undefined, matchWidth?: boolean, native = false) {
-	if (!triggerWidth) return undefined;
-	if (matchWidth) return { width: triggerWidth };
-	// An inline minWidth replaces the `min-w-32` class, so a narrow trigger keeps that floor here.
-	return native ? { minWidth: Math.max(triggerWidth, LIST_MIN_WIDTH) } : undefined;
-}
-/** A caller's style adds to the width floor; spread after it, it used to replace it. */
-function listStyle<T>(floor: object | undefined, style: T) {
-	return style ? [floor, style] : floor;
-}
-/** `min-w-32` in points: the list's floor under a trigger narrower than it. */
-const LIST_MIN_WIDTH = 128;
 
 /** The anchored adapter: Radix's positioned list, with the rows inside its viewport. */
 function SelectPanel({ position, children, ...props }: SelectPrimitive.ContentProps) {
@@ -245,16 +205,14 @@ function SelectContent({
 	...props
 }: SelectPrimitive.ContentProps & { portalHost?: string; matchWidth?: boolean; inline?: boolean }) {
 	const isMulti = React.useContext(MultiModeContext);
-	const triggerWidth = React.useContext(SelectWidthContext);
 
 	if (isMulti) {
-		const { className, children, portalHost, style, ...rest } = props;
-		const floor = anchoredListWidth(triggerWidth, matchWidth, Platform.OS !== 'web');
+		const { className, children, portalHost, ...rest } = props;
 		return (
 			<SelectMultiContent
 				className={className}
 				portalHost={portalHost}
-				style={listStyle(floor, style)}
+				fit={matchWidth ? 'trigger' : 'at-least-trigger'}
 				{...(rest as any)}
 			>
 				{children}

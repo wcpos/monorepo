@@ -19,7 +19,7 @@ import {
 	usePhoneSheetMetrics,
 } from '../lib/native-popover-sizing';
 import { useIsPhone } from '../lib/device';
-import { AnchoredOverlay } from '../lib/overlay';
+import { AnchoredOverlay, TriggerWidthScope, useTriggerLayout } from '../lib/overlay';
 import { MinTargetBand } from '../lib/min-target';
 import { cn } from '../lib/utils';
 import { MenuRow } from '../menu-row';
@@ -50,16 +50,6 @@ interface TreeComboboxContextType {
 	searchResetKey: number;
 }
 
-interface TreeComboboxWidthContextType {
-	triggerWidth: number | undefined;
-	setTriggerWidth: (width: number) => void;
-}
-
-const TreeComboboxWidthContext = React.createContext<TreeComboboxWidthContextType>({
-	triggerWidth: undefined,
-	setTriggerWidth: () => {},
-});
-
 const TreeComboboxContext = React.createContext<TreeComboboxContextType | null>(null);
 
 function useTreeComboboxContext() {
@@ -89,7 +79,6 @@ function TreeCombobox<T = undefined>({
 }: TreeComboboxProps<T>) {
 	const [filterValue, setFilterValue] = React.useState('');
 	const [searchResetKey, setSearchResetKey] = React.useState(0);
-	const [triggerWidth, setTriggerWidth] = React.useState<number | undefined>();
 	const [, startTransition] = React.useTransition();
 
 	const handleFilterChange = React.useCallback(
@@ -204,17 +193,10 @@ function TreeCombobox<T = undefined>({
 		]
 	);
 
-	const widthContextValue = React.useMemo(
-		() => ({ triggerWidth, setTriggerWidth }),
-		[triggerWidth]
-	);
-
 	return (
 		<PopoverPrimitive.Root onOpenChange={handleOpenChange}>
 			<TreeComboboxContext.Provider value={contextValue}>
-				<TreeComboboxWidthContext.Provider value={widthContextValue}>
-					{children}
-				</TreeComboboxWidthContext.Provider>
+				<TriggerWidthScope>{children}</TriggerWidthScope>
 			</TreeComboboxContext.Provider>
 		</PopoverPrimitive.Root>
 	);
@@ -228,15 +210,7 @@ function TreeComboboxTrigger({
 	onLayout,
 	...props
 }: PopoverPrimitive.TriggerProps) {
-	const { setTriggerWidth } = React.useContext(TreeComboboxWidthContext);
-
-	const handleLayout = React.useCallback(
-		(e: import('react-native').LayoutChangeEvent) => {
-			setTriggerWidth(e.nativeEvent.layout.width);
-			onLayout?.(e);
-		},
-		[setTriggerWidth, onLayout]
-	);
+	const handleLayout = useTriggerLayout(onLayout);
 
 	return (
 		<PopoverPrimitive.Trigger
@@ -323,7 +297,6 @@ function TreeComboboxContent<T>({
 	renderItem,
 }: TreeComboboxContentProps<T> & { inline?: boolean }) {
 	const ctx = useTreeComboboxContext();
-	const widthCtx = React.useContext(TreeComboboxWidthContext);
 	const { open, onOpenChange } = PopoverPrimitive.useRootContext();
 	const phone = useIsPhone();
 	const sheet = usePhoneSheetMetrics();
@@ -332,12 +305,11 @@ function TreeComboboxContent<T>({
 
 	useArrowKeyNavigation();
 
-	const contentStyle = React.useMemo(() => {
-		const widthStyle =
-			matchWidth && widthCtx.triggerWidth ? { width: widthCtx.triggerWidth } : undefined;
-		if (!isNative) return widthStyle;
-		return { ...widthStyle, maxHeight: NATIVE_POPOVER_MAX_HEIGHT };
-	}, [isNative, matchWidth, widthCtx.triggerWidth]);
+	// `matchWidth`'s trigger width is the overlay's (`fit`); it comes before this cap.
+	const contentStyle = React.useMemo(
+		() => (isNative ? { maxHeight: NATIVE_POPOVER_MAX_HEIGHT } : undefined),
+		[isNative]
+	);
 
 	const renderTreeItem = React.useCallback(
 		({ item: flatItem }: { item: FlatTreeItem<T> }) => {
@@ -465,6 +437,7 @@ function TreeComboboxContent<T>({
 			open={open}
 			onOpenChange={onOpenChange}
 			size="web:cursor-auto web:outline-none max-h-75 w-80"
+			fit={matchWidth ? 'trigger' : undefined}
 			content={{ style: contentStyle, className, inline, portalHost, children: content }}
 			// The shell pads the safe area; the sheet adds only its own inset.
 			sheetStyle={{ maxHeight: sheet.maxHeight }}
