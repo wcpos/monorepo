@@ -1,8 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
 
-import { useFormControlAria } from './aria';
-import { focusFirstControl, FormDescription, FormItem, FormLabel, FormMessage } from './common';
+import { FieldFrame } from './frame';
 import { SegmentedControl, type SegmentedControlHandle } from '../segmented-control';
 
 import type { FormItemProps } from './common';
@@ -25,13 +23,6 @@ export function FormSegmentedControl({
 	onBlur,
 	ref,
 }: FormItemProps<string> & { segments: Segments; testID?: string }) {
-	const controlRef = React.useRef<React.ComponentRef<typeof View>>(null);
-	const handleOnLabelPress = () => focusFirstControl(controlRef);
-	const { itemNativeID, labelNativeID, ariaProps } = useFormControlAria({
-		label,
-		description,
-		onLabelPress: handleOnLabelPress,
-	});
 	const drawn = segments.map((segment) => ({
 		...segment,
 		disabled: !!(disabled || segment.disabled),
@@ -39,13 +30,8 @@ export function FormSegmentedControl({
 	})) as unknown as Segments;
 
 	return (
-		<FormItem nativeID={itemNativeID}>
-			{!!label && (
-				<FormLabel nativeID={labelNativeID} onPress={handleOnLabelPress}>
-					{label}
-				</FormLabel>
-			)}
-			<View ref={controlRef}>
+		<FieldFrame label={label} description={description}>
+			{({ aria }) => (
 				<SegmentedControl
 					segments={drawn}
 					value={value ?? ''}
@@ -57,11 +43,9 @@ export function FormSegmentedControl({
 					// segment, so focus-on-error reaches the field.
 					onBlur={onBlur}
 					ref={ref as React.Ref<SegmentedControlHandle>}
-					{...ariaProps}
+					{...aria}
 				/>
-			</View>
-			{!!description && <FormDescription>{description}</FormDescription>}
-			<FormMessage />
-		</FormItem>
+			)}
+		</FieldFrame>
 	);
 }
