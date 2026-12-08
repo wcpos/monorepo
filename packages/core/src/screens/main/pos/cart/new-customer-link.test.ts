@@ -84,6 +84,13 @@ describe('reconcileCustomerLink', () => {
 		expect(d.stamps).toEqual([{ document: d.document, customerId: 91 }]);
 	});
 
+	it('a link recorded without an email does not compare the email, so it stamps whatever email the order holds', async () => {
+		const d = deps({ customer: { remoteId: 91 }, order: { customer_id: 0, billing: BILLING } });
+		const recorded = link({ identity: { ...customerLinkIdentity(BILLING), email: '' } });
+		await expect(reconcileCustomerLink(d.value, ORDER, recorded)).resolves.toBe('stamped');
+		expect(d.stamps).toEqual([{ document: d.document, customerId: 91 }]);
+	});
+
 	it('a link recorded with an email still drops when the order’s email changed', async () => {
 		const d = deps({
 			customer: { remoteId: 91 },
