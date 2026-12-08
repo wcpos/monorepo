@@ -551,7 +551,8 @@ liveTest.describe('#1875 re-tax on a tax-location change — till equals server 
 				authorization,
 				first.till.orderId,
 				(o) => ledgerRows(o).length === 1,
-				'the server must record the first cash leg'
+				'the server must record the first cash leg',
+				storeAuthorization
 			);
 			const leg = ledgerRows(paid)[0];
 			expect(leg.status).toBe('captured');
@@ -585,7 +586,8 @@ liveTest.describe('#1875 re-tax on a tax-location change — till equals server 
 				authorization,
 				first.till.orderId,
 				(o) => ledgerRows(o).length === 2,
-				'the server must record both cash legs'
+				'the server must record both cash legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			expectServerIsTill(server, second.till, label);
