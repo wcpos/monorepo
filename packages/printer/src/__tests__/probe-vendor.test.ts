@@ -151,6 +151,40 @@ describe('probeVendorEndpoint', () => {
 		});
 	});
 
+	it('still tries Star WebPRNT over HTTP when the HTTPS attempt never settles', async () => {
+		// A host that silently drops 443: no answer, no refusal. Before the HTTPS attempt had its own
+		// slice it spent the whole shared deadline and the http fallback never ran.
+		vi.useFakeTimers();
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+			const url = String(input);
+			if (url.startsWith('https://')) {
+				return new Promise((_, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+				});
+			}
+			if (url.includes(':8008/cgi-bin/epos/service.cgi')) {
+				return Promise.reject(new Error('No Epson endpoint'));
+			}
+			return Promise.resolve(new Response('Method Not Allowed', { status: 405 }));
+		});
+		try {
+			const result = probeVendorEndpoint('192.168.1.145');
+			await vi.advanceTimersByTimeAsync(3000);
+			await expect(result).resolves.toEqual({
+				vendor: 'star',
+				port: 80,
+				protocol: 'http',
+				status: 405,
+			});
+			expect(fetchMock).toHaveBeenCalledWith(
+				'http://192.168.1.145:80/StarWebPRNT/SendMessage',
+				expect.objectContaining({ method: 'GET' })
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('finds the dev virtual Star printer on HTTP port 8008', async () => {
 		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
 			const url = String(input);

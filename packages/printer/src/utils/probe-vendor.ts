@@ -3,6 +3,9 @@ import { withTargetAddressSpace } from './local-fetch';
 
 // Manual vendor detection allows slower printers three seconds to answer.
 const VENDOR_PROBE_TIMEOUT_MS = 3000;
+// A printer that serves WebPRNT over HTTPS answers within a second on a LAN; past this the
+// attempt is a host dropping 443 silently, and the http fallback needs what is left.
+const STAR_HTTPS_ATTEMPT_MS = 1_200;
 
 /**
  * A vendor web-print endpoint that answered an HTTP probe.
@@ -62,10 +65,16 @@ export async function probeVendorEndpoint(
 	};
 
 	const probeStar = async (): Promise<ProbedEndpoint | null> => {
+		// The HTTPS attempt has its own, shorter abort (still tied to the shared one), so a host that
+		// silently drops 443 leaves time for the http fallback inside the same overall deadline.
+		const https = new AbortController();
+		const abortHttps = () => https.abort();
+		controller.signal.addEventListener('abort', abortHttps);
+		const httpsTimer = setTimeout(abortHttps, STAR_HTTPS_ATTEMPT_MS);
 		try {
 			const response = await fetch(`https://${host}/StarWebPRNT/SendMessage`, {
 				method: 'GET',
-				signal: controller.signal,
+				signal: https.signal,
 			});
 			statusesSeen.push(`webprnt:443=${response.status}`);
 			return isEndpointPresent(response)
@@ -93,6 +102,9 @@ export async function probeVendorEndpoint(
 				}
 			}
 			return null;
+		} finally {
+			clearTimeout(httpsTimer);
+			controller.signal.removeEventListener('abort', abortHttps);
 		}
 	};
 
