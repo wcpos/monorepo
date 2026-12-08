@@ -4,6 +4,7 @@ import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
 import { log } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type {
+	DeclaredValues,
 	OrderPaymentSummary,
 	PaymentEvent,
 	PaymentRefusalBody,
@@ -85,6 +86,8 @@ export interface ServerLegInput {
 	row: PaymentRow;
 	reader: string | null;
 	resume: boolean;
+	/** Contract 1.4 reader-scoped values (#3992); absent = the pre-1.4 body, byte for byte. */
+	fields?: DeclaredValues;
 }
 type Route = 'intent' | 'status' | 'capture' | 'void';
 function errorResponse(error: unknown) {
@@ -307,7 +310,13 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 						: await deps.post(
 								url,
 								route === 'intent'
-									? { payment: input.row, context: { reader: input.reader } }
+									? {
+											payment: input.row,
+											context: {
+												reader: input.reader,
+												...(input.fields ? { fields: input.fields } : {}),
+											},
+										}
 									: route === 'capture'
 										? { context: {} }
 										: { reason }

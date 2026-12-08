@@ -1,11 +1,13 @@
-import type { DeclaredFields } from '@wcpos/order-math';
+import type { DeclaredComponent, DeclaredFields, PaymentMethodDescriptor } from '@wcpos/order-math';
 
 import {
 	declaredValues,
 	destinationOf,
 	firstMissingRequired,
 	prefillValues,
+	readerScopedFields,
 } from './declared-fields';
+import { method as deviceMethod } from '../payments/device/fixtures.test-utils';
 
 const fields: DeclaredFields = {
 	schema: 1,
@@ -118,5 +120,116 @@ describe('declaredValues', () => {
 		expect(
 			declaredValues(fields, { email: 'a@b.c', when: 'now', save: undefined as never, stale: 'x' })
 		).toEqual({ email: 'a@b.c', when: 'now', save: false });
+	});
+});
+
+describe('readerScopedFields', () => {
+	const moto: DeclaredComponent = {
+		component: 'checkbox',
+		id: 'moto',
+		label: 'Phone order (MOTO)',
+		default: false,
+		prefill: null,
+		scope: 'reader',
+	};
+	const readerFields: DeclaredFields = {
+		schema: 1,
+		verb: { kind: 'take', label: 'Take' },
+		components: [moto],
+	};
+	const readers = [
+		{ id: 'r1', label: 'Front', status: 'online', default: true, fields: ['moto'] },
+		{ id: 'r2', label: 'Back', status: 'online', default: false },
+	];
+	const hardware = { discovery: 'server', readers, default_reader: 'r1', lock_to_default: false };
+	const terminal: PaymentMethodDescriptor = {
+		...deviceMethod,
+		id: 'stripe_terminal',
+		capture: { mode: 'server', provider: 'stripe', hardware, webview_available: false },
+		fields: readerFields,
+	};
+
+	it('the selected reader’s listed checkbox is returned', () => {
+		expect(readerScopedFields(terminal, 'r1')).toEqual(readerFields);
+	});
+	it('a reader with no fields shows nothing', () => {
+		expect(readerScopedFields(terminal, 'r2')).toBeNull();
+	});
+	it('an older store shows nothing new', () => {
+		const { scope: _scope, ...unscoped } = moto as Extract<
+			DeclaredComponent,
+			{ component: 'checkbox' }
+		>;
+		const older: PaymentMethodDescriptor = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: { ...hardware, readers: readers.map(({ fields: _fields, ...rest }) => rest) },
+			},
+			fields: { ...readerFields, components: [unscoped] },
+		};
+		for (const id of ['r1', 'r2', null]) expect(readerScopedFields(older, id)).toBeNull();
+	});
+	it('only reader-scoped checkboxes are kept', () => {
+		const mixed: PaymentMethodDescriptor = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: {
+					...hardware,
+					readers: [{ ...readers[0], fields: ['moto', 'ref', 'order_box', 'plain'] }],
+				},
+			},
+			fields: {
+				...readerFields,
+				components: [
+					{
+						component: 'field',
+						id: 'ref',
+						input: 'text',
+						label: 'Ref',
+						required: false,
+						default: '',
+						prefill: null,
+						scope: 'reader',
+					} as DeclaredComponent,
+					{ ...moto, id: 'order_box', scope: 'order' },
+					{ component: 'checkbox', id: 'plain', label: 'Plain', default: false, prefill: null },
+					moto,
+				],
+			},
+		};
+		expect(readerScopedFields(mixed, 'r1')?.components).toEqual([moto]);
+	});
+	it('a gateway method or a gateway mode entry shows nothing', () => {
+		expect(
+			readerScopedFields({ ...terminal, capture: { ...terminal.capture, mode: 'gateway' } }, 'r1')
+		).toBeNull();
+		expect(
+			readerScopedFields(
+				{
+					...terminal,
+					capture: {
+						...terminal.capture,
+						modes: [
+							{ mode: 'server', provider: 'stripe', hardware },
+							{ mode: 'gateway', provider: 'stripe', hardware: null },
+						],
+					},
+				},
+				'r1'
+			)
+		).toBeNull();
+	});
+	it('a 1.3 mode entry’s readers are read', () => {
+		const modal: PaymentMethodDescriptor = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: null,
+				modes: [{ mode: 'server', provider: 'stripe', hardware }],
+			},
+		};
+		expect(readerScopedFields(modal, 'r1')?.components).toEqual([moto]);
 	});
 });

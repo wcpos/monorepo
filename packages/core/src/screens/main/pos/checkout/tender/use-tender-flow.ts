@@ -103,6 +103,7 @@ import {
 	firstMissingRequired,
 	isValueComponent,
 	prefillValues,
+	readerScopedFields,
 } from './declared-fields';
 import { useRegisterBinding } from '../../../../../services/register/use-register-binding';
 import { getDriver } from '../../../../../services/payment-drivers/registry';
@@ -1132,6 +1133,7 @@ export function useTenderFlow(
 				await saveProvenance(minted.row.id);
 				leg.legPressed(minted.row.id);
 				intentRow.current = minted.row.id;
+				const readerFields = readerScopedFields(method, reader.id);
 				service.begin({
 					dp,
 					orderUuid: order.uuid,
@@ -1140,6 +1142,9 @@ export function useTenderFlow(
 					row: minted.row,
 					reader: reader.id,
 					approval,
+					...(readerFields
+						? { fields: declaredValues(readerFields, state.readerFieldValues) }
+						: {}),
 				});
 				void remember(reader);
 				splitting.legStarted();
@@ -1352,6 +1357,7 @@ export function useTenderFlow(
 		splitting,
 		fixedAmount,
 		state.readerId,
+		state.readerFieldValues,
 		payload.id,
 		payload.number,
 		service,

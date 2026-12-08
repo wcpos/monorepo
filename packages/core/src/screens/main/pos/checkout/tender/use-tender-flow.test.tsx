@@ -63,6 +63,7 @@ import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { useTenderFlow } from './use-tender-flow';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
+import { createTestT } from '../../../../../../jest/translate';
 
 import type {
 	TerminalLegState,
@@ -3337,6 +3338,161 @@ describe('server tender', () => {
 			mockManualMirror.mockReset();
 		}
 	);
+});
+
+describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
+	const moto = {
+		component: 'checkbox' as const,
+		id: 'moto',
+		label: 'Phone order (MOTO)',
+		default: false,
+		prefill: null,
+		scope: 'reader',
+	};
+	const readers = [
+		{ id: 'r1', label: 'Front', status: 'online', default: true, fields: ['moto'] },
+		{ id: 'r2', label: 'Back', status: 'online', default: false },
+	];
+	const stripeTerminal: PaymentMethodDescriptor = {
+		...terminal,
+		id: 'stripe_terminal',
+		capture: {
+			...terminal.capture,
+			hardware: { discovery: 'server', readers, default_reader: 'r1', lock_to_default: false },
+		},
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [moto] },
+	};
+	const { scope: _scope, ...unscoped } = moto;
+	const olderStore: PaymentMethodDescriptor = {
+		...stripeTerminal,
+		capture: {
+			...stripeTerminal.capture,
+			hardware: {
+				discovery: 'server',
+				readers: readers.map(({ fields: _fields, ...rest }) => rest),
+				default_reader: 'r1',
+				lock_to_default: false,
+			},
+		},
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [unscoped] },
+	};
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockLeg = null;
+		mockRealService = null;
+		mockMethods = [stripeTerminal];
+		mockOnlineStatus = 'online-website-available';
+		mockPayload = { id: 42, number: '42', total: '92.95', meta_data: [] };
+		mockBlockIfDegraded.mockReturnValue(false);
+		mockBegin.mockImplementation(({ row }) => {
+			mockLeg = terminalState({ row, phase: 'creating', reader: 'r1' });
+		});
+	});
+	function tickMoto(result: { current: ReturnType<typeof useTenderFlow> }) {
+		act(() =>
+			result.current.commands.dispatch({ type: 'set-reader-fields', values: { moto: true } })
+		);
+	}
+
+	it('a ticked box goes with the start', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		expect(result.current.state.readerId).toBe('r1');
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledWith(
+			expect.objectContaining({ reader: 'r1', fields: { moto: true } })
+		);
+	});
+	it('an unticked box goes as false', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledWith(expect.objectContaining({ fields: { moto: false } }));
+	});
+	it('an older store sends no fields', async () => {
+		mockMethods = [olderStore];
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledTimes(1);
+		expect(mockBegin.mock.calls[0][0]).not.toHaveProperty('fields');
+	});
+	it('the tick does not carry to the next leg', async () => {
+		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 5000 }));
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin.mock.calls[0][0].fields).toEqual({ moto: true });
+		// The first leg settles part of the sale; the method and reader stay chosen.
+		const captured = { ...mockLeg!.row, status: 'captured' as const };
+		mockLeg = terminalState({
+			row: captured,
+			phase: 'final',
+			outcome: 'captured',
+			reader: 'r1',
+		});
+		mockLeg.settlement = { payment: captured, outcome: 'captured', saleComplete: false };
+		rerender();
+		await act(async () => {});
+		expect(result.current.state).toMatchObject({ methodId: 'stripe_terminal', readerId: 'r1' });
+		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 4295 }));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledTimes(2);
+		expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1', fields: { moto: false } });
+	});
+	it('a retry needs a fresh tick', async () => {
+		const englishT = createTestT();
+		mockT.mockImplementation((key: string) => englishT(key));
+		try {
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('stripe_terminal'));
+			tickMoto(result);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockBegin.mock.calls[0][0].fields).toEqual({ moto: true });
+			const failed = {
+				...mockLeg!.row,
+				status: 'failed' as const,
+				failure_reason: 'wcpos_invalid_field_values',
+			};
+			mockLeg = {
+				...mockLeg!,
+				row: failed,
+				phase: 'final',
+				outcome: 'failed',
+				error: { code: 'wcpos_invalid_field_values', message: 'Refused' },
+				settlement: { payment: failed, outcome: 'failed', saleComplete: false },
+			};
+			rerender();
+			expect(Toast.show).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'error',
+					title: 'This reader cannot take the requested payment options.',
+				})
+			);
+			act(() => result.current.terminal.retryTerminalLeg());
+			expect(result.current.state).toMatchObject({ readerId: 'r1', readerFieldValues: {} });
+			await act(async () => result.current.commands.takeTender());
+			expect(mockBegin).toHaveBeenCalledTimes(2);
+			expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1', fields: { moto: false } });
+		} finally {
+			mockT.mockImplementation((key: string) => key);
+		}
+	});
+	it('changing reader clears the tick', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		tickMoto(result);
+		act(() => result.current.terminal.pickReader('r2'));
+		act(() => result.current.terminal.pickReader('r1'));
+		expect(result.current.state.readerId).toBe('r1');
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledWith(
+			expect.objectContaining({ reader: 'r1', fields: { moto: false } })
+		);
+	});
 });
 
 describe('device tender', () => {

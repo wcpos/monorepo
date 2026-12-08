@@ -9,6 +9,7 @@ import {
 	row as deviceRow,
 } from '../../screens/main/pos/checkout/payments/device/fixtures.test-utils';
 import {
+	createServerLeg,
 	VETO_VOID_MAX_ATTEMPTS,
 	VETO_VOID_RETRY_MS,
 } from '../../screens/main/pos/checkout/payments/server/server-leg';
@@ -410,6 +411,24 @@ it('the leg’s command poster carries the session its row was minted under', ()
 	service.begin({ ...input, row: { ...row, session_id: 'session-7' }, approval });
 	expect(commandPoster).toHaveBeenCalledWith('order', { approval, sessionId: 'session-7' });
 	service.stop();
+});
+it('begin hands fields to the server leg (contract 1.4, #3992)', () => {
+	const c = setup();
+	const server = jest.fn(
+		(
+			deps: Parameters<typeof createServerLeg>[0],
+			legInput: Parameters<typeof createServerLeg>[1]
+		) => createServerLeg(deps, legInput)
+	);
+	const service = new TerminalPaymentsService({ ...c.options, factories: { server } });
+	service.begin({ ...input, fields: { moto: true } });
+	expect(server.mock.calls[0][1]).toMatchObject({ reader: 'reader', fields: { moto: true } });
+	service.dismiss('order');
+	service.stop();
+	const older = new TerminalPaymentsService({ ...c.options, factories: { server } });
+	older.begin({ ...input, orderUuid: 'older' });
+	expect(server.mock.calls[1][1]).not.toHaveProperty('fields');
+	older.stop();
 });
 it('resume is idempotent for the row, polls without intent and leaves unknown reader unclaimed', async () => {
 	const c = setup();
