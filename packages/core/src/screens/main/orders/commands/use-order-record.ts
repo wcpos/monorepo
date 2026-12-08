@@ -73,8 +73,10 @@ export function useOrderRecord() {
 					return !!(await localPatch({ document: order, data }, { stampTill: false }))?.document;
 			}
 			const context = { orderId: order.uuid };
-			const key = locked || 'pos_cart.tax_location_locked';
-			logger.warn(t(key), { showToast: true, context });
+			const message = locked
+				? storedValue.storedValueLockText(t, locked)
+				: t('pos_cart.tax_location_locked');
+			logger.warn(message, { showToast: true, context });
 			return false;
 		},
 		[localPatch, base, basis, taxes, t, readUnsettled]

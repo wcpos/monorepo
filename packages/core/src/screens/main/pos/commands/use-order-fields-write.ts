@@ -39,7 +39,7 @@ export function useOrderFieldsWrite() {
 				return pending ? pending.then(write) : write(false);
 			});
 			if (refused)
-				getLogger(['wcpos', 'orders']).warn(t(key), {
+				getLogger(['wcpos', 'orders']).warn(storedValue.storedValueLockText(t, key), {
 					showToast: true,
 					context: { orderId: order.uuid },
 				});

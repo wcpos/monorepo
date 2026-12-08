@@ -19,6 +19,19 @@ type Payload = { status?: unknown; stored_value?: unknown; meta_data?: MetaDataE
 export const storedValueLockKey = (payload: Payload) =>
 	(orderStoredValue(payload).length ? STORED_VALUE_LOCKED : STORED_VALUE_CHECKING).deny.reasonKey;
 
+/** The lock toast: one literal `t()` per key, so the string extractor keeps both. */
+export function storedValueLockText(
+	t: (key: string) => string,
+	key: ReturnType<typeof storedValueLockKey>
+): string {
+	switch (key) {
+		case 'pos_cart.stored_value_locked':
+			return t('pos_cart.stored_value_locked');
+		case 'pos_checkout.stored_value_still_checking':
+			return t('pos_checkout.stored_value_still_checking');
+	}
+}
+
 const paying = new Set<string>();
 /** Held by the Pay press from the revision read to the confirm answer; returns the release. */
 export function markStoredValuePaying(uuid: string): () => void {
