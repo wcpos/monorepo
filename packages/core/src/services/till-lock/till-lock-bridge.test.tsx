@@ -10,14 +10,14 @@ import { getTillLock, lockTill, resetTillLockForTests } from './till-lock-store'
 const PINS_ON: PinSettings = { cashierPins: true, lockAfter: 'never' };
 let mockSettings: PinSettings = PINS_ON;
 const mockPlatform = { isWeb: true };
-const mockStorePinVerifier = jest.fn(async (_id: number, _verifier: unknown) => undefined);
+const mockStorePinVerifier = jest.fn(async (..._args: unknown[]) => undefined);
 jest.mock('./pin-settings', () => ({
 	...jest.requireActual('./pin-settings'),
 	usePinSettings: () => mockSettings,
 }));
 jest.mock('./verify-pin-offline', () => ({
 	...jest.requireActual('./verify-pin-offline'),
-	storePinVerifier: (id: number, verifier: unknown) => mockStorePinVerifier(id, verifier),
+	storePinVerifier: (...args: unknown[]) => mockStorePinVerifier(...args),
 }));
 jest.mock('@wcpos/utils/platform', () => ({
 	Platform: {
@@ -62,6 +62,8 @@ it('browser till with a PIN starts locked and hands the verifier to storePinVeri
 	const view = render(<TillLockBridge />);
 	expect(getTillLock()).toMatchObject({ locked: true, by: 'amy-uuid' });
 	expect(mockStorePinVerifier).toHaveBeenCalledWith(7, verifier);
+	// A page load never lifts the offline lock: no options argument.
+	expect(mockStorePinVerifier.mock.calls[0]).toHaveLength(2);
 	// Decided once per page load: an unlock is not undone by a later render.
 	act(() => resetTillLockForTests());
 	act(() => lockTill('amy-uuid'));

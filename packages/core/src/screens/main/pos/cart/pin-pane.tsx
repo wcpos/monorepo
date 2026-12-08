@@ -68,7 +68,7 @@ export function PinPane({
 		try {
 			const answer = online ? await verifyPinOnline(http, id, entered) : { kind: 'unreachable' };
 			if (answer.kind === 'ok' && 'verifier' in answer) {
-				await storePinVerifier(id, answer.verifier);
+				await storePinVerifier(id, answer.verifier, { lift: true });
 				return onVerified();
 			}
 			if (answer.kind === 'wrong')

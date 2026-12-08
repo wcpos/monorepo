@@ -1669,6 +1669,7 @@ let mockPinStatus = 'unknown';
 let mockAuthAnswer: unknown = null;
 const mockVerifyOnline = jest.fn();
 const mockVerifyOffline = jest.fn(async (..._args: unknown[]) => 'unavailable');
+const mockStorePinVerifier = jest.fn(async (..._args: unknown[]) => undefined);
 const mockReadSessionPointer = jest.fn();
 const mockHandleLoginSuccess = jest.fn(async (_input: unknown) => undefined);
 jest.mock('../../../../services/till-lock/pin-settings', () => ({
@@ -1676,7 +1677,7 @@ jest.mock('../../../../services/till-lock/pin-settings', () => ({
 	usePinSettings: () => mockPinSettings,
 }));
 jest.mock('../../../../services/till-lock/verify-pin-offline', () => ({
-	storePinVerifier: async () => undefined,
+	storePinVerifier: (...args: unknown[]) => mockStorePinVerifier(...args),
 	verifyPinOffline: (...args: unknown[]) => mockVerifyOffline(...args),
 	pinStatusOnDevice: () => mockPinStatus,
 }));
@@ -1722,6 +1723,7 @@ describe('cashier PINs (roadmap#635)', () => {
 		Object.assign(other, { id: 9 });
 		mockVerifyOnline.mockReset().mockResolvedValue({ kind: 'ok', verifier: null });
 		mockVerifyOffline.mockClear();
+		mockStorePinVerifier.mockClear();
 		mockReadSessionPointer.mockReset().mockResolvedValue({ wpCredentialsID: 'other' });
 		mockHandleLoginSuccess.mockClear();
 		[mockLogin, mockLogout, mockSwitch, mockReplace, mockPush].forEach((fn) => fn.mockClear());
@@ -1793,6 +1795,16 @@ describe('cashier PINs (roadmap#635)', () => {
 		for (const fn of [mockLogin, mockLogout, mockSwitch, mockReplace, mockPush])
 			expect(fn).not.toHaveBeenCalled();
 		expect(mockCart).toBe(cart);
+	});
+
+	it('an online PIN ok stores the verifier with lift', async () => {
+		const verifier = { alg: 'pbkdf2-sha256', iterations: 1000, salt: 'c2FsdA', hash: 'aGFzaA' };
+		mockVerifyOnline.mockResolvedValue({ kind: 'ok', verifier });
+		lockedSheet();
+		fireEvent.click(row('current'));
+		enter('1234');
+		await submit();
+		expect(mockStorePinVerifier).toHaveBeenCalledWith(7, verifier, { lift: true });
 	});
 
 	it("locked: another cashier's correct PIN unlocks and calls login() with that credential", async () => {

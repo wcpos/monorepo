@@ -10,10 +10,12 @@ export async function verifyPinOffline(
 	return 'unavailable';
 }
 
-/** Slice 635B stores it device-locally. 635A: no-op. Never log `verifier`. */
+/** Slice 635B stores it device-locally. 635A: no-op. Never log `verifier`.
+ * `lift` is passed only after an online PIN ok, and resets the offline try count. */
 export async function storePinVerifier(
 	_cashierId: number,
-	_verifier: PinVerifier | null
+	_verifier: PinVerifier | null,
+	_options?: { lift?: boolean }
 ): Promise<void> {}
 
 /** Slice 635B answers from the stored verifier. 635A: always 'unknown'. */
