@@ -20,6 +20,7 @@ import { UnsentChangesBridge } from '@wcpos/core/screens/main/components/unsent-
 import { VariationParentBridge } from '@wcpos/core/screens/main/components/variation-parent-bridge';
 import { RegisterSessionBridge } from '@wcpos/core/services/register-session/bridge';
 import { PermissionsRefreshBridge } from '@wcpos/core/services/permissions-refresh/bridge';
+import { CapabilityResetBridge } from '@wcpos/core/services/permissions-refresh/capability-reset-bridge';
 import { TillLockBridge } from '@wcpos/core/services/till-lock/till-lock-bridge';
 import { ReceiptEmailQueueBridge } from '@wcpos/core/screens/main/receipt/email-queue/bridge';
 import { ExtraDataProvider } from '@wcpos/core/screens/main/contexts/extra-data';
@@ -250,6 +251,11 @@ function AppStack() {
 				<ReceiptEmailQueueBridge />
 				<RegisterSessionBridge />
 				<PermissionsRefreshBridge />
+				<CapabilityResetBridge
+					key={`${wpApiUrl}:${storeID}:${cashierID}`}
+					storeId={storeID}
+					cashierId={cashierID}
+				/>
 				<TillLockBridge />
 				{/* Terminal payment legs poll from here, not from the checkout screen, so
 				    a tab chip can say "Waiting for terminal" while another order is on

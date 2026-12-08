@@ -352,6 +352,35 @@ describe('StoreScopeManager', () => {
 	});
 
 	describe('collection reset', () => {
+		it('afterDrop runs after the drop and before the reset event', async () => {
+			const { manager, fakes } = makeManager();
+			await manager.switchTo('scope-a');
+			const order = fakes.get('scope-a')!.resetCalls;
+			manager.onEvent(({ type }) => {
+				if (type === 'reset') order.push('event');
+			});
+			await manager.resetCollection('scope-a', 'orders', {
+				afterDrop: async () => {
+					order.push('afterDrop');
+				},
+			});
+			expect(order).toEqual(['orders', 'afterDrop', 'event']);
+		});
+
+		it('a throwing afterDrop still emits reset and rethrows', async () => {
+			const { manager, events } = makeManager();
+			await manager.switchTo('scope-a');
+			const error = new Error('restore failed');
+			await expect(
+				manager.resetCollection('scope-a', 'orders', {
+					afterDrop: async () => {
+						throw error;
+					},
+				})
+			).rejects.toBe(error);
+			expect(events.at(-1)).toMatchObject({ type: 'reset', scopeId: 'scope-a', detail: 'orders' });
+		});
+
 		it('stops feeders, drops, and emits exactly one reset event — in order, with no sleeps', async () => {
 			const order: string[] = [];
 			const fakes = new Map<ScopeId, FakeDatabase>();
