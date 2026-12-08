@@ -3228,5 +3228,6 @@
 	"permissions.refused_refund": "You are not allowed to refund sales. Ask a manager.",
 	"permissions.refused_reopen": "You are not allowed to reopen sales. Ask a manager.",
 	"permissions.refused_status": "You are not allowed to change the order status. Ask a manager.",
-	"permissions.refused_kept": "Kept: this sale already has a payment. The store has noted it."
+	"permissions.refused_kept": "Kept: this sale already has a payment. The store has noted it.",
+	"permissions.refused_unnamed": "The store did not save a change you are not allowed to make."
 }

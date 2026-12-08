@@ -66,7 +66,7 @@ it('an unknown not_permitted code shows the store’s message', () => {
 	expect(warn).toHaveBeenCalledWith('Store says no.', toast);
 });
 
-it('an unknown code without a message shows nothing for that entry', () => {
+it('an unknown code without a message still shows a line', () => {
 	render(<PermissionRefusedBridge />);
 	emit(
 		ack([
@@ -74,8 +74,9 @@ it('an unknown code without a message shows nothing for that entry', () => {
 			{ code: 'wcpos_coupon_not_permitted', kept: false },
 		])
 	);
-	expect(warn).toHaveBeenCalledTimes(1);
-	expect(warn).toHaveBeenCalledWith('t:permissions.refused_coupon', toast);
+	expect(warn).toHaveBeenCalledTimes(2);
+	expect(warn).toHaveBeenNthCalledWith(1, 't:permissions.refused_unnamed', toast);
+	expect(warn).toHaveBeenNthCalledWith(2, 't:permissions.refused_coupon', toast);
 });
 
 it('a push with no refused key shows nothing', () => {
