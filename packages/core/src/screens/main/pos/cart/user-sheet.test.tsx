@@ -941,7 +941,29 @@ let mockDrawer = {
 	actions: { startCounting: jest.fn(async () => {}) },
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => mockDrawer,
+	useRegisterSession: () => {
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		const facts = {
+			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			sessionsOn: true,
+			loaded: mockDrawer.loaded,
+			session: mockDrawer.session,
+			countingHere: mockDrawer.countingHere,
+			refusedClose: !!(mockDrawer as { refusedClose?: boolean }).refusedClose,
+		};
+		return {
+			...mockDrawer,
+			state: deriveRegisterState(facts),
+			allowed: deriveRegisterAllowed({
+				...facts,
+				canManageCash: mockDrawer.canManageCash,
+				figuresPending: mockDrawer.figuresPending,
+				sessionUnreachable: false,
+			}),
+		};
+	},
 }));
 describe('drawer door', () => {
 	const onOpenChange = jest.fn();

@@ -180,8 +180,9 @@ export function useRegisterSession() {
 			countingHere,
 			refusedClose,
 		}),
-		/** What the cashier may do here; the register panel and the count pane read it. */
+		/** What the cashier may do here; the register panel, count pane and cashier sheet read it. */
 		allowed: deriveRegisterAllowed({
+			binding,
 			session,
 			countingHere,
 			refusedClose,
