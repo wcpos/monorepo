@@ -6,7 +6,7 @@ import { Slot } from '@rn-primitives/slot';
 
 import { fieldBox } from '../field-box';
 import { getDisplayLabel, getDisplayLabelEllipsis, toggleMultiValue } from '../lib/multi-select';
-import { AnchoredOverlay } from '../lib/overlay';
+import { AnchoredOverlay, type TriggerFit } from '../lib/overlay';
 import { cn } from '../lib/utils';
 import { MenuRow } from '../menu-row';
 import { POPOVER_ANCHOR } from '../popover/anchor';
@@ -132,8 +132,9 @@ function SelectMultiValue({
 
 function SelectMultiContent({
 	children,
+	fit,
 	...props
-}: PopoverPrimitive.ContentProps & { portalHost?: string; inline?: boolean }) {
+}: PopoverPrimitive.ContentProps & { portalHost?: string; inline?: boolean; fit?: TriggerFit }) {
 	const context = useMultiSelectContext();
 	// The popover root owns the open state; the multi context mirrors it. A dismiss must go
 	// through the root, or the trigger's next press closes a popover that is already hidden.
@@ -145,6 +146,7 @@ function SelectMultiContent({
 			open={open}
 			onOpenChange={onOpenChange}
 			size="max-h-96 min-w-32 p-1.5"
+			fit={fit}
 			content={{
 				align: 'start',
 				...props,

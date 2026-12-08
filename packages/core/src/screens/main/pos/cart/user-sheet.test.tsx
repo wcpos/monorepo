@@ -260,7 +260,7 @@ jest.mock('../../../../contexts/app-state', () => ({
 let mockT: (key: string, options?: Record<string, unknown>) => string = (key) => key;
 jest.mock('../../../../contexts/translations', () => ({ useT: () => mockT }));
 let mockAwaitingStore = 0;
-const mockOpenOrdersHandle = { subscribe: () => () => {}, value: { count: 0 } };
+const mockOpenOrdersHandle = { subscribe: () => () => {}, value: { count: 0, hits: [] } };
 const mockUseOpenOrdersHandle = jest.fn((..._args: unknown[]) => mockOpenOrdersHandle);
 jest.mock('../contexts/current-order/use-open-orders-handle', () => ({
 	useOpenOrdersHandle: (...args: unknown[]) => mockUseOpenOrdersHandle(...args),
@@ -941,7 +941,29 @@ let mockDrawer = {
 	actions: { startCounting: jest.fn(async () => {}) },
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => mockDrawer,
+	useRegisterSession: () => {
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		const facts = {
+			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			sessionsOn: true,
+			loaded: mockDrawer.loaded,
+			session: mockDrawer.session,
+			countingHere: mockDrawer.countingHere,
+			refusedClose: !!(mockDrawer as { refusedClose?: boolean }).refusedClose,
+		};
+		return {
+			...mockDrawer,
+			state: deriveRegisterState(facts),
+			allowed: deriveRegisterAllowed({
+				...facts,
+				canManageCash: mockDrawer.canManageCash,
+				figuresPending: mockDrawer.figuresPending,
+				sessionUnreachable: false,
+			}),
+		};
+	},
 }));
 describe('drawer door', () => {
 	const onOpenChange = jest.fn();
@@ -1363,6 +1385,34 @@ describe('switch confirmations and guards', () => {
 				expect(screen.getByTestId(id).getAttribute('aria-disabled')).not.toBe('true');
 		} finally {
 			mockDrawer.countingHere = previous;
+		}
+	});
+	// Pins today's sheet, unruled: the cart treats this as the till's own count (#2016) and asks for
+	// the count pane, while the sheet reads only the count mark, which went with the close.
+	it('a close the store refused back at counting reads as open here: register door, rows free', () => {
+		const previous = mockDrawer;
+		mockDrawer = {
+			...mockDrawer,
+			session: { ...mockDrawer.session!, status: 'counting' },
+			countingHere: false,
+			refusedClose: true,
+		} as typeof mockDrawer;
+		const onOpenRegister = jest.fn();
+		try {
+			render(<UserSheet open onOpenChange={jest.fn()} onOpenRegister={onOpenRegister} />);
+			expect(screen.getByTestId('user-sheet-drawer-verbs').textContent).toBe(
+				'Pay in · Pay out · Close register'
+			);
+			expect(screen.getByTestId('user-sheet-user-other').getAttribute('aria-disabled')).not.toBe(
+				'true'
+			);
+			expect(screen.getByTestId('user-sheet-switch-user').textContent).not.toContain(
+				'Finish or abandon the count first'
+			);
+			fireEvent.click(screen.getByTestId('user-sheet-drawer'));
+			expect(onOpenRegister).toHaveBeenLastCalledWith('register');
+		} finally {
+			mockDrawer = previous;
 		}
 	});
 	it('offline: store rows are held and Another account is hidden, a saved cashier is not', async () => {

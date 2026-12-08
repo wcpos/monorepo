@@ -1,6 +1,11 @@
 /** @jest-environment node */
 
-import { createSignalingClient, type HttpFunction } from './signaling-client';
+import {
+	createSignalingClient,
+	DISPLAY_KEY_PATTERN,
+	type HttpFunction,
+	makeDisplayKey,
+} from './signaling-client';
 
 test('uses the display mailbox routes with the expected request shapes', async () => {
 	const http = jest.fn(async (request) => {
@@ -9,7 +14,7 @@ test('uses the display mailbox routes with the expected request shapes', async (
 			return { data: { messages: [] } };
 		return { data: { code: '123456', expires_at: 1788433200 } };
 	}) as jest.MockedFunction<HttpFunction>;
-	const client = createSignalingClient('/wcpos/v2/display/', http);
+	const client = createSignalingClient('/wcpos/v2/display/', http, null);
 
 	await client.mintPairingCode('device-1', 7);
 	await client.listDisplays('device-1');
@@ -57,7 +62,7 @@ test('uses the display mailbox routes with the expected request shapes', async (
 test('postSignal returns the server signal id, or null when the body has none', async () => {
 	const bodies: unknown[] = [{ id: 42 }, {}, { id: '42' }, null];
 	const http = jest.fn(async () => ({ data: bodies.shift() })) as unknown as HttpFunction;
-	const client = createSignalingClient('/wcpos/v2/display', http);
+	const client = createSignalingClient('/wcpos/v2/display', http, null);
 	const post = () =>
 		client.postSignal('display-1', {
 			from: 'pos:device-1',
@@ -68,4 +73,44 @@ test('postSignal returns the server signal id, or null when the body has none', 
 		});
 
 	expect([await post(), await post(), await post(), await post()]).toEqual([42, null, null, null]);
+});
+
+test('sends the display key header on all five calls under contract 2', async () => {
+	const key = 'k'.repeat(43);
+	const http = jest.fn().mockResolvedValue({ data: { messages: [] } });
+	const client = createSignalingClient('display', http, key);
+	await client.mintPairingCode('pos', 7);
+	await client.listDisplays('pos');
+	await client.readSignals('screen', 0);
+	await client.postSignal('screen', {
+		from: 'pos',
+		to: 'display',
+		type: 'bye',
+		session: '1',
+		body: {},
+	});
+	await client.forget('screen', 'pos');
+	expect(http).toHaveBeenCalledTimes(5);
+	for (const [{ headers, ...rest }] of http.mock.calls) {
+		expect(headers).toEqual({ 'X-WCPOS-Display-Key': key });
+		expect(JSON.stringify(rest)).not.toContain(key);
+	}
+});
+
+test('refuses an invalid display key without echoing it', () => {
+	for (const key of ['', 'short-key']) {
+		const create = () => createSignalingClient('display', jest.fn(), key);
+		expect(create).toThrow(/^Customer display key is not valid$/);
+		if (key) expect(create).not.toThrow(key);
+	}
+});
+
+test('makes a 43-character base64url key from 43 bytes', () => {
+	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+	const key = makeDisplayKey(Uint8Array.from({ length: 43 }, (_, index) => index));
+	expect(key).toMatch(DISPLAY_KEY_PATTERN);
+	expect(key).toBe(alphabet.slice(0, 43));
+	expect(() => makeDisplayKey(new Uint8Array(32))).toThrow(
+		'Customer display key needs 43 random bytes'
+	);
 });

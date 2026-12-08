@@ -62,6 +62,7 @@ describe('CustomerDisplayService ICE servers', () => {
 			return { data: {} as T };
 		};
 		const service = new CustomerDisplayService({
+			posKey: null,
 			http,
 			deviceId: 'device-1',
 			storeId: 7,
@@ -124,6 +125,7 @@ describe('CustomerDisplayService ICE servers', () => {
 			return { data: {} as T };
 		};
 		const service = new CustomerDisplayService({
+			posKey: null,
 			http,
 			deviceId: 'device-1',
 			storeId: 7,

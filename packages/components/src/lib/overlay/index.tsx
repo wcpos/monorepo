@@ -45,7 +45,10 @@ import {
 	SHEET_RISE,
 } from '../motion';
 import { SheetFocusScope } from './sheet-focus-scope';
+import { type TriggerFit, useTriggerFit } from './trigger-width';
 import { cn } from '../utils';
+
+export { TriggerWidthScope, useTriggerLayout, type TriggerFit } from './trigger-width';
 /** The shell's platform verdict; consumers branch on this, never on `Platform` themselves. */
 export const isWeb = Platform.OS === 'web';
 /**
@@ -753,6 +756,11 @@ export type AnchoredOverlayProps = {
 	list?: 'menu' | 'group';
 	/** Web, anchored: a press outside the panel closes it and reaches nothing underneath (#2313). */
 	outsidePress?: boolean;
+	/**
+	 * The anchored panel against the trigger measured in its `TriggerWidthScope` (`TriggerFit`);
+	 * unset, the panel's own size. The sheet is `w-full` either way. A caller's style comes after it.
+	 */
+	fit?: TriggerFit;
 };
 /**
  * Every menu, select and popover on a trigger: on a phone the bottom sheet, else the primitive's
@@ -767,8 +775,10 @@ export function AnchoredOverlay({
 	sheetStyle,
 	list,
 	outsidePress,
+	fit,
 }: AnchoredOverlayProps) {
 	const { className, testID, inline, portalHost, children, insets, ...position } = content;
+	const fitted = useTriggerFit(fit);
 	const phone = useIsPhone();
 	const { height: stripHeight } = useTitleBarStrip();
 	// The primitives' name for Radix's collisionPadding: a menu never slides over the title bar,
@@ -806,11 +816,15 @@ export function AnchoredOverlay({
 					<anchor.Content
 						{...(collision ? { insets: collision } : null)}
 						{...position}
+						{...(fitted.style && {
+							style: position.style ? [fitted.style, position.style] : fitted.style,
+						})}
 						testID={testID}
 						className={cn(
 							OVERLAY_PANEL.anchored,
 							'z-50',
 							size,
+							fitted.className,
 							open ? OVERLAY_MOTION.anchored.enter : OVERLAY_MOTION.anchored.exit,
 							className
 						)}

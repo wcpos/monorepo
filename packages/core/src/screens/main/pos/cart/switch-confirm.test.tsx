@@ -8,6 +8,7 @@ import type { UserDatabase } from '@wcpos/database';
 import { readRegister, type RegisterDocument } from '@wcpos/query/register-session';
 import { PENDING_USER_DB_READ } from '@wcpos/query/user-db';
 import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
+import { withAwaitingCustomer } from '@wcpos/order-math';
 
 import { recordCarriedFrom } from '../../../../../../query/src/register-session/register-document';
 import { createTestT } from '../../../../../jest/translate';
@@ -179,6 +180,8 @@ jest.mock('@wcpos/query', () => ({
 	observeCashierSalesTotal: jest.fn(
 		jest.requireActual('../../../../../../query/src/reads/cashier-sales').observeCashierSalesTotal
 	),
+	isSentAwayFromTill: jest.requireActual('../../../../../../query/src/open-orders-scope')
+		.isSentAwayFromTill,
 }));
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({ login: mockLogin, store: { timezone: mockStoreTimezone } }),
@@ -297,7 +300,12 @@ let mockDirectoryY: {
 };
 // The open-orders handle as the confirm reads it: one stable handle, a snapshot swapped whole
 // (useSyncExternalStore needs the same object back until the store changes).
-const mockOpenOrdersHandle = { subscribe: () => () => {}, value: { count: 0 } };
+const openCarts = (n: number, meta_data: unknown[] = [], status = 'pos-open') =>
+	Array.from({ length: n }, (_, i) => ({
+		id: `c${i}`,
+		record: { payload: { status, meta_data } },
+	}));
+const mockOpenOrdersHandle = { subscribe: () => () => {}, value: { count: 0, hits: openCarts(0) } };
 jest.mock('../contexts/current-order/use-open-orders-handle', () => ({
 	useOpenOrdersHandle: jest.fn(() => mockOpenOrdersHandle),
 }));
@@ -313,7 +321,34 @@ let mockDrawer = {
 	canManageCash: true,
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => mockDrawer,
+	useRegisterSession: () => {
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		const facts = {
+			binding: {
+				status: mockDrawer.binding.status,
+				failed: false,
+				retrying:
+					(mockDrawer.binding as { retrying?: false | 'none' | 'failed' }).retrying ?? false,
+			},
+			sessionsOn: true,
+			loaded: true,
+			session: mockDrawer.session,
+			countingHere: false,
+			refusedClose: false,
+		};
+		return {
+			...mockDrawer,
+			state: deriveRegisterState(facts),
+			allowed: deriveRegisterAllowed({
+				...facts,
+				canManageCash: mockDrawer.canManageCash,
+				figuresPending: mockDrawer.figuresPending,
+				sessionUnreachable: false,
+			}),
+		};
+	},
 }));
 
 const amy = { uuid: 'amy', display_name: 'Amy Okafor' } as Extract<
@@ -338,7 +373,7 @@ const show = (request: SwitchRequest | null) =>
 		</OverlayHostProvider>
 	);
 beforeEach(() => {
-	mockOpenOrdersHandle.value = { count: 0 };
+	mockOpenOrdersHandle.value = { count: 0, hits: openCarts(0) };
 	mockAwaitingStore = 0;
 	mockDrawer.figuresPending = false;
 	mockDrawer.unsyncedCount = 0;
@@ -354,7 +389,7 @@ it('renders nothing while there is no request', () => {
 	expect(screen.queryByTestId('switch-confirm')).toBeNull();
 });
 it('hand over: the tiles, the waiting notice and the verb', () => {
-	mockOpenOrdersHandle.value = { count: 2 };
+	mockOpenOrdersHandle.value = { count: 2, hits: openCarts(2) };
 	mockAwaitingStore = 1;
 	show({ kind: 'cashier', credential: amy });
 	expect(screen.getByTestId('switch-confirm').textContent).toContain(
@@ -376,6 +411,23 @@ it('hand over: the tiles, the waiting notice and the verb', () => {
 	fireEvent.click(screen.getByTestId('switch-confirm-confirm'));
 	expect(onConfirm).toHaveBeenCalledWith({ kind: 'cashier', credential: amy });
 	expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+it('hand over: a sent order beside one open cart counts 1, not 2 (#3999)', () => {
+	const sent = withAwaitingCustomer([], {
+		method_id: 'wcpos_email_invoice',
+		attempt_id: 'invoice-1',
+		destination: 'a@b.c',
+		sent_at_gmt: '2026-12-05T10:00:00Z',
+		cashier_id: 7,
+	});
+	mockOpenOrdersHandle.value = {
+		count: 2,
+		hits: [...openCarts(1), ...openCarts(1, sent, 'pending')],
+	};
+	show({ kind: 'cashier', credential: amy });
+	expect(screen.getByTestId('switch-confirm-waits').textContent).toBe(
+		'Waits here for you1 open cart'
+	);
 });
 it('hand over: no notice when nothing waits', () => {
 	show({ kind: 'cashier', credential: amy });
@@ -565,6 +617,26 @@ it.each(['offline', 'open target', 'unknown target', 'closed source', 'counting 
 		}
 	}
 );
+// CodeRabbit (pullrequestreview-6233641521): a directory retry still in flight while a binding
+// sync has bound the register and its open session has loaded. The register state reads `gate`
+// there; the confirm offers what it offers any bound, open drawer.
+it('offers the hand-over slip and the carry for a bound open drawer while a directory retry runs', () => {
+	const original = mockDrawer;
+	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };
+	mockDrawer = { ...original, binding: { ...original.binding, retrying: 'none' } as never };
+	try {
+		const { unmount } = show({ kind: 'cashier', credential: amy });
+		expect(screen.getByTestId('switch-confirm-handover')).toBeTruthy();
+		unmount();
+		show({ kind: 'store', store });
+		expect(screen.getByTestId('switch-confirm-carry')).toBeTruthy();
+		expect(screen.getByTestId('switch-confirm-carry-take').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+	} finally {
+		mockDrawer = original;
+	}
+});
 it('offers no carry without the cash permission', () => {
 	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };
 	mockDrawer.canManageCash = false;

@@ -367,7 +367,7 @@ export class EngineOrderRepository {
 		// Promote the filter/sort columns at the single storage boundary so the in-flight OrderDocument
 		// stays free of storage concerns and every stored order is queryable by the indexed columns.
 		// The resident's own revision facts ride the comparison, so an unchanged pull stays
-		// skipped; a document actually written is stamped as adopted now. A corrective refresh
+		// skipped; a document actually written is stamped as adopted. A corrective refresh
 		// (`readopt`) writes even under an equal stamp (ADR 0040 §1.3).
 		const pulled = materialized.map(({ storedDocument }) => {
 			const document = withOrderColumns(storedDocument);
@@ -376,7 +376,10 @@ export class EngineOrderRepository {
 		});
 		const readopt = (document: { remoteId: unknown }) =>
 			readoptRequested(this.db, document.remoteId);
-		const adoptedAt = Date.now();
+		// A pull's document is as old as its request, not its landing: dated at the write, a read sent
+		// before a money answer and landing after it would hold that answer (`holdsDocument`) and
+		// refuse the refresh sent after the answer (`holdsNewerDocument`).
+		const adoptedAt = context?.source === 'pull' ? context.requestedAt : Date.now();
 		let changed = [
 			...withoutUnchanged(
 				this.db.orders,

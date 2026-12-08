@@ -29,6 +29,7 @@ const CONNECTED_POLL_MS = 5_000;
 export interface CustomerDisplayServiceOptions {
 	http: HttpFunction;
 	deviceId: string;
+	posKey: string | null;
 	storeId: number;
 	siteRestRoot: string;
 	createPeer?: () => OffererPeer;
@@ -61,7 +62,7 @@ export class CustomerDisplayService {
 
 	constructor(options: CustomerDisplayServiceOptions) {
 		this.options = options;
-		this.signaling = createSignalingClient(options.siteRestRoot, options.http);
+		this.signaling = createSignalingClient(options.siteRestRoot, options.http, options.posKey);
 	}
 	start(): void {
 		void this.refreshDisplays().catch((error) => {

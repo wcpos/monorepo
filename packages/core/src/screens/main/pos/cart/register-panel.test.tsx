@@ -123,6 +123,17 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		allowed: jest
+			.requireActual('../../../../services/register-session/register-state')
+			.deriveRegisterAllowed({
+				binding: { status: 'bound' },
+				session: currentSession,
+				countingHere: mockCountingHere,
+				refusedClose: mockRefusedClose,
+				canManageCash: mockCanManageCash,
+				figuresPending: currentFiguresPending,
+				sessionUnreachable: mockUnreachable,
+			}),
 		overdue: mockOverdue,
 		closeTime: '17:30',
 		figuresPending: currentFiguresPending,
@@ -1344,7 +1355,7 @@ it('closed without a closure or refused movement renders nothing', () => {
 });
 
 const mockBackToSelling = jest.fn(async () => undefined);
-const mockOpenCarts = { count: 0 };
+const mockOpenCarts = { count: 0, hits: [] };
 jest.mock('../contexts/current-order/use-open-orders-handle', () => ({
 	useOpenOrdersHandle: () => ({ subscribe: () => () => {}, value: mockOpenCarts }),
 }));

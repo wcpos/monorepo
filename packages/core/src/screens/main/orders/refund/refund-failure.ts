@@ -18,6 +18,8 @@ export interface RefundFailureReport {
 	text2?: string;
 	/** The money went back although the store kept no record: leave the form so no retry is offered. */
 	refunded?: true;
+	/** The provider refused and nothing was returned: the cashier may refund the same amount as cash */
+	offerCash?: true;
 }
 
 /**
@@ -125,6 +127,16 @@ export function classifyRefundFailure(error: unknown, t: Translate): RefundFailu
 			code: ERROR_CODES.RECORD_INVALID_FIELD,
 			title: t('orders.refund_unverified_payment'),
 			text2: t('orders.refund_unverified_payment_check'),
+		};
+	}
+	const refused = response?.status === 422 && body?.code === 'wcpos_refund_refused';
+	if (refused && body.data?.reason === 'provider_refused') {
+		return {
+			level: 'warn',
+			code: ERROR_CODES.RECORD_INVALID_FIELD,
+			title: extractErrorMessage(response.data, t('orders.refund_failed')),
+			text2: t('orders.refund_provider_refused_check'),
+			offerCash: true,
 		};
 	}
 	if (response && isRefusal(status)) {
