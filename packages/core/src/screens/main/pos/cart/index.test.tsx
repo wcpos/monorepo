@@ -64,7 +64,6 @@ let mockSession: {
 	sessionsOn: boolean;
 	loaded?: boolean;
 	countingHere?: boolean;
-	countingElsewhere?: boolean;
 	refusedClose?: boolean;
 	overdue?: boolean;
 	canManageCash?: boolean;
@@ -253,7 +252,6 @@ it.each([true, false])('keeps the cart only for this device’s count (countingH
 		session: { id: 's', status: 'counting' },
 		sessionsOn: true,
 		countingHere: here,
-		countingElsewhere: !here,
 	};
 	try {
 		render(<OpenOrders isColumn />);
