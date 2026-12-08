@@ -32,6 +32,8 @@ interface MockPrompt {
 }
 const mockPromptAsync = jest.fn();
 const mockPrompts: MockPrompt[] = [];
+// Readiness an instance takes when it first renders.
+const mockReadiness = { next: true };
 jest.mock('../../../../hooks/use-wcpos-auth', () => {
 	// eslint-disable-next-line @typescript-eslint/no-require-imports
 	const React = require('react');
@@ -39,7 +41,10 @@ jest.mock('../../../../hooks/use-wcpos-auth', () => {
 		// Per instance: each caller keeps its own response, like the real platforms.
 		useWcposAuth: () => {
 			const [response, setResponse] = React.useState(null);
+			const [isReady] = React.useState(mockReadiness.next);
 			const promptAsync = React.useCallback(() => {
+				// Web and native return at once, opening nothing, while the request is null.
+				if (!isReady) return Promise.resolve(undefined);
 				mockPromptAsync();
 				return new Promise((resolve, reject) => {
 					mockPrompts.push({
@@ -50,8 +55,8 @@ jest.mock('../../../../hooks/use-wcpos-auth', () => {
 						reject,
 					});
 				});
-			}, []);
-			return { isReady: true, response, promptAsync };
+			}, [isReady]);
+			return { isReady, response, promptAsync };
 		},
 	};
 });
@@ -88,6 +93,7 @@ describe('useSessionLoginFlow shared in-flight guard', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		mockPrompts.length = 0;
+		mockReadiness.next = true;
 	});
 
 	it('five concurrent refresh failures open one prompt', async () => {
@@ -115,6 +121,16 @@ describe('useSessionLoginFlow shared in-flight guard', () => {
 			triggers = instances.map((result) => result.current.triggerAuthFlow());
 		});
 
+		// Every caller, joiners included, waits for the prompt in flight.
+		const continued = triggers.map(() => false);
+		triggers.forEach((trigger, index) => {
+			void trigger.then(() => {
+				continued[index] = true;
+			});
+		});
+		await act(async () => {});
+		expect(continued).toEqual([false, false, false, false, false]);
+
 		let settled: void[] = [];
 		await act(async () => {
 			mockPrompts[0].settle({
@@ -125,6 +141,7 @@ describe('useSessionLoginFlow shared in-flight guard', () => {
 		});
 
 		expect(settled).toHaveLength(5);
+		expect(continued).toEqual([true, true, true, true, true]);
 		await waitFor(() => expect(authLogger.success).toHaveBeenCalledTimes(1));
 		expect(mockHandleLoginSuccess).toHaveBeenCalledTimes(1);
 		expect(mockSessionRestored).toHaveBeenCalledTimes(1);
@@ -199,6 +216,26 @@ describe('useSessionLoginFlow shared in-flight guard', () => {
 		await act(async () => {
 			mockPrompts[1].settle({ type: 'cancel' });
 			await later;
+		});
+	});
+
+	it('a client that is not ready never holds the guard for a ready one', async () => {
+		mockReadiness.next = false;
+		const [notReady] = renderInstances(1);
+		mockReadiness.next = true;
+		const [ready] = renderInstances(1);
+
+		let triggers: Promise<void>[] = [];
+		act(() => {
+			triggers = [notReady.current.triggerAuthFlow(), ready.current.triggerAuthFlow()];
+		});
+
+		expect(mockPromptAsync).toHaveBeenCalledTimes(1);
+		expect(mockPrompts).toHaveLength(1);
+
+		await act(async () => {
+			mockPrompts[0].settle({ type: 'cancel' });
+			await Promise.all(triggers);
 		});
 	});
 

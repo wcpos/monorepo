@@ -45,15 +45,17 @@ export const useSessionLoginFlow = (
 		() => ({ wcpos_login_url: site.wcpos_login_url ?? '', name: site.name ?? '' }),
 		[site.wcpos_login_url, site.name]
 	);
-	const { response, promptAsync } = useWcposAuth({ site: authSite });
+	const { response, promptAsync, isReady } = useWcposAuth({ site: authSite });
 
 	// Keep a ref so the error handler always calls the latest promptAsync.
 	// The ref write is done in an effect (not during render) to avoid mutating a
 	// ref during render.
 	const promptAsyncRef = React.useRef(promptAsync);
+	const isReadyRef = React.useRef(isReady);
 	React.useEffect(() => {
 		promptAsyncRef.current = promptAsync;
-	}, [promptAsync]);
+		isReadyRef.current = isReady;
+	}, [promptAsync, isReady]);
 
 	/**
 	 * Trigger OAuth flow directly — no state-as-trigger intermediate.
@@ -62,6 +64,12 @@ export const useSessionLoginFlow = (
 	 */
 	const authKey = siteAuthKey(site);
 	const triggerAuthFlow = React.useCallback((): Promise<void> => {
+		// With no auth request yet, promptAsync returns at once: claiming the guard
+		// here would hand every joiner a prompt that never opens.
+		if (!isReadyRef.current) {
+			authLogger.debug('OAuth request not ready, leaving the login guard to a ready client');
+			return Promise.resolve();
+		}
 		const inFlight = inFlightAuthFlows.get(authKey);
 		if (inFlight) {
 			authLogger.debug('OAuth flow already in flight, joining it');
