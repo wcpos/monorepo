@@ -14,11 +14,18 @@ import type { Site, WPCredentials } from './types';
 
 const authLogger = getLogger(['wcpos', 'auth', 'error']);
 
+// Module level, not per hook instance: a per-instance guard let N mounted REST clients open N login prompts (Electron windows) on one expired session (2026-12-08).
+const inFlightAuthFlows = new Map<string, Promise<void>>();
+
+// One key per site, so concurrent callers for the same site join one flow and another site opens its own.
+const siteAuthKey = (site: Site): string =>
+	site.wcpos_login_url || site.wcpos_api_url || site.name || '';
+
 export const useSessionLoginFlow = (
 	site: Site,
 	wpCredentials: WPCredentials,
 	onUserMismatch?: () => void | Promise<void>
-): { triggerAuthFlow: () => void } => {
+): { triggerAuthFlow: () => Promise<void> } => {
 	const { handleLoginSuccess } = useLoginHandler(site as any);
 	const t = useT();
 	// Not destructured: ADR 0033's seam fences engine handles held in UI locals.
@@ -43,25 +50,27 @@ export const useSessionLoginFlow = (
 	// Keep a ref so the error handler always calls the latest promptAsync.
 	// The ref write is done in an effect (not during render) to avoid mutating a
 	// ref during render.
-	const authFlowInFlightRef = React.useRef(false);
 	const promptAsyncRef = React.useRef(promptAsync);
 	React.useEffect(() => {
 		promptAsyncRef.current = promptAsync;
 	}, [promptAsync]);
 
 	/**
-	 * Trigger OAuth flow directly — no state-as-trigger intermediate
+	 * Trigger OAuth flow directly — no state-as-trigger intermediate.
+	 * Concurrent callers for the same site join the flow already open; the
+	 * returned promise always resolves once that flow settles.
 	 */
-	const triggerAuthFlow = React.useCallback(() => {
-		if (authFlowInFlightRef.current) {
-			authLogger.debug('OAuth flow already in flight, skipping');
-			return;
+	const authKey = siteAuthKey(site);
+	const triggerAuthFlow = React.useCallback((): Promise<void> => {
+		const inFlight = inFlightAuthFlows.get(authKey);
+		if (inFlight) {
+			authLogger.debug('OAuth flow already in flight, joining it');
+			return inFlight;
 		}
-		authFlowInFlightRef.current = true;
 		authLogger.debug('Triggering OAuth flow', {
 			context: { siteName: site.name },
 		});
-		promptAsyncRef
+		const flow: Promise<void> = promptAsyncRef
 			.current()
 			.then((result) => {
 				authLogger.debug('promptAsync resolved', {
@@ -79,9 +88,13 @@ export const useSessionLoginFlow = (
 				});
 			})
 			.finally(() => {
-				authFlowInFlightRef.current = false;
+				if (inFlightAuthFlows.get(authKey) === flow) {
+					inFlightAuthFlows.delete(authKey);
+				}
 			});
-	}, [site.name]);
+		inFlightAuthFlows.set(authKey, flow);
+		return flow;
+	}, [authKey, site.name]);
 
 	// ============================================================================
 	// EFFECT: Process OAuth response

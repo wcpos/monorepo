@@ -153,7 +153,7 @@ export const useAuthErrorHandler = (
 				if (isRefreshTokenInvalid) {
 					// Session expired - immediate OAuth is appropriate
 					authLogger.debug('Refresh token is invalid, launching OAuth flow');
-					triggerAuthFlow();
+					void triggerAuthFlow();
 				} else if ((error as any).blockCode === PREFLIGHT_BLOCK.AUTH_REQUIRED) {
 					// Pre-flight block (user may have cancelled previously)
 					// Show toast with [Login] button instead of auto-launching
@@ -164,7 +164,7 @@ export const useAuthErrorHandler = (
 						toast: {
 							action: {
 								label: 'Login',
-								onClick: () => triggerAuthFlow(),
+								onClick: () => void triggerAuthFlow(),
 							},
 						},
 						code: ERROR_CODES.SESSION_EXPIRED,
@@ -175,7 +175,7 @@ export const useAuthErrorHandler = (
 				} else {
 					// Unknown auth failure - try OAuth
 					authLogger.debug('Token refresh failed, attempting OAuth flow');
-					triggerAuthFlow();
+					void triggerAuthFlow();
 				}
 				// Throw CanceledError to:
 				// 1. Stop the error handler chain
