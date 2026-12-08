@@ -168,8 +168,6 @@ export function useRegisterSession() {
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
 		countingHere,
-		// The close cleared the count mark; a close the store refused is still this till's count.
-		countingElsewhere: !!session && session.status === 'counting' && !countingHere && !refusedClose,
 		refusedClose,
 		/** What the till shows for this register; the cart column reads it. */
 		state: deriveRegisterState({
