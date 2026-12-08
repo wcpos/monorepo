@@ -381,6 +381,7 @@ function EditOrderFormFields({ order }: Props) {
 			reportPushFailure(mutationLogger, intent?.failure ?? 'Failed to update order', error, {
 				title: t('common.failed_to_save_order'),
 				...(pending ? { stillSendingTitle: t('common.order_still_sending') } : {}),
+				messageFor: t,
 				context: { orderId: order.getLatest().payload.id },
 			});
 			return pending ? ('pending' as const) : undefined;

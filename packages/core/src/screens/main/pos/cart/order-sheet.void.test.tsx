@@ -177,6 +177,7 @@ describe('OrderSheet void', () => {
 		mockAwaitCalls = [];
 		mockConnectivity = 'online';
 		mockShownOrderUuid = 'order-1';
+		mockRefusal.reason = 'woocommerce_rest_cannot_delete';
 		mockFindEngineResident.mockResolvedValue({});
 		mockPatchEngineResident.mockResolvedValue({
 			// RxDB returns a *Proxy* from `get()` for object-valued paths, and a Proxy
@@ -260,6 +261,47 @@ describe('OrderSheet void', () => {
 		// leaves the kept order for a blank one.
 		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
 		expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+	});
+
+	it('a permission-refused void keeps the sale and says why', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith('permissions.refused_void', {
+				showToast: true,
+				toast: { type: 'error' },
+				context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: 'order-1' },
+			})
+		);
+		// No "removed", no Undo, no conversion to cancelled, and the cart keeps the order.
+		expect(mockCartLogger.success).not.toHaveBeenCalled();
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+		// The refused delete's dead letter is settled, as for a kept-cancelled void.
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
+	});
+
+	it('a late permission refusal says why and never converts the sale', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['timeout', 'rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'permissions.refused_void',
+				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+			)
+		);
+		expect(mockCartLogger.success.mock.calls.map(([message]) => message)).toEqual([
+			'pos_cart.order_removed',
+		]);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
 	});
 
 	it('Undo of a kept-cancelled void selects the order again', async () => {

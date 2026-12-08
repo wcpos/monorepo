@@ -12,7 +12,13 @@ import {
 	WriteOutcomeError,
 } from '@wcpos/query';
 import { boundRegisterIdOf } from '@wcpos/query/register-session';
-import { MONEY_ANSWER_CODES, NO_STORE, POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
+import {
+	MONEY_ANSWER_CODES,
+	NO_STORE,
+	permissionRefusalOf,
+	POS_META_KEYS,
+	wooMetaCarrier,
+} from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { useRegister } from '../../../services/register/use-register';
@@ -80,6 +86,16 @@ export function useReopenOrder(order: EngineRecord<'orders'>) {
 	 */
 	const reportRefusal = React.useCallback(
 		(error: WriteOutcomeError) => {
+			// The store refused the cashier the reopen (roadmap#627): the table's one line says why.
+			const permission = permissionRefusalOf(error.reason);
+			if (permission) {
+				logger.debug('Reopen refused', {
+					showToast: true,
+					toast: { title: t(permission.messageKey), type: 'error' },
+					context: { orderId: order.uuid, reason: error.reason ?? null },
+				});
+				return;
+			}
 			// The refusal names the work in motion by its ledger row or by its gateway attempt.
 			const paymentId = error.data?.payment_id;
 			const attemptId = error.data?.attempt_id;

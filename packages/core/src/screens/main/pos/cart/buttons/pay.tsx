@@ -204,6 +204,7 @@ export function PayButton() {
 				stillSendingTitle: t('pos_cart.checkout_still_sending'),
 				// SYNC191's "nothing to do" would contradict the title's "press Checkout again".
 				stillSendingText2: t('pos_cart.checkout_still_sending_hint'),
+				messageFor: t,
 			});
 		} finally {
 			if (!tenderFlow) clearOrderSaving(uuid);

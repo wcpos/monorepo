@@ -1,4 +1,5 @@
 import { WriteDeferredError, WriteOutcomeError, WriteOutcomeTimeoutError } from '@wcpos/query';
+import { permissionRefusalOf } from '@wcpos/sync-core';
 import { getErrorMessage } from '@wcpos/utils/logger';
 import {
 	ERROR_CATALOGUE,
@@ -63,6 +64,11 @@ interface PushFailureReport {
 	 * not SYNC191's "nothing to do" — Pay's is "press Checkout again".
 	 */
 	stillSendingText2?: string;
+	/**
+	 * Translates a catalogue key: a store refusal for the cashier's permission (roadmap#627)
+	 * toasts the app's own line for its code. Without it, the store's sentence is shown.
+	 */
+	messageFor?: (key: string) => string;
 	context?: Record<string, unknown>;
 }
 
@@ -85,14 +91,23 @@ export function reportPushFailure(
 		title,
 		stillSendingTitle,
 		stillSendingText2,
+		messageFor,
 		context,
 	}: PushFailureReport
 ): void {
-	const code = pushFailureCode(error, fallback);
+	// A refusal for the cashier's permission is the role code whatever its status, and its toast
+	// is the app's one line for the code; the store's sentence only when no translator was given.
+	const permission = error instanceof WriteOutcomeError ? permissionRefusalOf(error.reason) : null;
+	const code = permission ? ERROR_CODES.INSUFFICIENT_ROLE : pushFailureCode(error, fallback);
 	const fullContext = { ...context, error: getErrorMessage(error) };
 
 	if (isEngineReportedWriteFailure(error)) {
-		const serverMessage = error instanceof WriteOutcomeError ? error.serverMessage : undefined;
+		const serverMessage =
+			permission && messageFor
+				? messageFor(permission.messageKey)
+				: error instanceof WriteOutcomeError
+					? error.serverMessage
+					: undefined;
 		const severity = ERROR_CATALOGUE[code].severity;
 		logger.debug(message, {
 			showToast: true,

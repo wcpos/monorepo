@@ -1,4 +1,4 @@
-import { WOO_REST_CANNOT_DELETE } from '@wcpos/sync-core';
+import { permissionRefusalOf, WOO_REST_CANNOT_DELETE } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { requestServerDelete } from './request-server-delete';
@@ -44,14 +44,25 @@ export type VoidOrderResult =
 			confirmed: boolean;
 			/**
 			 * Set only when the first watch was non-terminal: resolves `kept-cancelled` if a late
-			 * refusal converted the void, `null` otherwise; rejects if that conversion failed.
+			 * refusal converted the void, `refused` if the store refused it for the cashier's
+			 * permission (the sale stands), `null` otherwise; rejects if that conversion failed.
 			 */
-			late: Promise<'kept-cancelled' | null> | null;
+			late: Promise<'kept-cancelled' | 'refused' | null> | null;
 	  }
-	| { kind: 'kept-cancelled' };
+	| { kind: 'kept-cancelled' }
+	/** The store refused the void for the cashier's permission: nothing changed, the sale stands. */
+	| { kind: 'refused'; reason: string };
 
-const isCannotDelete = (error: unknown) =>
-	error instanceof WriteOutcomeError && error.reason === WOO_REST_CANNOT_DELETE;
+/**
+ * What a refused delete means for a void: the store keeps a sale it cannot delete
+ * (`kept-cancelled`, converted to a cancel), or refuses the cashier the void itself
+ * (`refused`, roadmap#627: no cancel, the sale stays open). Null for any other answer.
+ */
+export function voidRefusalKind(error: unknown): 'kept-cancelled' | 'refused' | null {
+	if (!(error instanceof WriteOutcomeError)) return null;
+	if (error.reason === WOO_REST_CANNOT_DELETE) return 'kept-cancelled';
+	return permissionRefusalOf(error.reason) ? 'refused' : null;
+}
 
 /**
  * The one writer for voiding an order: the sanctioned delete, then the store's answer. A store
@@ -104,9 +115,16 @@ export async function voidOrder(
 		await awaitWriteOutcome(manager.engine, receipt.mutationId);
 		return { kind: 'removed', confirmed: true, late: null };
 	} catch (error) {
-		if (isCannotDelete(error)) {
+		const refusal = voidRefusalKind(error);
+		if (refusal === 'kept-cancelled') {
 			await cancelOnStore(receipt.mutationId);
 			return { kind: 'kept-cancelled' };
+		}
+		// Refused for the cashier's permission: settle the delete as above, but never cancel.
+		// The store keeps the open sale, and so does the till.
+		if (refusal === 'refused') {
+			settleRefusedDelete(receipt.mutationId);
+			return { kind: 'refused', reason: (error as WriteOutcomeError).reason ?? '' };
 		}
 		// A terminal-but-different outcome (conflict, other rejection) is owned by the engine's
 		// conflict/dead-letter surfaces — the void stands and nothing more is watched.
@@ -119,11 +137,16 @@ export async function voidOrder(
 		}).then(
 			() => null,
 			async (lateError) => {
-				if (!isCannotDelete(lateError)) return null;
+				const lateRefusal = voidRefusalKind(lateError);
+				if (!lateRefusal) return null;
 				// Undone already: the order is restored, so only the dead letter needs settling.
 				if (input.undone()) {
 					settleRefusedDelete(receipt.mutationId);
 					return null;
+				}
+				if (lateRefusal === 'refused') {
+					settleRefusedDelete(receipt.mutationId);
+					return 'refused' as const;
 				}
 				await cancelOnStore(receipt.mutationId);
 				return 'kept-cancelled' as const;

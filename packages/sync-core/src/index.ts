@@ -100,6 +100,12 @@ export {
 } from './woo/moneyCommandAnswer';
 export { isClosedOrderStatus, roundingFeeAmount } from './woo/closed-order-refusal';
 export {
+	PERMISSION_REFUSALS,
+	type PermissionRefusal,
+	type PermissionRefusalKind,
+	permissionRefusalOf,
+} from './woo/permission-refusals';
+export {
 	identifyRecord,
 	isRecordUuid,
 	RECORD_UUID_META_KEY,

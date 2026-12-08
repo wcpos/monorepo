@@ -3217,5 +3217,16 @@
 	"pos_cart.send_order_to_question": "Send this order to {name}?",
 	"pos_cart.send_order_to_description": "It leaves this cart and waits in the open orders at {name}.",
 	"pos_cart.send_to": "Send to {name}",
-	"pos_cart.send_order_stays_description": "It stays in this cart."
+	"pos_cart.send_order_stays_description": "It stays in this cart.",
+	"permissions.refused_discount": "You are not allowed to give discounts. The price was put back.",
+	"permissions.refused_price": "You are not allowed to change prices. The price was put back.",
+	"permissions.refused_coupon": "You are not allowed to apply coupons. The coupon was removed.",
+	"permissions.refused_custom_line": "You are not allowed to add custom items. The item was removed.",
+	"permissions.refused_tax": "You are not allowed to change tax. The tax was put back.",
+	"permissions.refused_reassign": "You are not allowed to reassign sales. The sale was not reassigned.",
+	"permissions.refused_void": "You are not allowed to void sales. Ask a manager.",
+	"permissions.refused_refund": "You are not allowed to refund sales. Ask a manager.",
+	"permissions.refused_reopen": "You are not allowed to reopen sales. Ask a manager.",
+	"permissions.refused_status": "You are not allowed to change the order status. Ask a manager.",
+	"permissions.refused_kept": "Kept: this sale already has a payment. The store has noted it."
 }

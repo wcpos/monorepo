@@ -48,6 +48,50 @@ describe('reportPushFailure', () => {
 		);
 	});
 
+	it('an outright permission code toasts the permission message', () => {
+		const refused = new WriteOutcomeError(
+			'write-rejected',
+			'm-1',
+			403,
+			'wcpos_order_status_not_permitted',
+			'You are not allowed to change order status.'
+		);
+		reportPushFailure(logger as never, 'Failed to save order', refused, {
+			title: 'Failed to save order',
+			messageFor: (key) => `t:${key}`,
+		});
+
+		expect(logger.error).not.toHaveBeenCalled();
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({
+				showToast: true,
+				code: 'AUTH201',
+				toast: { type: 'error', title: 't:permissions.refused_status' },
+			})
+		);
+	});
+
+	it('a permission code without a translator keeps the store’s sentence', () => {
+		report(
+			new WriteOutcomeError(
+				'write-rejected',
+				'm-1',
+				403,
+				'wcpos_void_not_permitted',
+				'You are not allowed to void orders.'
+			)
+		);
+
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({
+				code: 'AUTH201',
+				toast: { type: 'error', title: 'You are not allowed to void orders.' },
+			})
+		);
+	});
+
 	it('lets the session code speak for a 401 hold, as a warning toast', () => {
 		report(new WriteDeferredError('m-1', 401));
 

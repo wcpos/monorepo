@@ -54,6 +54,7 @@ export function useSyncOrder(record: CurrentOrderRecord, onBeforePush?: () => Pr
 			reportPushFailure(syncLogger, 'Failed to save order', error, {
 				title: t('common.failed_to_save_order'),
 				stillSendingTitle: t('common.order_still_sending'),
+				messageFor: t,
 				context: { orderId: record.payload.id },
 			});
 		} finally {

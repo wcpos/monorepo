@@ -1,5 +1,6 @@
 import { isExpectedPreflightBlock } from '@wcpos/hooks/use-http-client/is-expected-preflight-block';
 import { extractErrorMessage } from '@wcpos/hooks/use-http-client/parse-wp-error';
+import { permissionRefusalOf } from '@wcpos/sync-core';
 import {
 	ERROR_CATALOGUE,
 	ERROR_CODES,
@@ -109,6 +110,16 @@ export function classifyRefundFailure(error: unknown, t: Translate): RefundFailu
 
 	const response = (error as { response?: { status?: number; data?: unknown } } | null)?.response;
 	const status = response?.status;
+	// The store refused the cashier the refund (roadmap#627): nothing was refunded, and the
+	// table's line says which permission and what to do next.
+	const permission = permissionRefusalOf((response?.data as { code?: unknown } | undefined)?.code);
+	if (permission) {
+		return {
+			level: 'warn',
+			code: ERROR_CODES.INSUFFICIENT_ROLE,
+			title: t(permission.messageKey),
+		};
+	}
 	if ((response?.data as { code?: unknown } | undefined)?.code === 'wcpos_refund_record_lost') {
 		return {
 			level: 'error',

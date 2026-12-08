@@ -65,6 +65,7 @@ export const useMutation = ({ collectionName, endpoint, showSuccessToast = true 
 				// A timed-out create is still queued and may yet land: "re-enter and
 				// save" here is how a slow store got a duplicate customer.
 				stillSendingTitle: t('common.still_sending', { title: collectionLabel }),
+				messageFor: t,
 				context: { collectionName, endpoint, operation: 'mutation' },
 			});
 		},
