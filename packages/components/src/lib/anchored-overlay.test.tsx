@@ -1,11 +1,17 @@
 import '../popover/overlay.test-utils';
 import * as React from 'react';
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { TitleBarStripProvider } from '../edge-surface';
 import { DeviceScope } from './device';
-import { type AnchoredContent, AnchoredOverlay, type OverlayAnchor } from './overlay';
+import {
+	type AnchoredContent,
+	AnchoredOverlay,
+	type OverlayAnchor,
+	TriggerWidthScope,
+	useTriggerLayout,
+} from './overlay';
 
 const { View: Part } = jest.requireMock('react-native');
 const ANCHOR: OverlayAnchor = {
@@ -139,4 +145,102 @@ it.each([
 		</TitleBarStripProvider>
 	);
 	expect(screen.getByTestId('anchored')).toHaveAttribute('data-insets', insets);
+});
+
+// A picker's panel against its trigger (select, multi-select, tree combobox): the overlay holds
+// the trigger's measured width and applies it to the anchored panel only.
+describe('fit', () => {
+	const mockPlatform = { OS: 'web' };
+	const rn = jest.requireMock('react-native');
+	const KeepPlatform = rn.Platform;
+	beforeAll(() => Object.assign(rn, { Platform: mockPlatform }));
+	afterAll(() => Object.assign(rn, { Platform: KeepPlatform }));
+	afterEach(() => (mockPlatform.OS = 'web'));
+	const seen = jest.fn();
+	const SPY: OverlayAnchor = {
+		...ANCHOR,
+		Content: ({ style, className }) => {
+			seen(style, className);
+			return null;
+		},
+	};
+	const callerLayout = jest.fn();
+	const layout: { current: (e: any) => void } = { current: () => {} };
+	function Trigger() {
+		const onLayout = useTriggerLayout(callerLayout);
+		React.useEffect(() => {
+			layout.current = onLayout;
+		});
+		return null;
+	}
+	function picker(phone: boolean, fit?: 'trigger' | 'at-least-trigger', style?: object) {
+		render(
+			<DeviceScope phone={phone}>
+				<TriggerWidthScope>
+					<Trigger />
+					<AnchoredOverlay
+						anchor={SPY}
+						open
+						onOpenChange={onOpenChange}
+						size="min-w-32"
+						fit={fit}
+						content={{ testID: 'panel', inline: true, style, children: <span>rows</span> }}
+					/>
+				</TriggerWidthScope>
+			</DeviceScope>
+		);
+	}
+	const measure = (width: number) =>
+		act(() => layout.current({ nativeEvent: { layout: { width } } }));
+	beforeEach(() => {
+		seen.mockClear();
+		callerLayout.mockClear();
+	});
+
+	it.each([
+		['ios', 'trigger', 96, { width: 96 }, true],
+		['web', 'trigger', 96, { width: 96 }, false],
+		['ios', 'at-least-trigger', 240, { minWidth: 240 }, false],
+		// A trigger narrower than `min-w-32` keeps that floor: the inline minWidth replaces the class.
+		['ios', 'at-least-trigger', 96, { minWidth: 128 }, false],
+		// Web's floor is the adapter's own CSS (Radix's trigger-width variable), not a style.
+		['web', 'at-least-trigger', 240, undefined, false],
+		['ios', undefined, 240, undefined, false],
+	] as const)(
+		'on %s, fit=%s at a %s trigger is %j (pin wins over min-w-32: %s)',
+		(OS, fit, width, style, pin) => {
+			mockPlatform.OS = OS;
+			picker(false, fit);
+			measure(width);
+			const [lastStyle, className] = seen.mock.calls.at(-1)!;
+			expect(lastStyle).toEqual(style);
+			expect(className.includes('min-w-0')).toBe(pin);
+			expect(className.includes('min-w-32')).toBe(!pin);
+			// The trigger's own onLayout still runs.
+			expect(callerLayout).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it("puts a caller's style after the width (#3827)", () => {
+		mockPlatform.OS = 'ios';
+		picker(false, 'at-least-trigger', { maxHeight: 300 });
+		measure(240);
+		expect(seen.mock.calls.at(-1)![0]).toEqual([{ minWidth: 240 }, { maxHeight: 300 }]);
+	});
+
+	it('adds nothing before the trigger is measured', () => {
+		mockPlatform.OS = 'ios';
+		picker(false, 'trigger', { maxHeight: 300 });
+		const [style, className] = seen.mock.calls.at(-1)!;
+		expect(style).toEqual({ maxHeight: 300 });
+		expect(className.includes('min-w-0')).toBe(false);
+	});
+
+	it('gives the phone sheet no width', () => {
+		mockPlatform.OS = 'ios';
+		picker(true, 'trigger');
+		measure(240);
+		expect(seen).not.toHaveBeenCalled();
+		expect(screen.getByTestId('panel')).toHaveClass('w-full');
+	});
 });
