@@ -1133,6 +1133,7 @@
 	"payments.refusal.order_closed": "The store had already closed order #{number}, so this {amount} {method} payment was not recorded. Return the money or reopen the order in WooCommerce.",
 	"payments.attention.hold_may_remain": "Order #{number}: the store refused a card payment and a hold may remain on the card. The card was not charged. The card's bank releases an unused hold on its own, usually within a few days.",
 	"payments.attention.hold_unconfirmed": "Order #{number}: the till could not confirm a card payment or that its hold was released. The hold may still be on the card: check this payment in Stripe.",
+	"permissions.data_refreshing": "Your permissions changed. Refreshing your data.",
 	"pos.checkout_negative_total": "This sale totals less than zero. Use Refund on the original order to give money back.",
 	"pos.customer_assigned": "Customer assigned: {customerName}",
 	"pos.error_adding_fee_to_cart": "Error adding Fee to cart",

@@ -1,0 +1,76 @@
+import type { CashierResetCollection } from '@wcpos/query';
+
+/**
+ * Which synced collections a change of one capability invalidates. Data pulled under the old
+ * permission set is re-pulled under the new one, in either direction: a loss must drop what the
+ * store no longer sends, a gain must fetch what it used to withhold.
+ *
+ * Reconcile at mount (when the app was closed across the change) only covers rows that list
+ * `withheld` keys, because only those leave a trace in the data that can be checked. A row
+ * without them (a scope row) is re-pulled on a change seen while the app runs, never across a gap.
+ */
+export interface CapabilityResetRow {
+	/** Collections re-pulled when the capability flips, either direction. */
+	readonly collections: readonly CashierResetCollection[];
+	/** Payload keys absent from this scope's data while the capability is not held. */
+	readonly withheld?: readonly string[];
+}
+export type CapabilityResets = Readonly<Record<string, CapabilityResetRow>>;
+
+/** Capability → what a change of it invalidates. Rows land with their server ticket (624b-2: costs). */
+export const CAPABILITY_RESETS: CapabilityResets = Object.freeze({});
+
+/**
+ * Map capability → held, for the map's keys only; undefined when the list is unknown on a
+ * registry store. Held is the UI's rule (`user-capabilities.ts`): a pre-registry plugin withholds
+ * nothing, so an upgrade with the capability granted is not a change. An unknown list on a
+ * registry store is no snapshot rather than "nothing held": a failed read says nothing about
+ * what the data contains.
+ */
+export function heldResetCapabilities(
+	capabilities: readonly string[] | undefined,
+	options: { registry: boolean },
+	resets: CapabilityResets = CAPABILITY_RESETS
+): ReadonlyMap<string, boolean> | undefined {
+	if (options.registry && capabilities === undefined) return undefined;
+	const granted = new Set(capabilities);
+	return new Map(
+		Object.keys(resets).map((capability) => [
+			capability,
+			!options.registry || granted.has(capability),
+		])
+	);
+}
+
+/**
+ * Every engine-schema `required` property name (any depth) that a row withholds; empty means
+ * safe. Kept local work is restored with every withheld key stripped at any depth, so a withheld
+ * key that a schema requires would make the restore insert fail. No production caller: rows
+ * assert it from their tests.
+ */
+export function requiredWithheldKeys(
+	resets: CapabilityResets,
+	schemas: Readonly<Record<CashierResetCollection, unknown>>
+): string[] {
+	const found = new Set<string>();
+	const walk = (node: unknown, withheld: ReadonlySet<string>): void => {
+		if (node === null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const item of node) walk(item, withheld);
+			return;
+		}
+		const { required } = node as { required?: unknown };
+		if (Array.isArray(required))
+			for (const name of required) if (withheld.has(name)) found.add(name);
+		for (const value of Object.values(node)) walk(value, withheld);
+	};
+	for (const row of Object.values(resets)) {
+		const withheld = new Set(row.withheld ?? []);
+		if (withheld.size === 0) continue;
+		const collections = new Set(row.collections);
+		// The reset re-pulls variations with products, so their schema restores the same work.
+		if (collections.has('products')) collections.add('variations');
+		for (const collection of collections) walk(schemas[collection], withheld);
+	}
+	return [...found];
+}
