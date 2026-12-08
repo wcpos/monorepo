@@ -596,6 +596,63 @@ describe('useTenderFlow', () => {
 			expect(mockPay).toHaveBeenCalledTimes(1);
 			expect(mockRecordManualPayment).not.toHaveBeenCalled();
 		});
+		it.each([
+			[[1], 2],
+			[[0, 1], 2],
+		])('a check after a Remove takes an unused sale index (left %j)', async (left, next) => {
+			const sale = (index: number) => ({
+				orderUuid: order.uuid,
+				saleId: `${order.uuid}:sv:${index}`,
+				body: { confirm_key: `key-${index}` },
+				state: 'confirmed',
+			});
+			mockSales$.next(left.map(sale) as unknown as typeof mockSales$.value);
+			try {
+				const result = await checkCard();
+				expect(result.current.storedValue?.quote?.saleId).toBe(`${order.uuid}:sv:${next}`);
+			} finally {
+				mockSales$.next([]);
+			}
+		});
+		it.each([
+			[
+				'a closed register session',
+				() => mockResolveSession.mockRejectedValueOnce(new RegisterSessionRequiredError()),
+				'pos_checkout.open_register_first',
+			],
+			[
+				'stock that became unavailable',
+				() => {
+					mockPreventOverselling = true;
+					mockPayload.line_items = [
+						{
+							product_id: 5,
+							name: 'Belt',
+							quantity: 3,
+							total: '92.95',
+							meta_data: [{ key: '_woocommerce_pos_uuid', value: 'belt' }],
+						},
+					];
+					mockCatalog.mockImplementation(async () => ({ manage_stock: true, stock_quantity: 2 }));
+				},
+				'pos_cart.only_n_available',
+			],
+		])('%s refuses stored value before the debit', async (_name, arrange, sentence) => {
+			try {
+				arrange();
+				const result = await checkCard();
+				await act(async () => result.current.commands.takeTender());
+				expect(mockPay).not.toHaveBeenCalled();
+				expect(mockInfo).toHaveBeenCalledWith(
+					sentence,
+					expect.objectContaining({ showToast: true })
+				);
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			} finally {
+				mockPreventOverselling = false;
+				mockCatalog.mockReset().mockImplementation(async () => null);
+			}
+		});
 		it('stored value with money due and no quote does nothing on Pay', async () => {
 			jest.mocked(useStoredValueContract).mockReturnValue({
 				rev: '1',

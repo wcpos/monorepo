@@ -102,12 +102,27 @@ it('a refusal keeps the entry', async () => {
 	expect(await sales()).toEqual(before);
 });
 
-it('unknown keeps the entry', async () => {
+it('unknown keeps the entry, marked unconfirming from before the request', async () => {
 	await markConfirmed();
-	const before = await sales();
-	unconfirm.mockResolvedValue({ kind: 'unknown' });
+	const [before] = await sales();
+	unconfirm.mockImplementation(async () => {
+		expect((await sales())[0].unconfirming).toBe(true);
+		return { kind: 'unknown' };
+	});
 	expect(await run()).toEqual({ kind: 'unknown' });
-	expect(await sales()).toEqual(before);
+	expect(unconfirm).toHaveBeenCalledTimes(1);
+	expect(await sales()).toEqual([{ ...before, unconfirming: true }]);
+});
+
+it('a marked entry is unconfirmed again, and a refusal clears the mark', async () => {
+	await markConfirmed();
+	const [before] = await sales();
+	unconfirm.mockResolvedValueOnce({ kind: 'unknown' });
+	await run();
+	unconfirm.mockResolvedValueOnce({ kind: 'refused', code: 'busy' });
+	expect(await run()).toEqual({ kind: 'refused', code: 'busy' });
+	expect(await sales()).toEqual([before]);
+	expect(unconfirm).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -281,6 +296,19 @@ describe('returnStoredValueSales', () => {
 		);
 		expect(await result.current!.ready()).toBe(false);
 		unmount();
+	});
+
+	it('a later run retries a marked sale and returns it', async () => {
+		await markConfirmed();
+		unconfirm.mockResolvedValueOnce({ kind: 'unknown' });
+		expect(await returnStoredValueSales(input())).toMatchObject({ kind: 'refused' });
+		expect((await sales()).map((sale) => sale.unconfirming)).toEqual([true]);
+		expect(await returnStoredValueSales(input())).toEqual({ kind: 'clear', lineIds: ['418'] });
+		expect(unconfirm.mock.calls).toEqual([
+			[http, saleId, key],
+			[http, saleId, key],
+		]);
+		expect(await sales()).toEqual([]);
 	});
 
 	it('an unknown answer refuses without a refresh', async () => {

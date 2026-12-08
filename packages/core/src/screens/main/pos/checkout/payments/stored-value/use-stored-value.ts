@@ -75,8 +75,10 @@ export function useStoredValue({
 		setState({ ...state, checking: true });
 		const sales = await firstValueFrom(observeSales());
 		if (current !== request.current) return null;
+		// An index no sale on the order holds: after a Remove the count would repeat a live one (#4067).
+		const used = sales.map(({ saleId: id }) => Number(id.slice(saleId.length + 1)));
 		const answer = await quoteStoredValue(http, {
-			saleId: `${saleId}:${sales.filter((sale) => sale.state === 'confirmed').length}`,
+			saleId: `${saleId}:${Math.max(-1, ...used.filter(Number.isInteger)) + 1}`,
 			orderId,
 			code,
 			extensions: contract.extensions,

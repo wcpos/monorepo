@@ -42,6 +42,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { isActionRefusal } from '../../../../../extensions/actions';
+import { refusalText } from '../../../../../extensions/actions/present';
 import '../cash-rounding-hook';
 import { useActionContext } from '../../hooks/use-action-context';
 import { useCartConfig } from '../../hooks/use-cart-config';
@@ -1442,7 +1443,35 @@ export function useTenderFlow(
 		() =>
 			exclusive('takeTender', async () => {
 				if (!zeroBalance && storedValue) {
-					if (balanceMinor > 0 && storedValuePay?.canPay) return storedValuePay.pay();
+					if (!(balanceMinor > 0 && storedValuePay?.canPay)) return;
+					// The debit takes money: the commit's own guards refuse it first, with no write (#4067).
+					const sent = storedValuePay.sales.find(({ state }) => state === 'sent')?.body.redeem;
+					const amountMinor = toMinor(storedValue.quote?.applied ?? sent ?? '0', dp);
+					try {
+						const outcome = await commitSale(
+							{ ...ctx, actionCtx, actionActor, dp },
+							{
+								order,
+								methodId: method?.id ?? null,
+								bindingStatus: bindingStatus === 'unknown' ? 'none' : bindingStatus,
+								reachable,
+								amounts: {
+									kind: 'entry',
+									expectedBalanceMinor: balanceMinor,
+									captureMode: method?.capture.mode ?? null,
+									amountMinor,
+									tenderedMinor: amountMinor,
+									reachable,
+								},
+							},
+							async () => true
+						);
+						if (!isActionRefusal(outcome)) return storedValuePay.pay();
+						if (!outcome.deny.presented) onRefusal(refusalText(outcome.deny, actionCtx.t));
+					} catch (error) {
+						if (!(error instanceof RegisterSessionRequiredError)) throw error;
+						onRefusal(t('pos_checkout.open_register_first'));
+					}
 					return;
 				}
 				// Till tenders use the local balance; store checkout and the Legacy pay page use the store total.
@@ -1452,7 +1481,24 @@ export function useTenderFlow(
 				}
 				await runPress();
 			}),
-		[exclusive, zeroBalance, storedValuePay, onRefusal, t, storedValue, balanceMinor, runPress]
+		[
+			exclusive,
+			zeroBalance,
+			storedValuePay,
+			onRefusal,
+			t,
+			storedValue,
+			balanceMinor,
+			runPress,
+			dp,
+			ctx,
+			actionCtx,
+			actionActor,
+			order,
+			method,
+			bindingStatus,
+			reachable,
+		]
 	);
 	const retryCommand = React.useCallback(
 		() =>

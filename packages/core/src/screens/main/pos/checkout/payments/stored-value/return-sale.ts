@@ -1,6 +1,7 @@
 import { refreshOrderRecord } from '@wcpos/query/record-readers';
 import {
 	dropReturnedStoredValueSale,
+	markStoredValueUnconfirming,
 	readStoredValueSales,
 	type StoredValueSale,
 } from '@wcpos/query/store-local';
@@ -34,11 +35,16 @@ export async function returnStoredValueSale(
 		if (replay.kind !== 'confirmed') return { kind: 'unknown' };
 		lineId = replay.lineId;
 	}
+	// Marked before the request: an unanswered one may have given the balance back (#4067).
+	await markStoredValueUnconfirming(storeDB, orderUuid, key, true);
 	const answer = await unconfirmStoredValue(http, saleId, key);
 	if (answer.kind === 'unknown') return answer;
 	const returnedLine = lineId;
 	if (answer.kind === 'refused') {
-		if (answer.code !== 'not_found' && answer.code !== 'not_confirmed') return answer;
+		if (answer.code !== 'not_found' && answer.code !== 'not_confirmed') {
+			await markStoredValueUnconfirming(storeDB, orderUuid, key, false);
+			return answer;
+		}
 		lineId = null;
 	}
 	await dropReturnedStoredValueSale(storeDB, orderUuid, key, returnedLine);

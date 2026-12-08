@@ -52,7 +52,10 @@ export async function storedValueUnsettled(
 	try {
 		const sales = await readStoredValueSales(storeDB, uuid);
 		const lines = orderStoredValue(payload).map((line) => line.line_id);
-		return sales.some((sale) => sale.state === 'sent' || !lines.some((id) => id === sale.lineId));
+		return sales.some(
+			(sale) =>
+				sale.state === 'sent' || sale.unconfirming || !lines.some((id) => id === sale.lineId)
+		);
 	} catch {
 		return true;
 	}

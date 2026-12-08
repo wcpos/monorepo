@@ -608,14 +608,19 @@ describe('remove', () => {
 		expect(onRefusal).toHaveBeenCalledWith(`pos_checkout.stored_value_${sentence}`);
 		expect(refresh).not.toHaveBeenCalled();
 	});
-	it('an unanswered remove keeps the entry', async () => {
-		const before = await sales();
-		unconfirm.mockResolvedValue({ kind: 'unknown' });
-		await remove();
-		expect(await sales()).toEqual(before);
-		expect(onRefusal).toHaveBeenCalledWith('pos_checkout.stored_value_host_error');
-		expect(refresh).not.toHaveBeenCalled();
-	});
+	it.each([true, false])(
+		'an unanswered remove keeps the entry, and ready is false while it is marked (online %s)',
+		async (online) => {
+			const [before] = await sales();
+			unconfirm.mockResolvedValue({ kind: 'unknown' });
+			await remove();
+			expect(await sales()).toEqual([{ ...before, unconfirming: true }]);
+			expect(onRefusal).toHaveBeenCalledWith('pos_checkout.stored_value_host_error');
+			expect(refresh).not.toHaveBeenCalled();
+			const { result } = mount({ online, latestPayload: () => ({ stored_value: [line] }) });
+			expect(await result.current!.ready()).toBe(false);
+		}
+	);
 	it('a second remove while one runs sends nothing', async () => {
 		const { result } = mount();
 		await act(async () => {

@@ -21,6 +21,8 @@ export interface StoredValueSale {
 	readonly lineId: string | null;
 	readonly amount: string | null;
 	readonly sentAt: string;
+	/** Set before an unconfirm is sent, kept while its answer is unknown: the host may have returned it. */
+	readonly unconfirming?: true;
 }
 type Sales = { orders: Record<string, StoredValueSale[]>; returned?: Record<string, string[]> };
 type Sent = Omit<StoredValueSale, 'state' | 'lineId' | 'amount' | 'sentAt'>;
@@ -66,6 +68,21 @@ export function markStoredValueConfirmed(
 		sales.map((sale) =>
 			sale.body.confirm_key === key ? { ...sale, ...line, state: 'confirmed' } : sale
 		)
+	);
+}
+
+export function markStoredValueUnconfirming(
+	db: StoreLocalDatabase,
+	uuid: string,
+	key: string,
+	unconfirming: boolean
+) {
+	return update(db, uuid, (sales) =>
+		sales.map((sale) => {
+			if (sale.body.confirm_key !== key) return sale;
+			const { unconfirming: _, ...rest } = sale;
+			return unconfirming ? { ...rest, unconfirming: true } : rest;
+		})
 	);
 }
 

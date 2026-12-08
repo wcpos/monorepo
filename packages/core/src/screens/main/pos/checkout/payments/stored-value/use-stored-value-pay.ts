@@ -118,6 +118,8 @@ export function useStoredValuePay(input: {
 		if (absent.length !== returned.length) return false;
 		const entries = await readStoredValueSales(storeDB, uuid);
 		if (!entries.some(({ state }) => state === 'sent' || state === 'confirmed')) return true;
+		// An unconfirm with no answer may have returned the balance: nothing is paid against it.
+		if (entries.some((sale) => sale.unconfirming)) return false;
 		if (!(await settle({ dropNotFound: true }))) return false;
 		const confirmed = (await readStoredValueSales(storeDB, uuid)).filter(
 			(sale) => sale.state === 'confirmed'
