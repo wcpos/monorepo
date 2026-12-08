@@ -1888,13 +1888,13 @@ describe('cashier PINs (roadmap#635)', () => {
 		expect(mockLogin).not.toHaveBeenCalled();
 	});
 
-	it('lockout shows "Too many tries. Try again in 15 minutes." and disables the pad', async () => {
+	it('lockout shows "Too many tries. Try again in 15 min." and disables the pad', async () => {
 		mockVerifyOnline.mockResolvedValue({ kind: 'locked', minutes: 15 });
 		lockedSheet();
 		fireEvent.click(row('other'));
 		enter('1234');
 		await submit();
-		error('Too many tries. Try again in 15 minutes.');
+		error('Too many tries. Try again in 15 min.');
 		expect(screen.getByTestId('pin-pane-keypad-key-1').getAttribute('aria-disabled')).toBe('true');
 		enter('5678');
 		expect(field()).toBe('Enter PIN');

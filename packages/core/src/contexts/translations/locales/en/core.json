@@ -283,7 +283,7 @@
 	"register.wrong_pin": "Wrong PIN. Try again.",
 	"register.unlock": "Unlock",
 	"register.take_over_as": "Take over as {name}",
-	"register.pin_tries_locked": "Too many tries. Try again in {minutes} minutes.",
+	"register.pin_tries_locked": "Too many tries. Try again in {minutes} min.",
 	"register.pin_locked_on_device": "Too many wrong PINs. {name} is locked on this device until it reconnects. Someone else can still take over.",
 	"register.pin_needs_connection": "Needs a connection. No PIN set.",
 	"register.no_pin_password_help": "No PIN is set for {name}, so the store checks the password.",

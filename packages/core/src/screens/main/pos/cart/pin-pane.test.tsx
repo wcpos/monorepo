@@ -122,3 +122,12 @@ it.each([
 	expect(mockStorePinVerifier).not.toHaveBeenCalled();
 	expect(screen.getByText(text)).toBeTruthy();
 });
+
+it('online lockout with Retry-After 30 s reads "Too many tries. Try again in 1 min."', async () => {
+	mockHttp.post.mockRejectedValue({
+		response: { status: 429, data: { code: 'wcpos_pin_locked' }, headers: { 'retry-after': '30' } },
+	});
+	pane();
+	await submitPin('1234');
+	expect(screen.getByText('Too many tries. Try again in 1 min.')).toBeTruthy();
+});
