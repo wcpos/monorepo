@@ -36,6 +36,7 @@ jest.mock('../../../../components/amount-field', () => ({
 		<input data-testid={testID} disabled={disabled} />
 	),
 }));
+jest.mock('../../../../components/amount-unit-toggle', () => ({ AmountUnitToggle: () => null }));
 jest.mock('../../../../components/tax-select', () => ({
 	TaxSelect: ({ testID, disabled }: { testID?: string; disabled?: boolean }) => (
 		<select data-testid={testID} disabled={disabled} />
