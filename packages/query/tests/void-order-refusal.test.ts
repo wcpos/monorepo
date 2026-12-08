@@ -12,6 +12,11 @@ describe('voidRefusalKind (roadmap#627)', () => {
 		expect(voidRefusalKind(rejected('wcpos_order_status_not_permitted'))).toBe('refused');
 	});
 
+	it('an unknown not_permitted code is the store refusing the cashier too', () => {
+		expect(voidRefusalKind(rejected('wcpos_teleport_not_permitted'))).toBe('refused');
+		expect(voidRefusalKind(rejected('wcpos_not_permitted_teleport'))).toBeNull();
+	});
+
 	it('the store keeping an undeletable sale is still kept-cancelled', () => {
 		expect(voidRefusalKind(rejected(WOO_REST_CANNOT_DELETE))).toBe('kept-cancelled');
 	});

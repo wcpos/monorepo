@@ -31,6 +31,7 @@ export {
 // prettier-ignore
 export {
 	isRecordGoneRejection,
+	type PermissionRefusedEntry,
 	pushEndpointResolver,
 	pushRecordMutation,
 	reconcileCreateAck,

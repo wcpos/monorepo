@@ -44,14 +44,28 @@ export type VoidOrderResult =
 			confirmed: boolean;
 			/**
 			 * Set only when the first watch was non-terminal: resolves `kept-cancelled` if a late
-			 * refusal converted the void, `refused` if the store refused it for the cashier's
-			 * permission (the sale stands), `null` otherwise; rejects if that conversion failed.
+			 * refusal converted the void, the `refused` answer if the store refused it for the
+			 * cashier's permission (the sale stands), `null` otherwise; rejects if that conversion
+			 * failed.
 			 */
-			late: Promise<'kept-cancelled' | 'refused' | null> | null;
+			late: Promise<'kept-cancelled' | VoidRefused | null> | null;
 	  }
 	| { kind: 'kept-cancelled' }
-	/** The store refused the void for the cashier's permission: nothing changed, the sale stands. */
-	| { kind: 'refused'; reason: string };
+	| VoidRefused;
+
+/**
+ * The store refused the void for the cashier's permission: nothing changed, the sale stands.
+ * `message` is the store's own sentence, for a code the app has no line for.
+ */
+export type VoidRefused = { kind: 'refused'; reason: string; message?: string };
+
+function voidRefusedOf(error: WriteOutcomeError): VoidRefused {
+	return {
+		kind: 'refused',
+		reason: error.reason ?? '',
+		...(error.serverMessage ? { message: error.serverMessage } : {}),
+	};
+}
 
 /**
  * What a refused delete means for a void: the store keeps a sale it cannot delete
@@ -61,7 +75,13 @@ export type VoidOrderResult =
 export function voidRefusalKind(error: unknown): 'kept-cancelled' | 'refused' | null {
 	if (!(error instanceof WriteOutcomeError)) return null;
 	if (error.reason === WOO_REST_CANNOT_DELETE) return 'kept-cancelled';
-	return permissionRefusalOf(error.reason) ? 'refused' : null;
+	// An unknown `*_not_permitted` code is the store's permission refusal too (roadmap#625/#626
+	// may add codes before the table knows them): the sale stays, never "Order removed".
+	const reason = error.reason;
+	return permissionRefusalOf(reason) ||
+		(typeof reason === 'string' && /_not_permitted$/.test(reason))
+		? 'refused'
+		: null;
 }
 
 /**
@@ -124,7 +144,7 @@ export async function voidOrder(
 		// The store keeps the open sale, and so does the till.
 		if (refusal === 'refused') {
 			settleRefusedDelete(receipt.mutationId);
-			return { kind: 'refused', reason: (error as WriteOutcomeError).reason ?? '' };
+			return voidRefusedOf(error as WriteOutcomeError);
 		}
 		// A terminal-but-different outcome (conflict, other rejection) is owned by the engine's
 		// conflict/dead-letter surfaces — the void stands and nothing more is watched.
@@ -146,7 +166,7 @@ export async function voidOrder(
 				}
 				if (lateRefusal === 'refused') {
 					settleRefusedDelete(receipt.mutationId);
-					return 'refused' as const;
+					return voidRefusedOf(lateError as WriteOutcomeError);
 				}
 				await cancelOnStore(receipt.mutationId);
 				return 'kept-cancelled' as const;

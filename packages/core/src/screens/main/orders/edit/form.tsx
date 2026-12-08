@@ -79,6 +79,7 @@ import { useFieldPresence } from '../../components/use-field-presence';
 import { pushFailureCode, reportPushFailure } from '../../contexts/push-failure-code';
 import { usePushDocument } from '../../contexts/use-push-document';
 import { useOrderRecord } from '../commands/use-order-record';
+import { permissionMessage } from '../../pos/checkout/permission-message';
 import { storeListResource } from '../../hooks/store-list-resource';
 import { useCashierLabel } from '../../hooks/use-cashier-label';
 import { useCustomerNameFormat } from '../../hooks/use-customer-name-format';
@@ -381,7 +382,7 @@ function EditOrderFormFields({ order }: Props) {
 			reportPushFailure(mutationLogger, intent?.failure ?? 'Failed to update order', error, {
 				title: t('common.failed_to_save_order'),
 				...(pending ? { stillSendingTitle: t('common.order_still_sending') } : {}),
-				messageFor: t,
+				messageFor: (code) => permissionMessage(t, code),
 				context: { orderId: order.getLatest().payload.id },
 			});
 			return pending ? ('pending' as const) : undefined;

@@ -11,6 +11,7 @@ import { getLogger, markErrorReported } from '@wcpos/utils/logger';
 import { type RecordWriteTarget, useLocalMutation } from './use-local-mutation';
 import { useT } from '../../../../contexts/translations';
 import { reportPushFailure } from '../../contexts/push-failure-code';
+import { permissionMessage } from '../../pos/checkout/permission-message';
 
 const mutationLogger = getLogger(['wcpos', 'mutations', 'document']);
 
@@ -65,7 +66,7 @@ export const useMutation = ({ collectionName, endpoint, showSuccessToast = true 
 				// A timed-out create is still queued and may yet land: "re-enter and
 				// save" here is how a slow store got a duplicate customer.
 				stillSendingTitle: t('common.still_sending', { title: collectionLabel }),
-				messageFor: t,
+				messageFor: (code) => permissionMessage(t, code),
 				context: { collectionName, endpoint, operation: 'mutation' },
 			});
 		},

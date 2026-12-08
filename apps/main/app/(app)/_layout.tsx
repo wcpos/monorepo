@@ -27,6 +27,7 @@ import { WithheldFieldsProvider } from '@wcpos/core/screens/main/contexts/withhe
 import { SaleCompletionBridge } from '@wcpos/core/screens/main/pos/checkout/completion-journal-bridge';
 import { NewCustomerLinkBridge } from '@wcpos/core/screens/main/pos/cart/new-customer-link-bridge';
 import { TaxLocationLockedBridge } from '@wcpos/core/screens/main/orders/tax-location-locked-bridge';
+import { PermissionRefusedBridge } from '@wcpos/core/screens/main/orders/permission-refused-bridge';
 import { TerminalPaymentsBridge } from '@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge';
 import { ScanHubProvider } from '@wcpos/core/screens/main/hooks/barcodes/scan-hub-context';
 import { useStoreCalculatedCouponTypes } from '@wcpos/core/screens/main/hooks/use-coupon-types';
@@ -262,6 +263,8 @@ function AppStack() {
 				{/* A queued address change can reach the store after a refund. Drop the refused
 				    write and take the store's order even if the cashier has left the cart. */}
 				<TaxLocationLockedBridge />
+				{/* A 200 order push can carry the store's refused list (roadmap#627 B). */}
+				<PermissionRefusedBridge />
 				{/* A variable product's price range is recomputed from its children on
 				    every read, so an acknowledged variation write leaves the parent's row
 				    stale with nothing to pull it (#1495). Here, not on the Products

@@ -6,6 +6,7 @@ import { useStorageMoneyPathGuard } from './use-storage-health';
 import { useT } from '../../../contexts/translations';
 import { reportPushFailure } from '../contexts/push-failure-code';
 import { usePushDocument } from '../contexts/use-push-document';
+import { permissionMessage } from '../pos/checkout/permission-message';
 
 import type { CurrentOrderRecord } from '../pos/contexts/current-order';
 
@@ -54,7 +55,7 @@ export function useSyncOrder(record: CurrentOrderRecord, onBeforePush?: () => Pr
 			reportPushFailure(syncLogger, 'Failed to save order', error, {
 				title: t('common.failed_to_save_order'),
 				stillSendingTitle: t('common.order_still_sending'),
-				messageFor: t,
+				messageFor: (code) => permissionMessage(t, code),
 				context: { orderId: record.payload.id },
 			});
 		} finally {

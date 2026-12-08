@@ -65,10 +65,10 @@ interface PushFailureReport {
 	 */
 	stillSendingText2?: string;
 	/**
-	 * Translates a catalogue key: a store refusal for the cashier's permission (roadmap#627)
-	 * toasts the app's own line for its code. Without it, the store's sentence is shown.
+	 * The app's own line for a store refusal code (roadmap#627; `permissionMessage`), or null.
+	 * Without it, or without a line for the code, the store's sentence is shown.
 	 */
-	messageFor?: (key: string) => string;
+	messageFor?: (code: string) => string | null;
 	context?: Record<string, unknown>;
 }
 
@@ -103,11 +103,8 @@ export function reportPushFailure(
 
 	if (isEngineReportedWriteFailure(error)) {
 		const serverMessage =
-			permission && messageFor
-				? messageFor(permission.messageKey)
-				: error instanceof WriteOutcomeError
-					? error.serverMessage
-					: undefined;
+			(permission && messageFor ? messageFor((error as WriteOutcomeError).reason ?? '') : null) ??
+			(error instanceof WriteOutcomeError ? error.serverMessage : undefined);
 		const severity = ERROR_CATALOGUE[code].severity;
 		logger.debug(message, {
 			showToast: true,

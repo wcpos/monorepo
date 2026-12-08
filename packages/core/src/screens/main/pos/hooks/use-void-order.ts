@@ -3,7 +3,6 @@ import * as React from 'react';
 import { isInMotionPaymentStatus, readLedger } from '@wcpos/order-math';
 import { useQueryRuntime } from '@wcpos/query';
 import { restoreVoidedOrder, voidOrder, type VoidOrderResult } from '@wcpos/query/mutations';
-import { permissionRefusalOf } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import {
@@ -14,6 +13,7 @@ import {
 import { enqueueOrderMutation } from './order-mutation-queue';
 import { useActionContext } from './use-action-context';
 import { useT } from '../../../../contexts/translations';
+import { permissionMessage } from '../checkout/permission-message';
 import {
 	dispatchAction,
 	isActionRefusal,
@@ -35,7 +35,10 @@ const cartLogger = getLogger(['wcpos', 'pos', 'cart', 'void']);
  * writes no "voided" row for it.
  */
 class VoidRefusedError extends Error {
-	constructor(readonly reason: string) {
+	constructor(
+		readonly reason: string,
+		readonly storeMessage?: string
+	) {
 		super(`Void refused: ${reason}`);
 	}
 }
@@ -130,12 +133,16 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 			});
 		// The store refused the cashier the void (roadmap#627): nothing changed, so no "removed",
 		// no Undo, and the open sale stays in the cart.
-		const showRefused = (reason: string) =>
-			cartLogger.warn(t(permissionRefusalOf(reason)?.messageKey ?? 'permissions.refused_void'), {
-				showToast: true,
-				toast: { type: 'error' },
-				context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: recordId },
-			});
+		// An unknown code reads as the store's own sentence before the generic void line.
+		const showRefused = (reason: string, storeMessage?: string) =>
+			cartLogger.warn(
+				permissionMessage(t, reason) ?? storeMessage ?? t('permissions.refused_void'),
+				{
+					showToast: true,
+					toast: { type: 'error' },
+					context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: recordId },
+				}
+			);
 
 		let outcome: Exclude<VoidOrderResult, { kind: 'refused' }>;
 		let voidedIn: string | null = null;
@@ -199,7 +206,8 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 					},
 					bottom: async () => {
 						const result = await voidOrder(manager, { recordId, registerId, undone: () => undone });
-						if (result.kind === 'refused') throw new VoidRefusedError(result.reason);
+						if (result.kind === 'refused')
+							throw new VoidRefusedError(result.reason, result.message);
 						return result;
 					},
 				});
@@ -214,7 +222,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 			// A non-refusal is the writer's return (a hook answering without `next` is refused).
 			outcome = dispatched as typeof outcome;
 		} catch (err) {
-			if (err instanceof VoidRefusedError) showRefused(err.reason);
+			if (err instanceof VoidRefusedError) showRefused(err.reason, err.storeMessage);
 			else reportFailure(err);
 			return;
 		}
@@ -232,13 +240,13 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 			const late = await outcome.late;
 			// A late permission refusal: the delete never happened and the resident stayed, so the
 			// sale is still an open cart; only the cashier is owed the reason.
-			if (late === 'refused') showRefused('wcpos_void_not_permitted');
+			if (late && late !== 'kept-cancelled') showRefused(late.reason, late.message);
 			if (late === 'kept-cancelled') {
 				showSuccess(t('pos_cart.order_voided_cancelled'));
 				if (!undone) leaveKeptOrder();
 			}
 			if (late) {
-				const what = late === 'refused' ? 'kept open' : 'cancelled';
+				const what = late === 'kept-cancelled' ? 'cancelled' : 'kept open';
 				ctx.log('info', `Order ${recordId} ${what} on the store after a late refusal`, {
 					category: ['wcpos', 'pos', 'cart', 'void'],
 					actor: cashier ?? undefined,
@@ -249,7 +257,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 						orderNumber: (orderPayload.number as string | undefined) ?? null,
 						// The status before the void, as on the first row; the outcome says what happened.
 						status: (orderPayload.status as string | undefined) ?? '',
-						outcome: late,
+						outcome: late === 'kept-cancelled' ? late : 'refused',
 						late: true,
 						registerId: registerId ?? null,
 						sessionId: voidedIn,

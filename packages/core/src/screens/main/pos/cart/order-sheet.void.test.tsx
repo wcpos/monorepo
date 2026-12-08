@@ -27,7 +27,13 @@ let mockOutcomes: ScriptedOutcome[] = [];
 let mockConnectivity: 'online' | 'offline' | 'degraded' = 'online';
 let mockOutcomeTimeoutMs = 0;
 let mockAwaitCalls: { mutationId: string; timeoutMs?: number }[] = [];
-const mockRefusal = {
+const mockRefusal: {
+	type: string;
+	mutationId: string;
+	status: number;
+	reason: string;
+	serverMessage?: string;
+} = {
 	type: 'write-rejected',
 	mutationId: 'delete-1',
 	status: 403,
@@ -178,6 +184,7 @@ describe('OrderSheet void', () => {
 		mockConnectivity = 'online';
 		mockShownOrderUuid = 'order-1';
 		mockRefusal.reason = 'woocommerce_rest_cannot_delete';
+		delete mockRefusal.serverMessage;
 		mockFindEngineResident.mockResolvedValue({});
 		mockPatchEngineResident.mockResolvedValue({
 			// RxDB returns a *Proxy* from `get()` for object-valued paths, and a Proxy
@@ -302,6 +309,44 @@ describe('OrderSheet void', () => {
 		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
 		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
 		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
+	});
+
+	it('an unknown not_permitted code shows the store’s message', async () => {
+		mockRefusal.reason = 'wcpos_teleport_not_permitted';
+		mockRefusal.serverMessage = 'You are not allowed to teleport sales.';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'You are not allowed to teleport sales.',
+				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+			)
+		);
+		// The sale stays: never "Order removed", never converted.
+		expect(mockCartLogger.success).not.toHaveBeenCalled();
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	});
+
+	it('a late refusal names its own code, not the void’s', async () => {
+		mockRefusal.reason = 'wcpos_order_status_not_permitted';
+		mockOutcomes = ['timeout', 'rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'permissions.refused_status',
+				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+			)
+		);
+		expect(mockCartLogger.warn).not.toHaveBeenCalledWith(
+			'permissions.refused_void',
+			expect.anything()
+		);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
 	});
 
 	it('Undo of a kept-cancelled void selects the order again', async () => {

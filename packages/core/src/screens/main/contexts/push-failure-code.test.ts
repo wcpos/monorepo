@@ -1,6 +1,7 @@
 import { WriteDeferredError, WriteOutcomeError, WriteOutcomeTimeoutError } from '@wcpos/query';
 
 import { pushFailureCode, reportPushFailure } from './push-failure-code';
+import { permissionMessage } from '../pos/checkout/permission-message';
 
 const logger = { error: jest.fn(), warn: jest.fn(), debug: jest.fn() };
 const report = (error: unknown) =>
@@ -58,7 +59,7 @@ describe('reportPushFailure', () => {
 		);
 		reportPushFailure(logger as never, 'Failed to save order', refused, {
 			title: 'Failed to save order',
-			messageFor: (key) => `t:${key}`,
+			messageFor: (code) => permissionMessage((key) => `t:${key}`, code),
 		});
 
 		expect(logger.error).not.toHaveBeenCalled();

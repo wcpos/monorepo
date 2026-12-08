@@ -49,6 +49,7 @@ import {
 	webCryptoUuid,
 } from '@wcpos/sync-core';
 import type {
+	PermissionRefusedEntry,
 	QueuedMutation,
 	ScopeDatabase,
 	ScopeEvent,
@@ -397,6 +398,8 @@ export type EngineEvent =
 			recordId: string;
 			mutationId: string;
 			currentRevision: string | null;
+			/** The store's `refused[]` from the 200 answer (roadmap#627 B); present only when non-empty. */
+			refused?: readonly PermissionRefusedEntry[];
 	  }
 	| {
 			type: 'write-ack-rematerialized';
