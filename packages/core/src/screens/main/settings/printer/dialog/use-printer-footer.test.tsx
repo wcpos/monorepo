@@ -144,3 +144,32 @@ it('keeps printer actions leading, loading independently, and dismisses once wit
 	rerender(view({ showOpenDrawer: false }));
 	expect(screen.queryByTestId('add-printer-open-drawer-button')).toBeNull();
 });
+
+const allCaps = (value: boolean) => ({ canOpenDrawer: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
+
+it('without open_woocommerce_pos_drawer the printer footer has no Open drawer', () => {
+	mockCaps = { ...allCaps(true), canOpenDrawer: false };
+	try {
+		render(
+			<DeviceScope phone={false}>
+				<Dialog open onOpenChange={jest.fn()}>
+					<Footer
+						showOpenDrawer
+						testLoading={false}
+						drawerLoading={false}
+						onOpenDrawer={jest.fn()}
+						onTestPrint={jest.fn()}
+					/>
+				</Dialog>
+			</DeviceScope>
+		);
+		expect(screen.queryByTestId('add-printer-open-drawer-button')).toBeNull();
+		expect(screen.getByTestId('add-printer-test-button')).toBeTruthy();
+	} finally {
+		mockCaps = allCaps(true);
+	}
+});

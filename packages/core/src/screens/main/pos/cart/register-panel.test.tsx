@@ -64,6 +64,7 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 }));
 let mockOverdue = false;
 let mockCanManageCash = true;
+let mockCanOpenDrawer = true;
 let mockRefusedClose = false;
 let mockUnreachable = false;
 const mockSetAside = jest.fn(async () => undefined);
@@ -123,6 +124,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		canOpenDrawer: mockCanOpenDrawer,
 		allowed: jest
 			.requireActual('../../../../services/register-session/register-state')
 			.deriveRegisterAllowed({
@@ -455,6 +457,7 @@ beforeEach(() => {
 	mockRefusedClose = false;
 	mockUnreachable = false;
 	mockCanManageCash = true;
+	mockCanOpenDrawer = true;
 	currentFiguresPending = false;
 	blind = false;
 	expected = { cash: '155', card: '30' };
@@ -665,6 +668,28 @@ describe('a paid out larger than the drawer', () => {
 		await recordsOnce('paid_in', '20');
 	});
 });
+const movementButtons = () =>
+	['paid-in', 'paid-out', 'no-sale'].filter((type) =>
+		screen.queryByTestId(`register-panel-${type}`)
+	);
+
+it('without open_woocommerce_pos_drawer there is no No sale; Paid in and Paid out stay', () => {
+	mockCanOpenDrawer = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out']);
+});
+
+it('with the drawer but without manage cash, only No sale shows', () => {
+	mockCanManageCash = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['no-sale']);
+});
+
+it('with the drawer and manage cash, all three movements show', () => {
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out', 'no-sale']);
+});
+
 it('no sale hides amount and opens the resolved drawer', async () => {
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
 	fireEvent.click(screen.getByTestId('register-panel-no-sale'));

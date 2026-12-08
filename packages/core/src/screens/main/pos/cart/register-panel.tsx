@@ -79,6 +79,7 @@ export function RegisterPanel({
 		lastClosure,
 		actions,
 		canManageCash,
+		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
@@ -400,28 +401,31 @@ export function RegisterPanel({
 						</Text>
 					</View>
 				)}
-				{session && canManageCash && (
+				{/* Paid in and out need manage_woocommerce_pos_cash; No sale needs open_woocommerce_pos_drawer (Q4). */}
+				{session && (canManageCash || canOpenDrawer) && (
 					<View className="flex-row gap-2 px-4">
-						{(['paid_in', 'paid_out', 'no_sale'] as const).map((type) => (
-							<Button
-								key={type}
-								size="stack"
-								variant="outline"
-								testID={`register-panel-${type.replace('_', '-')}`}
-								className="flex-1"
-								disabled={session?.status !== 'open'}
-								onPress={() => setMovement(type)}
-							>
-								<Icon
-									name={
-										type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
-									}
-								/>
-								<ButtonText numberOfLines={2} className="text-center">
-									{movementNames[type]}
-								</ButtonText>
-							</Button>
-						))}
+						{(['paid_in', 'paid_out', 'no_sale'] as const)
+							.filter((type) => (type === 'no_sale' ? canOpenDrawer : canManageCash))
+							.map((type) => (
+								<Button
+									key={type}
+									size="stack"
+									variant="outline"
+									testID={`register-panel-${type.replace('_', '-')}`}
+									className="flex-1"
+									disabled={session?.status !== 'open'}
+									onPress={() => setMovement(type)}
+								>
+									<Icon
+										name={
+											type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
+										}
+									/>
+									<ButtonText numberOfLines={2} className="text-center">
+										{movementNames[type]}
+									</ButtonText>
+								</Button>
+							))}
 					</View>
 				)}
 				<DialogBody className="gap-0">

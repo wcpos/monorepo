@@ -15,7 +15,23 @@ type Field = {
 	onChange: (value: unknown) => void;
 	testID?: string;
 	placeholder?: string;
+	disabled?: boolean;
 };
+
+// The real capabilities (every flag true here), with the flags a test denies laid over them.
+let mockDenied: Record<string, boolean> = {};
+jest.mock('../../../hooks/use-user-capabilities', () => {
+	const actual = jest.requireActual('../../../hooks/use-user-capabilities');
+	return {
+		useUserCapabilities: () => {
+			const real = actual.useUserCapabilities();
+			return { ...real, caps: { ...real.caps, ...mockDenied } };
+		},
+	};
+});
+beforeEach(() => {
+	mockDenied = {};
+});
 
 const mockHarness: { form?: UseFormReturn<Record<string, unknown>> } = {};
 
@@ -25,10 +41,11 @@ jest.mock('@wcpos/components/form', () => {
 		Form: FormProvider,
 		FormField: Controller,
 		FormItem: ({ children }: React.PropsWithChildren) => <>{children}</>,
-		FormInput: ({ name, value, onChange, testID, placeholder }: Field) => (
+		FormInput: ({ name, value, onChange, testID, placeholder, disabled }: Field) => (
 			<input
 				data-testid={testID ?? name}
 				aria-label={placeholder}
+				disabled={disabled}
 				value={String(value ?? '')}
 				onChange={(event) => onChange(event.target.value)}
 			/>
@@ -171,6 +188,20 @@ it('a variation with its own class is the Tax select; choosing Same as parent de
 	expect(value('tax_class')).toBe('parent');
 	expect(screen.queryByTestId('variation-tax-select')).toBeNull();
 	expect(screen.getByText('Set for this variation')).toBeTruthy();
+});
+
+it('without edit_woocommerce_pos_stock the variation stock field is disabled and the tracking verb is gone', () => {
+	mockDenied = { canEditStock: false };
+	render(<EditVariationForm variation={variation({ manage_stock: true, stock_quantity: 4 })} />);
+	expect((screen.getByTestId('stock_quantity') as HTMLInputElement).disabled).toBe(true);
+	expect(screen.queryByTestId('variation-stock-tracking')).toBeNull();
+	expect(screen.getByTestId('variation-row-stock').textContent).not.toContain('Stop tracking');
+});
+
+it('with edit_woocommerce_pos_stock the variation stock field is enabled and keeps its tracking verb', () => {
+	render(<EditVariationForm variation={variation({ manage_stock: true, stock_quantity: 4 })} />);
+	expect((screen.getByTestId('stock_quantity') as HTMLInputElement).disabled).toBe(false);
+	expect(screen.getByTestId('variation-row-stock').textContent).toContain('Stop tracking');
 });
 
 it('asks Regular price, Stock, Tax and Status; offers Sale Price, SKU, Barcode, Custom field', () => {

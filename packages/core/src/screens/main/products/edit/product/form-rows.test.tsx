@@ -15,7 +15,23 @@ type Field = {
 	onChange: (value: unknown) => void;
 	testID?: string;
 	placeholder?: string;
+	disabled?: boolean;
 };
+
+// The real capabilities (every flag true here), with the flags a test denies laid over them.
+let mockDenied: Record<string, boolean> = {};
+jest.mock('../../../hooks/use-user-capabilities', () => {
+	const actual = jest.requireActual('../../../hooks/use-user-capabilities');
+	return {
+		useUserCapabilities: () => {
+			const real = actual.useUserCapabilities();
+			return { ...real, caps: { ...real.caps, ...mockDenied } };
+		},
+	};
+});
+beforeEach(() => {
+	mockDenied = {};
+});
 
 const mockHarness: { form?: UseFormReturn<Record<string, unknown>> } = {};
 
@@ -25,10 +41,11 @@ jest.mock('@wcpos/components/form', () => {
 		Form: FormProvider,
 		FormField: Controller,
 		FormItem: ({ children }: React.PropsWithChildren) => <>{children}</>,
-		FormInput: ({ name, value, onChange, testID, placeholder }: Field) => (
+		FormInput: ({ name, value, onChange, testID, placeholder, disabled }: Field) => (
 			<input
 				data-testid={testID ?? name}
 				aria-label={placeholder}
+				disabled={disabled}
 				value={String(value ?? '')}
 				onChange={(event) => onChange(event.target.value)}
 			/>
@@ -148,6 +165,20 @@ it('Track quantity tracks stock and shows the quantity; Stop tracking turns it o
 	fireEvent.click(screen.getByText('Stop tracking'));
 	expect(value('manage_stock')).toBe(false);
 	expect(screen.queryByTestId('stock_quantity')).toBeNull();
+});
+
+it('without edit_woocommerce_pos_stock the stock field is disabled and the tracking verb is gone', () => {
+	mockDenied = { canEditStock: false };
+	render(<EditProductForm product={product({ manage_stock: true, stock_quantity: 4 })} />);
+	expect((screen.getByTestId('stock_quantity') as HTMLInputElement).disabled).toBe(true);
+	expect(screen.queryByTestId('product-stock-tracking')).toBeNull();
+	expect(row('stock')!.textContent).not.toContain('Stop tracking');
+});
+
+it('with edit_woocommerce_pos_stock the stock field is enabled and keeps its tracking verb', () => {
+	render(<EditProductForm product={product({ manage_stock: true, stock_quantity: 4 })} />);
+	expect((screen.getByTestId('stock_quantity') as HTMLInputElement).disabled).toBe(false);
+	expect(row('stock')!.textContent).toContain('Stop tracking');
 });
 
 it('offers Sale Price, Barcode, Featured, Virtual, Downloadable and Custom field', () => {

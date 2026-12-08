@@ -527,7 +527,7 @@ function EditOrderFormFields({ order }: Props) {
 	const paymentMethod = payload.payment_method_title || payload.payment_method;
 	// Cashier and Store: reassigning fails closed on the user's capability, and the Cashier also on
 	// the plugin recording the change (a 2.0.0 plugin ignores it); the store has taken one since 2.0.0.
-	const { canReassignSales } = useUserCapabilities().caps;
+	const { canReassignSales, canEditOrderStatus } = useUserCapabilities().caps;
 	const cashierEditable = useServerFeature('order_cashier_reassignment') && canReassignSales;
 	const identity = wooMetaCarrier.readIdentity(payload.meta_data);
 	const currentCashier = identity.cashierId ?? '';
@@ -567,15 +567,18 @@ function EditOrderFormFields({ order }: Props) {
 						<PropertyRow
 							id="status"
 							label={t('common.status')}
+							// Without edit_woocommerce_pos_order_status the status is read-only, with no verb (§3).
 							verb={
-								<Button
-									variant="outline"
-									testID="order-edit-update-status"
-									disabled={loading || storageDegraded || status === currentStatus}
-									onPress={() => void onUpdateStatus()}
-								>
-									{t('orders.update_status')}
-								</Button>
+								canEditOrderStatus ? (
+									<Button
+										variant="outline"
+										testID="order-edit-update-status"
+										disabled={loading || storageDegraded || status === currentStatus}
+										onPress={() => void onUpdateStatus()}
+									>
+										{t('orders.update_status')}
+									</Button>
+								) : undefined
 							}
 						>
 							<FormField
@@ -586,7 +589,7 @@ function EditOrderFormFields({ order }: Props) {
 										<FormSelect
 											customComponent={OrderStatusSelect}
 											allowed={allowedStatuses}
-											disabled={!statusPushable}
+											disabled={!statusPushable || !canEditOrderStatus}
 											{...field}
 										/>
 									</View>

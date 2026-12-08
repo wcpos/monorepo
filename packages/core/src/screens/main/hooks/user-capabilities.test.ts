@@ -19,6 +19,18 @@ const ALL_FALSE = {
 	canManageCash: false,
 	canManageClosures: false,
 	canManagePos: false,
+	canApplyDiscounts: false,
+	canEditPrices: false,
+	canApplyCoupons: false,
+	canAddCustomLines: false,
+	canEditTaxes: false,
+	canVoidSales: false,
+	canRefundSales: false,
+	canReopenSales: false,
+	canEditOrderStatus: false,
+	canEditStock: false,
+	canOpenDrawer: false,
+	canViewExpectedCash: false,
 };
 const ALL_TRUE = {
 	canEditProducts: true,
@@ -39,6 +51,18 @@ const ALL_TRUE = {
 	canManageCash: true,
 	canManageClosures: true,
 	canManagePos: true,
+	canApplyDiscounts: true,
+	canEditPrices: true,
+	canApplyCoupons: true,
+	canAddCustomLines: true,
+	canEditTaxes: true,
+	canVoidSales: true,
+	canRefundSales: true,
+	canReopenSales: true,
+	canEditOrderStatus: true,
+	canEditStock: true,
+	canOpenDrawer: true,
+	canViewExpectedCash: true,
 };
 
 describe('deriveUserCapabilities', () => {
@@ -63,6 +87,18 @@ describe('deriveUserCapabilities', () => {
 		['canManageCash', 'manage_woocommerce_pos_cash'],
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
+		['canApplyDiscounts', 'apply_woocommerce_pos_discounts'],
+		['canEditPrices', 'edit_woocommerce_pos_prices'],
+		['canApplyCoupons', 'apply_woocommerce_pos_coupons'],
+		['canAddCustomLines', 'add_woocommerce_pos_custom_lines'],
+		['canEditTaxes', 'edit_woocommerce_pos_taxes'],
+		['canVoidSales', 'void_woocommerce_pos_sales'],
+		['canRefundSales', 'refund_woocommerce_pos_sales'],
+		['canReopenSales', 'reopen_woocommerce_pos_sales'],
+		['canEditOrderStatus', 'edit_woocommerce_pos_order_status'],
+		['canEditStock', 'edit_woocommerce_pos_stock'],
+		['canOpenDrawer', 'open_woocommerce_pos_drawer'],
+		['canViewExpectedCash', 'view_woocommerce_pos_expected_cash'],
 	] as const)('grants %s only with %s', (flag, capability) => {
 		expect(deriveUserCapabilities([capability], { registry: true }).caps[flag]).toBe(true);
 		expect(deriveUserCapabilities(['manage_woocommerce'], { registry: true }).caps[flag]).toBe(
@@ -100,6 +136,18 @@ describe('deriveUserCapabilities', () => {
 					'manage_woocommerce_pos_cash',
 					'manage_woocommerce_pos_closures',
 					'manage_woocommerce_pos',
+					'apply_woocommerce_pos_discounts',
+					'edit_woocommerce_pos_prices',
+					'apply_woocommerce_pos_coupons',
+					'add_woocommerce_pos_custom_lines',
+					'edit_woocommerce_pos_taxes',
+					'void_woocommerce_pos_sales',
+					'refund_woocommerce_pos_sales',
+					'reopen_woocommerce_pos_sales',
+					'edit_woocommerce_pos_order_status',
+					'edit_woocommerce_pos_stock',
+					'open_woocommerce_pos_drawer',
+					'view_woocommerce_pos_expected_cash',
 				],
 				{ registry: true }
 			)
@@ -165,6 +213,19 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		'manage_woocommerce_pos_closures',
 	];
 	const CASHIER_20X = ['read', 'access_woocommerce_pos', 'manage_woocommerce_pos_cash'];
+	// The §3 action rows main never gated: granted to any list before the registry.
+	const UNGATED_BEFORE_REGISTRY = {
+		canApplyDiscounts: true,
+		canEditPrices: true,
+		canApplyCoupons: true,
+		canAddCustomLines: true,
+		canEditTaxes: true,
+		canVoidSales: true,
+		canRefundSales: true,
+		canReopenSales: true,
+		canEditOrderStatus: true,
+		canEditStock: true,
+	};
 
 	it('grants POS management, reader terms and sales reassignment to a known 2.0.x list', () => {
 		const list = ['manage_woocommerce', 'manage_woocommerce_pos', 'reassign_woocommerce_pos_sales'];
@@ -196,6 +257,8 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		['canManageCash', true],
 		['canManageClosures', false],
 		['canManagePos', false],
+		['canOpenDrawer', true],
+		['canViewExpectedCash', false],
 	] as const)('gives a 2.0.x cashier %s = %s, as main does', (flag, expected) => {
 		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps[flag]).toBe(expected);
 	});
@@ -204,7 +267,7 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		const result = deriveUserCapabilities(['read', 'access_woocommerce_pos'], { registry: false });
 		expect(result).toEqual({
 			known: true,
-			caps: { ...ALL_FALSE, canViewCosts: true },
+			caps: { ...ALL_FALSE, ...UNGATED_BEFORE_REGISTRY, canViewCosts: true },
 		});
 	});
 
@@ -218,6 +281,7 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 				canViewReports: false,
 				canManageClosures: false,
 				canManagePos: false,
+				canViewExpectedCash: false,
 			},
 		});
 	});

@@ -278,7 +278,7 @@ export function RemoteSessionCard({
 					binding={{ registerName: register.name }}
 					expected={data.session?.expected ?? (summary ? undefined : {})}
 					salesCount={data.session?.sales_count ?? (summary ? undefined : 0)}
-					blind={!caps.canViewReports}
+					blind={!caps.canViewExpectedCash}
 					unavailable={!online}
 					print={async () => {
 						if ((await report.print()) !== true) throw new Error(t('reports.reprint_failed'));

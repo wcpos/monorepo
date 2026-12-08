@@ -1,6 +1,7 @@
 import type { DialogFooterProps } from '@wcpos/components/dialog';
 
 import { useT } from '../../../../../contexts/translations';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 
 interface PrinterFooterProps {
 	showOpenDrawer: boolean;
@@ -18,14 +19,17 @@ export function usePrinterFooter({
 	onTestPrint,
 }: PrinterFooterProps): DialogFooterProps {
 	const t = useT();
+	// The drawer button follows open_woocommerce_pos_drawer (Q4).
+	const { caps } = useUserCapabilities();
 	return {
 		record: [
-			showOpenDrawer && {
-				label: t('settings.open_drawer'),
-				testID: 'add-printer-open-drawer-button',
-				onPress: onOpenDrawer,
-				loading: drawerLoading,
-			},
+			showOpenDrawer &&
+				caps.canOpenDrawer && {
+					label: t('settings.open_drawer'),
+					testID: 'add-printer-open-drawer-button',
+					onPress: onOpenDrawer,
+					loading: drawerLoading,
+				},
 			{
 				label: t('settings.test_print'),
 				testID: 'add-printer-test-button',

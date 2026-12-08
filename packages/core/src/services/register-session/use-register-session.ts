@@ -164,8 +164,11 @@ export function useRegisterSession() {
 		/** The store's HH:MM close time; what `overdue` is measured against. */
 		closeTime,
 		binding,
-		blind: !caps.canViewReports,
+		/** The expected figure is hidden without view_woocommerce_pos_expected_cash (contract §3). */
+		blind: !caps.canViewExpectedCash,
 		canManageCash,
+		/** May open the drawer with no sale (open_woocommerce_pos_drawer; Q4). */
+		canOpenDrawer: caps.canOpenDrawer,
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
 		countingHere,

@@ -141,7 +141,9 @@ function mockAccounting(row: Row | undefined, orders: Hit[], refunds: Hit[]) {
 }
 
 let mockHasSessions = true;
-let mockCapabilities: string[] | undefined = ['view_woocommerce_pos_reports'];
+// The site runs a registry plugin (2.1.0): the expected figure follows its own capability.
+const FIGURES = ['view_woocommerce_pos_reports', 'view_woocommerce_pos_expected_cash'];
+let mockCapabilities: string[] | undefined = FIGURES;
 let mockGeneration = {};
 const mockBinding = { registerId: 'register', registerName: 'Front' };
 const mockRuntime = { engine: {}, locale: 'en' };
@@ -227,7 +229,7 @@ async function settled() {
 
 beforeEach(() => {
 	mockHasSessions = true;
-	mockCapabilities = ['view_woocommerce_pos_reports'];
+	mockCapabilities = FIGURES;
 	jest.clearAllMocks();
 	active = [
 		{
@@ -274,10 +276,20 @@ it('denies cash management and keeps figures blind when capabilities are unknown
 	expect(result.current.blind).toBe(true);
 });
 
-it('reveals figures when the reports capability is granted', () => {
-	mockCapabilities = ['view_woocommerce_pos_reports'];
+it('reveals figures when the expected-cash capability is granted', () => {
+	mockCapabilities = FIGURES;
 	const { result } = renderHook(() => useRegisterSession());
 	expect(result.current.blind).toBe(false);
+});
+
+it('blind follows view_woocommerce_pos_expected_cash, not reports', () => {
+	mockCapabilities = ['view_woocommerce_pos_reports'];
+	const reportsOnly = renderHook(() => useRegisterSession());
+	expect(reportsOnly.result.current.blind).toBe(true);
+	reportsOnly.unmount();
+	mockCapabilities = ['view_woocommerce_pos_expected_cash'];
+	const expectedOnly = renderHook(() => useRegisterSession());
+	expect(expectedOnly.result.current.blind).toBe(false);
 });
 
 it('reports loaded with no session for a closed register', async () => {
