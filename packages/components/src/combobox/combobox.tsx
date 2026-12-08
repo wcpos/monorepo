@@ -59,6 +59,7 @@ function Combobox<T = undefined>({
 	onValueChange: onValueChangeProp,
 	onOpenChange: onOpenChangeProp,
 	decodeLabels = true,
+	'aria-invalid': invalid,
 	...props
 }: ComboboxRootProps<T>) {
 	const [value, onValueChange] = useControllableState<Option<any> | Option<any>[] | undefined>({
@@ -92,6 +93,7 @@ function Combobox<T = undefined>({
 				filterValue,
 				onFilterChange: setFilterValue,
 				decodeLabels,
+				invalid,
 			}}
 		>
 			<PopoverPrimitive.Root onOpenChange={handleOpenChange}>{children}</PopoverPrimitive.Root>
@@ -117,7 +119,7 @@ function ComboboxValue({
 	tone,
 	...props
 }: ComboboxValueProps) {
-	const { multiple, value, decodeLabels } = useComboboxRootContext();
+	const { multiple, value, decodeLabels, invalid } = useComboboxRootContext();
 	const { open } = PopoverPrimitive.useRootContext();
 	const Component = asChild ? Slot : Text;
 
@@ -135,7 +137,9 @@ function ComboboxValue({
 
 	return (
 		<FieldBox
-			state={open ? 'open' : (tone ?? 'rest')}
+			invalid={invalid}
+			open={open}
+			tone={tone}
 			empty={!hasValue}
 			className={cn('w-full px-3', className)}
 		>

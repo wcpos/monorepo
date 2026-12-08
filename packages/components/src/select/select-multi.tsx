@@ -4,7 +4,7 @@ import { useControllableState } from '@rn-primitives/hooks';
 import * as PopoverPrimitive from '@rn-primitives/popover';
 import { Slot } from '@rn-primitives/slot';
 
-import { fieldBox } from '../field-box';
+import { fieldBox, type InvalidAria } from '../field-box';
 import { getDisplayLabel, getDisplayLabelEllipsis, toggleMultiValue } from '../lib/multi-select';
 import { AnchoredOverlay, type TriggerFit } from '../lib/overlay';
 import { cn } from '../lib/utils';
@@ -87,16 +87,13 @@ function SelectMultiTrigger({
 	children,
 	disabled: disabledProp,
 	...props
-}: PopoverPrimitive.TriggerProps) {
+}: PopoverPrimitive.TriggerProps & InvalidAria) {
 	const { disabled: rootDisabled, open } = useMultiSelectContext();
 	const disabled = Boolean(rootDisabled || disabledProp);
+	const box = fieldBox({ disabled, invalid: props['aria-invalid'], open });
 
 	return (
-		<PopoverPrimitive.Trigger
-			className={cn(fieldBox({ state: disabled ? 'disabled' : open ? 'open' : 'rest' }), className)}
-			disabled={disabled}
-			{...props}
-		>
+		<PopoverPrimitive.Trigger className={cn(box, className)} disabled={disabled} {...props}>
 			{children}
 		</PopoverPrimitive.Trigger>
 	);

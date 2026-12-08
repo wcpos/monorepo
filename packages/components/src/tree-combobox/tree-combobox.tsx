@@ -48,6 +48,8 @@ interface TreeComboboxContextType {
 	onFilterChange: (value: string) => void;
 	searchMode: 'tree' | 'flat';
 	searchResetKey: number;
+	/** A form's error on the field (the root's `aria-invalid`): the closed box draws it red. */
+	invalid?: boolean;
 }
 
 const TreeComboboxContext = React.createContext<TreeComboboxContextType | null>(null);
@@ -76,6 +78,7 @@ function TreeCombobox<T = undefined>({
 	expandedIds: controlledExpandedIds,
 	onExpandChange,
 	cascadeSelection = !!multiple,
+	'aria-invalid': invalid,
 }: TreeComboboxProps<T>) {
 	const [filterValue, setFilterValue] = React.useState('');
 	const [searchResetKey, setSearchResetKey] = React.useState(0);
@@ -177,6 +180,7 @@ function TreeCombobox<T = undefined>({
 			onFilterChange: handleFilterChange,
 			searchMode,
 			searchResetKey,
+			invalid,
 		}),
 		[
 			hierarchy,
@@ -190,6 +194,7 @@ function TreeCombobox<T = undefined>({
 			handleFilterChange,
 			searchMode,
 			searchResetKey,
+			invalid,
 		]
 	);
 
@@ -238,9 +243,11 @@ interface TreeComboboxValueProps {
  */
 function TreeComboboxValue({ children, hasValue, className }: TreeComboboxValueProps) {
 	const { open } = PopoverPrimitive.useRootContext();
+	const invalid = React.useContext(TreeComboboxContext)?.invalid;
 	return (
 		<FieldBox
-			state={open ? 'open' : 'rest'}
+			invalid={invalid}
+			open={open}
 			empty={!hasValue}
 			className={cn('w-full px-3', className)}
 		>
