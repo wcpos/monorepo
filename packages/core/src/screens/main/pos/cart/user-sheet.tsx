@@ -14,6 +14,7 @@ import {
 import {
 	observeCredentialStores,
 	PENDING_USER_DB_READ,
+	readSessionPointer,
 	recordCashierProfile,
 } from '@wcpos/query/user-db';
 import { AmountFigure } from '@wcpos/components/amount-figure';
@@ -81,6 +82,13 @@ import { storeListResource } from '../../hooks/store-list-resource';
 import { useCurrentOrderOptional } from '../contexts/current-order/context';
 import { isCartAttributed } from '../../../../services/register-session/cart-attribution';
 import { useAwaitingStoreCount } from '../checkout/use-awaiting-store';
+import { PasswordPane, PinPane } from './pin-pane';
+import {
+	pinStatusOnDevice,
+	unlockTill,
+	usePinSettings,
+	useTillLock,
+} from '../../../../services/till-lock';
 
 export function useSalesToday() {
 	const { wpCredentials, store } = useStoreSession();
@@ -254,11 +262,17 @@ function CashierRow({
 	credential,
 	registerId,
 	disabled,
+	onTill,
+	needsConnection,
 	onChoose,
 }: {
 	credential: ReadonlyWpCredentialsRecord;
 	registerId?: string | null;
 	disabled: boolean;
+	/** The cashier who locked the till. */
+	onTill?: boolean;
+	/** PINs on, offline, and this device holds no PIN for the cashier. */
+	needsConnection?: boolean;
 	onChoose: (request: SwitchRequest) => void;
 }) {
 	const runtime = useQueryRuntime();
@@ -279,7 +293,7 @@ function CashierRow({
 	return (
 		<MenuRow
 			testID={`user-sheet-user-${credential.uuid}`}
-			disabled={disabled}
+			disabled={disabled || needsConnection}
 			onPress={() => onChoose({ kind: 'cashier', credential })}
 			leading={
 				<RecordAvatar
@@ -290,7 +304,16 @@ function CashierRow({
 				/>
 			}
 			label={credential.display_name}
-			description={count > 0 ? t('register.open_carts_count', { count }) : undefined}
+			description={
+				needsConnection
+					? t('register.pin_needs_connection')
+					: [
+							onTill && t('register.on_the_till'),
+							count > 0 && t('register.open_carts_count', { count }),
+						]
+							.filter(Boolean)
+							.join(' · ') || undefined
+			}
 		/>
 	);
 }
@@ -300,30 +323,42 @@ function UserRows({
 	hold,
 	counting,
 	registerId,
+	lockedBy,
+	needsConnection,
 	onChoose,
 }: {
 	busy: boolean;
 	hold: boolean;
 	counting: boolean;
 	registerId?: string | null;
+	/** While locked, every cashier is listed, the one who locked first. */
+	lockedBy: string | null;
+	needsConnection: (credential: ReadonlyWpCredentialsRecord) => boolean;
 	onChoose: (request: SwitchRequest) => void;
 }) {
 	const { site, wpCredentials } = useStoreSession();
 	const credentials = useObservableSuspense(credentialsListResource(site));
+	const rows = lockedBy
+		? [
+				...credentials.filter((credential) => credential.uuid === lockedBy),
+				...credentials.filter((credential) => credential.uuid !== lockedBy),
+			]
+		: credentials.filter((credential) => credential.uuid !== wpCredentials.uuid);
 
 	return (
 		<>
-			{credentials
-				.filter((credential) => credential.uuid !== wpCredentials.uuid)
-				.map((credential) => (
-					<CashierRow
-						key={credential.uuid}
-						credential={credential}
-						registerId={registerId}
-						disabled={busy || hold || counting}
-						onChoose={onChoose}
-					/>
-				))}
+			{rows.map((credential) => (
+				<CashierRow
+					key={credential.uuid}
+					credential={credential}
+					registerId={registerId}
+					// The cashier who locked can always unlock; a hold or a count blocks only a take-over.
+					disabled={busy || (credential.uuid !== lockedBy && (hold || counting))}
+					onTill={credential.uuid === lockedBy}
+					needsConnection={needsConnection(credential)}
+					onChoose={onChoose}
+				/>
+			))}
 		</>
 	);
 }
@@ -500,7 +535,14 @@ export function UserSheet({
 	const cashierHttp = useHttpClient();
 	const { login, user } = useAppState();
 	const [request, setRequest] = React.useState<SwitchRequest | null>(null);
-	const [pane, setPane] = React.useState<'sheet' | 'store' | 'register'>('sheet');
+	const [pane, setPane] = React.useState<'sheet' | 'store' | 'register' | 'pin' | 'password'>(
+		'sheet'
+	);
+	// The cashier the PIN or password pane is for (roadmap#635).
+	const [target, setTarget] = React.useState<ReadonlyWpCredentialsRecord | null>(null);
+	const pins = usePinSettings().cashierPins;
+	const lock = useTillLock();
+	const lockedBy = lock.locked ? lock.by : null;
 	const { total } = useSalesToday();
 	const { format } = useCurrencyFormat();
 	const paying = usePaymentInFlight();
@@ -513,7 +555,7 @@ export function UserSheet({
 	// store the earlier one is replacing (CodeRabbit, #3045).
 	const [acting, setActing] = React.useState(false);
 	const busy = isSwitching || acting;
-	const act = async (work: () => Promise<void>) => {
+	const act = async (work: () => Promise<unknown>) => {
 		setActing(true);
 		try {
 			await work();
@@ -539,7 +581,8 @@ export function UserSheet({
 	const reason = currentOrder
 		? t('register.switch_register_blocked_cart')
 		: t('register.switch_register_unavailable_here');
-	const switchUser = async (credential: ReadonlyWpCredentialsRecord) => {
+	// Resolves true only when login() resolved; every failure is reported here and resolves false.
+	const switchUser = async (credential: ReadonlyWpCredentialsRecord): Promise<boolean> => {
 		try {
 			// Switching is a one-shot read of the first non-pending database answer.
 			const storeHere = async () =>
@@ -557,7 +600,7 @@ export function UserSheet({
 				// confirmed for this store is refused in place, never by signing the till out.
 				if (!online) {
 					Toast.show({ text1: t('register.needs_store_to_switch'), type: 'warning' });
-					return;
+					return false;
 				}
 				const { endpoint, config } = cashierRequest(site, credential.id!, credential.access_token!);
 				// The outgoing session's auth hold cannot fix or break this login's own token.
@@ -577,7 +620,7 @@ export function UserSheet({
 				next = await storeHere();
 				if (!next) {
 					Toast.show({ text1: t('auth.no_stores_for_this_user'), type: 'warning' });
-					return;
+					return false;
 				}
 			}
 			requestStateManager.clearRefreshedToken();
@@ -587,6 +630,7 @@ export function UserSheet({
 				wpCredentialsID: credential.uuid!,
 				storeID: next.localID!,
 			});
+			return true;
 		} catch (error) {
 			// What the store answered (a 403 is AUTH201), else the unexpected sign-in failure it was.
 			const code = storeRequestFailureCode(error);
@@ -595,6 +639,7 @@ export function UserSheet({
 				showToast: true,
 				context: { error },
 			});
+			return false;
 		}
 	};
 	const openRegister = (pane: 'register' | 'count' = 'register') => {
@@ -602,9 +647,29 @@ export function UserSheet({
 		setPane('sheet');
 		onOpenChange(false);
 	};
+	const askPin = (credential: ReadonlyWpCredentialsRecord) => {
+		setTarget(credential);
+		setPane('pin');
+	};
+	// The PIN or password said yes: the cashier who locked just unlocks, anyone else takes over.
+	const takeOver = (credential: ReadonlyWpCredentialsRecord) => {
+		if (credential.uuid !== lockedBy) {
+			// Fail closed: the till unlocks only once login() resolved and the session pointer names
+			// the new cashier (an incomplete session returns without committing); else it stays locked.
+			return void act(async () => {
+				if (!(await switchUser(credential))) return;
+				const pointer = await readSessionPointer(userDB);
+				if (pointer?.wpCredentialsID === credential.uuid) unlockTill();
+			});
+		}
+		unlockTill();
+		setPane('sheet');
+		onOpenChange(false);
+	};
 	const run = (request: SwitchRequest) => {
 		switch (request.kind) {
 			case 'cashier':
+				if (pins) return askPin(request.credential);
 				return void act(() => switchUser(request.credential));
 			case 'store':
 				return void act(async () => {
@@ -658,18 +723,53 @@ export function UserSheet({
 		}
 	};
 	const externalGlyph = <Icon name="openExternal" size="sm" className="text-muted-foreground" />;
+	const locked = lockedBy !== null;
+	const cashierPane = (pane === 'pin' || pane === 'password') && target ? target : null;
+	const targetLabel = (credential: ReadonlyWpCredentialsRecord) =>
+		credential.uuid === lockedBy
+			? t('register.unlock')
+			: t('register.take_over_as', { name: credential.display_name });
+	const needsConnection = (credential: ReadonlyWpCredentialsRecord) =>
+		pins &&
+		!online &&
+		credential.id !== undefined &&
+		pinStatusOnDevice(credential.id) === 'not-set';
 	return (
 		<>
 			<Dialog
 				open={open}
 				onOpenChange={(next) => {
-					if (!next && busy) return;
+					// A locked till's sheet stays until a PIN opens it: no close, Escape, overlay or back.
+					if (!next && (busy || locked)) return;
 					if (!next) setPane('sheet');
 					onOpenChange(next);
 				}}
 			>
-				<DialogContent side={side} size="lg" testID="user-sheet">
-					{pane !== 'sheet' ? (
+				<DialogContent
+					side={side}
+					size="lg"
+					testID="user-sheet"
+					closeButtonProps={locked ? { className: 'hidden', disabled: true } : undefined}
+				>
+					{cashierPane ? (
+						<DialogHeader className="flex-row items-center gap-3">
+							<IconButton
+								name="chevronLeft"
+								testID="user-sheet-pane-back"
+								accessibilityLabel={t('common.back')}
+								onPress={() => setPane('sheet')}
+							/>
+							<RecordAvatar
+								record={cashierPane}
+								avatarUrl={cashierPane.avatar_url}
+								name={cashierPane.display_name}
+								size="md"
+							/>
+							<View className="min-w-0 flex-1">
+								<DialogTitle numberOfLines={1}>{cashierPane.display_name}</DialogTitle>
+							</View>
+						</DialogHeader>
+					) : pane !== 'sheet' ? (
 						<DialogHeader className="flex-row items-center gap-3">
 							<IconButton
 								name="chevronLeft"
@@ -687,6 +787,22 @@ export function UserSheet({
 										{pane === 'store' ? t('register.needs_store_to_switch') : reason}
 									</DialogDescription>
 								)}
+							</View>
+						</DialogHeader>
+					) : locked ? (
+						<DialogHeader className="flex-row items-center gap-3">
+							<Icon name="lock" className="text-muted-foreground" />
+							<View className="min-w-0 flex-1">
+								<DialogTitle numberOfLines={1}>{t('register.till_locked')}</DialogTitle>
+								<DialogDescription testID="user-sheet-description">
+									{/* The lock is always taken by the signed-in cashier, so their name is the header's. */}
+									{[
+										registers.length > 1 && registerName,
+										t('register.locked_sale_kept', { name: displayName }),
+									]
+										.filter(Boolean)
+										.join(' · ')}
+								</DialogDescription>
 							</View>
 						</DialogHeader>
 					) : (
@@ -714,7 +830,33 @@ export function UserSheet({
 							</View>
 						</DialogHeader>
 					)}
-					{open && pane === 'sheet' && (
+					{/* Locked: the rows alone. Sales, the drawer door, Store, Register and Sign out come back on
+					    unlock; signing out would skip the PIN and the door leads off the sheet (roadmap#635). */}
+					{open && pane === 'sheet' && locked && (
+						<DialogBody className="gap-0">
+							<View testID="user-sheet-switch-user">
+								<View className="h-band border-border mt-2 flex-row items-center border-b px-2.5">
+									<Text variant="caption">{t('register.whos_at_till')}</Text>
+								</View>
+								<Suspense>
+									<UserRows
+										busy={busy}
+										hold={paying}
+										counting={countingHere}
+										registerId={binding.registerId}
+										lockedBy={lockedBy}
+										needsConnection={needsConnection}
+										// Locked, a row goes straight to the PIN; unlocked, SwitchConfirm asks first.
+										onChoose={(request) => request.kind === 'cashier' && askPin(request.credential)}
+									/>
+								</Suspense>
+								{online && !busy && !paying && (
+									<AddUserButton site={site} hasExistingUsers compact />
+								)}
+							</View>
+						</DialogBody>
+					)}
+					{open && pane === 'sheet' && !locked && (
 						<DialogBody className="gap-0">
 							<Suspense>
 								<View
@@ -750,6 +892,8 @@ export function UserSheet({
 										hold={paying}
 										counting={countingHere}
 										registerId={binding.registerId}
+										lockedBy={null}
+										needsConnection={needsConnection}
 										onChoose={setRequest}
 									/>
 								</Suspense>
@@ -793,7 +937,26 @@ export function UserSheet({
 							</View>
 						</DialogBody>
 					)}
-					{open && pane !== 'sheet' && (
+					{open && cashierPane && (
+						<DialogBody>
+							{pane === 'pin' ? (
+								<PinPane
+									credential={cashierPane}
+									submitLabel={targetLabel(cashierPane)}
+									onVerified={() => takeOver(cashierPane)}
+									onNoPin={() => setPane('password')}
+								/>
+							) : (
+								<PasswordPane
+									site={site}
+									credential={cashierPane}
+									submitLabel={targetLabel(cashierPane)}
+									onSignedIn={() => takeOver(cashierPane)}
+								/>
+							)}
+						</DialogBody>
+					)}
+					{open && (pane === 'store' || pane === 'register') && (
 						<DialogBody>
 							<Suspense>
 								{pane === 'store' ? (
@@ -809,7 +972,7 @@ export function UserSheet({
 							</Suspense>
 						</DialogBody>
 					)}
-					{open && pane === 'sheet' && Platform.isWeb && (
+					{open && pane === 'sheet' && !locked && Platform.isWeb && (
 						<View
 							testID="user-sheet-foot"
 							className="border-border flex-row items-center gap-4 border-t px-4 py-2"
@@ -837,8 +1000,9 @@ export function UserSheet({
 						</View>
 					)}
 					<DialogFooter
+						close={!locked}
 						destructive={
-							pane !== 'sheet'
+							pane !== 'sheet' || locked
 								? undefined
 								: {
 										label: t('register.sign_out'),

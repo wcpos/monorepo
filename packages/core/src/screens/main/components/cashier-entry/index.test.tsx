@@ -8,6 +8,7 @@ import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
 import { consumeCashierSheetRequest, requestCashierSheet } from './cashier-sheet-request';
 import { CurrentOrderContext } from '../../pos/contexts/current-order/context';
 import { CashierEntry } from './index';
+import { lockTill, resetTillLockForTests } from '../../../../services/till-lock/till-lock-store';
 import {
 	__resetRedirectResultForTesting,
 	saveRedirectState,
@@ -226,4 +227,32 @@ it("outside the till, the drawer door opens the register panel in place, on the 
 	expect(panel.getAttribute('data-open')).toBe('true');
 	expect(panel.getAttribute('data-portal')).toBe('scene');
 	expect(panel.getAttribute('data-pane')).toBe('register');
+});
+
+// A lock (roadmap#635) opens the sheet through the same request, so the till entry holds it and the
+// title bar's entry stays closed.
+it('two entries mounted: a lock opens exactly one sheet', () => {
+	mockFocused = true;
+	render(
+		<>
+			<Host name="scene">
+				<CashierEntry testID="title-bar-avatar" />
+			</Host>
+			<Till>
+				<Host name="pos">
+					<CashierEntry testID="register-bar-avatar" headless />
+				</Host>
+			</Till>
+		</>
+	);
+	expect(screen.queryByTestId('user-sheet')).toBeNull();
+	try {
+		React.act(() => lockTill('jane'));
+		const sheets = screen.getAllByTestId('user-sheet');
+		expect(sheets).toHaveLength(1);
+		expect(sheets[0].getAttribute('data-host')).toBe('pos');
+		expect(consumeCashierSheetRequest()).toBe(false);
+	} finally {
+		React.act(() => resetTillLockForTests());
+	}
 });

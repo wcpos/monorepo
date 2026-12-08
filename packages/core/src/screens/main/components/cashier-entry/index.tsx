@@ -7,6 +7,7 @@ import { PressableSurface } from '@wcpos/components/pressable-surface';
 import { useDocField } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../contexts/app-state';
+import { getTillLock, useTillLock } from '../../../../services/till-lock/till-lock-store';
 import { takeRedirectReturn } from '../../../../hooks/use-wcpos-auth/redirect-result';
 import { useCurrentOrderOptional } from '../../pos/contexts/current-order/context';
 import { UserSheet } from '../../pos/cart/user-sheet';
@@ -56,6 +57,9 @@ export function CashierEntry({
 	const requested = useCashierSheetRequested();
 	const inTill = useCurrentOrderOptional() !== undefined;
 	useTillEntry(focused && inTill);
+	// A locked till holds the sheet open on the entry that would take a request (roadmap#635).
+	const { locked } = useTillLock();
+	const lockOpen = locked && focused && (inTill || !tillEntryFocused());
 	React.useEffect(() => {
 		// Outside the till, an entry leaves the request to a focused till entry, which has the order.
 		if (focused && requested && (inTill || !tillEntryFocused()) && consumeCashierSheetRequest()) {
@@ -75,7 +79,14 @@ export function CashierEntry({
 	// cell of its own pushing the controls out of line (Paul, 2026-10-09).
 	const sheet = (
 		<>
-			<UserSheet open={open} onOpenChange={setOpen} onOpenRegister={openRegister} />
+			<UserSheet
+				open={open || lockOpen}
+				onOpenChange={(next) => {
+					if (!next && getTillLock().locked) return;
+					setOpen(next);
+				}}
+				onOpenRegister={openRegister}
+			/>
 			{!onOpenRegister && panel.mounted && (
 				<RegisterPanel
 					open={panel.open}
