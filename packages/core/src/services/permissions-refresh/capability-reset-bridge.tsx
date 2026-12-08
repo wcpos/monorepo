@@ -36,10 +36,10 @@ export function CapabilityResetBridge({
 	const trigger = React.useRef<ReturnType<typeof createCapabilityResetTrigger> | null>(null);
 	const snapshot = React.useRef<ReturnType<typeof heldResetCapabilities>>(undefined);
 	// Read when a run starts, so a locale change does not rebuild the trigger and lose its baseline.
-	const translate = React.useRef(t);
+	const translate = React.useRef({ t });
 
 	React.useEffect(() => {
-		translate.current = t;
+		translate.current = { t };
 	}, [t]);
 
 	// Declared before the trigger's effect, so on mount the snapshot is stored before it is created.
@@ -72,7 +72,7 @@ export function CapabilityResetBridge({
 			reset: async (plan) => {
 				const scopeId = await activeScopeId();
 				// After the scope check, so a refused run never tells the cashier their data is refreshing.
-				Toast.show({ type: 'info', title: translate.current('permissions.data_refreshing') });
+				Toast.show({ type: 'info', title: translate.current.t('permissions.data_refreshing') });
 				await resetCashierCollections(engine, plan.collections, {
 					scopeId,
 					withheld: plan.withheld,
