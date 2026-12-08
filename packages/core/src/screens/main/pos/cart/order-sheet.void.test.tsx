@@ -8,6 +8,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { OrderSheet } from './order-sheet';
+import { resolveMerchantToastText } from '../../../../contexts/merchant-toast';
+import enCatalogue from '../../../../contexts/translations/locales/en/core.json';
 import { invokeSurface, SurfaceNotMountedError } from '../../../../extensions/commands/surfaces';
 
 /** Scripted engine event for one real outcome watch, consumed in order. */
@@ -279,7 +281,7 @@ describe('OrderSheet void', () => {
 		await waitFor(() =>
 			expect(mockCartLogger.warn).toHaveBeenCalledWith('permissions.refused_void', {
 				showToast: true,
-				toast: { type: 'error' },
+				toast: { type: 'error', title: 'permissions.refused_void' },
 				context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: 'order-1' },
 			})
 		);
@@ -300,7 +302,10 @@ describe('OrderSheet void', () => {
 		await waitFor(() =>
 			expect(mockCartLogger.warn).toHaveBeenCalledWith(
 				'permissions.refused_void',
-				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'permissions.refused_void' },
+				})
 			)
 		);
 		expect(mockCartLogger.success.mock.calls.map(([message]) => message)).toEqual([
@@ -321,13 +326,36 @@ describe('OrderSheet void', () => {
 		await waitFor(() =>
 			expect(mockCartLogger.warn).toHaveBeenCalledWith(
 				'You are not allowed to teleport sales.',
-				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'You are not allowed to teleport sales.' },
+				})
 			)
 		);
 		// The sale stays: never "Order removed", never converted.
 		expect(mockCartLogger.success).not.toHaveBeenCalled();
 		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
 		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	});
+
+	it('the refused void’s toast reads the refusal, not the role summary', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() => expect(mockCartLogger.warn).toHaveBeenCalled());
+		const [message, options] = mockCartLogger.warn.mock.calls[0];
+		// The logger is mocked here, so build its MerchantToastCopy exactly as the real one does
+		// (packages/utils/src/logger/index.ts:849-853) and resolve it through the real precedence.
+		const t = (key: string) => (enCatalogue as Record<string, string>)[key] ?? key;
+		const text = resolveMerchantToastText(t, {
+			explicitTitle: options.toast?.title,
+			errorCode: options.context?.errorCode,
+			logMessage: message,
+		});
+		expect(text.title).toBe('permissions.refused_void');
+		expect(text.title).not.toBe(t(`health.logs.error_summary.${ERROR_CODES.INSUFFICIENT_ROLE}`));
 	});
 
 	it('a late refusal names its own code, not the void’s', async () => {
@@ -339,7 +367,10 @@ describe('OrderSheet void', () => {
 		await waitFor(() =>
 			expect(mockCartLogger.warn).toHaveBeenCalledWith(
 				'permissions.refused_status',
-				expect.objectContaining({ showToast: true, toast: { type: 'error' } })
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'permissions.refused_status' },
+				})
 			)
 		);
 		expect(mockCartLogger.warn).not.toHaveBeenCalledWith(

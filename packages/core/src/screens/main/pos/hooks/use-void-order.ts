@@ -134,15 +134,16 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 		// The store refused the cashier the void (roadmap#627): nothing changed, so no "removed",
 		// no Undo, and the open sale stays in the cart.
 		// An unknown code reads as the store's own sentence before the generic void line.
-		const showRefused = (reason: string, storeMessage?: string) =>
-			cartLogger.warn(
-				permissionMessage(t, reason) ?? storeMessage ?? t('permissions.refused_void'),
-				{
-					showToast: true,
-					toast: { type: 'error' },
-					context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: recordId },
-				}
-			);
+		// Also the toast title: with a code and no title, the toast shows the code's role summary.
+		const showRefused = (reason: string, storeMessage?: string) => {
+			const sentence =
+				permissionMessage(t, reason) ?? storeMessage ?? t('permissions.refused_void');
+			cartLogger.warn(sentence, {
+				showToast: true,
+				toast: { type: 'error', title: sentence },
+				context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: recordId },
+			});
+		};
 
 		let outcome: Exclude<VoidOrderResult, { kind: 'refused' }>;
 		let voidedIn: string | null = null;
