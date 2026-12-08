@@ -58,7 +58,15 @@ export async function verifyPinOnline(
 ): Promise<OnlinePinResult> {
 	try {
 		const response = await http.post(PIN_ROUTE, { user_id: userId, pin });
-		return { kind: 'ok', verifier: verifierOf(response.data) };
+		// A captive portal, WAF or maintenance page can answer 200: only the cashier's own user is ok.
+		const id = (response.data as { id?: unknown } | null)?.id;
+		const named = typeof response.data === 'object' && Number.isInteger(userId) && userId > 0;
+		if (named && Number(id) === userId) return { kind: 'ok', verifier: verifierOf(response.data) };
+		log.error('The store answered the PIN check without the cashier', {
+			code: ERROR_CODES.AUTH_UNEXPECTED,
+			context: { status: response.status },
+		});
+		return { kind: 'unreachable' };
 	} catch (error) {
 		const { status, code, retryAfter } = failureOf(error);
 		if (status === undefined || status >= 500) return { kind: 'unreachable' };

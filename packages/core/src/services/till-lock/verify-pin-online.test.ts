@@ -1,4 +1,5 @@
 import { log } from '@wcpos/utils/logger';
+import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { PIN_CODES, PIN_ROUTE } from './pin-contract';
 import { verifyPinOnline } from './verify-pin-online';
@@ -30,13 +31,39 @@ const rejecting = (error: unknown) => ({
 beforeEach(() => jest.clearAllMocks());
 
 it('posts user_id and pin to PIN_ROUTE and returns ok with the verifier', async () => {
-	const http = resolving({ ok: true, pin_verifier: verifier });
+	const http = resolving({ id: 7, pin_verifier: verifier });
 	await expect(verifyPinOnline(http, 7, PIN)).resolves.toEqual({ kind: 'ok', verifier });
 	expect(http.post).toHaveBeenCalledWith(PIN_ROUTE, { user_id: 7, pin: PIN });
-	await expect(verifyPinOnline(resolving({ ok: true }), 7, PIN)).resolves.toEqual({
+	await expect(verifyPinOnline(resolving({ id: 7 }), 7, PIN)).resolves.toEqual({
 		kind: 'ok',
 		verifier: null,
 	});
+});
+
+it('accepts the cashier id as a numeric string', async () => {
+	await expect(
+		verifyPinOnline(resolving({ id: '7', pin_verifier: verifier }), 7, PIN)
+	).resolves.toEqual({ kind: 'ok', verifier });
+});
+
+it('treats a 200 HTML page (captive portal) as unreachable and logs only the status', async () => {
+	const html = '<html><body>Sign in to the hotel wifi</body></html>';
+	await expect(verifyPinOnline(resolving(html), 7, PIN)).resolves.toEqual({ kind: 'unreachable' });
+	expect(log.error).toHaveBeenCalledWith(
+		expect.any(String),
+		expect.objectContaining({ code: ERROR_CODES.AUTH_UNEXPECTED, context: { status: 200 } })
+	);
+	expect(JSON.stringify((log.error as jest.Mock).mock.calls)).not.toContain(PIN);
+});
+
+it('treats a 200 with no id as unreachable', async () => {
+	await expect(verifyPinOnline(resolving({}), 7, PIN)).resolves.toEqual({ kind: 'unreachable' });
+});
+
+it('treats a 200 naming another user as unreachable', async () => {
+	await expect(
+		verifyPinOnline(resolving({ id: 8, pin_verifier: verifier }), 7, PIN)
+	).resolves.toEqual({ kind: 'unreachable' });
 });
 
 it('maps wcpos_pin_refused to wrong', async () => {
@@ -114,7 +141,8 @@ it('never logs the PIN', async () => {
 		failure(418),
 	];
 	for (const error of errors) await verifyPinOnline(rejecting(error), 7, PIN);
-	await verifyPinOnline(resolving({ ok: true, pin_verifier: verifier }), 7, PIN);
+	await verifyPinOnline(resolving({ id: 7, pin_verifier: verifier }), 7, PIN);
+	await verifyPinOnline(resolving('<html>portal</html>'), 7, PIN);
 	const logged = Object.values(log).flatMap((fn) => (fn as jest.Mock).mock.calls);
 	expect(logged.length).toBeGreaterThan(0);
 	const seen = new WeakSet<object>();
