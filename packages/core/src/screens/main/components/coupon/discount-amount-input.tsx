@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { FieldFrame } from '@wcpos/components/form/frame';
+import { useFormControlAria } from '@wcpos/components/form/aria';
+import { FormItem, FormMessage } from '@wcpos/components/form/common';
 import { HStack } from '@wcpos/components/hstack';
 import { Text } from '@wcpos/components/text';
 
-import { AmountField, type AmountFieldHandle } from '../../components/amount-field';
+import { AmountField } from '../../components/amount-field';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 
 interface DiscountAmountInputProps {
@@ -22,6 +23,7 @@ interface DiscountAmountInputProps {
  * renders on the right).
  *
  * A form field: its row's key names it, and the form's error describes it and turns its box red.
+ * It passes no label press, so the key keeps focusing the row's discount type.
  */
 export function DiscountAmountInput({
 	discountType,
@@ -30,33 +32,27 @@ export function DiscountAmountInput({
 	testID = 'coupon-amount',
 }: DiscountAmountInputProps) {
 	const { prefix, suffix } = useCurrencyFormat();
+	const { itemNativeID, ariaProps } = useFormControlAria({});
 	const isPercent = discountType === 'percent';
 	const before = isPercent ? '' : prefix.trim();
 	const after = isPercent ? '%' : suffix.trim();
-	// The key's press opens or closes the keypad (web) or focuses the field (native), as a form label's.
-	const field = React.useRef<AmountFieldHandle>(null);
-	const toggle = () => (field.current?.isFocused() ? field.current.blur() : field.current?.focus());
 
 	return (
-		<FieldFrame onLabelPress={toggle}>
-			{({ aria }) => (
-				<HStack className="items-center gap-2">
-					{!!before && (
-						<Text className="text-muted-foreground text-lg font-semibold">{before}</Text>
-					)}
-					<View className="flex-1">
-						<AmountField
-							ref={field}
-							{...aria}
-							kind={isPercent ? 'percent' : 'money'}
-							value={value}
-							onCommit={(next) => onChange?.(next)}
-							testID={testID}
-						/>
-					</View>
-					{!!after && <Text className="text-muted-foreground text-lg font-semibold">{after}</Text>}
-				</HStack>
-			)}
-		</FieldFrame>
+		<FormItem nativeID={itemNativeID}>
+			<HStack className="items-center gap-2">
+				{!!before && <Text className="text-muted-foreground text-lg font-semibold">{before}</Text>}
+				<View className="flex-1">
+					<AmountField
+						{...ariaProps}
+						kind={isPercent ? 'percent' : 'money'}
+						value={value}
+						onCommit={(next) => onChange?.(next)}
+						testID={testID}
+					/>
+				</View>
+				{!!after && <Text className="text-muted-foreground text-lg font-semibold">{after}</Text>}
+			</HStack>
+			<FormMessage />
+		</FormItem>
 	);
 }

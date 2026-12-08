@@ -25,7 +25,8 @@ import { FormItemContext, useFormField } from './context';
  * The context it can read is an ENCLOSING item's: a `PropertyRow` is a `FormItem` whose
  * key names the control placed in it with no `label` of its own. Such a wrapper
  * adopts that item's id, so `aria-labelledby` resolves to the row's key, and hands
- * `onLabelPress` to it, so pressing the row's key focuses or toggles the control. The
+ * `onLabelPress` to it, so pressing the row's key focuses or toggles the control (a wrapper that
+ * passes no press leaves the key's press to its row's other control). The
  * wrapper's own `FormDescription` / `FormMessage` then carry the row's id prefix: the row
  * must not render those itself (`PropertyRow` renders its help as a plain `Text`). The
  * nested `FormItem` only provides context, so the shared id is never a duplicate DOM id.
@@ -49,7 +50,7 @@ export function useFormControlAria({
 
 	const setLabelPress = adopted ? enclosing.setLabelPress : undefined;
 	React.useEffect(() => {
-		if (!setLabelPress) {
+		if (!setLabelPress || !onLabelPress) {
 			return;
 		}
 		setLabelPress(onLabelPress);
