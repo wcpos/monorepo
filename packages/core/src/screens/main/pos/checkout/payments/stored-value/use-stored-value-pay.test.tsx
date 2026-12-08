@@ -500,7 +500,7 @@ describe('remove', () => {
 	function remove(overrides: Partial<Input> = {}, confirmKey = key) {
 		const { result } = mount(overrides);
 		return act(async () => {
-			await result.current!.remove(confirmKey);
+			await result.current!.returnSale(confirmKey);
 		});
 	}
 	function expectNoRequest() {
@@ -516,7 +516,7 @@ describe('remove', () => {
 			if (outcome === 'throws') refresh.mockRejectedValue(new Error('refresh failed'));
 			else refresh.mockResolvedValue(outcome);
 			const { result } = mount({ latestPayload: () => ({ stored_value: [line] }) });
-			await act(async () => result.current!.remove(key));
+			await act(async () => result.current!.returnSale(key));
 			expect(await sales()).toEqual([]);
 			expect(await result.current!.ready()).toBe(false);
 			expect(refresh).toHaveBeenCalledTimes(2);
@@ -526,7 +526,7 @@ describe('remove', () => {
 	it('a card redeemed again after a Remove with the same line id is not refused', async () => {
 		refresh.mockResolvedValueOnce('failed');
 		const { result } = mount({ latestPayload: () => ({ stored_value: [line] }) });
-		await act(async () => result.current!.remove(key));
+		await act(async () => result.current!.returnSale(key));
 		expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
 		await recordStoredValueSent(db, frozen);
 		await markStoredValueConfirmed(db, frozen.orderUuid, key, confirmed);
@@ -542,7 +542,7 @@ describe('remove', () => {
 				lines = [];
 				return 'refreshed';
 			});
-			await act(async () => result.current!.remove(key));
+			await act(async () => result.current!.returnSale(key));
 			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([line.line_id]);
 			expect(await result.current!.ready()).toBe(true);
 			expect(await readReturnedStoredValueLines(db, frozen.orderUuid)).toEqual([]);
@@ -619,8 +619,8 @@ describe('remove', () => {
 	it('a second remove while one runs sends nothing', async () => {
 		const { result } = mount();
 		await act(async () => {
-			const first = result.current!.remove(key);
-			await result.current!.remove(key);
+			const first = result.current!.returnSale(key);
+			await result.current!.returnSale(key);
 			await first;
 		});
 		expect(unconfirm).toHaveBeenCalledTimes(1);

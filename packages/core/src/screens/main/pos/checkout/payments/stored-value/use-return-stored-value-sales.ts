@@ -32,12 +32,12 @@ export function useReturnStoredValueSales() {
 	const enabled = useStoredValueContract() !== null;
 	const { storeDB } = useStoreSession();
 	const http = useRestHttpClient();
-	const { engine } = useQueryRuntime();
+	const runtime = useQueryRuntime();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const t = useT();
 	return React.useCallback(
 		(orderUuid: string, orderId: number | null) =>
-			returnStoredValueSales({ enabled, storeDB, http, engine, online, t, orderUuid, orderId }),
-		[enabled, storeDB, http, engine, online, t]
+			returnStoredValueSales({ enabled, storeDB, http, runtime, online, t, orderUuid, orderId }),
+		[enabled, storeDB, http, runtime, online, t]
 	);
 }

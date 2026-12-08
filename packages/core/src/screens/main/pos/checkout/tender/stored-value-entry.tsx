@@ -30,7 +30,7 @@ export function StoredValueEntry({
 						<Button
 							variant="outline"
 							testID="checkout-stored-value-remove"
-							onPress={() => void entry.remove(body.confirm_key)}
+							onPress={() => void entry.returnSale(body.confirm_key)}
 						>
 							<ButtonText>{t('common.remove')}</ButtonText>
 						</Button>

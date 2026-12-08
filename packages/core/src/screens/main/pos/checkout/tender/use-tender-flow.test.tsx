@@ -759,7 +759,7 @@ describe('useTenderFlow', () => {
 				});
 				mockPayload = { ...mockPayload, meta_data: withLedger([], [mockLeg.row]) };
 				act(() => result.current.commands.dispatch({ type: 'back' }));
-				await act(async () => result.current.storedValuePay!.remove('original-key'));
+				await act(async () => result.current.storedValuePay!.returnSale('original-key'));
 				expect(mockInfo).toHaveBeenCalledWith(
 					'pos_checkout.stored_value_tender_taken',
 					expect.objectContaining({ showToast: true })

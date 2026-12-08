@@ -298,11 +298,11 @@ it('stored-value Pay: disabled without a quote, enabled with one', () => {
 			clear: jest.fn(),
 			setCode: jest.fn(),
 			sales: [],
-			remove: jest.fn(),
+			returnSale: jest.fn(),
 		},
 		storedValuePay: {
 			sales: [],
-			remove: jest.fn(),
+			returnSale: jest.fn(),
 			settle: jest.fn(),
 			ready: jest.fn().mockResolvedValue(true),
 			pay: jest.fn(),

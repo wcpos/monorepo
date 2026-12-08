@@ -10,7 +10,7 @@ const mockT = createTestT();
 jest.mock('../../../../../contexts/translations', () => ({ useT: () => mockT }));
 const entry = {
 	sales: [],
-	remove: jest.fn(),
+	returnSale: jest.fn(),
 	code: '123',
 	checking: false,
 	quote: null,
@@ -129,7 +129,7 @@ describe('Remove', () => {
 			instrument: { extension: 'pw', identifier_type: 'code', code: '1234', mode: 'follow' },
 		},
 	} as const;
-	it('Remove on a confirmed sale calls remove with its key', () => {
+	it('Remove on a confirmed sale calls returnSale with its key', () => {
 		const sales = [
 			sale,
 			{ ...sale, saleId: 'order:sv:1', body: { ...sale.body, confirm_key: 'second' } },
@@ -138,7 +138,7 @@ describe('Remove', () => {
 		const buttons = screen.getAllByTestId('checkout-stored-value-remove');
 		expect(buttons.map((button) => button.textContent)).toEqual(['Remove', 'Remove']);
 		fireEvent.click(buttons[1]);
-		expect(entry.remove.mock.calls).toEqual([['second']]);
+		expect(entry.returnSale.mock.calls).toEqual([['second']]);
 	});
 	it('a sent entry shows no Remove', () => {
 		render(

@@ -52,13 +52,13 @@ export async function returnStoredValueSales(input: {
 	enabled: boolean;
 	storeDB: Parameters<typeof readStoredValueSales>[0];
 	http: Parameters<typeof returnStoredValueSale>[0];
-	engine: Parameters<typeof refreshOrderRecord>[0];
+	runtime: { engine: Parameters<typeof refreshOrderRecord>[0] };
 	online: boolean;
 	t: (key: string, params?: Record<string, unknown>) => string;
 	orderUuid: string;
 	orderId: number | null;
 }): Promise<ReturnedSales> {
-	const { enabled, storeDB, http, engine, online, t, orderUuid, orderId } = input;
+	const { enabled, storeDB, http, runtime, online, t, orderUuid, orderId } = input;
 	const lineIds: string[] = [];
 	if (!enabled) return { kind: 'clear', lineIds };
 	const sales = [...(await readStoredValueSales(storeDB, orderUuid))].sort((first, second) =>
@@ -76,7 +76,7 @@ export async function returnStoredValueSales(input: {
 		}
 		if (returned && orderId !== null) {
 			try {
-				await refreshOrderRecord(engine, orderId);
+				await refreshOrderRecord(runtime.engine, orderId);
 			} catch (error) {
 				getLogger(['wcpos', 'pos', 'stored-value']).warn('Unconfirmed order refresh failed', {
 					context: { error },

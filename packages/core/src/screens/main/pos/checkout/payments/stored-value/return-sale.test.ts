@@ -158,7 +158,7 @@ describe('returnStoredValueSales', () => {
 		enabled: true,
 		storeDB: db,
 		http,
-		engine,
+		runtime: { engine },
 		online: true,
 		t,
 		orderUuid,

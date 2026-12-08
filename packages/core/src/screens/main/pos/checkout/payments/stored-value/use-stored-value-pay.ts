@@ -160,7 +160,7 @@ export function useStoredValuePay(input: {
 			);
 		} else checking();
 	}
-	async function remove(confirmKey: string) {
+	async function returnSale(confirmKey: string) {
 		if (removing.current) return;
 		if (!online) return onRefusal(storedValueOfflineText(t));
 		if (input.hasLiveLeg || takenLegs(input.rows).length)
@@ -246,7 +246,7 @@ export function useStoredValuePay(input: {
 	}
 	return {
 		sales,
-		remove,
+		returnSale,
 		settle,
 		ready,
 		pay,
