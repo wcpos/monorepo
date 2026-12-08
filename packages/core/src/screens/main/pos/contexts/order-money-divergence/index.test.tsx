@@ -122,8 +122,9 @@ const flush = () =>
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	});
 const text = (id = 'order-a') => screen.getByTestId(id).textContent;
-// The engine refuses each of these (ambiguous code SC12, no coupon_info SC10, exact residual), and its
-// verdict is final: the declaration and the resident order are in place, and neither is read.
+// The engine refuses each of these (ambiguous code SC12, absent or non-declaring coupon_info SC10/SC7,
+// exact residual), and its verdict is final: the declaration and the resident order are in place,
+// and neither is read.
 it('EV1 one declared line on an order holding the same code twice banners and counts', async () => {
 	mockReadResidentOrder.mockResolvedValue(
 		resident(['u1', 'CREDIT', '25.00'], ['u2', 'CREDIT', '25.00'])
@@ -150,6 +151,18 @@ it('EV2 a declared code whose line carries no coupon_info banners and counts', a
 it('EV3 a declared line one minor unit away from the total banners and counts', async () => {
 	mount();
 	compare([credit, discount, { ...total, got: '60.01' }]);
+	await flush();
+	expect(text()).toBe('banner:true:1');
+	expect(mockReadResidentOrder).not.toHaveBeenCalled();
+});
+
+it('EV6 a declared code whose coupon_info does not declare it banners and counts', async () => {
+	const coupon_info = { key: 'coupon_info', value: [27, 'CREDIT', 'fixed_cart', 50] };
+	const [line] = ack.toJSON().payload.coupon_lines;
+	const coupon_lines = [{ ...line, meta_data: [...line.meta_data, coupon_info] }];
+	mockReadResidentOrder.mockResolvedValue({ toJSON: () => ({ payload: { coupon_lines } }) });
+	mount();
+	compare();
 	await flush();
 	expect(text()).toBe('banner:true:1');
 	expect(mockReadResidentOrder).not.toHaveBeenCalled();
