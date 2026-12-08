@@ -16,6 +16,7 @@ const ALL_FALSE = {
 	canReassignSales: false,
 	canViewReports: false,
 	canViewCosts: false,
+	canViewCustomerDetails: false,
 	canManageCash: false,
 	canManageClosures: false,
 	canManagePos: false,
@@ -36,6 +37,7 @@ const ALL_TRUE = {
 	canReassignSales: true,
 	canViewReports: true,
 	canViewCosts: true,
+	canViewCustomerDetails: true,
 	canManageCash: true,
 	canManageClosures: true,
 	canManagePos: true,
@@ -60,6 +62,7 @@ describe('deriveUserCapabilities', () => {
 	it.each([
 		['canViewReports', 'view_woocommerce_pos_reports'],
 		['canViewCosts', 'view_woocommerce_pos_costs'],
+		['canViewCustomerDetails', 'view_woocommerce_pos_customer_details'],
 		['canManageCash', 'manage_woocommerce_pos_cash'],
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
@@ -97,6 +100,7 @@ describe('deriveUserCapabilities', () => {
 					'reassign_woocommerce_pos_sales',
 					'view_woocommerce_pos_reports',
 					'view_woocommerce_pos_costs',
+					'view_woocommerce_pos_customer_details',
 					'manage_woocommerce_pos_cash',
 					'manage_woocommerce_pos_closures',
 					'manage_woocommerce_pos',
@@ -204,8 +208,29 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		const result = deriveUserCapabilities(['read', 'access_woocommerce_pos'], { registry: false });
 		expect(result).toEqual({
 			known: true,
-			caps: { ...ALL_FALSE, canViewCosts: true },
+			caps: { ...ALL_FALSE, canViewCosts: true, canViewCustomerDetails: true },
 		});
+	});
+
+	it('a pre-registry (2.0.x) plugin always shows customer contact details', () => {
+		expect(
+			deriveUserCapabilities(CASHIER_20X, { registry: false }).caps.canViewCustomerDetails
+		).toBe(true);
+		expect(deriveUserCapabilities([], { registry: false }).caps.canViewCustomerDetails).toBe(true);
+		expect(deriveUserCapabilities(undefined, { registry: false }).caps.canViewCustomerDetails).toBe(
+			true
+		);
+	});
+
+	it('withholds customer contact details from a registry list without view_woocommerce_pos_customer_details', () => {
+		expect(deriveUserCapabilities(ADMIN_20X, { registry: true }).caps.canViewCustomerDetails).toBe(
+			false
+		);
+		expect(
+			deriveUserCapabilities([...ADMIN_20X, 'view_woocommerce_pos_customer_details'], {
+				registry: true,
+			}).caps.canViewCustomerDetails
+		).toBe(true);
 	});
 
 	it('gives an unknown list main’s unknown behaviour', () => {

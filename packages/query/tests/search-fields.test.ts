@@ -128,6 +128,23 @@ describe('searchRowText', () => {
 		expect(searchRows(new Map([['c', row]]), searchTerms('au_abn'))).toEqual([]);
 	});
 
+	// roadmap#633. City is not a customer search field (SEARCH_FIELDS.customers), so only names find it.
+	it('a customer with withheld contact details is found by name, never by an email or phone term', () => {
+		const row = searchRowText(SEARCH_FIELDS.customers, {
+			first_name: 'Ada',
+			last_name: 'Lovelace',
+			username: 'ada',
+			billing: { first_name: 'Ada', last_name: 'Lovelace', city: 'London', country: 'GB' },
+			shipping: { first_name: 'Ada', last_name: 'Lovelace', city: 'London' },
+		});
+		const rows = new Map([['c', row]]);
+		expect(row).not.toContain('[object');
+		expect(searchRows(rows, searchTerms('ada lovelace'))).toEqual(['c']);
+		for (const term of ['ada@example.com', '@', '0412', 'example.com']) {
+			expect(searchRows(rows, searchTerms(term))).toEqual([]);
+		}
+	});
+
 	it('finds an order by a line item name or sku as sold, any term order', () => {
 		const row = searchRowText(SEARCH_FIELDS.orders, {
 			number: '77',

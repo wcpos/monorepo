@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import * as z from 'zod';
 
 import { isExpectedPreflightBlock } from '@wcpos/hooks/use-http-client/is-expected-preflight-block';
@@ -18,11 +18,14 @@ import {
 	classifyEmailSendError,
 	type EmailSendFailure,
 	enqueueReceiptEmail,
+	ORDER_EMAIL_NO_RECIPIENT,
+	receiptEmailPostRequest,
 } from '@wcpos/query/receipt-email-queue';
 
 import { useT } from '../../../contexts/translations';
 import { FormErrors } from '../components/form-errors';
 import { useRestHttpClient } from '../hooks/use-rest-http-client';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { useAppState } from '../../../contexts/app-state';
 
 const httpLogger = getLogger(['wcpos', 'http', 'rest']);
@@ -31,6 +34,10 @@ const queueLogger = getLogger(['wcpos', 'receipt', 'emailQueue']);
 const formSchema = z.object({
 	email: z.string().email(),
 	saveEmail: z.boolean(),
+});
+/** Without contact details a blank address is allowed: the store sends to the one on file (roadmap#633). */
+const onFileFormSchema = formSchema.extend({
+	email: z.union([z.literal(''), z.string().email()]),
 });
 
 interface Props {
@@ -60,6 +67,7 @@ export function EmailForm({ order, localOnly = false }: Props) {
 	const orderID = orderData.id;
 	const orderNumber = orderData.number;
 	const defaultEmail = orderData.billing?.email ?? '';
+	const canViewContactDetails = useUserCapabilities().caps.canViewCustomerDetails;
 
 	// 'online-website-unavailable' counts as offline here: the device has a
 	// network but the store cannot be reached, which fails exactly the same way.
@@ -118,11 +126,24 @@ export function EmailForm({ order, localOnly = false }: Props) {
 		[orderID, orderNumber, storeDB, t]
 	);
 
+	const form = useForm<z.infer<typeof formSchema>>({
+		resolver: zodResolver(
+			(canViewContactDetails ? formSchema : onFileFormSchema) as never
+		) as never,
+		defaultValues: {
+			email: defaultEmail,
+			saveEmail: false,
+		},
+	});
+	const typedEmail = useWatch({ control: form.control, name: 'email' }) ?? '';
+
 	/**
 	 *
 	 */
 	const handleSendEmail = React.useCallback(
-		async ({ email, saveEmail }: z.infer<typeof formSchema>) => {
+		async ({ email, saveEmail: saveSwitch }: z.infer<typeof formSchema>) => {
+			// A blank address (allowed only without contact details) has nothing to save.
+			const saveEmail = saveSwitch && email !== '';
 			setLoading(true);
 			try {
 				// Known-offline: skip the round trip that is guaranteed to fail and
@@ -136,10 +157,14 @@ export function EmailForm({ order, localOnly = false }: Props) {
 				}
 
 				try {
-					const { data } = await http.post(`/orders/${orderID}/email`, {
-						email,
-						save_to: saveEmail ? 'billing' : '',
-					});
+					// A blank address posts `{}`: the store sends to the email it holds.
+					const { data } = await http.post(
+						...receiptEmailPostRequest({
+							orderId: orderID as number,
+							email,
+							saveTo: saveEmail ? 'billing' : '',
+						})
+					);
 					if (data && data.success) {
 						httpLogger.success(t('receipt.email_sent'), {
 							showToast: true,
@@ -161,9 +186,16 @@ export function EmailForm({ order, localOnly = false }: Props) {
 					) {
 						return closeDialog();
 					}
-					const logLevel = isExpectedPreflightBlock(error) ? 'warn' : 'error';
+					// Nobody on file: ask for an address under the field, with the dialog still open.
+					const noRecipient =
+						failure.kind === 'permanent' && failure.code === ORDER_EMAIL_NO_RECIPIENT;
+					if (noRecipient) {
+						const message = t('receipt.email_no_recipient');
+						form.setError('email', { message }, { shouldFocus: true });
+					}
+					const logLevel = noRecipient || isExpectedPreflightBlock(error) ? 'warn' : 'error';
 					httpLogger[logLevel]('Failed to send receipt email', {
-						showToast: true,
+						showToast: !noRecipient,
 						toast: { text2: failure.reason || undefined },
 						code: ERROR_CODES.RECEIPT_DELIVERY_FAILED,
 						context: {
@@ -180,19 +212,8 @@ export function EmailForm({ order, localOnly = false }: Props) {
 				setLoading(false);
 			}
 		},
-		[closeDialog, http, isOffline, orderID, queueEmail, t]
+		[closeDialog, form, http, isOffline, orderID, queueEmail, t]
 	);
-
-	/**
-	 *
-	 */
-	const form = useForm<z.infer<typeof formSchema>>({
-		resolver: zodResolver(formSchema as never) as never,
-		defaultValues: {
-			email: defaultEmail,
-			saveEmail: false,
-		},
-	});
 
 	/**
 	 * Form submission handlers that include validation
@@ -211,13 +232,26 @@ export function EmailForm({ order, localOnly = false }: Props) {
 						<FormField
 							control={form.control}
 							name="email"
-							render={({ field }) => <FormInput label={t('receipt.email_address')} {...field} />}
+							render={({ field }) => (
+								<FormInput
+									label={t('receipt.email_address')}
+									{...field}
+									description={canViewContactDetails ? undefined : t('receipt.email_on_file_help')}
+								/>
+							)}
 						/>
 						<FormField
 							control={form.control}
 							name="saveEmail"
 							render={({ field }) => (
-								<FormSwitch label={t('receipt.save_email_to_billing_address')} {...field} />
+								<FormSwitch
+									label={t('receipt.save_email_to_billing_address')}
+									{...field}
+									// Nothing to save while the address is blank.
+									disabled={
+										!canViewContactDetails && typedEmail.trim() === '' ? true : field.disabled
+									}
+								/>
 							)}
 						/>
 					</VStack>

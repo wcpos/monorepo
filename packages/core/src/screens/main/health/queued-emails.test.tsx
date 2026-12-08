@@ -114,6 +114,12 @@ describe('QueuedEmailsPanel', () => {
 		expect(screen.getByText(/delivery is not guaranteed/i)).toBeTruthy();
 	});
 
+	it('a queued email for the address on file reads "Email on file · #number"', () => {
+		rows = [row({ email: '' })];
+		render(<QueuedEmailsPanel />);
+		expect(screen.getByText(/Email on file · #1042/)).toBeTruthy();
+	});
+
 	it('shows the failure reason without assuming why the send failed', () => {
 		rows = [row({ status: 'failed', attempts: 3, lastError: 'Invalid email address.' })];
 		render(<QueuedEmailsPanel />);

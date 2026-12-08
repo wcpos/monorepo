@@ -6,7 +6,7 @@ import * as React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import type { EngineRecord } from '@wcpos/query';
-import type { ReceiptEmailRow } from '@wcpos/query/receipt-email-queue';
+import { ORDER_EMAIL_NO_RECIPIENT, type ReceiptEmailRow } from '@wcpos/query/receipt-email-queue';
 
 import { EmailForm } from './email';
 
@@ -47,8 +47,18 @@ jest.mock('@wcpos/components/dialog', () => ({
 	DialogClose: ({ children }: Kids) => <span>{children}</span>,
 	DialogFooter: jest.requireActual('../../../../jest/footer.test-utils').DialogFooter,
 }));
+// The fields are bound to the real form, so a test can type, toggle and read a field error.
 jest.mock('@wcpos/components/form', () => {
-	const actualReact = jest.requireActual<typeof import('react')>('react');
+	const { useController } = jest.requireActual<typeof import('react-hook-form')>('react-hook-form');
+	type Field = {
+		label?: string;
+		name: string;
+		value: unknown;
+		onChange: (value: unknown) => void;
+		ref?: React.Ref<HTMLInputElement>;
+		description?: string;
+		disabled?: boolean;
+	};
 	return {
 		Form: ({ children }: Kids) => <>{children}</>,
 		FormField: ({
@@ -56,22 +66,50 @@ jest.mock('@wcpos/components/form', () => {
 			control,
 			name,
 		}: {
-			render: (arg: {
-				field: { value: unknown; onChange: (value: unknown) => void };
-			}) => React.ReactElement;
-			control: { _defaultValues?: Record<string, unknown> };
+			render: (arg: { field: Record<string, unknown> }) => React.ReactElement;
+			control: never;
 			name: string;
-		}) =>
-			render({
-				field: {
-					value: control?._defaultValues?.[name],
-					onChange: () => undefined,
-				},
-			}) ?? actualReact.createElement('span'),
-		FormInput: ({ label }: { label?: string }) => <span>{label}</span>,
-		FormSwitch: ({ label }: { label?: string }) => <span>{label}</span>,
+		}) => {
+			const { field, fieldState } = useController({ control, name });
+			return (
+				<>
+					{render({ field: field as never })}
+					{fieldState.error ? (
+						<span data-testid={`field-error-${name}`}>{fieldState.error.message}</span>
+					) : null}
+				</>
+			);
+		},
+		FormInput: ({ label, name, value, onChange, ref, description }: Field) => (
+			<label>
+				<span>{label}</span>
+				<input
+					data-testid={`field-${name}`}
+					ref={ref}
+					value={String(value ?? '')}
+					onChange={(event) => onChange(event.target.value)}
+				/>
+				{description ? <span data-testid={`field-help-${name}`}>{description}</span> : null}
+			</label>
+		),
+		FormSwitch: ({ label, name, value, onChange, disabled }: Field) => (
+			<label>
+				<span>{label}</span>
+				<input
+					type="checkbox"
+					data-testid={`field-${name}`}
+					checked={!!value}
+					disabled={!!disabled}
+					onChange={(event) => onChange(event.target.checked)}
+				/>
+			</label>
+		),
 	};
 });
+let mockCanViewCustomerDetails = true;
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
 jest.mock('@wcpos/components/text', () => ({
 	Text: ({ children, testID }: PressProps) => <span data-testid={testID}>{children}</span>,
 }));
@@ -138,6 +176,7 @@ beforeEach(() => {
 	queueRows = [];
 	queueCollection = createQueue();
 	onlineStatus = 'online-website-available';
+	mockCanViewCustomerDetails = true;
 });
 
 describe('EmailForm', () => {
@@ -278,5 +317,132 @@ describe('EmailForm', () => {
 				}),
 			})
 		);
+	});
+});
+
+describe('EmailForm without contact details (roadmap#633)', () => {
+	// The store withholds the billing email from this cashier.
+	const withheld = {
+		payload: { id: 42, number: '1042', billing: { first_name: 'Ada' } },
+	} as unknown as EngineRecord<'orders'>;
+	const noRecipient = () =>
+		Object.assign(new Error('No email on file.'), {
+			isAxiosError: true,
+			response: { status: 422, data: {} },
+			wpServerCode: ORDER_EMAIL_NO_RECIPIENT,
+		});
+	const type = (value: string) =>
+		act(async () => {
+			fireEvent.change(screen.getByTestId('field-email'), { target: { value } });
+		});
+
+	beforeEach(() => {
+		mockCanViewCustomerDetails = false;
+	});
+
+	it('without contact details, a blank address posts {} and reports success', async () => {
+		mockPost.mockResolvedValue({ data: { success: true } });
+		render(<EmailForm order={withheld} />);
+		expect(screen.getByTestId('field-help-email').textContent).toBe(
+			"Leave blank to send it to the customer's email on file."
+		);
+		await send();
+
+		expect(mockPost).toHaveBeenCalledWith('/orders/42/email', {});
+		expect(mockLoggerSuccess).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ context: expect.objectContaining({ hasRecipient: false }) })
+		);
+		expect(mockCloseDialog).toHaveBeenCalledTimes(1);
+	});
+
+	it('without contact details, a typed address posts it, with save_to billing when the switch is on', async () => {
+		mockPost.mockResolvedValue({ data: { success: true } });
+		render(<EmailForm order={withheld} />);
+		await type('ada@example.com');
+		await act(async () => {
+			fireEvent.click(screen.getByTestId('field-saveEmail'));
+		});
+		await send();
+
+		expect(mockPost).toHaveBeenCalledWith('/orders/42/email', {
+			email: 'ada@example.com',
+			save_to: 'billing',
+		});
+	});
+
+	it('without contact details, the save switch is disabled while the address is blank', async () => {
+		render(<EmailForm order={withheld} />);
+		expect((screen.getByTestId('field-saveEmail') as HTMLInputElement).disabled).toBe(true);
+		await type('ada@example.com');
+		expect((screen.getByTestId('field-saveEmail') as HTMLInputElement).disabled).toBe(false);
+		await type('  ');
+		expect((screen.getByTestId('field-saveEmail') as HTMLInputElement).disabled).toBe(true);
+	});
+
+	it('a no-recipient 422 keeps the dialog open, asks for an address under the field, and shows no error toast', async () => {
+		mockPost.mockRejectedValue(noRecipient());
+		render(<EmailForm order={withheld} />);
+		await send();
+
+		expect(mockCloseDialog).not.toHaveBeenCalled();
+		expect(queueRows).toHaveLength(0);
+		expect(screen.getByTestId('field-error-email').textContent).toBe(
+			'No email on file for this customer. Type one to send the receipt.'
+		);
+		expect(document.activeElement).toBe(screen.getByTestId('field-email'));
+		expect(mockLoggerError).not.toHaveBeenCalled();
+		expect(mockLoggerWarn).toHaveBeenCalledWith(
+			'Failed to send receipt email',
+			expect.objectContaining({
+				showToast: false,
+				context: expect.objectContaining({ serverCode: ORDER_EMAIL_NO_RECIPIENT, status: 422 }),
+			})
+		);
+	});
+
+	it('after a no-recipient 422, sending a typed address posts email', async () => {
+		mockPost
+			.mockRejectedValueOnce(noRecipient())
+			.mockResolvedValueOnce({ data: { success: true } });
+		render(<EmailForm order={withheld} />);
+		await send();
+		await type('ada@example.com');
+		await send();
+
+		expect(mockPost).toHaveBeenLastCalledWith('/orders/42/email', {
+			email: 'ada@example.com',
+			save_to: '',
+		});
+		expect(mockCloseDialog).toHaveBeenCalledTimes(1);
+	});
+
+	it('without contact details, offline with a blank address queues a row with an empty email', async () => {
+		onlineStatus = 'offline';
+		render(<EmailForm order={withheld} />);
+		await send();
+
+		expect(mockPost).not.toHaveBeenCalled();
+		expect(queueRows).toHaveLength(1);
+		expect(queueRows[0]).toMatchObject({ orderId: 42, email: '', saveTo: '', status: 'pending' });
+		expect(mockCloseDialog).toHaveBeenCalledTimes(1);
+	});
+
+	it('a cashier with every permission sees no change: a blank address is refused and the post carries email and save_to', async () => {
+		mockCanViewCustomerDetails = true;
+		mockPost.mockResolvedValue({ data: { success: true } });
+		render(<EmailForm order={withheld} />);
+		expect(screen.queryByTestId('field-help-email')).toBeNull();
+		expect((screen.getByTestId('field-saveEmail') as HTMLInputElement).disabled).toBe(false);
+		await send();
+		expect(mockPost).not.toHaveBeenCalled();
+		expect(screen.getByTestId('field-error-email')).toBeTruthy();
+
+		await type('ada@example.com');
+		await send();
+		expect(mockPost).toHaveBeenCalledWith('/orders/42/email', {
+			email: 'ada@example.com',
+			save_to: '',
+		});
 	});
 });

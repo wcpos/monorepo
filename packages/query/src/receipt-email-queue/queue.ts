@@ -210,11 +210,17 @@ export interface ReceiptEmailPostResponse {
 	data?: { success?: boolean; message?: string } | null;
 }
 
-/** The receipt-email endpoint contract shared by every queue drain trigger. */
+/**
+ * The receipt-email endpoint contract shared by every queue drain trigger. An empty address
+ * posts `{}`: the store sends to the email it holds (contract §3, roadmap#633), and `save_to`
+ * never travels without `email`.
+ */
 export function receiptEmailPostRequest(
 	row: Pick<ReceiptEmailRow, 'orderId' | 'email' | 'saveTo'>
-): [string, { email: string; save_to: string }] {
-	return [`/orders/${row.orderId}/email`, { email: row.email, save_to: row.saveTo ?? '' }];
+): [string, { email?: string; save_to?: string }] {
+	const url = `/orders/${row.orderId}/email`;
+	if (row.email === '') return [url, {}];
+	return [url, { email: row.email, save_to: row.saveTo ?? '' }];
 }
 
 export interface DrainLogger {
