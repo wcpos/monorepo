@@ -132,6 +132,14 @@ jest.mock('@wcpos/query', () => ({
 	) => (record ? select(record) : undefined),
 }));
 jest.mock('../../contexts/translations', () => ({ useT: () => (key: string) => key }));
+// Every capability is on, so the dialogs render as before and the hook never loads app-state.
+jest.mock('./hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy({}, { get: () => true }),
+	}),
+}));
 jest.mock('./orders/edit/form', () => ({ EditOrderForm: () => null }));
 jest.mock('./orders/edit/view', () => ({ OrderView: () => null }));
 // The order modal reads the licence (it mounts outside the list page's Pro guard); the real
