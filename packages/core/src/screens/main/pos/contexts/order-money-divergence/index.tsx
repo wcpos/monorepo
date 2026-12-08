@@ -2,10 +2,6 @@ import * as React from 'react';
 
 import { useQueryRuntime } from '@wcpos/query';
 
-import { ExtraDataContext } from '../../../contexts/extra-data/context';
-import { storeCalculatedCouponTypes } from '../../../hooks/use-coupon-types';
-import * as expected from './expected-divergence';
-
 /**
  * The save-time money mirror, held for the cashier (R1, ADR 0032).
  *
@@ -17,9 +13,8 @@ import * as expected from './expected-divergence';
  * server's figures stand, and the cashier is told before goods leave the
  * counter.
  * Rename-only comparisons still give the server ownership but add no notice or count.
- * A comparison whose only difference is what declared store-calculated coupon lines added
- * (CONTRACT T5) is quiet the same way, and is classified after reading the order and coupon
- * catalog; ownership is still taken at once.
+ * The engine's ack verdict is final: a declared store-calculated coupon it explains never
+ * arrives here, and every other comparison banners (CONTRACT T5).
  * Classification is per comparison, never sticky: a later real divergence shows the notice.
  * A rename-only comparison leaves any earlier real notice and its detail held.
  *
@@ -195,13 +190,6 @@ function withinCap(byOrderId: Record<string, OrderMoneyDivergence>) {
 
 export function OrderMoneyDivergenceProvider({ children }: { children: React.ReactNode }) {
 	const runtime = useQueryRuntime();
-	const extraData = React.useContext(ExtraDataContext)?.extraData;
-	const runtimeRef = React.useRef(runtime);
-	const extraDataRef = React.useRef(extraData);
-	React.useEffect(() => {
-		runtimeRef.current = runtime;
-		extraDataRef.current = extraData;
-	}, [runtime, extraData]);
 	const ownership = React.useRef({ engine: runtime.engine, uuids: new Set<string>() });
 	const serverOwnsMoney = React.useCallback(
 		(uuid: string) =>
@@ -221,10 +209,7 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 	}));
 
 	React.useEffect(() => {
-		let disposed = false;
-		let generation = 0;
-		const inFlight = new Map<string, Promise<void>>();
-		const unsubscribe = runtime.engine.events((event) => {
+		return runtime.engine.events((event) => {
 			const message = event as DivergenceEvent;
 
 			// A SAME-SITE store switch keeps this engine instance and only moves the
@@ -238,8 +223,6 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 			// is a claim about ONE store, and carrying a count across a switch would
 			// escalate the next till for the previous one's misconfiguration.
 			if (message.type === 'scope-switched') {
-				generation += 1;
-				inFlight.clear();
 				ownership.current = { engine: runtime.engine, uuids: new Set() };
 				setState((current) =>
 					Object.keys(current.byOrderId).length === 0 &&
@@ -296,33 +279,8 @@ export function OrderMoneyDivergenceProvider({ children }: { children: React.Rea
 						divergedOrderCount: (sameEngine ? current.divergedOrderCount : 0) + (counts ? 1 : 0),
 					};
 				});
-			const renameOnly = message.renameOnly === true;
-			const types = renameOnly
-				? NO_SERVER_OWNED
-				: storeCalculatedCouponTypes(extraDataRef.current?.get('couponTypes'));
-			const { fields } = held;
-			const candidates = types.size > 0 ? expected.declaredLineCandidates(fields) : null;
-			const previous = inFlight.get(orderId);
-			if (!candidates && !previous) return apply(renameOnly);
-			const at = generation;
-			const run = (previous ?? Promise.resolve()).then(async () => {
-				const declared =
-					candidates &&
-					(await expected.readDeclaredCouponLineUuids(runtimeRef.current, orderId, types));
-				const quiet =
-					renameOnly || (declared !== null && expected.isExpectedDivergence(fields, declared));
-				if (disposed || at !== generation) return;
-				apply(quiet);
-			});
-			inFlight.set(orderId, run);
-			void run.finally(() => {
-				if (inFlight.get(orderId) === run) inFlight.delete(orderId);
-			});
+			apply(message.renameOnly === true);
 		});
-		return () => {
-			disposed = true;
-			unsubscribe();
-		};
 	}, [runtime.engine]);
 
 	const sameEngine = state.engine === runtime.engine;
