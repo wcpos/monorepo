@@ -34,7 +34,7 @@ it('posts user_id and pin to PIN_ROUTE and returns ok with the verifier', async 
 	const http = resolving({ id: 7, pin_verifier: verifier });
 	await expect(verifyPinOnline(http, 7, PIN)).resolves.toEqual({ kind: 'ok', verifier });
 	expect(http.post).toHaveBeenCalledWith(PIN_ROUTE, { user_id: 7, pin: PIN });
-	await expect(verifyPinOnline(resolving({ id: 7 }), 7, PIN)).resolves.toEqual({
+	await expect(verifyPinOnline(resolving({ id: 7, pin_verifier: null }), 7, PIN)).resolves.toEqual({
 		kind: 'ok',
 		verifier: null,
 	});
@@ -66,6 +66,21 @@ it('treats a 200 naming another user as unreachable', async () => {
 	).resolves.toEqual({ kind: 'unreachable' });
 });
 
+it('treats a 200 whose id is not exactly the cashier, or with no pin_verifier key, as unreachable', async () => {
+	for (const [data, userId] of [
+		[{ id: '0x7', pin_verifier: null }, 7],
+		[{ id: ' 7 ', pin_verifier: null }, 7],
+		[{ id: [7], pin_verifier: null }, 7],
+		[{ id: 7 }, 7],
+		[{ id: true, pin_verifier: null }, 1],
+	] as const) {
+		await expect(verifyPinOnline(resolving(data), userId, PIN)).resolves.toEqual({
+			kind: 'unreachable',
+		});
+	}
+	expect(log.error).toHaveBeenCalledTimes(5);
+});
+
 it('treats a 200 with an empty string or null body as unreachable', async () => {
 	for (const data of ['', null]) {
 		await expect(verifyPinOnline(resolving(data), 7, PIN)).resolves.toEqual({
@@ -76,7 +91,7 @@ it('treats a 200 with an empty string or null body as unreachable', async () => 
 
 it('maps wcpos_pin_refused to wrong', async () => {
 	await expect(
-		verifyPinOnline(rejecting(failure(401, PIN_CODES.refused)), 7, PIN)
+		verifyPinOnline(rejecting(failure(403, PIN_CODES.refused)), 7, PIN)
 	).resolves.toEqual({ kind: 'wrong' });
 });
 

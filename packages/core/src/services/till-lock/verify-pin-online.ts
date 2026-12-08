@@ -59,9 +59,11 @@ export async function verifyPinOnline(
 	try {
 		const response = await http.post(PIN_ROUTE, { user_id: userId, pin });
 		// A captive portal, WAF or maintenance page can answer 200: only the cashier's own user is ok.
-		const id = (response.data as { id?: unknown } | null)?.id;
-		const named = typeof response.data === 'object' && Number.isInteger(userId) && userId > 0;
-		if (named && Number(id) === userId) return { kind: 'ok', verifier: verifierOf(response.data) };
+		const data = response.data;
+		const named = typeof data === 'object' && data !== null && !Array.isArray(data);
+		const id = named ? (data as { id?: unknown }).id : undefined;
+		const own = Number.isInteger(userId) && userId > 0 && (id === userId || id === String(userId));
+		if (named && own && 'pin_verifier' in data) return { kind: 'ok', verifier: verifierOf(data) };
 		log.error('The store answered the PIN check without the cashier', {
 			code: ERROR_CODES.AUTH_UNEXPECTED,
 			context: { status: response.status },

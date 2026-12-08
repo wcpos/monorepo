@@ -102,3 +102,23 @@ it.each([
 		expect(screen.getByText(en('register.check_connection_then_try_again'))).toBeTruthy();
 	}
 );
+
+// A store answer that is not ok never reaches the device check, even when the device would say ok.
+const storeRefusal = (status: number, code: string) => ({ response: { status, data: { code } } });
+it.each([
+	['wcpos_pin_forbidden', 403, en('register.check_connection_then_try_again')],
+	['wcpos_pin_disabled', 403, en('register.check_connection_then_try_again')],
+	['wcpos_pin_invalid', 403, en('register.check_connection_then_try_again')],
+	['wcpos_pin_refused', 403, en('register.wrong_pin')],
+	['wcpos_pin_locked', 429, en('register.pin_tries_locked', { minutes: 15 })],
+])('online %s (%i): the device check never runs and nothing lifts', async (code, status, text) => {
+	mockVerifyOffline.mockResolvedValue('ok');
+	mockHttp.post.mockRejectedValue(storeRefusal(status, code));
+	pane();
+	await submitPin('1234');
+	expect(mockHttp.post).toHaveBeenCalledTimes(1);
+	expect(mockVerifyOffline).not.toHaveBeenCalled();
+	expect(onVerified).not.toHaveBeenCalled();
+	expect(mockStorePinVerifier).not.toHaveBeenCalled();
+	expect(screen.getByText(text)).toBeTruthy();
+});
