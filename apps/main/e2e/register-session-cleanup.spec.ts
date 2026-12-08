@@ -68,7 +68,7 @@ test.describe('register-session-cleanup', () => {
 	test('closes each open session with counted equal to expected, through counting', async () => {
 		const store = mockStore([session('a'), session('b')]);
 		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
-		expect(result).toEqual({ closed: ['a', 'b'], failed: [], skipped: null });
+		expect(result).toEqual({ closed: ['a', 'b'], failed: [], leftOpen: [], skipped: null });
 		const at = new Date(NOW).toISOString();
 		const counted = { cash: '412.5000', card: '88.0000' };
 		expect(store.posts()).toEqual([
@@ -110,8 +110,40 @@ test.describe('register-session-cleanup', () => {
 				: undefined
 		);
 		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
-		expect(result).toEqual({ closed: [], failed: [], skipped: null });
+		expect(result).toEqual({ closed: [], failed: [], leftOpen: ['human'], skipped: null });
 		expect(store.posts()).toEqual([]);
+	});
+
+	test('an old session another login opened is left open, listed and warned about', async () => {
+		const store = mockStore([session('demo', { opened_by: 1, register_id: 'reg-suite' })]);
+		const warnings: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+		try {
+			const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
+			expect(result).toEqual({ closed: [], failed: [], leftOpen: ['demo'], skipped: null });
+		} finally {
+			console.warn = warn;
+		}
+		expect(store.posts()).toEqual([]);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain('session demo (register reg-suite, opened 2026-11-09 09:36:00');
+		expect(warnings[0]).toContain('by user 1) left open: its opener is not an E2E login');
+	});
+
+	test('a fresh session another login opened is not reported', async () => {
+		const store = mockStore([session('human', { opened_by: 1, opened_at_gmt: FRESH })]);
+		const warnings: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+		try {
+			const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
+			expect(result).toEqual({ closed: [], failed: [], leftOpen: [], skipped: null });
+		} finally {
+			console.warn = warn;
+		}
+		expect(warnings).toEqual([]);
+		expect(store.calls.filter((call) => call.route.startsWith('wcpos/v2/registers/'))).toEqual([]);
 	});
 
 	test('a 404 sessions route (older plugin) is skipped with the reason', async () => {
@@ -141,7 +173,7 @@ test.describe('register-session-cleanup', () => {
 			call.route === 'wcpos/v2/sessions/bad' ? { status: 500, body: { code: 'oom' } } : undefined
 		);
 		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
-		expect(result).toEqual({ closed: ['good'], failed: ['bad'], skipped: null });
+		expect(result).toEqual({ closed: ['good'], failed: ['bad'], leftOpen: [], skipped: null });
 		expect(store.posts().every((call) => call.route === 'wcpos/v2/sessions/good/status')).toBe(
 			true
 		);
@@ -154,7 +186,7 @@ test.describe('register-session-cleanup', () => {
 				: undefined
 		);
 		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
-		expect(result).toEqual({ closed: [], failed: ['a'], skipped: null });
+		expect(result).toEqual({ closed: [], failed: ['a'], leftOpen: [], skipped: null });
 	});
 
 	test('countedFromExpected keeps cash and counts a negative tender as zero', () => {
