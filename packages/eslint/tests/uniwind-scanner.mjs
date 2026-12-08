@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
 
+import { readTokenSheet } from './token-sheet.mjs';
+
 export const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(new URL('../../../apps/main/package.json', import.meta.url));
 const rules = {
@@ -49,19 +51,19 @@ const HEX_EXEMPT = new Set(['apps/main/app.config.ts', 'apps/main/app/+html.tsx'
 const APP_TREES = ['packages/core/src', 'apps/main/app', 'apps/main/components', 'apps/main/lib'];
 
 export function animationTokens() {
-	// These are the two imported animation-owning sheets, not a hand-maintained name list.
+	// The token sheet and the two imported animation-owning sheets, not a hand-maintained name list.
 	const sheets = [
-		join(ROOT, 'apps/main/global.css'),
-		require.resolve('tailwindcss/theme.css'),
-		require.resolve
-			.paths('tw-animate-css')
-			.map((dir) => join(dir, 'tw-animate-css/dist/tw-animate.css'))
-			.find(existsSync),
+		readTokenSheet().css,
+		...[
+			require.resolve('tailwindcss/theme.css'),
+			require.resolve
+				.paths('tw-animate-css')
+				.map((dir) => join(dir, 'tw-animate-css/dist/tw-animate.css'))
+				.find(existsSync),
+		].map((path) => readFileSync(path, 'utf8')),
 	];
 	return new Set(
-		sheets.flatMap((path) =>
-			[...readFileSync(path, 'utf8').matchAll(/--animate-([\w-]+)\s*:/g)].map((m) => m[1])
-		)
+		sheets.flatMap((css) => [...css.matchAll(/--animate-([\w-]+)\s*:/g)].map((m) => m[1]))
 	);
 }
 

@@ -4,10 +4,11 @@ import { join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const css = readFileSync(new URL('../apps/main/global.css', import.meta.url), 'utf8').replace(
-	/\/\*[\s\S]*?\*\//g,
-	''
-);
+import { encodeSrgb, gamutMapToSrgb } from '../packages/eslint/tests/oklch.mjs';
+import { readTokenSheet } from '../packages/eslint/tests/token-sheet.mjs';
+
+const { css, themes, token } = readTokenSheet();
+const variant = (name) => themes.find((theme) => theme.name === name)?.body;
 
 test('the token sheet does not declare retired colors or duration', () => {
 	const retired = css.match(
@@ -82,7 +83,7 @@ const themeNames = [
 
 for (const name of themeNames) {
 	test(`${name}: every shape radius is a unitless multiple (999 is a pill or a circle)`, () => {
-		const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
+		const body = variant(name);
 		assert.ok(body, `Missing ${name} theme`);
 		for (const token of ['control', 'tile', 'media', 'commit', 'field', 'chip']) {
 			const value = body.match(new RegExp(`--shape-radius-${token}\\s*:\\s*([^;]+);`))?.[1].trim();
@@ -224,7 +225,7 @@ test('new colors are mapped to Tailwind utilities', () => {
 
 for (const name of themeNames) {
 	test(`${name} declares every new color and legacy alias without a theme radius`, () => {
-		const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
+		const body = variant(name);
 		assert.ok(body, `Missing ${name} theme`);
 		for (const token of [
 			...newColors,
@@ -308,73 +309,6 @@ test('controls share the web keyboard focus outline', () => {
 	);
 });
 
-function oklchToLab(L, C, h) {
-	const a = C * Math.cos((h * Math.PI) / 180);
-	const b = C * Math.sin((h * Math.PI) / 180);
-	return [L, a, b];
-}
-function labToLinearRgb([L, a, b]) {
-	const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-	const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-	const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-	return [
-		4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-		-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-		-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-	];
-}
-function linearRgbToLab([r, g, b]) {
-	const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-	const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-	const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-	return [
-		0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-		1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-		0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-	];
-}
-// CSS Color 4 binary-search gamut mapping with local MINDE, targeting sRGB.
-// https://www.w3.org/TR/css-color-4/#binsearch
-function oklchLinearRgb(value) {
-	const [L, C, h] = value
-		.match(/oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)/)
-		.slice(1)
-		.map(Number);
-	if (L >= 1) return [1, 1, 1];
-	if (L <= 0) return [0, 0, 0];
-	const inGamut = (rgb) => rgb.every((c) => c >= 0 && c <= 1);
-	const clip = (rgb) => rgb.map((c) => Math.min(1, Math.max(0, c)));
-	const delta = (rgb, lab) => Math.hypot(...linearRgbToLab(rgb).map((c, i) => c - lab[i]));
-	const JND = 0.02;
-	const epsilon = 0.0001;
-	let current = oklchToLab(L, C, h);
-	let rgb = labToLinearRgb(current);
-	if (inGamut(rgb)) return rgb;
-	let clipped = clip(rgb);
-	if (delta(clipped, current) < JND) return clipped;
-	let min = 0;
-	let max = C;
-	let minInGamut = true;
-	while (max - min > epsilon) {
-		const chroma = (min + max) / 2;
-		current = oklchToLab(L, chroma, h);
-		rgb = labToLinearRgb(current);
-		if (minInGamut && inGamut(rgb)) {
-			min = chroma;
-			continue;
-		}
-		clipped = clip(rgb);
-		const E = delta(clipped, current);
-		if (E < JND) {
-			if (JND - E < epsilon) return clipped;
-			minInGamut = false;
-			min = chroma;
-		} else {
-			max = chroma;
-		}
-	}
-	return clipped;
-}
 function luminance([r, g, bl]) {
 	return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
 }
@@ -383,12 +317,10 @@ function luminance([r, g, bl]) {
 // had dropped to 3.2:1).
 for (const name of themeNames) {
 	test(`${name}: the words' 70 % foreground reads 4.5:1 on every tile tint`, () => {
-		const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
-		assert.ok(body, `Missing ${name} theme`);
 		for (const i of [0, 1, 2, 3, 4, 5]) {
-			const tint = themeToken(body, `tile-tint-${i}`);
+			const tint = token(name, `--tile-tint-${i}`);
 			const ratio = luminanceContrast(
-				blend(themeToken(body, 'foreground'), 0.7, tint),
+				blend(token(name, '--foreground'), 0.7, tint),
 				oklchLuminance(tint)
 			);
 			assert.ok(
@@ -400,7 +332,7 @@ for (const name of themeNames) {
 }
 
 function oklchLuminance(value) {
-	return luminance(oklchLinearRgb(value));
+	return luminance(gamutMapToSrgb(value));
 }
 function luminanceContrast(x, y) {
 	const [hi, lo] = [x, y].sort((p, q) => q - p);
@@ -412,18 +344,11 @@ function contrast(x, y) {
 // Alpha compositing happens in gamma-encoded sRGB, not linear light. Return
 // the painted surface's luminance after decoding the blended channels.
 function blend(tint, alpha, surface) {
-	const encode = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 	const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-	const background = oklchLinearRgb(surface).map(encode);
+	const background = gamutMapToSrgb(surface).map(encodeSrgb);
 	return luminance(
-		oklchLinearRgb(tint).map((c, i) => decode(alpha * encode(c) + (1 - alpha) * background[i]))
+		gamutMapToSrgb(tint).map((c, i) => decode(alpha * encodeSrgb(c) + (1 - alpha) * background[i]))
 	);
-}
-function themeToken(body, token) {
-	const value = body.match(new RegExp(`--${token}\\s*:\\s*([^;]+);`))?.[1].trim();
-	assert.ok(value, `missing --${token}`);
-	const alias = value.match(/^var\(--([\w-]+)\)$/)?.[1];
-	return alias ? themeToken(body, alias) : value;
 }
 
 // Pixels measured in Chrome 155 (headless, sRGB canvas, 2026-10-18). The amber words are
@@ -431,11 +356,10 @@ function themeToken(body, token) {
 // reduction does, which is why the mapping is here. L 0.55 is what the round-1 gallery
 // baseline shot; L 0.50 is the shipped light --warning-text.
 test("gamut mapping matches Chromium's rendered pixels", () => {
-	const encode = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
-	const warnText55 = oklchLinearRgb('oklch(0.55 0.13 70)').map(encode);
-	const warnText50 = oklchLinearRgb('oklch(0.50 0.13 70)').map(encode);
-	const warn = oklchLinearRgb('oklch(0.68 0.16 70)').map(encode);
-	const card = oklchLinearRgb('oklch(1 0 0)').map(encode);
+	const warnText55 = gamutMapToSrgb('oklch(0.55 0.13 70)').map(encodeSrgb);
+	const warnText50 = gamutMapToSrgb('oklch(0.50 0.13 70)').map(encodeSrgb);
+	const warn = gamutMapToSrgb('oklch(0.68 0.16 70)').map(encodeSrgb);
+	const card = gamutMapToSrgb('oklch(1 0 0)').map(encodeSrgb);
 	const wash = warn.map((c, i) => 0.1 * c + 0.9 * card[i]);
 	for (const [actual, expected] of [
 		[warnText55, [161, 97, 0]],
@@ -473,11 +397,9 @@ for (const name of themeNames) {
 		for (const surface of ['card', 'background']) {
 			const pair = `${text} on ${tint}/${alpha * 100} over ${surface}`;
 			test(`${name}: ${pair} reaches 4.5:1`, () => {
-				const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
-				assert.ok(body, `Missing ${name} theme`);
 				const ratio = luminanceContrast(
-					oklchLuminance(themeToken(body, text)),
-					blend(themeToken(body, tint), alpha, themeToken(body, surface))
+					oklchLuminance(token(name, `--${text}`)),
+					blend(token(name, `--${tint}`), alpha, token(name, `--${surface}`))
 				);
 				assert.ok(ratio >= TEXT_CONTRAST, `${name}: ${pair} is ${ratio.toFixed(2)}:1`);
 			});
@@ -487,13 +409,11 @@ for (const name of themeNames) {
 
 for (const name of themeNames) {
 	test(`${name}: success text and the words on a success fill reach 4.5:1`, () => {
-		const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
-		assert.ok(body, `Missing ${name} theme`);
-		const ok = themeToken(body, 'success');
+		const ok = token(name, '--success');
 		for (const [pair, ground] of [
-			['success-foreground on success', themeToken(body, 'success-foreground')],
-			['text-success on card', themeToken(body, 'card')],
-			['text-success on background', themeToken(body, 'background')],
+			['success-foreground on success', token(name, '--success-foreground')],
+			['text-success on card', token(name, '--card')],
+			['text-success on background', token(name, '--background')],
 		]) {
 			const ratio = contrast(ok, ground);
 			assert.ok(ratio >= TEXT_CONTRAST, `${name}: ${pair} is ${ratio.toFixed(2)}:1`);
@@ -521,18 +441,16 @@ for (const name of themeNames) {
 		['info', 'background'],
 	]) {
 		test(`${name}: ${text} on ${ground} reaches 4.5:1`, () => {
-			const body = css.match(new RegExp(`@variant\\s+${name}\\s*\\{([^{}]*)\\}`))?.[1];
-			assert.ok(body, `Missing ${name} theme`);
-			if (ground === 'price-chip' && themeToken(body, ground) === 'transparent') return;
+			if (ground === 'price-chip' && token(name, `--${ground}`) === 'transparent') return;
 			if (name === 'market' && MARKET_CORAL_PAIRS.includes(`${text} on ${ground}`)) {
 				assert.equal(
-					themeToken(body, 'primary'),
+					token(name, '--primary'),
 					MARKET_COMMIT_CORAL,
 					'Market keeps the mockup coral'
 				);
 				return;
 			}
-			const ratio = contrast(themeToken(body, text), themeToken(body, ground));
+			const ratio = contrast(token(name, `--${text}`), token(name, `--${ground}`));
 			assert.ok(ratio >= TEXT_CONTRAST, `${name}: ${text} on ${ground} is ${ratio.toFixed(2)}:1`);
 		});
 	}
