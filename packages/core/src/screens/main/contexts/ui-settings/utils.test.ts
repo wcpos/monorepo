@@ -58,6 +58,7 @@ describe('mergeWithInitalValues', () => {
 			receiptOutputType: 'html',
 			openCashDrawer: false,
 			quickDiscounts: [5, 10, 15, 20],
+			ownTillSettings: {},
 			columns: [
 				{
 					show: true,
