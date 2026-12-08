@@ -68,6 +68,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				refusedClose: false,
 			}),
 			allowed: deriveRegisterAllowed({
+				binding: { status: mockBindingStatus },
 				session: value.session,
 				countingHere: false,
 				refusedClose: false,

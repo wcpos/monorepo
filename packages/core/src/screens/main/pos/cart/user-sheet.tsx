@@ -503,7 +503,7 @@ export function UserSheet({
 	const { total } = useSalesToday();
 	const { format } = useCurrencyFormat();
 	const paying = usePaymentInFlight();
-	const { countingHere, session, loaded, actions, binding, canManageCash } = useRegisterSession();
+	const { countingHere, session, loaded, actions, binding, allowed } = useRegisterSession();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const displayName = useDocField(wpCredentials, (value) => value.display_name) as string;
 	const { handleSwitchStore, isSwitching } = useSwitchStore();
@@ -844,14 +844,9 @@ export function UserSheet({
 										// A bound register whose session has not loaded is not closed; Sign out waits for
 										// the answer rather than skipping the question (Codex, #3056).
 										disabled: busy || paying || (binding.status === 'bound' && !loaded),
-										// Only a session that is still open or being counted is one to close first: the hook
-										// also returns a closed session whose closure write was interrupted, and Close
-										// register would reopen it (Codex, #3056).
+										// `closeFirstOnSignOut` says which sessions to close first (#3056).
 										onPress: () =>
-											binding.status === 'bound' &&
-											session &&
-											session.status !== 'closed' &&
-											canManageCash
+											allowed.closeFirstOnSignOut
 												? setRequest({ kind: 'sign-out' })
 												: void act(() => logout()),
 									}

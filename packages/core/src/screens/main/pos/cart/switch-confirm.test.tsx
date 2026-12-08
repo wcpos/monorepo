@@ -321,7 +321,29 @@ let mockDrawer = {
 	canManageCash: true,
 };
 jest.mock('../../../../services/register-session/use-register-session', () => ({
-	useRegisterSession: () => mockDrawer,
+	useRegisterSession: () => {
+		const { deriveRegisterAllowed, deriveRegisterState } = jest.requireActual(
+			'../../../../services/register-session/register-state'
+		);
+		const facts = {
+			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			sessionsOn: true,
+			loaded: true,
+			session: mockDrawer.session,
+			countingHere: false,
+			refusedClose: false,
+		};
+		return {
+			...mockDrawer,
+			state: deriveRegisterState(facts),
+			allowed: deriveRegisterAllowed({
+				...facts,
+				canManageCash: mockDrawer.canManageCash,
+				figuresPending: mockDrawer.figuresPending,
+				sessionUnreachable: false,
+			}),
+		};
+	},
 }));
 
 const amy = { uuid: 'amy', display_name: 'Amy Okafor' } as Extract<
