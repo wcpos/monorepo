@@ -66,6 +66,14 @@ it('treats a 200 naming another user as unreachable', async () => {
 	).resolves.toEqual({ kind: 'unreachable' });
 });
 
+it('treats a 200 with an empty string or null body as unreachable', async () => {
+	for (const data of ['', null]) {
+		await expect(verifyPinOnline(resolving(data), 7, PIN)).resolves.toEqual({
+			kind: 'unreachable',
+		});
+	}
+});
+
 it('maps wcpos_pin_refused to wrong', async () => {
 	await expect(
 		verifyPinOnline(rejecting(failure(401, PIN_CODES.refused)), 7, PIN)

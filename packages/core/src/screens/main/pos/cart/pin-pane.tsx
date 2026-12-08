@@ -84,7 +84,11 @@ export function PinPane({
 			const offline = await verifyPinOffline(id, entered);
 			if (offline === 'ok') return onVerified();
 			if (offline === 'wrong') return setProblem({ text: t('register.wrong_pin'), wrong: true });
-			if (offline === 'locked') setHeld('offline');
+			if (offline === 'locked') {
+				setHeld('offline');
+				const name = credential.display_name;
+				return setProblem({ text: t('register.pin_locked_on_device', { name }) });
+			}
 			setProblem(checkConnection);
 		} finally {
 			setChecking(false);
