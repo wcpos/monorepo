@@ -42,6 +42,21 @@ describe('sanitizeWPCredentialsData', () => {
 		});
 	});
 
+	it('the verifier never reaches the credentials document', () => {
+		const sanitized = sanitizeWPCredentialsData({
+			uuid: '71d74953-eb1a-42ee-9960-46b624b9fa7b',
+			pin_verifier: {
+				alg: 'pbkdf2-sha256',
+				iterations: 100000,
+				salt: 'AwEEAQUJAgYFAwUICQcJAw==',
+				hash: 'ZmFrZS1oYXNoLWZvci1hLXdpcmluZy10ZXN0LTMyYg==',
+			},
+		});
+
+		expect(sanitized).not.toHaveProperty('pin_verifier');
+		expect(sanitized.uuid).toBe('71d74953-eb1a-42ee-9960-46b624b9fa7b');
+	});
+
 	it('converts a legacy role string to the roles array', () => {
 		expect(sanitizeWPCredentialsData({ uuid: 'cred-1', role: 'shop_manager' })).toEqual({
 			uuid: 'cred-1',

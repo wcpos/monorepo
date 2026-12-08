@@ -4,6 +4,7 @@ import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 import type { useHttpClient } from '@wcpos/hooks/use-http-client';
 
 import { cashierRequest, recoverCashierBody } from '../../hooks/use-user-validation';
+import { storePinVerifierForSite } from '../offline-pin/store';
 import { storeAnsweredWithStatus } from './store-answered-with-status';
 
 import type { StoreSessionState } from '../../contexts/app-state';
@@ -44,6 +45,10 @@ export async function readCashierPermissions({
 			siteUuid: site.uuid,
 			registry: permissionRegistrySupported(site.wcpos_version),
 		});
+		// Old plugins send no key, a no-op; a present key is parsed (and refused if bad) by the store.
+		if ('pin_verifier' in data) {
+			await storePinVerifierForSite(site.uuid, latest.id!, data.pin_verifier);
+		}
 		const after = new Set(wpCredentials.getLatest().capabilities ?? []);
 		const granted = [...after].filter((capability) => !before.has(capability)).length;
 		const removed = [...before].filter((capability) => !after.has(capability)).length;

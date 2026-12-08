@@ -12,6 +12,11 @@ jest.mock('@wcpos/query/user-db', () =>
 	jest.requireActual('../../../../query/src/user-db/credentials')
 );
 
+const mockStorePinVerifierForSite = jest.fn();
+jest.mock('../offline-pin/store', () => ({
+	storePinVerifierForSite: (...args: unknown[]) => mockStorePinVerifierForSite(...args),
+}));
+
 const http = { get: jest.fn() };
 const site = {
 	uuid: 'site-1',
@@ -138,4 +143,24 @@ it.each([
 	[new Error('offline'), null],
 ])('reads only a numeric response status from %j', (error, status) => {
 	expect(storeAnsweredWithStatus(error)).toBe(status);
+});
+
+it('the stamp refresh stores a verifier when the record carries one', async () => {
+	const VALID = {
+		alg: 'pbkdf2-sha256',
+		iterations: 100000,
+		salt: 'AwEEAQUJAgYFAwUICQcJAw==',
+		hash: 'ZmFrZS1oYXNoLWZvci1hLXdpcmluZy10ZXN0LTMyYg==',
+	};
+	http.get.mockResolvedValue({
+		data: { id: 7, capabilities: ['keep', 'remove'], pin_verifier: VALID },
+	});
+	await expect(read()).resolves.toEqual({ kind: 'unchanged' });
+	expect(mockStorePinVerifierForSite).toHaveBeenCalledTimes(1);
+	expect(mockStorePinVerifierForSite).toHaveBeenCalledWith('site-1', 7, VALID);
+
+	mockStorePinVerifierForSite.mockClear();
+	http.get.mockResolvedValue({ data: { id: 7, capabilities: ['keep', 'new'] } });
+	await expect(read()).resolves.toEqual({ kind: 'updated', granted: 1, removed: 1 });
+	expect(mockStorePinVerifierForSite).not.toHaveBeenCalled();
 });
