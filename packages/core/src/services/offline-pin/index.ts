@@ -9,5 +9,6 @@ export {
 	pinStatusOnDevice,
 	storePinVerifier,
 	storePinVerifierForSite,
+	type StorePinOptions,
 } from './store';
 export type { PinVerifier } from './verifier';

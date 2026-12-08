@@ -24,6 +24,11 @@ export {
 	SiteIdentityClashError,
 } from './sites';
 export {
+	readOfflinePinDocument,
+	removeOfflinePinDocument,
+	writeOfflinePinDocument,
+} from './offline-pin-records';
+export {
 	getServerOwnedStorePatch,
 	type PreparedStorePayload,
 	type ServerStorePayload,

@@ -22,6 +22,9 @@ const VALID: PinVerifier = {
 	hash: pbkdf2Sync('835291', SALT, 100000, 32, 'sha256').toString('base64'),
 };
 
+/** The next local-document write rejects with this, then writes work again. */
+let writeError: Error | null = null;
+
 // JSON, not structuredClone: jest's host-realm clone fails the verifier's plain-object check.
 function makeUserDB() {
 	const docs = new Map<string, unknown>();
@@ -36,6 +39,9 @@ function makeUserDB() {
 					}
 				: null,
 		upsertLocal: async (id: string, data: unknown) => {
+			const failure = writeError;
+			writeError = null;
+			if (failure) throw failure;
 			docs.set(id, JSON.parse(JSON.stringify(data)));
 		},
 		insertLocal: async (id: string, data: unknown) => {
@@ -65,12 +71,19 @@ it('no log call carries the PIN or the verifier', async () => {
 		await storePinVerifier(7, VALID);
 		jest.mocked(pbkdf2Sha256).mockRejectedValueOnce(new Error('boom'));
 		expect(await verifyPinOffline(7, '835291')).toBe('unavailable');
+		// RxError puts the written row in its message; the log must carry only a code or a name.
+		writeError = Object.assign(new Error(`bad row ${JSON.stringify(VALID)}`), {
+			code: 'RXDB_TEST',
+		});
+		await storePinVerifier(7, VALID);
+		writeError = new Error(`bad row ${VALID.hash}`);
+		expect(await verifyPinOffline(7, '835291')).toBe('unavailable');
 		bindOfflinePinDatabase(null, null);
 		await storePinVerifier(7, VALID);
 
 		const calls = [...loggerMethods, ...consoleSpies].flatMap((method) => method.mock.calls);
 		// The scenarios above did log: the check is not vacuous.
-		expect(calls.length).toBeGreaterThanOrEqual(9); // 6 debug, 2 warn, 1 error
+		expect(calls.length).toBeGreaterThanOrEqual(11); // 6 debug, 2 warn, 3 error
 		const forbidden = ['835291', '000000', VALID.salt, VALID.hash, JSON.stringify(VALID), '100000'];
 		for (const args of calls) {
 			const text = JSON.stringify(args);

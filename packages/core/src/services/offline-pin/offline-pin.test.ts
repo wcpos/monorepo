@@ -62,6 +62,7 @@ function makeUserDB() {
 	});
 	return {
 		docs,
+		getLocal,
 		upsertLocal,
 		db: { getLocal, upsertLocal, insertLocal } as unknown as UserDatabase,
 	};
@@ -79,9 +80,15 @@ async function wrongTimes(count: number, cashierId = 7, verify = verifyPinOfflin
 }
 
 function freshModules() {
-	let modules!: { verify: typeof import('./verify'); store: typeof import('./store') };
+	let modules!: {
+		verify: typeof import('./verify');
+		store: typeof import('./store');
+		pbkdf2: typeof import('./pbkdf2');
+	};
 	jest.isolateModules(() => {
 		modules = {
+			// eslint-disable-next-line @typescript-eslint/no-require-imports
+			pbkdf2: require('./pbkdf2') as typeof import('./pbkdf2'),
 			// eslint-disable-next-line @typescript-eslint/no-require-imports
 			verify: require('./verify') as typeof import('./verify'),
 			// eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -127,10 +134,90 @@ it('the lock survives an app restart', async () => {
 	await expect(fresh.verify.verifyPinOffline(7, '835291')).resolves.toBe('locked');
 });
 
-it('an online check lifts the lock', async () => {
+it('an online PIN ok lifts the lock', async () => {
+	await wrongTimes(5);
+	await storePinVerifier(7, VALID, { lift: true });
+	await expect(verifyPinOffline(7, '835291')).resolves.toBe('ok');
+});
+
+it('A1. re-storing the same verifier keeps the count', async () => {
+	await wrongTimes(3);
+	await storePinVerifier(7, VALID);
+	expect(tries()).toBe(3);
+	await expect(wrongTimes(2)).resolves.toEqual(['wrong', 'locked']);
+});
+
+it('A2. re-storing the same verifier does not lift a lock (the page-load case)', async () => {
 	await wrongTimes(5);
 	await storePinVerifier(7, VALID);
-	await expect(verifyPinOffline(7, '835291')).resolves.toBe('ok');
+	await expect(verifyPinOffline(7, '835291')).resolves.toBe('locked');
+});
+
+it('A3. a reload and an online/offline toggle buy no guesses', async () => {
+	await wrongTimes(5);
+	const fresh = freshModules();
+	await fresh.store.storePinVerifier(7, VALID);
+	await fresh.store.storePinVerifierForSite('site-1', 7, VALID);
+	const freshDerive = jest.mocked(fresh.pbkdf2.pbkdf2Sha256);
+	freshDerive.mockClear();
+	derive.mockClear();
+	await expect(fresh.verify.verifyPinOffline(7, '835291')).resolves.toBe('locked');
+	expect(freshDerive).not.toHaveBeenCalled();
+	expect(derive).not.toHaveBeenCalled();
+});
+
+it('A5. a corrupt count survives a re-store', async () => {
+	fake.docs.set(KEY, { verifier: VALID, wrong_tries: 'x' });
+	await storePinVerifier(7, VALID);
+	expect(tries()).toBe('x');
+	await expect(verifyPinOffline(7, '835291')).resolves.toBe('locked');
+});
+
+it.each([
+	['a removed PIN', null, 'not-set', 'unavailable'],
+	['a changed PIN', VALID_B, 'set', 'wrong'],
+] as const)(
+	'A6. a store during a check cannot be overwritten by it: %s',
+	async (_name, next, status, after) => {
+		const actual = jest.requireActual<typeof import('./pbkdf2')>('./pbkdf2');
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		let started!: () => void;
+		const deriving = new Promise<void>((resolve) => (started = resolve));
+		derive.mockImplementationOnce(async (...args) => {
+			started();
+			await gate;
+			return actual.pbkdf2Sha256(...args);
+		});
+		const check = verifyPinOffline(7, '835291');
+		await deriving;
+		const store = storePinVerifier(7, next);
+		// Let the store reach its write (or its place in the queue) before the derive ends.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		release();
+		await expect(check).resolves.toBe('ok');
+		await store;
+		expect(fake.docs.has(KEY)).toBe(next !== null);
+		expect(pinStatusOnDevice(7)).toBe(status);
+		await expect(verifyPinOffline(7, '835291')).resolves.toBe(after);
+	}
+);
+
+it.each([
+	['with a code', { code: 'RXDB_TEST' }, 'RXDB_TEST'],
+	['without a code', {}, 'Error'],
+])('A7. error logs carry no message text: %s', async (_name, extra, expected) => {
+	const failure = () => Object.assign(new Error(`bad row ${VALID.hash}`), extra);
+	fake.upsertLocal.mockRejectedValueOnce(failure());
+	await storePinVerifier(7, VALID_B);
+	fake.upsertLocal.mockRejectedValueOnce(failure());
+	await expect(verifyPinOffline(7, '835291')).resolves.toBe('unavailable');
+	fake.getLocal.mockRejectedValueOnce(failure());
+	await storePinVerifier(7, VALID_B);
+	expect(logger.error).toHaveBeenCalledTimes(3);
+	for (const [, meta] of logger.error.mock.calls) {
+		expect(meta.context).toEqual({ error: expected });
+	}
 });
 
 it('a right PIN offline resets the count', async () => {
@@ -139,9 +226,11 @@ it('a right PIN offline resets the count', async () => {
 	await expect(wrongTimes(4)).resolves.toEqual(Array(4).fill('wrong'));
 });
 
-it('a refreshed verifier replaces the old one', async () => {
+it('a refreshed verifier replaces the old one; A4. a changed verifier resets the count', async () => {
 	await storePinVerifier(7, VALID);
+	await wrongTimes(5);
 	await storePinVerifier(7, VALID_B);
+	expect(tries()).toBe(0);
 	await expect(verifyPinOffline(7, '835291')).resolves.toBe('wrong');
 	await expect(verifyPinOffline(7, '470615')).resolves.toBe('ok');
 });

@@ -1,4 +1,4 @@
-import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { pbkdf2Available, pbkdf2Sha256 } from './pbkdf2';
@@ -8,6 +8,8 @@ import {
 	OFFLINE_PIN_TRIES,
 	readOfflinePinRecord,
 	recordPinStatus,
+	runSerialised,
+	safeErrorContext,
 	writeOfflinePinRecord,
 } from './store';
 import { constantTimeEqual, parsePinVerifier, PIN_VERIFIER_HASH_BYTES } from './verifier';
@@ -18,9 +20,6 @@ export type OfflinePinResult = 'ok' | 'wrong' | 'locked' | 'unavailable';
 
 /** The store's own PIN rule; no trimming. */
 const PIN_FORMAT = /^[0-9]{4,6}$/;
-
-/** One check at a time per `${siteUuid}:${cashierId}`, so two quick submits never share a count. */
-const chains = new Map<string, Promise<unknown>>();
 
 async function checkPin(
 	siteUuid: string,
@@ -59,7 +58,7 @@ async function checkPin(
 		// The charge stays.
 		logger.error('Offline PIN check could not run', {
 			code: ERROR_CODES.AUTH_UNEXPECTED,
-			context: { error: getErrorMessage(error) },
+			context: safeErrorContext(error),
 		});
 		return 'unavailable';
 	}
@@ -82,20 +81,13 @@ export async function verifyPinOffline(cashierId: number, pin: string): Promise<
 		if (!siteUuid || !isValidUserId(cashierId) || !pbkdf2Available()) return 'unavailable';
 
 		const key = `${siteUuid}:${cashierId}`;
-		const run = (chains.get(key) ?? Promise.resolve()).then(() =>
-			checkPin(siteUuid, cashierId, pin)
-		);
-		const settled = run.catch(() => undefined);
-		chains.set(key, settled);
-		void settled.then(() => {
-			if (chains.get(key) === settled) chains.delete(key);
-		});
-		return await run;
+		// The store's chain: two submits never share a count, and an ok never undoes a store.
+		return await runSerialised(key, () => checkPin(siteUuid, cashierId, pin));
 	} catch (error) {
 		// A read or write that failed: never unlock on it, and any charge already written stays.
 		logger.error('Offline PIN check could not run', {
 			code: ERROR_CODES.AUTH_UNEXPECTED,
-			context: { error: getErrorMessage(error) },
+			context: safeErrorContext(error),
 		});
 		return 'unavailable';
 	}
