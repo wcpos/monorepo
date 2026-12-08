@@ -1598,6 +1598,32 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	// A paid sale whose close the store refused: the toast reads the store's sentence, not the
+	// bare CHECKOUT101 "cart is safe to retry" summary (paid order will not close, 2026-12-08).
+	it('a zero balance whose close is refused toasts the store sentence under CHECKOUT101', async () => {
+		const sentence = 'Payment transition is invalid.';
+		mockPayload = { id: 42, total: '0.00', meta_data: [] };
+		mockManualPost.mockRejectedValueOnce(
+			Object.assign(new Error('wcpos_invalid_transition'), {
+				response: { status: 409, data: { code: 'wcpos_invalid_transition', message: sentence } },
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+
+		await act(async () => result.current.commands.takeTender());
+
+		expect(mockManualPost).toHaveBeenCalledWith('orders/42/close', {});
+		expect(mockError).toHaveBeenCalledWith(
+			sentence,
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: sentence },
+				context: expect.objectContaining({ reason: 'wcpos_invalid_transition' }),
+			})
+		);
+	});
+
 	it('a zero balance offline is refused with CHECKOUT101 and writes nothing', async () => {
 		mockPayload = { id: 42, total: '0.00', meta_data: [] };
 		mockOnlineStatus = 'offline';
@@ -1610,7 +1636,11 @@ describe('useTenderFlow', () => {
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 		expect(mockError).toHaveBeenCalledWith(
 			'pos_checkout.close_needs_connection',
-			expect.objectContaining({ code: 'CHECKOUT101', showToast: true })
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: 'pos_checkout.close_needs_connection' },
+			})
 		);
 	});
 
@@ -1628,7 +1658,11 @@ describe('useTenderFlow', () => {
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 		expect(mockError).toHaveBeenCalledWith(
 			'pos_checkout.close_needs_connection',
-			expect.objectContaining({ code: 'CHECKOUT101', showToast: true })
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: 'pos_checkout.close_needs_connection' },
+			})
 		);
 	});
 
