@@ -1,6 +1,6 @@
 import { fromMinor, type SettleOptions, toMinor } from '@wcpos/order-math';
 import { OPEN_ORDER_STATUSES } from '@wcpos/query';
-import type { readStoredValueSales } from '@wcpos/query/store-local';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 import { type MetaDataEntry, wooMetaCarrier } from '@wcpos/sync-core';
 import { log } from '@wcpos/utils/logger';
 
@@ -50,7 +50,6 @@ export async function storedValueUnsettled(
 ): Promise<boolean> {
 	if (storedValuePaying(uuid)) return true;
 	try {
-		const { readStoredValueSales } = await import('@wcpos/query/store-local');
 		const sales = await readStoredValueSales(storeDB, uuid);
 		const lines = orderStoredValue(payload).map((line) => line.line_id);
 		return sales.some((sale) => sale.state === 'sent' || !lines.some((id) => id === sale.lineId));
