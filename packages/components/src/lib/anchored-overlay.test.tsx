@@ -1,5 +1,6 @@
 import '../popover/overlay.test-utils';
 import * as React from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
@@ -165,14 +166,35 @@ describe('fit', () => {
 		},
 	};
 	const callerLayout = jest.fn();
-	const layout: { current: (e: any) => void } = { current: () => {} };
+	const layout: { current: (e: LayoutChangeEvent) => void } = { current: () => {} };
 	function Trigger() {
 		const onLayout = useTriggerLayout(callerLayout);
+		// The hook's callback exists only once this renders, and writing it out during render is a
+		// side effect the React compiler refuses: the effect hands the test the committed callback.
 		React.useEffect(() => {
 			layout.current = onLayout;
 		});
 		return null;
 	}
+	/** A whole layout event, as React Native delivers it to a trigger's onLayout. */
+	const layoutEvent = (width: number): LayoutChangeEvent => ({
+		bubbles: false,
+		cancelable: false,
+		currentTarget: 1,
+		defaultPrevented: false,
+		dispatchConfig: { registrationName: 'onLayout' },
+		eventPhase: 2,
+		preventDefault: () => {},
+		isDefaultPrevented: () => false,
+		stopPropagation: () => {},
+		isPropagationStopped: () => false,
+		isTrusted: true,
+		nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } },
+		persist: () => {},
+		target: 1,
+		timeStamp: 0,
+		type: 'layout',
+	});
 	function picker(phone: boolean, fit?: 'trigger' | 'at-least-trigger', style?: object) {
 		render(
 			<DeviceScope phone={phone}>
@@ -190,8 +212,7 @@ describe('fit', () => {
 			</DeviceScope>
 		);
 	}
-	const measure = (width: number) =>
-		act(() => layout.current({ nativeEvent: { layout: { width } } }));
+	const measure = (width: number) => act(() => layout.current(layoutEvent(width)));
 	beforeEach(() => {
 		seen.mockClear();
 		callerLayout.mockClear();
