@@ -2477,6 +2477,26 @@ describe('reader-scoped checkboxes on the reader tile (contract 1.4, #3992)', ()
 		render(<TenderPane flow={readerFlow('r1', {}, preset)} format={String} />);
 		expect((screen.getByTestId('checkout-field-moto') as HTMLInputElement).checked).toBe(false);
 	});
+	it('a reader that does not list moto shows no MOTO box', () => {
+		const other = { ...moto, id: 'other', label: 'Other box' };
+		const listsOther: PaymentMethodDescriptor = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: {
+					discovery: 'server',
+					readers: [{ ...readers[0], fields: ['other'] }, readers[1]],
+					default_reader: 'r1',
+					lock_to_default: false,
+				},
+			},
+			fields: { ...terminal.fields!, components: [moto, other] },
+		};
+		render(<TenderPane flow={readerFlow('r1', {}, listsOther)} format={String} />);
+		expect(screen.getByTestId('checkout-field-other')).toBeTruthy();
+		expect(screen.queryByTestId('checkout-field-moto')).toBeNull();
+		expect(screen.queryByText('Phone order (MOTO)')).toBeNull();
+	});
 	it('the box is inert while busy', () => {
 		const flow = readerFlow('r1', { busy: true });
 		render(<TenderPane flow={flow} format={String} />);

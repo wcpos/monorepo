@@ -232,4 +232,18 @@ describe('readerScopedFields', () => {
 		};
 		expect(readerScopedFields(modal, 'r1')?.components).toEqual([moto]);
 	});
+	it('each reader gets only the checkboxes it lists', () => {
+		const other: DeclaredComponent = { ...moto, id: 'other', label: 'Other' };
+		const twoReaders = (fields: string[]): PaymentMethodDescriptor => ({
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: { ...hardware, readers: [{ ...readers[0], fields }] },
+			},
+			fields: { ...readerFields, components: [moto, other] },
+		});
+		expect(readerScopedFields(twoReaders(['moto']), 'r1')?.components).toEqual([moto]);
+		expect(readerScopedFields(twoReaders(['other']), 'r1')?.components).toEqual([other]);
+		expect(readerScopedFields(twoReaders(['unknown']), 'r1')).toBeNull();
+	});
 });
