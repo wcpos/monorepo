@@ -140,3 +140,10 @@ jest.mock('../components/customer/tax-ids-form', () => ({
 }));
 // The form's address rows read the store country; its app-state chain loads ESM uuid.
 jest.mock('../hooks/use-base-tax-location', () => ({ useBaseTaxLocation: () => ({}) }));
+// The withheld-details hook reads the cashier's capabilities through the same chain: pre-registry grants every gate.
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () =>
+		jest
+			.requireActual('../hooks/user-capabilities')
+			.deriveUserCapabilities(undefined, { registry: false }),
+}));
