@@ -8,7 +8,7 @@ import { Slot } from '@rn-primitives/slot';
 
 import { Platform } from '@wcpos/utils/platform';
 
-import { FieldBox } from '../field-box';
+import { FieldBox, TriggerDisabledContext } from '../field-box';
 import { Input } from '../input';
 import * as VirtualizedListPrimitive from '../virtualized-list';
 import { getDisplayLabel, isSelectedIn, toggleMultiValue } from '../lib/multi-select';
@@ -103,11 +103,13 @@ function Combobox<T = undefined>({
 
 function ComboboxTrigger({ className, disabled, ...props }: PopoverPrimitive.TriggerProps) {
 	return (
-		<PopoverPrimitive.Trigger
-			className={cn(disabled && 'web:cursor-not-allowed opacity-45', className)}
-			disabled={disabled}
-			{...props}
-		/>
+		<TriggerDisabledContext.Provider value={!!disabled}>
+			<PopoverPrimitive.Trigger
+				className={cn(disabled && 'web:cursor-not-allowed opacity-45', className)}
+				disabled={disabled}
+				{...props}
+			/>
+		</TriggerDisabledContext.Provider>
 	);
 }
 

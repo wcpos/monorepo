@@ -7,7 +7,7 @@ import { ScrollView as GestureHandlerScrollView } from 'react-native-gesture-han
 
 import { Platform } from '@wcpos/utils/platform';
 
-import { FieldBox } from '../field-box';
+import { FieldBox, TriggerDisabledContext } from '../field-box';
 import { Icon } from '../icon';
 import { Input } from '../input';
 import { useArrowKeyNavigation } from '../lib/use-arrow-key-navigation';
@@ -218,12 +218,14 @@ function TreeComboboxTrigger({
 	const handleLayout = useTriggerLayout(onLayout);
 
 	return (
-		<PopoverPrimitive.Trigger
-			className={cn(className, disabled && 'web:cursor-not-allowed opacity-45')}
-			disabled={disabled}
-			onLayout={handleLayout}
-			{...props}
-		/>
+		<TriggerDisabledContext.Provider value={!!disabled}>
+			<PopoverPrimitive.Trigger
+				className={cn(className, disabled && 'web:cursor-not-allowed opacity-45')}
+				disabled={disabled}
+				onLayout={handleLayout}
+				{...props}
+			/>
+		</TriggerDisabledContext.Provider>
 	);
 }
 

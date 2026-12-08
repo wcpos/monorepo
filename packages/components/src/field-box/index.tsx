@@ -69,6 +69,12 @@ function fieldBox({ multiline, figure, ...flags }: FieldBoxLook = {}) {
 	return cn(fieldBoxVariants({ state: boxState(flags), multiline, figure }));
 }
 
+/**
+ * A picker's trigger dims itself when disabled, around the box it holds; it says so here, so the
+ * box keeps disabled first and draws no red under the dim.
+ */
+const TriggerDisabledContext = React.createContext(false);
+
 type FieldBoxProps = ViewProps &
 	Omit<FieldBoxLook, 'multiline'> & {
 		/** Nothing chosen: the text inside reads as a placeholder. */
@@ -88,11 +94,12 @@ function FieldBox({
 	className,
 	...props
 }: FieldBoxProps) {
+	const triggerDisabled = React.useContext(TriggerDisabledContext);
 	return (
 		<TextClassContext.Provider value={cn(FIELD_TEXT, empty && 'text-muted-foreground')}>
 			<View
 				className={cn(
-					fieldBox({ disabled, invalid, open, tone, figure }),
+					fieldBox({ disabled, invalid: invalid && !triggerDisabled, open, tone, figure }),
 					'flex-row items-center',
 					className
 				)}
@@ -105,5 +112,5 @@ function FieldBox({
 /** A form's error on the field, as the form wrappers hand it to every control (`form/aria.ts`). */
 type InvalidAria = { 'aria-invalid'?: boolean };
 
-export { FieldBox, fieldBox };
+export { FieldBox, fieldBox, TriggerDisabledContext };
 export type { InvalidAria };
