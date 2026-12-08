@@ -71,6 +71,14 @@ it("names the leg's own reason for a code-less refusal", () => {
 	expect(failureReasonLabel('refused', t)).toBe('The store refused this payment');
 });
 
+it.each([
+	['wcpos_invalid_field_values', 'This reader cannot take the requested payment options.'],
+	['wcpos_field_values_conflict', 'This payment was started with different payment options.'],
+	['wcpos_reader_conflict', 'This payment was started on a different reader.'],
+])('the 1.4 refusals read in the server’s words (%s)', (code, line) => {
+	expect(failureReasonLabel(code, t)).toBe(line);
+});
+
 it('reads a cancelled line through the row failure reason', () => {
 	expect(
 		describeEvent(info('Reader action cancelled'), t, {
