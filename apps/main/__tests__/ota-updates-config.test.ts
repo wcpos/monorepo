@@ -17,7 +17,7 @@ const packageJson = require('../package.json');
 describe('mobile OTA configuration', () => {
 	it.each([
 		['e2e-native.yml', 'development', 1],
-		['build.yml', '${{ github.event.inputs.profile }}', 2],
+		['build.yml', '${{ inputs.profile }}', 2],
 	])('supplies the selected profile to every EAS build caller in %s', (file, profile, count) => {
 		const workflow = parse(
 			readFileSync(resolve(__dirname, '../../../.github/workflows', file), 'utf8')

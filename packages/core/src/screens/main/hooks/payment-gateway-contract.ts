@@ -19,7 +19,7 @@ export interface PaymentGatewayContract {
 	settled_order_status?: string | null;
 }
 
-export type RefundDestination = 'original_method' | 'cash';
+export type RefundDestination = 'original_method' | 'cash' | 'manual';
 
 export function supportsCheckoutContract(gateway?: PaymentGatewayContract | null) {
 	return gateway?.capabilities?.supports_checkout === true;
@@ -33,5 +33,6 @@ export function deriveRefundDestinationOptions(gateway?: PaymentGatewayContract 
 	return [
 		{ value: 'original_method' as const, enabled: supportsOriginalMethodRefund(gateway) },
 		{ value: 'cash' as const, enabled: true },
+		{ value: 'manual' as const, enabled: true },
 	];
 }

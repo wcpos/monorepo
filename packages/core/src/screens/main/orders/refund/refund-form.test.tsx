@@ -221,6 +221,7 @@ jest.mock('@wcpos/components/segmented-control', () => ({
 					key={segment.value}
 					type="radio"
 					aria-label={segment.label}
+					aria-checked={segment.value === value}
 					value={segment.value}
 					disabled={segment.disabled}
 					data-testid={segment.testID}
@@ -912,6 +913,87 @@ describe('RefundOrderForm', () => {
 			);
 		});
 
+		describe('record only', () => {
+			const cardOrder = { ...order, payment_method: 'pos_card', payment_method_title: 'Card' };
+			const cardGateways = {
+				data: [{ id: 'pos_card', capabilities: { supports_provider_refunds: false } }],
+			};
+
+			it('F1 defaults POS Card to record only and submits manual', async () => {
+				mockGateways(Promise.resolve(cardGateways));
+				render(<RefundOrderForm order={cardOrder} />);
+				await waitFor(() =>
+					expect(screen.getByTestId('refund-destination-manual')).toHaveAttribute(
+						'aria-checked',
+						'true'
+					)
+				);
+				expect(screen.getByTestId('refund-destination-original_method')).toBeDisabled();
+				expect(screen.getByTestId('refund-destination-cash')).toBeEnabled();
+				expect(screen.getByTestId('refund-destination-manual-help')).toHaveTextContent(
+					'orders.refund_manual_help'
+				);
+				enterAmount('20');
+				await labelReads('orders.submit_refund_manual:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'manual' })
+					)
+				);
+			});
+
+			it.each([
+				{ name: 'F2', method: 'cod', gateways: [{ id: 'cod' }] },
+				{ name: 'F3', method: 'bacs', gateways: [] },
+			])(
+				'$name defaults $method to manual without an advertised provider refund',
+				async ({ method, gateways }) => {
+					mockGateways(Promise.resolve({ data: gateways }));
+					render(<RefundOrderForm order={{ ...order, payment_method: method }} />);
+					await waitFor(() =>
+						expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'manual')
+					);
+				}
+			);
+
+			it('F1b choosing cash for POS Card hides the manual help and submits cash', async () => {
+				mockGateways(Promise.resolve(cardGateways));
+				render(<RefundOrderForm order={cardOrder} />);
+				await screen.findByTestId('refund-destination-manual-help');
+				fireEvent.click(screen.getByTestId('refund-destination-cash'));
+				expect(screen.queryByTestId('refund-destination-manual-help')).not.toBeInTheDocument();
+				enterAmount('20');
+				await labelReads('orders.submit_refund_cash:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'cash' })
+					)
+				);
+			});
+
+			it('F4 defaults a provider gateway to original method but submits manual when chosen', async () => {
+				mockGateways(Promise.resolve(supportedGateway));
+				render(<RefundOrderForm order={order} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				fireEvent.click(screen.getByTestId('refund-destination-manual'));
+				enterAmount('20');
+				await labelReads('orders.submit_refund_manual:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'manual' })
+					)
+				);
+			});
+		});
+
 		describe('#3651: money recorded by hand against the gateway', () => {
 			// prettier-ignore
 			const leg = (id: string, overrides: Record<string, unknown> = {}) => ({
@@ -960,6 +1042,17 @@ describe('RefundOrderForm', () => {
 				mockGateways(Promise.resolve(supportedGateway));
 				render(<RefundOrderForm order={withLedger([corrected, minus, unverified])} />);
 				await submitsCash();
+			});
+
+			it('F5 a record-only choice made before the unverified row arrives stays manual', async () => {
+				mockGateways(Promise.resolve(supportedGateway));
+				const { rerender } = render(<RefundOrderForm order={withLedger([corrected])} />);
+				await waitFor(() => expect(original()).toBeEnabled());
+				fireEvent.click(screen.getByTestId('refund-destination-manual'));
+				expect(destination()).toHaveAttribute('data-value', 'manual');
+				rerender(<RefundOrderForm order={withLedger([corrected, minus, unverified])} />);
+				expect(original()).toBeDisabled();
+				expect(destination()).toHaveAttribute('data-value', 'manual');
 			});
 
 			it('the same on a mixed sale with a verified provider leg', async () => {
