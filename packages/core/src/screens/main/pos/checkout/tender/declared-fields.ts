@@ -111,7 +111,8 @@ export function readerScopedFields(
 	if (!method.fields || readerId === null) return null;
 	const reader = serverHardware(method)?.readers.find((candidate) => candidate.id === readerId);
 	const accepted = reader?.fields;
-	if (!accepted?.length) return null;
+	if (!Array.isArray(accepted) || !accepted.length) return null;
+	if (!Array.isArray(method.fields.components)) return null;
 	const kept = method.fields.components.filter(
 		(component) =>
 			isValueComponent(component) &&

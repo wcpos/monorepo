@@ -87,7 +87,7 @@ export interface ServerLegInput {
 	reader: string | null;
 	resume: boolean;
 	/** Contract 1.4 reader-scoped values (#3992); absent = the pre-1.4 body, byte for byte. */
-	fields?: DeclaredValues;
+	values?: DeclaredValues;
 }
 type Route = 'intent' | 'status' | 'capture' | 'void';
 function errorResponse(error: unknown) {
@@ -314,7 +314,7 @@ export function createServerLeg(deps: ServerLegDeps, input: ServerLegInput) {
 											payment: input.row,
 											context: {
 												reader: input.reader,
-												...(input.fields ? { fields: input.fields } : {}),
+												...(input.values ? { values: input.values } : {}),
 											},
 										}
 									: route === 'capture'

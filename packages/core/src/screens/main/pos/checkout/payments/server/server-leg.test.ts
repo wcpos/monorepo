@@ -112,7 +112,7 @@ function setup(
 			row: { ...row, ...changes },
 			reader: 'reader',
 			resume,
-			...(fields ? { fields } : {}),
+			...(fields ? { values: fields } : {}),
 		}
 	);
 	const queue = (route: string, fn: () => Promise<{ data: unknown }>) => {
@@ -2323,10 +2323,10 @@ describe('reader-scoped values (contract 1.4, #3992)', () => {
 		await c.leg.start();
 		expect(c.calls[0].body).toEqual({
 			payment: row,
-			context: { reader: 'reader', fields: { moto: true } },
+			context: { reader: 'reader', values: { moto: true } },
 		});
 	});
-	it('an older store’s intent body has no fields key', async () => {
+	it('an older store’s intent body has no values key', async () => {
 		const c = setup();
 		await c.leg.start();
 		const body = c.calls[0].body as { context: Record<string, unknown> };
@@ -2362,7 +2362,7 @@ describe('reader-scoped values (contract 1.4, #3992)', () => {
 		for (const call of intents) {
 			expect(call.body).toEqual({
 				payment: row,
-				context: { reader: 'reader', fields: { moto: true } },
+				context: { reader: 'reader', values: { moto: true } },
 			});
 		}
 	});

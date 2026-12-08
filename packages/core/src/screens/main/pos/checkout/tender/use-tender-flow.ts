@@ -1134,6 +1134,7 @@ export function useTenderFlow(
 				leg.legPressed(minted.row.id);
 				intentRow.current = minted.row.id;
 				const readerFields = readerScopedFields(method, reader.id);
+				const readerValues = readerFields && declaredValues(readerFields, state.readerFieldValues);
 				service.begin({
 					dp,
 					orderUuid: order.uuid,
@@ -1142,8 +1143,9 @@ export function useTenderFlow(
 					row: minted.row,
 					reader: reader.id,
 					approval,
-					...(readerFields
-						? { fields: declaredValues(readerFields, state.readerFieldValues) }
+					// Only a ticked box travels: an all-false body is still validated and could refuse a sale.
+					...(readerValues && Object.values(readerValues).includes(true)
+						? { fields: readerValues }
 						: {}),
 				});
 				void remember(reader);

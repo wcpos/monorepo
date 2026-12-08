@@ -422,12 +422,12 @@ it('begin hands fields to the server leg (contract 1.4, #3992)', () => {
 	);
 	const service = new TerminalPaymentsService({ ...c.options, factories: { server } });
 	service.begin({ ...input, fields: { moto: true } });
-	expect(server.mock.calls[0][1]).toMatchObject({ reader: 'reader', fields: { moto: true } });
+	expect(server.mock.calls[0][1]).toMatchObject({ reader: 'reader', values: { moto: true } });
 	service.dismiss('order');
 	service.stop();
 	const older = new TerminalPaymentsService({ ...c.options, factories: { server } });
 	older.begin({ ...input, orderUuid: 'older' });
-	expect(server.mock.calls[1][1]).not.toHaveProperty('fields');
+	expect(server.mock.calls[1][1]).not.toHaveProperty('values');
 	older.stop();
 });
 it('resume is idempotent for the row, polls without intent and leaves unknown reader unclaimed', async () => {

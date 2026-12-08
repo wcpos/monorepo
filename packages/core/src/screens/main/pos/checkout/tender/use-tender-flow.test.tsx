@@ -38,6 +38,7 @@ import {
 } from '../../../../../extensions/actions';
 import { cashRounding } from '../cash-rounding-hook';
 import { useTerminalPaymentsService } from '../payments/server/use-terminal-payments-service';
+import { createServerLeg } from '../payments/server/server-leg';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
 import { method as deviceMethod, row as deviceRow } from '../payments/device/fixtures.test-utils';
@@ -3404,11 +3405,38 @@ describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
 			expect.objectContaining({ reader: 'r1', fields: { moto: true } })
 		);
 	});
-	it('an unticked box goes as false', async () => {
+	it('an unticked box sends no values, and the intent context is the reader alone', async () => {
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		act(() => result.current.commands.pickMethod('stripe_terminal'));
 		await act(async () => result.current.commands.takeTender());
-		expect(mockBegin).toHaveBeenCalledWith(expect.objectContaining({ fields: { moto: false } }));
+		expect(mockBegin).toHaveBeenCalledTimes(1);
+		const begun = mockBegin.mock.calls[0][0];
+		expect(begun).not.toHaveProperty('fields');
+		expect(begun).not.toHaveProperty('values');
+		const post = jest.fn(async (_url: string, _body: unknown) => ({
+			data: { payment: begun.row },
+		}));
+		const leg = createServerLeg(
+			{
+				get: jest.fn(),
+				post,
+				mirror: jest.fn(async () => {}),
+				now: Date.now,
+				setTimeout,
+				clearTimeout,
+			},
+			{
+				orderId: begun.orderId,
+				row: begun.row,
+				reader: begun.reader,
+				resume: false,
+				...(begun.fields ? { values: begun.fields } : {}),
+			}
+		);
+		await leg.start();
+		const body = post.mock.calls[0][1] as { context: Record<string, unknown> };
+		expect(Object.keys(body.context)).toEqual(['reader']);
+		leg.stop();
 	});
 	it('an older store sends no fields', async () => {
 		mockMethods = [olderStore];
@@ -3441,7 +3469,8 @@ describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
 		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 4295 }));
 		await act(async () => result.current.commands.takeTender());
 		expect(mockBegin).toHaveBeenCalledTimes(2);
-		expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1', fields: { moto: false } });
+		expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1' });
+		expect(mockBegin.mock.calls[1][0]).not.toHaveProperty('fields');
 	});
 	it('a retry needs a fresh tick', async () => {
 		const englishT = createTestT();
@@ -3476,7 +3505,8 @@ describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
 			expect(result.current.state).toMatchObject({ readerId: 'r1', readerFieldValues: {} });
 			await act(async () => result.current.commands.takeTender());
 			expect(mockBegin).toHaveBeenCalledTimes(2);
-			expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1', fields: { moto: false } });
+			expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1' });
+			expect(mockBegin.mock.calls[1][0]).not.toHaveProperty('fields');
 		} finally {
 			mockT.mockImplementation((key: string) => key);
 		}
@@ -3489,9 +3519,8 @@ describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
 		act(() => result.current.terminal.pickReader('r1'));
 		expect(result.current.state.readerId).toBe('r1');
 		await act(async () => result.current.commands.takeTender());
-		expect(mockBegin).toHaveBeenCalledWith(
-			expect.objectContaining({ reader: 'r1', fields: { moto: false } })
-		);
+		expect(mockBegin.mock.calls[0][0]).toMatchObject({ reader: 'r1' });
+		expect(mockBegin.mock.calls[0][0]).not.toHaveProperty('fields');
 	});
 });
 

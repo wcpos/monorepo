@@ -578,7 +578,7 @@ export class TerminalPaymentsService {
 					row: input.row,
 					reader: input.reader,
 					resume,
-					...(input.fields ? { fields: input.fields } : {}),
+					...(input.fields ? { values: input.fields } : {}),
 				});
 		const entry = {
 			leg,

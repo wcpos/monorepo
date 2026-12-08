@@ -246,4 +246,21 @@ describe('readerScopedFields', () => {
 		expect(readerScopedFields(twoReaders(['other']), 'r1')?.components).toEqual([other]);
 		expect(readerScopedFields(twoReaders(['unknown']), 'r1')).toBeNull();
 	});
+	it('a string reader.fields is not a list', () => {
+		const stringy = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: { ...hardware, readers: [{ ...readers[0], fields: 'moto' }] },
+			},
+		} as unknown as PaymentMethodDescriptor;
+		expect(readerScopedFields(stringy, 'r1')).toBeNull();
+	});
+	it('non-array components give null, never throw', () => {
+		const broken = {
+			...terminal,
+			fields: { ...readerFields, components: { moto } },
+		} as unknown as PaymentMethodDescriptor;
+		expect(readerScopedFields(broken, 'r1')).toBeNull();
+	});
 });
