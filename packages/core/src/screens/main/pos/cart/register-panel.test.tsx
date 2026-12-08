@@ -120,6 +120,8 @@ const showToast = jest.fn();
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => ({
 		blind,
+		// As the hook does: the closure pane follows Reports, not expected cash.
+		reportsDenied: !capabilities?.includes('view_woocommerce_pos_reports'),
 		countingHere: mockCountingHere,
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
@@ -990,28 +992,24 @@ it('#3753: an open session the store answered 404 for offers Set aside and no Re
 	expect(mockSetAside).toHaveBeenCalledTimes(1);
 });
 
-// Revert: leave the disabled closure control unexplained for blind cashiers.
-it('explains the closure restriction only while blind counting is enabled', () => {
-	blind = true;
-	capabilities = [];
-	const view = render(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		true
-	);
-	expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
-		'register.closure_blind_restricted'
-	);
-	blind = false;
-	capabilities = ['view_woocommerce_pos_reports'];
-	view.rerender(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect(screen.queryByTestId('register-panel-closure-restricted')).toBeNull();
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		false
-	);
+// Revert: leave the disabled closure control unexplained, or hold it on expected cash.
+it.each([
+	['expected cash without Reports', false, [], true],
+	['Reports without expected cash (blind)', true, ['view_woocommerce_pos_reports'], false],
+	['both', false, ['view_woocommerce_pos_reports'], false],
+])('the closure row follows Reports, not expected cash: %s', (_, isBlind, value, denied) => {
+	blind = isBlind;
+	capabilities = value;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const row = screen.getByTestId('register-panel-open-closure') as HTMLButtonElement;
+	expect(row.disabled).toBe(denied);
+	const note = screen.queryByTestId('register-panel-closure-restricted');
+	if (denied) expect(note?.textContent).toBe('register.closure_blind_restricted');
+	else expect(note).toBeNull();
 });
 
-it.each([[undefined], [[]], [['view_woocommerce_pos_reports']]])(
-	'a blind closure row never opens the amount-bearing pane (%j)',
+it.each([[undefined], [[]]])(
+	'a closure row without Reports never opens the amount-bearing pane (%j)',
 	(value) => {
 		const previousBlind = blind,
 			previousCapabilities = capabilities;
@@ -1305,7 +1303,8 @@ it('a blind cashier gets no money even in a short closure badge', () => {
 		blind = true;
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
-		expect(screen.getByTestId('register-panel-closure-restricted')).toBeTruthy();
+		// Reports is held here, so the row opens: the restriction follows Reports alone.
+		expect(screen.queryByTestId('register-panel-closure-restricted')).toBeNull();
 	} finally {
 		mockClosureOverrides = previous;
 		blind = previousBlind;

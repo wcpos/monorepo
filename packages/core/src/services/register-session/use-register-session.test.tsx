@@ -292,6 +292,17 @@ it('blind follows view_woocommerce_pos_expected_cash, not reports', () => {
 	expect(expectedOnly.result.current.blind).toBe(false);
 });
 
+it.each([
+	[['view_woocommerce_pos_reports'], false],
+	[['view_woocommerce_pos_expected_cash'], true],
+	[['view_woocommerce_pos_reports', 'view_woocommerce_pos_expected_cash'], false],
+	[undefined, true],
+])('reportsDenied follows view_woocommerce_pos_reports only (%j)', (caps, denied) => {
+	mockCapabilities = caps;
+	const { result } = renderHook(() => useRegisterSession());
+	expect(result.current.reportsDenied).toBe(denied);
+});
+
 it('reports loaded with no session for a closed register', async () => {
 	active = [];
 	const { result } = renderHook(() => useRegisterSession());

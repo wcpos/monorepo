@@ -166,6 +166,8 @@ export function useRegisterSession() {
 		binding,
 		/** The expected figure is hidden without view_woocommerce_pos_expected_cash (contract §3). */
 		blind: !caps.canViewExpectedCash,
+		/** The closure pane is held without view_woocommerce_pos_reports (contract §3). */
+		reportsDenied: !caps.canViewReports,
 		canManageCash,
 		/** May open the drawer with no sale (open_woocommerce_pos_drawer; Q4). */
 		canOpenDrawer: caps.canOpenDrawer,

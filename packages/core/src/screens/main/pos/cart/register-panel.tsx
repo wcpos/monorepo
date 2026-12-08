@@ -69,6 +69,7 @@ export function RegisterPanel({
 		terms,
 		salesCount,
 		blind,
+		reportsDenied,
 		figuresPending,
 		overdue,
 		closeTime,
@@ -128,8 +129,6 @@ export function RegisterPanel({
 	const { registers } = useRegisterBinding();
 	const { heading, time } = useStoreDayLabel(store.id);
 	const { timezone } = useStoreDay();
-	// The closure pane is the owner's ledger (§ 7): a blind cashier's row is held, with its note.
-	const reportsDenied = blind;
 	// The register panel opens from the right on every screen, as the cashier sheet does; what it
 	// opens (count, approval, movements, print sheet) follows its side (Paul 2026-10-30: "Cashier
 	// and Register modal come from the right, but not every modal").
@@ -600,7 +599,7 @@ export function RegisterPanel({
 									</Badge>
 								}
 							/>
-							{blind && (
+							{reportsDenied && (
 								<Text
 									testID="register-panel-closure-restricted"
 									variant="key"
