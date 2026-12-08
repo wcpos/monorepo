@@ -11,7 +11,7 @@ import type { CashierResetCollection } from '@wcpos/query';
  */
 export interface CapabilityResetRow {
 	/** Collections re-pulled when the capability flips, either direction. */
-	readonly collections: readonly CashierResetCollection[];
+	readonly targets: readonly CashierResetCollection[];
 	/** Payload keys absent from this scope's data while the capability is not held. */
 	readonly withheld?: readonly string[];
 }
@@ -67,10 +67,10 @@ export function requiredWithheldKeys(
 	for (const row of Object.values(resets)) {
 		const withheld = new Set(row.withheld ?? []);
 		if (withheld.size === 0) continue;
-		const collections = new Set(row.collections);
+		const targets = new Set(row.targets);
 		// The reset re-pulls variations with products, so their schema restores the same work.
-		if (collections.has('products')) collections.add('variations');
-		for (const collection of collections) walk(schemas[collection], withheld);
+		if (targets.has('products')) targets.add('variations');
+		for (const collection of targets) walk(schemas[collection], withheld);
 	}
 	return [...found];
 }

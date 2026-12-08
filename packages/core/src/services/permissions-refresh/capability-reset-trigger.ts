@@ -3,7 +3,7 @@ import type { CashierResetCollection } from '@wcpos/query';
 import type { CapabilityResets } from '../../contexts/permissions/capability-resets';
 
 export interface CapabilityResetPlan {
-	collections: CashierResetCollection[];
+	targets: CashierResetCollection[];
 	withheld: ReadonlySet<string>;
 }
 
@@ -48,13 +48,13 @@ export function createCapabilityResetTrigger(deps: {
 	// Withheld is every not-held row's keys, not only the flipped ones: the restore must not copy
 	// back a key that another, unchanged row still withholds.
 	function plan(rows: string[], target: Snapshot): CapabilityResetPlan {
-		const collections = new Set(rows.flatMap((capability) => resets[capability].collections));
+		const targets = new Set(rows.flatMap((capability) => resets[capability].targets));
 		const withheld = new Set(
 			Object.keys(resets)
 				.filter((capability) => target.get(capability) === false)
 				.flatMap((capability) => resets[capability].withheld ?? [])
 		);
-		return { collections: [...collections], withheld };
+		return { targets: [...targets], withheld };
 	}
 
 	async function run(rows: string[], target: Snapshot): Promise<boolean> {
@@ -67,7 +67,7 @@ export function createCapabilityResetTrigger(deps: {
 			logger.warn('Capability reset failed; the next permissions change retries it', {
 				context: {
 					capabilities: rows,
-					collections: next.collections,
+					targets: next.targets,
 					error: error instanceof Error ? error.message : String(error),
 				},
 			});
@@ -76,10 +76,10 @@ export function createCapabilityResetTrigger(deps: {
 	}
 
 	async function carries(row: CapabilityResets[string]): Promise<boolean> {
-		const collections = new Set(row.collections);
+		const targets = new Set(row.targets);
 		// The reset re-pulls variations with products, so their data is checked too.
-		if (collections.has('products')) collections.add('variations');
-		for (const collection of collections)
+		if (targets.has('products')) targets.add('variations');
+		for (const collection of targets)
 			for (const field of row.withheld ?? [])
 				if (!disposed && (await deps.holds(collection, field))) return true;
 		return false;

@@ -3,8 +3,8 @@ import { type CapabilityResetPlan, createCapabilityResetTrigger } from './capabi
 import type { CapabilityResets } from '../../contexts/permissions/capability-resets';
 
 const resets: CapabilityResets = {
-	cap_a: { collections: ['products'], withheld: ['secret_a'] },
-	cap_b: { collections: ['orders'] },
+	cap_a: { targets: ['products'], withheld: ['secret_a'] },
+	cap_b: { targets: ['orders'] },
 };
 
 const snapshot = (a: boolean, b: boolean) =>
@@ -54,7 +54,7 @@ function setup(options: { holds?: (collection: string, field: string) => boolean
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const plain = (plan: CapabilityResetPlan) => ({
-	collections: [...plan.collections].sort(),
+	targets: [...plan.targets].sort(),
 	withheld: [...plan.withheld].sort(),
 });
 
@@ -79,7 +79,7 @@ it("trigger: flip loss resets the row's collections", async () => {
 	await t.trigger.idle();
 	t.trigger.observe(snapshot(false, true));
 	await t.trigger.idle();
-	expect(t.plans.map(plain)).toEqual([{ collections: ['products'], withheld: ['secret_a'] }]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['products'], withheld: ['secret_a'] }]);
 	expect(t.reset).toHaveBeenCalledTimes(1);
 });
 
@@ -89,7 +89,7 @@ it("trigger: flip gain resets the row's collections", async () => {
 	await t.trigger.idle();
 	t.trigger.observe(ALL);
 	await t.trigger.idle();
-	expect(t.plans.map(plain)).toEqual([{ collections: ['orders'], withheld: [] }]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['orders'], withheld: [] }]);
 });
 
 it('trigger: two rows flipping together reset the union once', async () => {
@@ -98,9 +98,7 @@ it('trigger: two rows flipping together reset the union once', async () => {
 	await t.trigger.idle();
 	t.trigger.observe(snapshot(false, false));
 	await t.trigger.idle();
-	expect(t.plans.map(plain)).toEqual([
-		{ collections: ['orders', 'products'], withheld: ['secret_a'] },
-	]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['orders', 'products'], withheld: ['secret_a'] }]);
 });
 
 it('trigger: withheld is the union of every row not held, not only the flipped one', async () => {
@@ -110,7 +108,7 @@ it('trigger: withheld is the union of every row not held, not only the flipped o
 	t.trigger.observe(snapshot(false, false));
 	await t.trigger.idle();
 	// Only cap_b flipped, but cap_a is still not held, so its key stays out of restored work.
-	expect(t.plans.map(plain)).toEqual([{ collections: ['orders'], withheld: ['secret_a'] }]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['orders'], withheld: ['secret_a'] }]);
 });
 
 it('trigger: a failed read (undefined) does not reset and keeps the baseline', async () => {
@@ -131,7 +129,7 @@ it('trigger: a successful read after a failed one compares with the last good ba
 	t.trigger.observe(undefined);
 	t.trigger.observe(snapshot(false, true));
 	await t.trigger.idle();
-	expect(t.plans.map(plain)).toEqual([{ collections: ['products'], withheld: ['secret_a'] }]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['products'], withheld: ['secret_a'] }]);
 });
 
 it('trigger: two flips during a reset queue exactly one follow-up', async () => {
@@ -149,7 +147,7 @@ it('trigger: two flips during a reset queue exactly one follow-up', async () => 
 	await t.trigger.idle();
 	expect(t.reset).toHaveBeenCalledTimes(2);
 	// The follow-up diffs the new baseline (false, true) against the latest snapshot.
-	expect(t.plans.map(plain)[1]).toEqual({ collections: ['orders', 'products'], withheld: [] });
+	expect(t.plans.map(plain)[1]).toEqual({ targets: ['orders', 'products'], withheld: [] });
 });
 
 it('trigger: a flip and back during a reset queues nothing', async () => {
@@ -185,8 +183,8 @@ it('trigger: a failed reset keeps the old baseline and retries on the next chang
 	await t.settle();
 	await t.trigger.idle();
 	expect(t.plans.map(plain)).toEqual([
-		{ collections: ['products'], withheld: ['secret_a'] },
-		{ collections: ['orders', 'products'], withheld: ['secret_a'] },
+		{ targets: ['products'], withheld: ['secret_a'] },
+		{ targets: ['orders', 'products'], withheld: ['secret_a'] },
 	]);
 });
 
@@ -208,7 +206,7 @@ it('trigger: reconcile at baseline resets a not-held row whose data still carrie
 	await t.trigger.idle();
 	expect(t.holds).toHaveBeenCalledWith('products', 'secret_a');
 	expect(t.holds).toHaveBeenCalledWith('variations', 'secret_a');
-	expect(t.plans.map(plain)).toEqual([{ collections: ['products'], withheld: ['secret_a'] }]);
+	expect(t.plans.map(plain)).toEqual([{ targets: ['products'], withheld: ['secret_a'] }]);
 	expect(t.reset).toHaveBeenCalledTimes(1);
 });
 

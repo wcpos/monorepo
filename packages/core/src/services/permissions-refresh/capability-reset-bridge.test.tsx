@@ -52,7 +52,7 @@ function mount() {
 }
 
 beforeEach(() => {
-	mockResets = { cap_a: { collections: ['products'], withheld: ['secret_a'] } };
+	mockResets = { cap_a: { targets: ['products'], withheld: ['secret_a'] } };
 	mockSession.wpCredentials = { capabilities: ['cap_a'] };
 	mockActive.identity = { site: 'x', storeId: 7, cashierId: 42 };
 	reset.mockClear();

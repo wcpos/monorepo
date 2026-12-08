@@ -29,7 +29,7 @@ export function CapabilityResetBridge({
 	cashierId: string | number;
 }): null {
 	const { site, wpCredentials } = useStoreSession();
-	const { engine } = useQueryRuntime();
+	const runtime = useQueryRuntime();
 	const t = useT();
 	const capabilities = useDocField(wpCredentials, (credentials) => credentials.capabilities);
 	const wcposVersion = useDocField(site, (value) => value.wcpos_version);
@@ -59,7 +59,7 @@ export function CapabilityResetBridge({
 		// The layout keys this bridge per scope; a run still checks the engine's active scope, since
 		// the engine switches scope before the layout remounts.
 		const activeScopeId = async () => {
-			const active = await engine.whenActive();
+			const active = await runtime.engine.whenActive();
 			if (
 				String(active.identity.cashierId) !== String(cashierId) ||
 				String(active.identity.storeId) !== String(storeId)
@@ -73,13 +73,13 @@ export function CapabilityResetBridge({
 				const scopeId = await activeScopeId();
 				// After the scope check, so a refused run never tells the cashier their data is refreshing.
 				Toast.show({ type: 'info', title: translate.current.t('permissions.data_refreshing') });
-				await resetCashierCollections(engine, plan.collections, {
+				await resetCashierCollections(runtime.engine, plan.targets, {
 					scopeId,
 					withheld: plan.withheld,
 				});
 			},
 			holds: async (collection, field) =>
-				scopeHoldsField(engine, collection, field, await activeScopeId()),
+				scopeHoldsField(runtime.engine, collection, field, await activeScopeId()),
 			logger,
 		});
 		trigger.current = created;
@@ -88,7 +88,7 @@ export function CapabilityResetBridge({
 			created.dispose();
 			if (trigger.current === created) trigger.current = null;
 		};
-	}, [engine, storeId, cashierId]);
+	}, [runtime.engine, storeId, cashierId]);
 
 	return null;
 }

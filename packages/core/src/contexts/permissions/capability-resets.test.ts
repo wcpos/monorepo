@@ -10,8 +10,8 @@ import {
 } from './capability-resets';
 
 const resets: CapabilityResets = {
-	cap_a: { collections: ['products'], withheld: ['secret_a'] },
-	cap_b: { collections: ['orders'] },
+	cap_a: { targets: ['products'], withheld: ['secret_a'] },
+	cap_b: { targets: ['orders'] },
 };
 
 function engineSchemas(): Record<CashierResetCollection, unknown> {
@@ -71,7 +71,7 @@ it('heldResetCapabilities: capabilities outside the map are ignored', () => {
 it('requiredWithheldKeys: real engine schemas accept the cost key', () => {
 	expect(
 		requiredWithheldKeys(
-			{ cost: { collections: ['products', 'orders'], withheld: [COST_FIELD] } },
+			{ cost: { targets: ['products', 'orders'], withheld: [COST_FIELD] } },
 			engineSchemas()
 		)
 	).toEqual([]);
@@ -79,9 +79,6 @@ it('requiredWithheldKeys: real engine schemas accept the cost key', () => {
 
 it('requiredWithheldKeys: flags a withheld key that a schema requires', () => {
 	expect(
-		requiredWithheldKeys(
-			{ total: { collections: ['orders'], withheld: ['total'] } },
-			engineSchemas()
-		)
+		requiredWithheldKeys({ total: { targets: ['orders'], withheld: ['total'] } }, engineSchemas())
 	).toEqual(['total']);
 });
