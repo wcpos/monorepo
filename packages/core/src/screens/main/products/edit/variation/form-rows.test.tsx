@@ -18,17 +18,15 @@ type Field = {
 	disabled?: boolean;
 };
 
-// The real capabilities (every flag true here), with the flags a test denies laid over them.
+// Every flag true, with the flags a test denies laid over them; nothing real is loaded.
 let mockDenied: Record<string, boolean> = {};
-jest.mock('../../../hooks/use-user-capabilities', () => {
-	const actual = jest.requireActual('../../../hooks/use-user-capabilities');
-	return {
-		useUserCapabilities: () => {
-			const real = actual.useUserCapabilities();
-			return { ...real, caps: { ...real.caps, ...mockDenied } };
-		},
-	};
-});
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy({}, { get: (_t, key: string) => (key in mockDenied ? mockDenied[key] : true) }),
+	}),
+}));
 beforeEach(() => {
 	mockDenied = {};
 });

@@ -1732,14 +1732,16 @@ describe('without the cash permission', () => {
 	beforeEach(() => {
 		mockCanManageCash = false;
 	});
-	it('shows the sentence once and offers no close, movement or void', () => {
+	it('shows the sentence once and offers no close or movement; No sale stays with the drawer', () => {
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		const notices = screen.getAllByTestId('register-panel-no-cash-permission');
 		expect(notices).toHaveLength(1);
 		expect(notices[0].textContent).toContain('register.no_cash_permission');
 		expect(notices[0].getAttribute('data-docs')).toMatch(/REGISTER231$/);
-		for (const id of ['close-register', 'paid-in', 'paid-out', 'no-sale'])
+		for (const id of ['close-register', 'paid-in', 'paid-out'])
 			expect(screen.queryByTestId(`register-panel-${id}`)).toBeNull();
+		// No sale follows the drawer permission, which this suite still holds (627A D2).
+		expect(screen.getByTestId('register-panel-no-sale')).toBeTruthy();
 		expect(screen.getByTestId('movement-row-old')).toBeTruthy();
 		expect(screen.queryByTestId('movement-void-old')).toBeNull();
 	});
