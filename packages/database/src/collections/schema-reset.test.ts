@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as collectionCreators from './index';
 
 // The next bump is a deliberate act, not an accidental same-version schema edit.
-const PINNED: Record<string, number> = { stores: 1 };
+const PINNED: Record<string, number> = { stores: 2 };
 
 it('pins every app collection and schema version and its migration strategies', async () => {
 	for (const collections of Object.values(collectionCreators)) {

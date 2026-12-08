@@ -25,9 +25,12 @@ export {
 } from './sites';
 export {
 	getServerOwnedStorePatch,
+	normalizeStorePayload,
 	type PreparedStorePayload,
 	type ServerStorePayload,
 } from './stores';
+export { getTillSettingLockPatch } from './till-setting-locks';
+export type { StoreTillSettings, TillSettingLocks } from './till-settings-wire';
 export { SERVER_OWNED_STORE_FIELDS } from '@wcpos/database/collections/schemas/stores';
 export type {
 	ReadonlySiteRecord,

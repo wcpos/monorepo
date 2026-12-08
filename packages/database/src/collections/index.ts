@@ -70,7 +70,12 @@ export type StoreDocument = RxDocument<StoreDocumentType>;
 export type StoreCollection = RxCollection<StoreDocumentType>;
 const stores: RxCollectionCreator<StoreDocumentType> = {
 	schema: storeSchema,
-	migrationStrategies: { 1: (oldDoc) => oldDoc },
+	migrationStrategies: {
+		1: (oldDoc) => oldDoc,
+		// v2 (#630): adds optional auto_show_receipt / auto_print_receipt / quick_discounts /
+		// till_locks / till_setting_stash; identity — absent means never sent, every lock open.
+		2: (oldDoc) => oldDoc,
+	},
 };
 
 /**
