@@ -7,7 +7,6 @@ import { act, render, screen } from '@testing-library/react';
 import { of } from 'rxjs';
 
 import { ExtraDataContext } from '../../../contexts/extra-data/context';
-import { DECLARED_READ_TIMEOUT_MS } from './expected-divergence';
 import {
 	OrderMoneyDivergenceProvider,
 	STORE_LEVEL_DIVERGENCE_THRESHOLD,
@@ -45,7 +44,6 @@ const credit = field('coupon_lines[u1].discount', '0.00', '50.00');
 const discount = field('discount_total', '0.00', '50.00');
 const total = field('total', '110.00', '60.00');
 const sale = [credit, discount, total];
-const real = [field('total', '10.65', '10.66')];
 const pluginType = { type: 'acme_credit', calc: 'store', offline: 'none' };
 const data = { couponTypes: { schema: 1, coupon_types: [pluginType] } };
 
@@ -124,173 +122,49 @@ const flush = () =>
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	});
 const text = (id = 'order-a') => screen.getByTestId(id).textContent;
-function holdRead() {
-	let release!: (result: typeof ack) => void;
-	mockReadResidentOrder.mockReturnValueOnce(
-		new Promise<typeof ack>((resolve) => {
-			release = resolve;
-		})
+// The engine refuses each of these (ambiguous code SC12, no coupon_info SC10, exact residual), and its
+// verdict is final: the declaration and the resident order are in place, and neither is read.
+it('EV1 one declared line on an order holding the same code twice banners and counts', async () => {
+	mockReadResidentOrder.mockResolvedValue(
+		resident(['u1', 'CREDIT', '25.00'], ['u2', 'CREDIT', '25.00'])
 	);
-	return (result = ack) => release(result);
-}
-
-it('XP1 takes ownership immediately and stays quiet for after-tax credit', async () => {
-	mount();
-	compare();
-	expect(readerRef.current?.('order-a')).toBe(true);
-	await flush();
-	expect(text()).toBe('none:true:0');
-});
-
-it('XP2 two catalog-declared lines explain the total together', async () => {
-	mockCatalog = { cr1: 'acme_credit', cr2: 'acme_credit' };
-	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'CR1', '30.00'], ['u2', 'CR2', '20.00']));
 	mount();
 	compare([
-		{ ...credit, got: '30.00' },
-		field('coupon_lines[u2].discount', '0.00', '20.00'),
-		discount,
-		total,
+		{ ...credit, got: '25.00' },
+		{ ...total, got: '85.00' },
 	]);
+	expect(readerRef.current?.('order-a')).toBe(true);
 	await flush();
-	expect(text()).toBe('none:true:0');
-});
-
-it('XP3 unrelated line tax shows the banner without reading the resident', () => {
-	mount();
-	compare([...sale, field('line_items[l1].total_tax', '1.00', '1.10')]);
 	expect(text()).toBe('banner:true:1');
 	expect(mockReadResidentOrder).not.toHaveBeenCalled();
 });
 
-it('XP4 three expected orders do not reach the store threshold', async () => {
+it('EV2 a declared code whose line carries no coupon_info banners and counts', async () => {
+	mount();
+	compare();
+	await flush();
+	expect(text()).toBe('banner:true:1');
+	expect(mockReadResidentOrder).not.toHaveBeenCalled();
+});
+
+it('EV3 a declared line one minor unit away from the total banners and counts', async () => {
+	mount();
+	compare([credit, discount, { ...total, got: '60.01' }]);
+	await flush();
+	expect(text()).toBe('banner:true:1');
+	expect(mockReadResidentOrder).not.toHaveBeenCalled();
+});
+
+it('EV4 three coupon divergences reach the store threshold', async () => {
 	const ids = ['order-a', 'order-b', 'order-c'];
 	mount(data, ids);
 	for (const id of ids) compare(sale, id);
 	await flush();
-	for (const id of ids) {
-		expect(text(id)).toBe('none:true:0');
-		expect(Number(text(id)?.split(':')[2])).toBeLessThan(STORE_LEVEL_DIVERGENCE_THRESHOLD);
-	}
+	for (const id of ids) expect(text(id)).toBe(`banner:true:${STORE_LEVEL_DIVERGENCE_THRESHOLD}`);
 });
 
-it('XP5 a catalog type outside the declaration shows the banner', async () => {
-	mockCatalog = { gift: 'other_gift' };
-	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'GIFT', '50.00']));
+it('EV5 unrelated line tax shows the banner and counts', () => {
 	mount();
-	compare();
-	await flush();
-	expect(text()).toBe('banner:true:1');
-});
-
-it('XP6 a core percent coupon cannot be declared store-calculated', async () => {
-	mockCatalog = { tenoff: 'percent' };
-	mockReadResidentOrder.mockResolvedValue(resident(['u1', 'TENOFF', '50.00']));
-	mount({
-		couponTypes: { schema: 1, coupon_types: [pluginType, { ...pluginType, type: 'percent' }] },
-	});
-	compare();
-	await flush();
-	expect(text()).toBe('banner:true:1');
-});
-
-it.each([
-	['no context', null],
-	['absent declaration', {}],
-	['unknown schema', { couponTypes: { ...data.couponTypes, schema: 2 } }],
-] as const)('XP7 %s keeps synchronous banner and count with no read', (_label, slot) => {
-	mount(slot);
-	compare();
-	expect(text()).toBe('banner:true:1');
-	expect(mockReadResidentOrder).not.toHaveBeenCalled();
-});
-
-it('XP8 ownership is visible while the resident read is held open', async () => {
-	const release = holdRead();
-	const sample = mount();
-	compare();
-	expect(readerRef.current?.('order-a')).toBe(true);
-	await flush();
-	expect(mockReadResidentOrder).toHaveBeenCalledTimes(1);
-	sample();
-	expect(text()).toBe('none:true:0');
-	release();
-	await flush();
-	expect(text()).toBe('none:true:0');
-});
-
-it('XP9 queues a real divergence behind an in-flight comparison; its detail wins', async () => {
-	const release = holdRead();
-	const sample = mount();
-	compare();
-	await flush();
-	compare(real, 'order-a', 'm2');
-	await flush();
-	sample();
-	expect(text()).toBe('none:true:0');
-	release();
-	await flush();
-	expect(text()).toBe('banner:true:1');
-	expect(screen.getByTestId('order-a').getAttribute('data-mutation')).toBe('m2');
-});
-
-it('XP10 a quietly owned order still counts on a later real divergence', async () => {
-	mount();
-	compare();
-	await flush();
-	expect(text()).toBe('none:true:0');
-	compare(real, 'order-a', 'm2');
-	expect(text()).toBe('banner:true:1');
-});
-
-it('XP11 a scope switch discards a pending classification', async () => {
-	const release = holdRead();
-	mount();
-	compare();
-	await flush();
-	emit({ type: 'scope-switched' });
-	release(resident(['u1', 'UNDECLARED', '50.00']));
-	await flush();
-	expect(readerRef.current?.('order-a')).toBe(false);
-	expect(text()).toBe('none:false:0');
-});
-
-it.each(['rejected', 'missing'])(
-	'XP12 a %s resident read shows the banner and counts',
-	async (result) => {
-		if (result === 'rejected') mockReadResidentOrder.mockRejectedValue(new Error('read failed'));
-		else mockReadResidentOrder.mockResolvedValue(null);
-		mount();
-		compare();
-		await flush();
-		expect(text()).toBe('banner:true:1');
-	}
-);
-
-it('XP13 a resident read that never settles banners and counts after the read timeout', async () => {
-	jest.useFakeTimers();
-	try {
-		mockReadResidentOrder.mockReturnValue(new Promise(() => {}));
-		mount();
-		compare();
-		expect(readerRef.current?.('order-a')).toBe(true);
-		await act(async () => {
-			await jest.advanceTimersByTimeAsync(DECLARED_READ_TIMEOUT_MS);
-		});
-		expect(text()).toBe('banner:true:1');
-		compare(real, 'order-a', 'm2');
-		await act(async () => {
-			await Promise.resolve();
-		});
-		expect(screen.getByTestId('order-a').getAttribute('data-mutation')).toBe('m2');
-	} finally {
-		jest.useRealTimers();
-	}
-});
-
-it('XP14 an ack with only the declared line banners and counts', async () => {
-	mount();
-	compare([credit]);
-	await flush();
+	compare([...sale, field('line_items[l1].total_tax', '1.00', '1.10')]);
 	expect(text()).toBe('banner:true:1');
 });
