@@ -599,13 +599,15 @@ export function RegisterPanel({
 									</Badge>
 								}
 							/>
-							{reportsDenied && (
+							{(blind || reportsDenied) && (
 								<Text
 									testID="register-panel-closure-restricted"
 									variant="key"
 									className={NOTE_INSET}
 								>
-									{t('register.closure_blind_restricted')}
+									{blind
+										? t('register.closure_blind_restricted')
+										: t('register.closure_reports_restricted')}
 								</Text>
 							)}
 							{lastClosure.sync_status === 'failed' && (

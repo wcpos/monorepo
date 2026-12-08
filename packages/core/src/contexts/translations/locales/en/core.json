@@ -3014,6 +3014,7 @@
 	"register.count_recorded": "This count was already recorded. Closing the register uses it.",
 	"register.no_cash_permission": "This account can't open, count or close the register. A store manager can turn on manage_woocommerce_pos_cash for this role in POS → Access.",
 	"register.closure_blind_restricted": "Closure details are restricted while blind counting is on",
+	"register.closure_reports_restricted": "You need the Reports permission to see closure details.",
 	"register.closure_n_written": "Closure {n} written",
 	"register.counting_the_drawer": "Counting the drawer",
 	"register.counting_on_another_till": "Counting on another till",

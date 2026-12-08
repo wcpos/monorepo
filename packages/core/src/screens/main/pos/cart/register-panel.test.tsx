@@ -992,19 +992,33 @@ it('#3753: an open session the store answered 404 for offers Set aside and no Re
 	expect(mockSetAside).toHaveBeenCalledTimes(1);
 });
 
-// Revert: leave the disabled closure control unexplained, or hold it on expected cash.
+// Revert: leave the disabled closure control unexplained, hold it on expected cash, or blame
+// blind counting for a cashier who is not blind.
 it.each([
-	['expected cash without Reports', false, [], true],
-	['Reports without expected cash (blind)', true, ['view_woocommerce_pos_reports'], false],
-	['both', false, ['view_woocommerce_pos_reports'], false],
-])('the closure row follows Reports, not expected cash: %s', (_, isBlind, value, denied) => {
+	['expected cash without Reports', false, [], true, 'register.closure_reports_restricted'],
+	[
+		'Reports without expected cash (blind)',
+		true,
+		['view_woocommerce_pos_reports'],
+		false,
+		'register.closure_blind_restricted',
+	],
+	[
+		'neither Reports nor expected cash (blind)',
+		true,
+		[],
+		true,
+		'register.closure_blind_restricted',
+	],
+	['both', false, ['view_woocommerce_pos_reports'], false, null],
+])('the closure row follows Reports, not expected cash: %s', (_, isBlind, value, denied, text) => {
 	blind = isBlind;
 	capabilities = value;
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
 	const row = screen.getByTestId('register-panel-open-closure') as HTMLButtonElement;
 	expect(row.disabled).toBe(denied);
 	const note = screen.queryByTestId('register-panel-closure-restricted');
-	if (denied) expect(note?.textContent).toBe('register.closure_blind_restricted');
+	if (text) expect(note?.textContent).toBe(text);
 	else expect(note).toBeNull();
 });
 
@@ -1303,8 +1317,10 @@ it('a blind cashier gets no money even in a short closure badge', () => {
 		blind = true;
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
-		// Reports is held here, so the row opens: the restriction follows Reports alone.
-		expect(screen.queryByTestId('register-panel-closure-restricted')).toBeNull();
+		// Reports is held here, so the row opens, but the blind note still shows.
+		expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
+			'register.closure_blind_restricted'
+		);
 	} finally {
 		mockClosureOverrides = previous;
 		blind = previousBlind;
