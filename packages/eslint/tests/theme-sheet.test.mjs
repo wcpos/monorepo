@@ -34,6 +34,11 @@ function lightHex(name) {
 	return toHex(clipToSrgb(oklchToLinearRgb(value)).map(encodeSrgb));
 }
 
+// The Jest test typed TOKEN as `Record<keyof typeof PRE_THEME_COLOURS, string>`; this is that check.
+test('maps every pre-theme colour to a token', () => {
+	assert.deepEqual(Object.keys(TOKEN).sort(), Object.keys(PRE_THEME_COLOURS).sort());
+});
+
 for (const [key, name] of Object.entries(TOKEN)) {
 	test(`${key} is the light theme’s ${name}`, () => {
 		assert.equal(PRE_THEME_COLOURS[key], lightHex(name));
