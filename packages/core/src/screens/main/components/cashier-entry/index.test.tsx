@@ -256,3 +256,23 @@ it('two entries mounted: a lock opens exactly one sheet', () => {
 		React.act(() => resetTillLockForTests());
 	}
 });
+
+// Coming back to the till while it is locked: the request was taken already, so the lock alone
+// must hold the sheet open on the entry that mounts.
+it('an entry mounted on an already locked till shows the sheet', () => {
+	mockFocused = true;
+	try {
+		React.act(() => lockTill('jane'));
+		expect(consumeCashierSheetRequest()).toBe(true);
+		render(
+			<Till>
+				<Host name="pos">
+					<CashierEntry testID="register-bar-avatar" headless />
+				</Host>
+			</Till>
+		);
+		expect(screen.getByTestId('user-sheet').getAttribute('data-host')).toBe('pos');
+	} finally {
+		React.act(() => resetTillLockForTests());
+	}
+});
