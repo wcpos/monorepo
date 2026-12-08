@@ -326,7 +326,12 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 			'../../../../services/register-session/register-state'
 		);
 		const facts = {
-			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			binding: {
+				status: mockDrawer.binding.status,
+				failed: false,
+				retrying:
+					(mockDrawer.binding as { retrying?: false | 'none' | 'failed' }).retrying ?? false,
+			},
 			sessionsOn: true,
 			loaded: true,
 			session: mockDrawer.session,
@@ -612,6 +617,26 @@ it.each(['offline', 'open target', 'unknown target', 'closed source', 'counting 
 		}
 	}
 );
+// CodeRabbit (pullrequestreview-6233641521): a directory retry still in flight while a binding
+// sync has bound the register and its open session has loaded. The register state reads `gate`
+// there; the confirm offers what it offers any bound, open drawer.
+it('offers the hand-over slip and the carry for a bound open drawer while a directory retry runs', () => {
+	const original = mockDrawer;
+	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };
+	mockDrawer = { ...original, binding: { ...original.binding, retrying: 'none' } as never };
+	try {
+		const { unmount } = show({ kind: 'cashier', credential: amy });
+		expect(screen.getByTestId('switch-confirm-handover')).toBeTruthy();
+		unmount();
+		show({ kind: 'store', store });
+		expect(screen.getByTestId('switch-confirm-carry')).toBeTruthy();
+		expect(screen.getByTestId('switch-confirm-carry-take').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+	} finally {
+		mockDrawer = original;
+	}
+});
 it('offers no carry without the cash permission', () => {
 	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };
 	mockDrawer.canManageCash = false;
