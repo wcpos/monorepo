@@ -26,8 +26,9 @@ jest.mock('@wcpos/utils/platform', () => ({
 		},
 	},
 }));
+let mockUuid = 'amy-uuid';
 jest.mock('../../contexts/app-state', () => ({
-	useStoreSession: () => ({ wpCredentials: { uuid: 'amy-uuid' } }),
+	useStoreSession: () => ({ wpCredentials: { uuid: mockUuid } }),
 }));
 
 const verifier = { alg: 'pbkdf2-sha256', iterations: 1000, salt: 'c2FsdA', hash: 'aGFzaA' };
@@ -42,6 +43,7 @@ beforeEach(() => {
 	mockStorePinVerifier.mockClear();
 	mockSettings = PINS_ON;
 	mockPlatform.isWeb = true;
+	mockUuid = 'amy-uuid';
 	globals.initialProps = undefined;
 });
 afterAll(() => {
@@ -77,6 +79,7 @@ it('browser till without a PIN, or with PINs off, does not lock', () => {
 	expect(getTillLock().locked).toBe(false);
 
 	resetTillLockForTests();
+	mockStorePinVerifier.mockClear();
 	mockSettings = PIN_SETTINGS_OFF;
 	globals.initialProps = boot(verifier);
 	render(<TillLockBridge />).unmount();
@@ -112,4 +115,28 @@ it('native boot never starts locked', () => {
 	render(<TillLockBridge />);
 	expect(getTillLock().locked).toBe(false);
 	expect(mockStorePinVerifier).not.toHaveBeenCalled();
+});
+
+it('a PIN removed in the store clears the offline verifier and does not lock', () => {
+	globals.initialProps = boot(null);
+	render(<TillLockBridge />);
+	expect(mockStorePinVerifier).toHaveBeenCalledWith(7, null);
+	expect(getTillLock().locked).toBe(false);
+});
+
+it('an older plugin that sends no pin_verifier key clears nothing', () => {
+	globals.initialProps = { site: { url: 'https://shop.test' }, wp_credentials: { id: 7 } };
+	render(<TillLockBridge />);
+	expect(mockStorePinVerifier).not.toHaveBeenCalled();
+	expect(getTillLock().locked).toBe(false);
+});
+
+it('the boot lock waits for the cashier uuid instead of spending the check (fail closed)', () => {
+	mockUuid = '';
+	globals.initialProps = boot(verifier);
+	const view = render(<TillLockBridge />);
+	expect(getTillLock().locked).toBe(false);
+	mockUuid = 'amy-uuid';
+	view.rerender(<TillLockBridge />);
+	expect(getTillLock()).toMatchObject({ locked: true, by: 'amy-uuid' });
 });

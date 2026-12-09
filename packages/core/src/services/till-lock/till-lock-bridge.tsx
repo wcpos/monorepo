@@ -35,8 +35,18 @@ export function TillLockBridge(): null {
 	// Once per page load, on web, the first time PINs read as on: an unresolved or off setting
 	// never spends the check, so a setting that loads late still locks (fail closed).
 	React.useEffect(() => {
-		if (!Platform.isWeb || !settings.cashierPins || !claimBootLockCheck()) return;
+		// Not before the cashier is known: a check spent without a uuid could not lock (fail open).
+		if (!Platform.isWeb || !settings.cashierPins || !wpCredentials.uuid) return;
+		if (!claimBootLockCheck()) return;
 		const initialProps = (globalThis as { initialProps?: unknown }).initialProps;
+		const props = initialProps as BootProps | null | undefined;
+		const creds = props?.wp_credentials;
+		// A PIN removed in the store (key sent as null) clears this device's offline verifier.
+		// An absent key (undefined) is an older plugin that does not send it: nothing changes.
+		if (props?.site && creds && typeof creds === 'object' && creds.pin_verifier === null) {
+			const userId = Number(creds.id);
+			if (Number.isInteger(userId) && userId > 0) void storePinVerifier(userId, null);
+		}
 		if (!browserTillStartsLocked(initialProps, settings)) return;
 		const id = Number((initialProps as BootProps).wp_credentials?.id);
 		void storePinVerifier(id, bootVerifier(initialProps));
