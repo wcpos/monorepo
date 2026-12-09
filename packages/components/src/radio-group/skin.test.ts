@@ -12,28 +12,25 @@ const source = fs.readFileSync(path.join(__dirname, 'index.tsx'), 'utf8');
 jest.mock('react-native', () => ({
 	...jest.requireActual('react-native'),
 	// Keep the classes RN-web drops without Uniwind.
-	View: ({ children, className }: React.PropsWithChildren<{ className?: string }>) => (
-		<div className={className}>{children}</div>
-	),
+	View: ({ children, className }: React.PropsWithChildren<{ className?: string }>) =>
+		React.createElement('div', { className }, children),
 }));
 jest.mock('@rn-primitives/radio-group', () => ({
-	Root: ({ children }: React.PropsWithChildren) => <>{children}</>,
-	Item: ({ children, className }: React.PropsWithChildren<{ className?: string }>) => (
-		<div data-testid="item" className={className}>
-			{children}
-		</div>
-	),
-	Indicator: ({ children }: React.PropsWithChildren) => (
-		<div data-testid="indicator">{children}</div>
-	),
+	Root: ({ children }: React.PropsWithChildren) => children,
+	Item: ({ children, className }: React.PropsWithChildren<{ className?: string }>) =>
+		React.createElement('div', { 'data-testid': 'item', className }, children),
+	Indicator: ({ children }: React.PropsWithChildren) =>
+		React.createElement('div', { 'data-testid': 'indicator' }, children),
 }));
 jest.mock('../label', () => ({ Label: () => null }));
 
 it('uses the controls-tier skin', () => {
 	render(
-		<RadioGroup value="other">
-			<RadioGroupItem value="first" disabled />
-		</RadioGroup>
+		React.createElement(
+			RadioGroup,
+			{ value: 'other' },
+			React.createElement(RadioGroupItem, { value: 'first', disabled: true })
+		)
 	);
 	expect(screen.getByTestId('item')).toHaveClass(
 		'size-5',

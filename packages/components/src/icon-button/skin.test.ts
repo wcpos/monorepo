@@ -9,20 +9,19 @@ import { IconButton } from './index';
 
 const source = fs.readFileSync(path.join(__dirname, 'index.tsx'), 'utf8');
 
-jest.mock('react-native', () => {
-	const actual = jest.requireActual<typeof import('react-native')>('react-native');
-	return {
-		...actual,
-		Pressable: ({ className }: { className?: string }) => (
-			<div data-testid="surface" className={className} />
-		),
-	};
-});
+jest.mock('react-native', () => ({
+	...jest.requireActual('react-native'),
+	Pressable: ({ className }: { className?: string }) =>
+		React.createElement('div', { 'data-testid': 'surface', className }),
+}));
 jest.mock('../icon', () => ({ Icon: () => null }));
 
-const button = (props: Pick<React.ComponentProps<typeof IconButton>, 'variant' | 'size'> = {}) => (
-	<IconButton name="notifications" accessibilityLabel="Notifications" {...props} />
-);
+const button = (props: Pick<React.ComponentProps<typeof IconButton>, 'variant' | 'size'> = {}) =>
+	React.createElement(IconButton, {
+		name: 'notifications',
+		accessibilityLabel: 'Notifications',
+		...props,
+	});
 
 it('uses the controls-tier skin', () => {
 	const { rerender } = render(button());

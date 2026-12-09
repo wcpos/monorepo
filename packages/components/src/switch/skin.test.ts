@@ -14,7 +14,6 @@ const source = fs.readFileSync(path.join(__dirname, 'index.tsx'), 'utf8');
 let mockOS = 'web';
 jest.mock('react-native', () => {
 	const actual = jest.requireActual('react-native');
-	const { createElement } = jest.requireActual('react');
 	return {
 		...actual,
 		// `Switch` is picked per platform at import; pick it per render, so one suite draws both.
@@ -22,7 +21,7 @@ jest.mock('react-native', () => {
 			...actual.Platform,
 			select:
 				(options: { web: React.ComponentType; default: React.ComponentType }) => (props: object) =>
-					createElement(mockOS === 'web' ? options.web : options.default, props),
+					React.createElement(mockOS === 'web' ? options.web : options.default, props),
 		},
 	};
 });
@@ -34,26 +33,24 @@ jest.mock('react-native-reanimated', () => ({
 jest.mock('uniwind', () => ({ useCSSVariable: () => ['border', 'primary'] }));
 jest.mock('../label', () => ({ Label: () => null }));
 jest.mock('@rn-primitives/switch', () => ({
-	Root: ({ children, className }: React.PropsWithChildren<{ className?: string }>) => (
-		<div data-testid="track" className={className}>
-			{children}
-		</div>
-	),
-	Thumb: ({ className }: { className?: string }) => (
-		<div data-testid="thumb" className={className} />
-	),
+	Root: ({ children, className }: React.PropsWithChildren<{ className?: string }>) =>
+		React.createElement('div', { 'data-testid': 'track', className }, children),
+	Thumb: ({ className }: { className?: string }) =>
+		React.createElement('div', { 'data-testid': 'thumb', className }),
 }));
+
+const unchecked = () => React.createElement(Switch, { onCheckedChange: () => {}, checked: false });
 
 it('uses the controls-tier skin', () => {
 	mockOS = 'web';
-	const { unmount } = render(<Switch onCheckedChange={() => {}} checked={false} />);
+	const { unmount } = render(unchecked());
 	expect(screen.getByTestId('track')).toHaveClass('h-5', 'w-8.5', 'bg-border');
 	expect(screen.getByTestId('thumb')).toHaveClass('size-4', 'bg-card');
 	unmount();
 	// Native paints the track colour on the thumb's clock, so neither leads.
 	mockOS = 'ios';
 	jest.mocked(withTiming).mockClear();
-	render(<Switch onCheckedChange={() => {}} checked={false} />);
+	render(unchecked());
 	expect(jest.mocked(withTiming).mock.calls.map(([, config]) => config?.duration)).toEqual([
 		CROSSFADE,
 		CROSSFADE,
