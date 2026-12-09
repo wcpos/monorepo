@@ -884,6 +884,48 @@ describe('write() + sync("write-drain") through the public handle', () => {
 		}
 	});
 
+	it('the acknowledgement event carries the store’s refused list and the row never stores it', async () => {
+		const server = createFakeWriteServer({ firstId: 900_000_106 });
+		const refused = [{ code: 'wcpos_discount_not_permitted', kept: false, message: 'm' }];
+		const fetch = async (url: string, init?: RequestInit) => {
+			const response = await server.fetch(url, init as never);
+			if (!url.includes('/push/') || !response.ok) return response;
+			const body = (await response.json()) as { document?: Record<string, unknown> | null };
+			// The store's answer: 200, the list at the top level (and echoed on the document).
+			return Response.json({ ...body, document: { ...body.document, refused }, refused });
+		};
+		const engine = engineWith({ fetch });
+		try {
+			await engine.ready;
+			const events: EngineEvent[] = [];
+			engine.events((event) => events.push(event));
+			const localPayload = {
+				status: 'pos-open',
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: UUID_A }],
+			};
+			await insertBornLocalOrder(engine, UUID_A, localPayload);
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'create',
+				recordId: UUID_A,
+				payload: localPayload,
+			});
+
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			const ack = events.find(
+				(event) => event.type === 'write-acknowledged' && event.mutationId === receipt.mutationId
+			);
+			expect(ack).toMatchObject({ collection: 'orders', recordId: UUID_A });
+			expect((ack as { refused?: unknown }).refused).toEqual(refused);
+			const order = await orderJson(engine, UUID_A);
+			expect(order?.remoteId).toBe(remoteId(900_000_106));
+			expect(order).not.toHaveProperty('refused');
+			expect(order?.payload).not.toHaveProperty('refused');
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('preserves local POS identity meta while adopting other create-ack meta', async () => {
 		const server = createFakeWriteServer({ firstId: 900_000_105 });
 		const localPayload = {

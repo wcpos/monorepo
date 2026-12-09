@@ -6,6 +6,8 @@ import {
 	type ErrorCode,
 } from '@wcpos/utils/logger/generated/error-codes.generated';
 
+import { permissionMessage } from '../../pos/checkout/permission-message';
+
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 export interface RefundFailureReport {
@@ -109,6 +111,16 @@ export function classifyRefundFailure(error: unknown, t: Translate): RefundFailu
 
 	const response = (error as { response?: { status?: number; data?: unknown } } | null)?.response;
 	const status = response?.status;
+	// The store refused the cashier the refund (roadmap#627): nothing was refunded, and the
+	// table's line says which permission and what to do next.
+	const permission = permissionMessage(t, (response?.data as { code?: unknown } | undefined)?.code);
+	if (permission) {
+		return {
+			level: 'warn',
+			code: ERROR_CODES.INSUFFICIENT_ROLE,
+			title: permission,
+		};
+	}
 	if ((response?.data as { code?: unknown } | undefined)?.code === 'wcpos_refund_record_lost') {
 		return {
 			level: 'error',
