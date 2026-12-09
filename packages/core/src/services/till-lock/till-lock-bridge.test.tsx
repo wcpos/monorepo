@@ -2,6 +2,7 @@
 import * as React from 'react';
 
 import { act, render } from '@testing-library/react';
+import { BehaviorSubject } from 'rxjs';
 
 import { PIN_SETTINGS_OFF, type PinSettings } from './pin-settings';
 import { TillLockBridge } from './till-lock-bridge';
@@ -31,8 +32,20 @@ jest.mock('@wcpos/utils/platform', () => ({
 	},
 }));
 let mockUuid = 'amy-uuid';
+// A store document with PINs on, as slice 630 would read it: plain fields, or `useDocField`'s reads.
+const mockStoreFields: Record<string, unknown> = { cashier_pins: true, lock_after: 5 };
+const mockStoreDoc = {
+	...mockStoreFields,
+	get: (field?: string) => (field ? mockStoreFields[field] : mockStoreFields),
+	getLatest: () => mockStoreDoc,
+	toJSON: () => mockStoreFields,
+	$: new BehaviorSubject(mockStoreFields),
+};
 jest.mock('../../contexts/app-state', () => ({
-	useStoreSession: () => ({ wpCredentials: { uuid: mockUuid } }),
+	useStoreSession: () => ({
+		wpCredentials: { uuid: mockUuid },
+		...(mockRealSettings ? { store: mockStoreDoc } : {}),
+	}),
 }));
 
 const verifier = { alg: 'pbkdf2-sha256', iterations: 1000, salt: 'c2FsdA', hash: 'aGFzaA' };
@@ -127,6 +140,12 @@ it('a PIN removed in the store clears the offline verifier and does not lock', (
 	render(<TillLockBridge />);
 	expect(mockStorePinVerifier).toHaveBeenCalledWith(7, null);
 	expect(getTillLock().locked).toBe(false);
+});
+
+it('a PIN removed in boot props without a site clears nothing', () => {
+	globals.initialProps = { wp_credentials: { id: 7, pin_verifier: null } };
+	render(<TillLockBridge />);
+	expect(mockStorePinVerifier).not.toHaveBeenCalled();
 });
 
 it('an older plugin that sends no pin_verifier key clears nothing', () => {
