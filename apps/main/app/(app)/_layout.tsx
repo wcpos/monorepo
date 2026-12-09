@@ -49,10 +49,10 @@ import { setStoreCalculatedCouponTypes } from '../../lib/store-calculated-coupon
 import {
 	createAppSyncEngine,
 	createSessionFetcherOptions,
-	runLegacyInventory,
 	switchAppEngineScope,
 } from '../../lib/create-app-engine';
 import { recordScopeOpened, type ScopeHistoryDatabase } from '../../lib/legacy-scope-history';
+import { runLegacyInventory } from '../../lib/legacy-scope-inventory';
 import {
 	registryScopeIdentities,
 	type ScopeRegistryDatabase,

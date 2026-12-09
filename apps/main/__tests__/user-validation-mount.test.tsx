@@ -119,9 +119,9 @@ jest.mock('../lib/connectivity', () => ({ setAppOnlineStatus: jest.fn() }));
 jest.mock('../lib/create-app-engine', () => ({
 	createAppSyncEngine: jest.fn(),
 	createSessionFetcherOptions: jest.fn(() => ({})),
-	runLegacyInventory: jest.fn(),
 	switchAppEngineScope: jest.fn(),
 }));
+jest.mock('../lib/legacy-scope-inventory', () => ({ runLegacyInventory: jest.fn() }));
 jest.mock('../lib/metrics', () => ({
 	getMetricsBuckets: jest.fn(),
 	hydrateMetricsBuckets: jest.fn(),
