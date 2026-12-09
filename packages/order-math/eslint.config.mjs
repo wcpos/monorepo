@@ -1,4 +1,4 @@
-import { config, tintedAlertSelector } from '../eslint/index.js';
+import { config } from '../eslint/index.js';
 
 const purePaths = [
 	{ name: 'react', message: 'order-math is pure — no React.' },
@@ -24,7 +24,7 @@ export default [
 	},
 	// Engine source never names a database type, in an import or in an inline `import('…')`
 	// type. Tests may (the assignability test must). Flat config REPLACES rather than merges
-	// these two rules for the files below, so the pure list and the shared selector are restated.
+	// `no-restricted-imports` for the files below, so the pure list is restated.
 	{
 		files: ['src/**/*.ts'],
 		ignores: ['src/**/*.test.ts'],
@@ -38,7 +38,6 @@ export default [
 			],
 			'no-restricted-syntax': [
 				'error',
-				tintedAlertSelector,
 				{
 					selector: 'TSImportType[argument.literal.value=/^@wcpos\\u002Fdatabase(\\u002F|$)/]',
 					message: databaseMessage,
