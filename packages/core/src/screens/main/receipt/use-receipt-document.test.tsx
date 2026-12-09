@@ -12,6 +12,7 @@ import {
 	isReceiptAutoPrintClaimed,
 	resetCheckoutMode,
 } from '../pos/checkout/checkout-mode';
+import { resetSaleReceiptPrints } from './drawer-kick';
 import { useReceiptDocument } from './use-receipt-document';
 import { RemoteSessionCard, SessionCard } from '../reports/closures/session-card';
 import { ReportsDirectoriesProvider } from '../reports/scope';
@@ -1780,13 +1781,57 @@ describe('the auto-open drawer on a print that is not the sale', () => {
 			return true;
 		});
 		asCashier('2.1.0', []);
+		resetSaleReceiptPrints();
 	});
 	afterEach(() => asCashier('plugin', []));
+	const printOnce = async (result: { current: ReturnType<typeof useReceiptDocument> }) => {
+		await act(async () => void (await result.current.print()));
+	};
+	const otherSale = { uuid: 'paid-other', payload: { id: 43, currency: 'USD' } } as never;
 
 	it("denied: the checkout's first Print opens it, the second does not", async () => {
 		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
 		await printTwice(result);
 		expect(seen).toEqual([true, false]);
+	});
+
+	// The allowance belongs to the sale, not the mount (#4105).
+	it("denied: a remount of the same sale's receipt does not open it again", async () => {
+		const first = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(first.result);
+		first.unmount();
+		const second = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(second.result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	it('denied: a second receipt view of the same sale does not open it again', async () => {
+		const a = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		const b = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(a.result);
+		// The print mock reads the last-rendered instance's options: make that B.
+		b.rerender();
+		await printOnce(b.result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	it("denied: another sale's first receipt still opens it", async () => {
+		const x = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(x.result);
+		x.unmount();
+		const y = renderHook(() => useReceiptDocument({ order: otherSale, autoPrintAllowed: true }));
+		await printOnce(y.result);
+		expect(seen).toEqual([true, true]);
+	});
+
+	it('allowed: a remount still opens it on every sale print', async () => {
+		asCashier('2.1.0', ['open_woocommerce_pos_drawer']);
+		const first = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(first.result);
+		first.unmount();
+		const second = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(second.result);
+		expect(seen).toEqual([true, true]);
 	});
 
 	it('denied: the auto-print opens it, a manual print after it does not', async () => {

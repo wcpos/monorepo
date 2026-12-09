@@ -16,6 +16,7 @@ import { getReceiptPreviewPaperWidth } from './components/receipt-preview-viewpo
 import { useDownloadReceiptPdf } from './hooks/use-download-receipt-pdf';
 import { useTemplateRenderer } from './hooks/use-template-renderer';
 import { useResolvedPrinter } from './hooks/use-resolved-printer';
+import { markSaleReceiptPrinted, useSaleReceiptPrinted } from './drawer-kick';
 import { printNeedsLoadedPreview } from './utils/print-needs-loaded-preview';
 import { createCloudEnqueueFactory } from '../hooks/use-cloud-enqueue';
 import { classifyPrintFailure, reportPrintFailure } from '../hooks/use-print/print-failure';
@@ -281,8 +282,12 @@ export function useReceiptDocument({
 	// Without open_woocommerce_pos_drawer (registry), only the sale's own first receipt keeps the
 	// profile's auto-open: a reprint or a second copy is not a sale and opens no drawer (#4094).
 	const { caps, registry } = useUserCapabilities();
+	const salePrinted = useSaleReceiptPrinted(order?.uuid);
 	const noDrawer =
-		sessionReport || (registry && !caps.canOpenDrawer && (!autoPrintAllowed || printedTo !== null));
+		sessionReport ||
+		(registry && !caps.canOpenDrawer && (!autoPrintAllowed || printedTo !== null || salePrinted));
+	// Marked for every cashier: the mark is only read when the drawer is withheld.
+	const saleUuid = autoPrintAllowed && !sessionReport ? order?.uuid : undefined;
 	const printerProfile = React.useMemo(
 		() =>
 			useSystemDialog || reportSystemDialog
@@ -420,9 +425,10 @@ export function useReceiptDocument({
 				throw error;
 			}
 			if (dispatched) setPrintedTo(printDestination);
+			if (dispatched && saleUuid) markSaleReceiptPrinted(saleUuid);
 			return dispatched;
 		},
-		[printReceipt, printDestination, document, selectedTemplate, t, cloudAwaiting, awaits]
+		[printReceipt, printDestination, document, selectedTemplate, t, cloudAwaiting, awaits, saleUuid]
 	);
 	// For hosts that show their own inline error (reports, closures): the row only, no
 	// toast. A closed print dialog is a cancel (debug); a real failure carries its
