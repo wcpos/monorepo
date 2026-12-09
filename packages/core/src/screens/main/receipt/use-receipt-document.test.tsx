@@ -1807,10 +1807,15 @@ describe('the auto-open drawer on a print that is not the sale', () => {
 
 	it('denied: a second receipt view of the same sale does not open it again', async () => {
 		const a = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
-		const b = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		let bRenders = 0;
+		const b = renderHook(() => {
+			bRenders++;
+			return useReceiptDocument({ order, autoPrintAllowed: true });
+		});
+		const before = bRenders;
 		await printOnce(a.result);
-		// The print mock reads the last-rendered instance's options: make that B.
-		b.rerender();
+		// B hears the sale's mark by itself (#4105), and so renders last for the print mock.
+		expect(bRenders).toBeGreaterThan(before);
 		await printOnce(b.result);
 		expect(seen).toEqual([true, false]);
 	});
