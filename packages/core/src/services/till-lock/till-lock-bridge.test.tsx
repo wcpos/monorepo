@@ -11,10 +11,14 @@ const PINS_ON: PinSettings = { cashierPins: true, lockAfter: 'never' };
 let mockSettings: PinSettings = PINS_ON;
 const mockPlatform = { isWeb: true };
 const mockStorePinVerifier = jest.fn(async (..._args: unknown[]) => undefined);
-jest.mock('./pin-settings', () => ({
-	...jest.requireActual('./pin-settings'),
-	usePinSettings: () => mockSettings,
-}));
+let mockRealSettings = false;
+jest.mock('./pin-settings', () => {
+	const actual = jest.requireActual('./pin-settings');
+	return {
+		...actual,
+		usePinSettings: () => (mockRealSettings ? actual.usePinSettings() : mockSettings),
+	};
+});
 jest.mock('./verify-pin-offline', () => ({
 	...jest.requireActual('./verify-pin-offline'),
 	storePinVerifier: (...args: unknown[]) => mockStorePinVerifier(...args),
@@ -42,6 +46,7 @@ beforeEach(() => {
 	resetTillLockForTests();
 	mockStorePinVerifier.mockClear();
 	mockSettings = PINS_ON;
+	mockRealSettings = false;
 	mockPlatform.isWeb = true;
 	mockUuid = 'amy-uuid';
 	globals.initialProps = undefined;
@@ -139,4 +144,17 @@ it('the boot lock waits for the cashier uuid instead of spending the check (fail
 	mockUuid = 'amy-uuid';
 	view.rerender(<TillLockBridge />);
 	expect(getTillLock()).toMatchObject({ locked: true, by: 'amy-uuid' });
+});
+
+// Pinned by the front desk (9 Dec 2026): the lock covers only the page scene (#4106). Remove this test only in the PR that fixes #4106 or wires slice 630's settings after it.
+it('the real usePinSettings keeps a browser till with a PIN and store PINs on unlocked until #4106', () => {
+	mockRealSettings = true;
+	globals.initialProps = {
+		...boot(verifier),
+		store: { cashier_pins: true, lock_after: '5' },
+		wp_credentials: { id: 7, uuid: 'u', pin_verifier: verifier },
+	};
+	render(<TillLockBridge />);
+	expect(getTillLock().locked).toBe(false);
+	expect(mockStorePinVerifier).not.toHaveBeenCalled();
 });
