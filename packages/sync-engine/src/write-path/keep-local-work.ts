@@ -75,7 +75,9 @@ export async function sanitiseQueuedWrites(
 	for (const row of rows) {
 		await row.incrementalModify((current) => {
 			if (current.status === 'claimed' || current.status === 'internal') return current;
-			const payload = stripWithheldKeys(current.payload, withheld);
+			// The server fingerprints a pushed envelope and drainMutationQueue re-sends it as persisted.
+			const pushedBefore = (current.attempts ?? 0) > 0;
+			const payload = pushedBefore ? current.payload : stripWithheldKeys(current.payload, withheld);
 			const conflictDocument = stripWithheldKeys(current.conflictDocument, withheld);
 			if (
 				deepEqual(payload, current.payload) &&

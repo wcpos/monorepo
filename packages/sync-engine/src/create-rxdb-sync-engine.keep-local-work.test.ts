@@ -154,7 +154,7 @@ describe('cashier collection reset', () => {
 	it('sanitises conflicted, pending, needs-revision and rejected rows', async () => {
 		const entries = (
 			[undefined, 'pending', 'conflicted', 'needs-revision', 'rejected'] as const
-		).map((status) => queued(status));
+		).map((status) => ({ ...queued(status), ...(status === 'pending' && { attempts: 0 }) }));
 		await harness.seed(MUTATION_QUEUE_RXDB_COLLECTION, entries);
 		await reset('orders');
 		for (const entry of entries) {
@@ -164,6 +164,25 @@ describe('cashier collection reset', () => {
 				...(entry.conflictDocument && { conflictDocument: { lines: [line] } }),
 			});
 		}
+	});
+
+	it('keeps the payload of a pending row that was pushed before', async () => {
+		const entry = { ...queued('pending'), mutationId: 'orders-attempted', attempts: 1 };
+		await harness.seed(MUTATION_QUEUE_RXDB_COLLECTION, [entry]);
+		await reset('orders');
+		const kept = await row(MUTATION_QUEUE_RXDB_COLLECTION, entry.mutationId);
+		expect(kept).toEqual(entry);
+		expect(kept.payload.line_items).toEqual([{ ...line, [cost]: '3.00' }]);
+	});
+
+	it('strips the conflict document of a pushed-before conflicted row but keeps its payload', async () => {
+		const entry = { ...queued('conflicted'), mutationId: 'orders-attempted-conflict', attempts: 2 };
+		await harness.seed(MUTATION_QUEUE_RXDB_COLLECTION, [entry]);
+		await reset('orders');
+		expect(await row(MUTATION_QUEUE_RXDB_COLLECTION, entry.mutationId)).toEqual({
+			...entry,
+			conflictDocument: { lines: [line] },
+		});
 	});
 
 	it('leaves claimed, internal and other-collection queue rows alone', async () => {
