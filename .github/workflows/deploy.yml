@@ -53,7 +53,7 @@ on:
 #   coalescing below could never fire (the newest deploy would queue behind
 #   an hour of obsolete verification).
 # - Job level: on main, `deploy` serialises in its own group and is never
-#   cancelled (a production deploy always finishes). Web E2E coalesces at
+#   cancelled (a main deploy always finishes). Web E2E coalesces at
 #   e2e-setup admission (#3821): a push no longer main's head skips its logins
 #   and shards while that newer head deploys; the head's run verifies it.
 # Re-run attempts use their original run id so a stale re-run cannot cancel a
@@ -161,7 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: github.actor != 'dependabot[bot]' && needs.changes.outputs.web != 'none' && (github.event.pull_request.draft == false || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-    # Production deploys are serialised, never cancelled in flight. GitHub keeps
+    # main deploys are serialised, never cancelled in flight. GitHub keeps
     # one running + one pending job per group and REPLACES the pending one when
     # a third arrives — so a superseded deploy is dropped before `eas deploy`
     # ever starts, and the ledger reads that as superseded, not red.
@@ -204,12 +204,12 @@ jobs:
           # Preview deploys are the web E2E target: expose the live-tab hold hook
           # (`__wcposLiveTabHold`, live-tab-gate.web.tsx) so live-tab.spec.ts can
           # exercise the write-deferral ceiling. Production exports never get it.
-          EXPO_PUBLIC_WCPOS_E2E: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event.inputs.target == 'preview') && '1' || '' }}
+          EXPO_PUBLIC_WCPOS_E2E: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event.inputs.target == 'preview') && '1' || '' }}
         run: pnpm expo export --platform web --output-dir ./build
 
       - name: 🚀 Deploy preview
         id: deploy-preview
-        if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event.inputs.target == 'preview'
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event.inputs.target == 'preview' || github.event_name == 'push'
         working-directory: apps/main
         run: |
           # Deploy and capture output
@@ -239,9 +239,14 @@ jobs:
           echo "Deployment URL: $URL"
           echo "preview_url=$URL" >> $GITHUB_OUTPUT
 
+      # A push to main deploys a preview only and never reaches this step (Paul,
+      # 2026-12-09: "A commit to main should not automatically release to web").
+      # Production web is published by release-native's `web` job at the release
+      # tag; a hand dispatch with target=production is a release (Paul's word)
+      # and is done only as part of one.
       - name: 🚀 Deploy production
         id: deploy-production
-        if: (github.event_name == 'push' && github.ref_name == 'main') || github.event.inputs.target == 'production'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'production'
         working-directory: apps/main
         run: |
           # --json moves only eas's human output to stderr; the deploy and alias move are unchanged. `.url` is this deploy's own URL.
@@ -253,7 +258,7 @@ jobs:
       - name: 📝 Get deployment URL
         id: get-url
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.target }}" = "preview" ]; then
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.target }}" = "preview" ]; then
             echo "url=${{ steps.deploy-preview.outputs.preview_url }}" >> $GITHUB_OUTPUT
             echo "is_production=false" >> $GITHUB_OUTPUT
           else
@@ -804,7 +809,7 @@ jobs:
           # legitimately skipped deploy (dependabot actor, nothing app-affecting)
           # takes the skipped-deploy path further down like any other run.
           if [ "$EVENT_NAME" = "push" ] && [ "$DEPLOY_RESULT" = "success" ]; then
-            [ -n "$DEPLOY_URL" ] || { echo "::error::Production deployed, but its own URL was not captured from 'eas deploy --json' (see 🚀 Deploy production), so no E2E ran. No fallback to the https://wcpos.expo.app alias."; exit 1; }
+            [ -n "$DEPLOY_URL" ] || { echo "::error::The main preview deployed, but its own URL was not captured from 'eas deploy --json' (see 🚀 Deploy preview), so no E2E ran. No fallback to the https://wcpos.expo.app alias."; exit 1; }
             if [ "$E2E_RESULT" = "cancelled" ]; then
               echo "::error::E2E verification was superseded by a newer main push"
               exit 1

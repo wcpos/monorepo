@@ -92,6 +92,8 @@ jobs:
           printf '| platform | route | runtime | build |\n|---|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
           desktop='electron dispatch (needs only preflight; not gated by ota or store)'; [[ "$DRY_RUN" != true ]] || desktop='none (dry run)'
           printf '| desktop | %s | n/a | n/a |\n' "$desktop" >> "$GITHUB_STEP_SUMMARY"
+          web='deploy.yml dispatch at the tag, target=production (needs only preflight)'; [[ "$DRY_RUN" != true ]] || web='none (dry run)'
+          printf '| web | %s | n/a | n/a |\n' "$web" >> "$GITHUB_STEP_SUMMARY"
           for p in android ios; do
             eas fingerprint:generate --platform "$p" --build-profile production --json --non-interactive > "$fp"
             eas build:list --platform "$p" --build-profile production --limit 20 --json --non-interactive > "$builds"
@@ -141,3 +143,15 @@ jobs:
       - name: 🖥️ Tell wcpos/electron the app was released
         env: {GH_TOKEN: '${{ steps.token.outputs.token }}', TAG: '${{ needs.preflight.outputs.tag }}', SHA: '${{ needs.preflight.outputs.sha }}'}
         run: gh api repos/wcpos/electron/dispatches -f event_type=monorepo-app-released -f "client_payload[tag]=$TAG" -f "client_payload[sha]=$SHA"
+  web:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.dry_run == 'false' }}
+    runs-on: ubuntu-latest
+    permissions: {actions: write, contents: read}
+    steps:
+      - name: 🌐 Publish production web at the release tag
+        env: {GH_TOKEN: '${{ github.token }}', TAG: '${{ needs.preflight.outputs.tag }}', REPO: '${{ github.repository }}'}
+        run: |
+          set -euo pipefail
+          gh workflow run deploy.yml --repo "$REPO" --ref "$TAG" -f target=production -f skip_e2e=true
+          printf 'web: dispatched deploy.yml at %s with target=production (https://github.com/%s/actions/workflows/deploy.yml)\n' "$TAG" "$REPO" >> "$GITHUB_STEP_SUMMARY"
