@@ -15,8 +15,11 @@ import { invalidParamContext } from './tender/invalid-param-names';
 import { vetoSentence } from './veto-sentence';
 
 import type { useT } from '../../../../contexts/translations';
+import type { CloseOutcome } from '../commands/close-sale';
 
 type T = ReturnType<typeof useT>;
+/** A refusal the store answered for a gateway route: `provider` marks the gateway's own. */
+type GatewayRefused = { kind: 'refused'; code: string; message: string; provider?: boolean };
 
 /** The one log line (and toast) a money command's failure earns: the caller adds its own context. */
 export interface MoneyReport {
@@ -215,6 +218,81 @@ export function retryFailure(
 		code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
 		context: { error: errorText(error), ...invalidParamContext(error) },
 	};
+}
+
+/** A zero balance the store did not close: say why, and what is due when it said. */
+export function closeFailure(
+	closed: Exclude<CloseOutcome, { kind: 'answered' }>,
+	t: T
+): MoneyReport {
+	// The store's answer on this sale is a notice; no close at all is a failed checkout.
+	if (closed.kind === 'unanswered') return attemptUnanswered(closed.attemptId, t);
+	if (closed.kind === 'order_changed')
+		return {
+			level: 'info',
+			message: vetoSentence(closed.veto, t) ?? t('pos_checkout.order_changed_retry'),
+		};
+	if (closed.kind === 'outstanding')
+		return {
+			level: 'info',
+			message: t('pos_checkout.close_balance_outstanding', {
+				balance: closed.order?.balance ?? '',
+			}),
+		};
+	// The toast reads the store's sentence, not the bare "cart is safe" summary.
+	const sentence =
+		closed.kind === 'refused' ? closed.message : t('pos_checkout.close_needs_connection');
+	return {
+		level: 'error',
+		message: sentence,
+		code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
+		toast: { title: sentence },
+		...(closed.kind === 'refused' ? { context: { reason: closed.code } } : {}),
+	};
+}
+
+/** A gateway submit or Cancel invoice the store refused. */
+export function gatewayRefusal(refused: GatewayRefused, verb: 'submit' | 'cancel'): MoneyReport {
+	// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
+	if (verb === 'cancel') return storeSentence(refused.message, { refusal: refused.code });
+	return {
+		level: 'error',
+		message: refused.message,
+		code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
+		// The gateway's own sentence is the cashier copy; a contract refusal gets its code's summary.
+		...(refused.provider ? { toast: { title: refused.message } } : {}),
+		context: { refusal: refused.code },
+	};
+}
+
+/** A Cancel invoice that did not cancel it: answered with the order not open again, or thrown. */
+export function invoiceCancelled(
+	failure: { order: { status: string } } | { thrown: unknown },
+	t: T
+): MoneyReport {
+	if ('thrown' in failure)
+		return {
+			level: 'error',
+			message: t('pos_checkout.invoice_cancel_failed'),
+			code: ERROR_CODES.PAYMENT_UNEXPECTED,
+			context: { error: errorText(failure.thrown) },
+		};
+	// Answered, but the order is not open again: the invoice stands (it may have been paid).
+	const message = t('pos_checkout.invoice_not_cancelled');
+	return { level: 'warn', message, context: { status: failure.order.status } };
+}
+
+/** A clear of an unanswered attempt that did not clear it: a warning, no code. */
+export function clearFailure(failure: GatewayRefused | { thrown: unknown }, t: T): MoneyReport {
+	if ('thrown' in failure)
+		return {
+			level: 'warn',
+			message: t('pos_checkout.attempt_clear_unanswered'),
+			context: { error: getErrorMessage(failure.thrown) },
+		};
+	const invalid = failure.code === 'wcpos_invalid_transition';
+	const message = invalid ? t('pos_checkout.attempt_not_cleared') : failure.message;
+	return { level: 'warn', message, context: { refusal: failure.code } };
 }
 
 /** A manual record that failed before the send, or was never answered. Its context has no order base. */
