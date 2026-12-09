@@ -996,16 +996,19 @@ export function useTenderFlow(
 					// The store's answer on this sale is a notice; no close at all is a failed checkout.
 					if (closed.kind === 'unanswered')
 						sayMoneyReport(logger, attemptUnanswered(closed.attemptId, t), context);
-					else if (closed.kind === 'offline' || closed.kind === 'refused')
-						logger.error(closeMessage(closed, t), {
+					else if (closed.kind === 'offline' || closed.kind === 'refused') {
+						// The toast reads the store's sentence, not the bare "cart is safe" summary.
+						const sentence = closeMessage(closed, t);
+						logger.error(sentence, {
 							code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
 							showToast: true,
+							toast: { title: sentence },
 							context: {
 								...context,
 								...(closed.kind === 'refused' ? { reason: closed.code } : {}),
 							},
 						});
-					else logger.info(closeMessage(closed, t), { showToast: true, context });
+					} else logger.info(closeMessage(closed, t), { showToast: true, context });
 				}
 				return;
 			}
