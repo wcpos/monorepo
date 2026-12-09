@@ -30,10 +30,11 @@ async function lint(code, filePath, ruleId, baseConfig = config, cwd = REPO_ROOT
 		!result.messages.some((m) => m.fatal),
 		`fixture failed to parse: ${result.messages.find((m) => m.fatal)?.message}`
 	);
-	return result.messages.filter((m) => m.ruleId === ruleId);
+	return result.messages.filter((m) => [ruleId].flat().includes(m.ruleId));
 }
 
-const variantOwnership = (code) => lint(code, IN_APP, 'no-restricted-syntax');
+const variantOwnership = (code, ruleId = 'wcpos/design-system-ownership') =>
+	lint(code, IN_APP, ruleId);
 
 test('rejects a button in a footer aside through the core and main package configs', async () => {
 	for (const [file, base, cwd] of [
@@ -43,7 +44,7 @@ test('rejects a button in a footer aside through the core and main package confi
 		const messages = await lint(
 			'export const Bad = () => <DialogFooter aside={<Button/>} close />;',
 			file,
-			'no-restricted-syntax',
+			'wcpos/design-system-ownership',
 			base,
 			cwd
 		);
@@ -250,12 +251,11 @@ const restrictedSyntax = (messages, fragment) =>
 	messages.filter((m) => m.message.includes(fragment));
 
 test('enforces variant ownership on packages/core screens under per-package lint', async () => {
-	// src/screens/** has its own no-restricted-syntax (#1093), which REPLACES the shared one
-	// in flat config: the ownership selectors must be restated there to apply at all.
+	// src/screens/** has its own block (#1093); the ownership rule must still apply there.
 	const messages = await lint(
 		PAINTED_BUTTON,
 		IN_APP,
-		'no-restricted-syntax',
+		'wcpos/design-system-ownership',
 		coreConfig,
 		CORE_ROOT
 	);
@@ -267,7 +267,7 @@ test('keeps the #1093 server-delete guard firing beside the ownership rule on co
 	const messages = await lint(
 		`${SERVER_DELETE}\n${PAINTED_BUTTON}`,
 		IN_APP,
-		'no-restricted-syntax',
+		['wcpos/server-delete', 'wcpos/design-system-ownership'],
 		coreConfig,
 		CORE_ROOT
 	);
@@ -280,7 +280,7 @@ test('enforces variant ownership outside core screens under per-package lint', a
 	const messages = await lint(
 		PAINTED_BUTTON,
 		join(CORE_ROOT, 'src/contexts/theme-setting/index.tsx'),
-		'no-restricted-syntax',
+		'wcpos/design-system-ownership',
 		coreConfig,
 		CORE_ROOT
 	);
@@ -292,7 +292,7 @@ test('enforces size ownership on packages/core screens under per-package lint', 
 	const messages = await lint(
 		`export function Bad() { return <Button className="min-h-12">Retry</Button>; }`,
 		IN_APP,
-		'no-restricted-syntax',
+		'wcpos/design-system-ownership',
 		coreConfig,
 		CORE_ROOT
 	);
@@ -304,7 +304,7 @@ test('enforces variant ownership in apps/main under per-package lint', async () 
 	const messages = await lint(
 		PAINTED_BUTTON,
 		join(MAIN_ROOT, 'components/health/uptime-strip.tsx'),
-		'no-restricted-syntax',
+		'wcpos/design-system-ownership',
 		mainConfig,
 		MAIN_ROOT
 	);
@@ -331,14 +331,8 @@ const SCRIM = `
 const GATE = 'never a hand-centred absoluteFill';
 
 test('rejects a hand-centred absoluteFill on a core screen (the old update-required shape)', async () => {
-	const perPackage = await lint(
-		HAND_CENTRED,
-		IN_APP,
-		'no-restricted-syntax',
-		coreConfig,
-		CORE_ROOT
-	);
-	const fromRoot = await lint(HAND_CENTRED, IN_APP, 'no-restricted-syntax');
+	const perPackage = await lint(HAND_CENTRED, IN_APP, 'wcpos/gate-screen', coreConfig, CORE_ROOT);
+	const fromRoot = await lint(HAND_CENTRED, IN_APP, 'wcpos/gate-screen');
 
 	assert.equal(restrictedSyntax(perPackage, GATE).length, 1);
 	assert.equal(restrictedSyntax(fromRoot, GATE).length, 1);
@@ -350,7 +344,7 @@ test('rejects the object form of a hand-centred absoluteFill in apps/main/app', 
 			return <View style={{ ...StyleSheet.absoluteFillObject, justifyContent: 'center' }} />;
 		}`,
 		join(MAIN_ROOT, 'app/+not-found.tsx'),
-		'no-restricted-syntax',
+		'wcpos/gate-screen',
 		mainConfig,
 		MAIN_ROOT
 	);
@@ -359,7 +353,7 @@ test('rejects the object form of a hand-centred absoluteFill in apps/main/app', 
 });
 
 test('allows an absoluteFill scrim without justifyContent', async () => {
-	const messages = await lint(SCRIM, IN_APP, 'no-restricted-syntax', coreConfig, CORE_ROOT);
+	const messages = await lint(SCRIM, IN_APP, 'wcpos/gate-screen', coreConfig, CORE_ROOT);
 
 	assert.deepEqual(restrictedSyntax(messages, GATE), []);
 });
@@ -368,7 +362,7 @@ test('keeps variant ownership firing beside the gate guard in apps/main/app', as
 	const messages = await lint(
 		PAINTED_BUTTON,
 		join(MAIN_ROOT, 'app/+not-found.tsx'),
-		'no-restricted-syntax',
+		'wcpos/design-system-ownership',
 		mainConfig,
 		MAIN_ROOT
 	);
@@ -386,7 +380,10 @@ const TINTS = `export function Bad({ active }) { return <>
 </>; }`;
 
 test('rejects every hand-rolled notice tint in literal and template classNames', async () => {
-	assert.equal(restrictedSyntax(await variantOwnership(TINTS), NOTICE).length, 5);
+	assert.equal(
+		restrictedSyntax(await variantOwnership(TINTS, 'wcpos/tinted-alert'), NOTICE).length,
+		5
+	);
 });
 
 test('keeps the notice ratchet under core screen and app config overrides', async () => {
@@ -396,7 +393,7 @@ test('keeps the notice ratchet under core screen and app config overrides', asyn
 		[join(MAIN_ROOT, 'app/+not-found.tsx'), mainConfig, MAIN_ROOT],
 		[join(MAIN_ROOT, 'components/health/uptime-strip.tsx'), mainConfig, MAIN_ROOT],
 	]) {
-		const messages = await lint(TINTS, file, 'no-restricted-syntax', base, cwd);
+		const messages = await lint(TINTS, file, 'wcpos/tinted-alert', base, cwd);
 		assert.equal(restrictedSyntax(messages, NOTICE).length, 5, file);
 	}
 });
@@ -405,7 +402,7 @@ test('enforces the notice ratchet in other packages too', async () => {
 	const messages = await lint(
 		'export const Bad = () => <View className="bg-info/10" />;',
 		join(REPO_ROOT, 'packages/hooks/notice-fixture.jsx'),
-		'no-restricted-syntax'
+		'wcpos/tinted-alert'
 	);
 	assert.equal(restrictedSyntax(messages, NOTICE).length, 1);
 });
@@ -415,27 +412,33 @@ test('allows the design system to own notice surfaces from root and package lint
 		[config, REPO_ROOT],
 		[componentsConfig, COMPONENTS_ROOT],
 	]) {
-		const messages = await lint(TINTS, IN_DESIGN_SYSTEM, 'no-restricted-syntax', base, cwd);
+		const messages = await lint(TINTS, IN_DESIGN_SYSTEM, 'wcpos/tinted-alert', base, cwd);
 		assert.deepEqual(restrictedSyntax(messages, NOTICE), []);
 	}
 });
 
 test('does not mistake prose, other opacities or Notice for a tinted alert box', async () => {
-	const messages = await variantOwnership(`export const Fine = () => <>
+	const messages = await variantOwnership(
+		`export const Fine = () => <>
 		<Notice tone="warn" title="bg-warning/10" />
 		<View className="bg-info/100" />
 		<View className="bg-info/20" />
 		<View className="hover:bg-destructive/10 active:bg-warning/10" />
-	</>;`);
+	</>;`,
+		'wcpos/tinted-alert'
+	);
 	assert.deepEqual(restrictedSyntax(messages, NOTICE), []);
 });
 
 test('allows only the highlighted-row class pair, not generic tint boxes', async () => {
-	const messages = await variantOwnership(`export const Fine = ({ highlight }) => <>
+	const messages = await variantOwnership(
+		`export const Fine = ({ highlight }) => <>
 		<ListItem className={\`border-border rounded-none border-b \${highlight ? 'bg-success/10' : ''}\`} />
 		<View className="rounded-lg bg-destructive/10" />
 		<View className={\`border-border rounded-none border-b \${highlight ? 'bg-warning/10' : ''}\`} />
-	</>;`);
+	</>;`,
+		'wcpos/tinted-alert'
+	);
 	assert.equal(restrictedSyntax(messages, NOTICE).length, 2);
 });
 
@@ -450,7 +453,7 @@ test('rejects a bare SegmentedControl in a FormField render under the core and m
 		const messages = await lint(
 			`export const Bad = () => <FormField name="mode" render={({ field }) => <View><Text>Mode</Text><SegmentedControl value={field.value} segments={[]} /></View>} />;`,
 			file,
-			'no-restricted-syntax',
+			'wcpos/design-system-ownership',
 			base,
 			cwd
 		);

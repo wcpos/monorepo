@@ -31,7 +31,7 @@ function EditCartItemButton({ title, item, form, tabIndex }: Props) {
 				    screen's primary action (CODING_STANDARDS § Design, the variant table). */}
 				<Button
 					variant="default"
-					// eslint-disable-next-line no-restricted-syntax
+					// eslint-disable-next-line wcpos/design-system-ownership
 					className="min-w-tile h-auto flex-1 rounded-none px-5"
 					testID="cart-line-edit"
 					tabIndex={tabIndex}
