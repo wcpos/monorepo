@@ -11,7 +11,7 @@ import {
 import { AppInfo } from '@wcpos/utils/app-info';
 import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { buildRequestPreamble } from '@wcpos/utils/request-preamble';
+import { buildRequestPreamble, type SiteTransport } from '@wcpos/utils/request-preamble';
 import { INSTANCE_HEADER, sendsInstanceHeader } from '@wcpos/utils/sync-protocol';
 
 import { evaluateClockSkew } from './clock-skew';
@@ -96,14 +96,10 @@ export type EngineFetcherAuth = {
 	credentials: { getLatest: () => { access_token?: string } };
 	refreshAuth?: (context?: { operationId?: string }) => Promise<string | null>;
 	onAuthExhausted?: (token: string | null) => void;
-	useJwtAsParam?: boolean;
 	bareAuthParam?: boolean;
-	/** These ride the same live-options ref as the auth flags: cache hits mutate it
+	/** Rides the same live-options ref as the credentials: cache hits replace it
 	 * in place, so a probe-driven transport flip reaches the cached fetcher. */
-	useRestRouteParam?: boolean;
-	useCacheBuster?: boolean;
-	useProtocolHeaders?: boolean;
-	useInstanceHeader?: boolean;
+	transport?: SiteTransport;
 };
 
 export type ClockSkewGate = { generation: number; evaluated: boolean };
@@ -236,17 +232,12 @@ export function createEngineFetcher(input: {
 		const performAttempt = async (arcFields?: Record<string, unknown>): Promise<SettledAttempt> => {
 			const token = input.auth.credentials.getLatest().access_token;
 			tokenUsed = token;
-			// Transport now uses resolveRestTransport (=== true); _layout.tsx resolves this flag to a strict boolean.
+			// No wp_api_url here: createSessionFetcherOptions pre-resolves use_rest_route_param to a strict boolean.
 			const prepared = buildRequestPreamble(
 				{
 					purpose: 'sync',
 					client: AppInfo,
-					site: {
-						use_jwt_as_param: input.auth.useJwtAsParam,
-						use_rest_route_param: input.auth.useRestRouteParam,
-						use_cache_buster: input.auth.useCacheBuster,
-						use_protocol_headers: input.auth.useProtocolHeaders,
-					},
+					site: input.auth.transport,
 					accessToken: token,
 					storeId: input.scope?.storeId,
 					wpJsonRoot: input.wpJsonRoot,
@@ -255,7 +246,7 @@ export function createEngineFetcher(input: {
 				{ url, method, headers: init?.headers }
 			);
 			const { headers } = prepared;
-			if (!sendsInstanceHeader(AppInfo.platform, input.auth.useInstanceHeader)) {
+			if (!sendsInstanceHeader(AppInfo.platform, input.auth.transport?.use_instance_header)) {
 				headers.delete(INSTANCE_HEADER);
 			}
 			const parsedUrl = new URL(prepared.url);
