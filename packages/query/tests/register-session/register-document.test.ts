@@ -11,7 +11,6 @@ import {
 	bindRegister,
 	bindStoreRegister,
 	getBoundRegisterId,
-	getCurrentBoundRegisterId,
 	getRegisterSnapshot,
 	markAnchored,
 	markCountingHere,
@@ -148,11 +147,8 @@ it("keeps each store's pointer after a bind for another store, without resetting
 	await bindRegister(db, 'site', { id: 'a', name: 'A' }, 1);
 	await nextSaleCounter(db, 'site');
 	await bindRegister(db, 'site', { id: 'b', name: 'B' }, 2);
-	expect(getCurrentBoundRegisterId()).toBe('b');
 	expect(await readBoundRegister(db, 'site', 1)).toEqual({ id: 'a', name: 'A' });
-	expect(getCurrentBoundRegisterId()).toBe('a');
 	expect(await readBoundRegister(db, 'site', 2)).toEqual({ id: 'b', name: 'B' });
-	expect(getCurrentBoundRegisterId()).toBe('b');
 	expect(await nextSaleCounter(db, 'site')).toBe(2);
 	await unbindRegister(db, 'site', 2);
 	expect(await readBoundRegister(db, 'site', 1)).toEqual({ id: 'a', name: 'A' });
@@ -736,7 +732,6 @@ it('binds a target store without moving the current register or its counters', a
 	await bindRegister(db, 'site', { id: 'A', name: 'Front' }, 1);
 	await nextSaleCounter(db, 'site');
 	await bindStoreRegister(db, 'site', 2, { id: 'B', name: 'Back' });
-	expect(getCurrentBoundRegisterId()).toBe('A');
 	expect(getBoundRegisterId('site', 2)).toBe('B');
 	expect((await readRegister(db))?.sites.site).toMatchObject({
 		register_id: 'A',

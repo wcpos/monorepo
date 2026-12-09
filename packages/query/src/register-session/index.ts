@@ -4,7 +4,6 @@ export {
 	readCarriedFrom,
 	boundRegisterIdOf,
 	getBoundRegister,
-	getCurrentBoundRegisterId,
 	mintUuid,
 	nextSaleCounter,
 	observeRegister$,

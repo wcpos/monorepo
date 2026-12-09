@@ -54,6 +54,9 @@ jest.mock('@wcpos/core/screens/main/pos/checkout/completion-journal-bridge', () 
 jest.mock('@wcpos/core/screens/main/pos/cart/new-customer-link-bridge', () => ({
 	NewCustomerLinkBridge: () => null,
 }));
+jest.mock('@wcpos/core/screens/main/components/money-owner-hint-bridge', () => ({
+	MoneyOwnerHintBridge: () => null,
+}));
 jest.mock('@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge', () => ({
 	TerminalPaymentsBridge: () => null,
 }));
