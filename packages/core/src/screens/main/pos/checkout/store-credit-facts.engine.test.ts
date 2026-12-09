@@ -137,6 +137,7 @@ it('SC-E3 the tender read sends the held money-owner hint row', async () => {
 	// money-owner-hint-writer.ts adds this hint when the server's money diverges.
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
@@ -166,6 +167,7 @@ it("SC-E4 a held hint row with Pay's explicit row in flight: the read waits on P
 	const document = await findEngineResident(manager, 'orders', UUID);
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
@@ -196,6 +198,7 @@ it("SC-E5 only the held hint row while save is 'saving': the read pushes it, nev
 	const document = await findEngineResident(manager, 'orders', UUID);
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
@@ -219,6 +222,7 @@ it("SC-E6 another order's explicit push in the queue does not make this read wai
 	const document = await findEngineResident(manager, 'orders', UUID);
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
@@ -243,6 +247,7 @@ it('SC-E7 a dead-lettered explicit row of this order does not make the read wait
 	const document = await findEngineResident(manager, 'orders', UUID);
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),
@@ -290,6 +295,7 @@ it("SC-E8 Pay's explicit row in flight with the hint row behind it: the read wai
 	const document = await findEngineResident(manager, 'orders', UUID);
 	await writeOrderChanges(manager, {
 		document: document as never,
+		registerId: null,
 		changes: (payload) => ({
 			meta_data: [
 				...((payload.meta_data ?? []) as { key: string; value: unknown }[]),

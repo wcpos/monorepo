@@ -141,6 +141,10 @@ function fakeStoreDB() {
 }
 let mockStoreDB: StoreDatabase;
 
+// The store session's register binding, read at write time.
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('@wcpos/query', () => ({
 	orderHasQueuedDelete: jest.requireActual('@wcpos/query').orderHasQueuedDelete,
 	COLLECTION_VOCABULARY: jest.requireActual('@wcpos/query').COLLECTION_VOCABULARY,

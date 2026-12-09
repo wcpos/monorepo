@@ -44,6 +44,10 @@ const mockLogger = getLogger(['test']) as unknown as {
 	success: jest.Mock;
 };
 
+// The store session's register binding, read at write time.
+jest.mock('../../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('../../hooks/use-action-context', () => ({
 	useActionContext: () => ({
 		ctx: {

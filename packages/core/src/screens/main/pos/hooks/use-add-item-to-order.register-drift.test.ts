@@ -126,7 +126,6 @@ jest.mock('@wcpos/query/register-session', () => ({
 	boundRegisterIdOf: jest.requireActual(
 		'../../../../../../query/src/register-session/register-document'
 	).boundRegisterIdOf,
-	getCurrentBoundRegisterId: () => 'register',
 }));
 
 // The cart scope's register: by default the binding directory's value for this store.

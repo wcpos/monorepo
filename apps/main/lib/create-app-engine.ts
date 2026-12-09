@@ -22,6 +22,7 @@ import {
 } from '@wcpos/hooks/use-http-client/refresh-access-token';
 import { getInstanceId } from '@wcpos/utils/get-instance-id';
 import { bareAuthParamSupported } from '@wcpos/utils/auth-param';
+import { type SiteTransport, siteTransportOf } from '@wcpos/utils/request-preamble';
 import { resolveRestTransport } from '@wcpos/utils/rest-transport';
 import { armScannerResetNotice } from '@wcpos/utils/scanner-reset-notice';
 import { purgeLegacyDatabases } from '@wcpos/database/purge-legacy-db';
@@ -113,13 +114,10 @@ export interface CreateAppSyncEngineOptions {
 	 * React render scope and lets version changes apply without recreating the engine.
 	 */
 	siteDocument?: { getLatest: () => { wcpos_version?: string } };
-	/** Query-param auth mode and whether that server accepts a bare token. */
-	useJwtAsParam?: boolean;
-	useRestRouteParam: boolean;
-	useCacheBuster?: boolean;
+	/** The site's transport profile, `use_rest_route_param` pre-resolved (no `wp_api_url` downstream). */
+	transport: SiteTransport;
+	/** Whether the server accepts a bare token in query-param auth. */
 	bareAuthParam?: boolean;
-	useProtocolHeaders?: boolean;
-	useInstanceHeader?: boolean;
 	/**
 	 * Refresh an expired access token after an unauthorized response. The driving
 	 * request's arc id is passed so the refresh layer's "Session renewed
@@ -144,14 +142,7 @@ export interface CreateAppSyncEngineOptions {
 // scope's close to settle.
 type MutableFetcherOptions = Pick<
 	CreateAppSyncEngineOptions,
-	| 'credentials'
-	| 'refreshAuth'
-	| 'useJwtAsParam'
-	| 'bareAuthParam'
-	| 'useRestRouteParam'
-	| 'useCacheBuster'
-	| 'useProtocolHeaders'
-	| 'useInstanceHeader'
+	'credentials' | 'refreshAuth' | 'transport' | 'bareAuthParam'
 >;
 type CachedEngine = {
 	renderKey: string | null;
@@ -395,26 +386,23 @@ function scopeCacheKey(scope: StoreScopeIdentity): string {
 
 /** Shared by render and awaited session commits, including the incoming cashier's refresh. */
 export function createSessionFetcherOptions(
-	site: RefreshAccessTokenConfig['site'] & { use_instance_header?: boolean },
+	site: RefreshAccessTokenConfig['site'],
 	wpCredentials: RefreshAccessTokenConfig['wpUser'] & CreateAppSyncEngineOptions['credentials'],
 	sessionRenewedMessage: string
 ): MutableFetcherOptions {
 	return {
 		credentials: wpCredentials,
-		useJwtAsParam: site.use_jwt_as_param,
-		useRestRouteParam: resolveRestTransport(site) === 'query',
-		useCacheBuster: site.use_cache_buster,
+		transport: {
+			...siteTransportOf(site),
+			use_rest_route_param: resolveRestTransport(site) === 'query',
+		},
 		bareAuthParam: bareAuthParamSupported(site.wcpos_version),
-		useProtocolHeaders: site.use_protocol_headers,
-		useInstanceHeader: site.use_instance_header,
 		refreshAuth: (context) =>
 			refreshAccessToken({
 				site: {
 					wcpos_api_url: site.wcpos_api_url,
 					wp_api_url: site.wp_api_url,
-					use_jwt_as_param: site.use_jwt_as_param,
-					use_rest_route_param: site.use_rest_route_param,
-					use_protocol_headers: site.use_protocol_headers,
+					...siteTransportOf(site),
 				},
 				wpUser: wpCredentials,
 				getHttpClient: createRefreshHttpClient,
@@ -428,12 +416,8 @@ function projectFetcherOptions(options: MutableFetcherOptions): MutableFetcherOp
 	return {
 		credentials: options.credentials,
 		refreshAuth: options.refreshAuth,
-		useJwtAsParam: options.useJwtAsParam,
+		transport: options.transport,
 		bareAuthParam: options.bareAuthParam,
-		useRestRouteParam: options.useRestRouteParam,
-		useCacheBuster: options.useCacheBuster,
-		useProtocolHeaders: options.useProtocolHeaders,
-		useInstanceHeader: options.useInstanceHeader,
 	};
 }
 

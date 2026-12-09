@@ -4,9 +4,8 @@ import { StatusBadge } from '@wcpos/components/status-badge';
 import { Text } from '@wcpos/components/text';
 import {
 	activeAwaitingCustomer,
-	derive,
 	isInMotionPaymentStatus,
-	readLedger,
+	readOrderPayments,
 } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
 
@@ -48,11 +47,10 @@ export function TabChip({
 	const { store } = useStoreSession();
 	const { format } = useCurrencyFormat({ currencySymbol: payload.currency_symbol });
 	const t = useT();
-	const rows = readLedger(payload.meta_data);
-	const stage = resolveStage(order.uuid, mode, rows, payload.status);
 	// The latest store document, not the session's snapshot (see checkout's use-tender-flow).
 	const dp = useDocField(store, (value) => value.price_num_decimals) ?? 2;
-	const { balance } = derive(payload.total, rows, methods, { dp });
+	const { rows, balance } = readOrderPayments(payload, { dp, methods });
+	const stage = resolveStage(order.uuid, mode, rows, payload.status);
 	// Same set `derive` counts as paid: captured only, an authorization is a hold (ADR 0040 D6).
 	const captured = rows.some((row) => row.status === 'captured');
 	// Contract 1.2: a sent order waits for its customer; its receipt moment is not a Paid one.

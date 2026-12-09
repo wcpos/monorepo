@@ -87,6 +87,11 @@ const mockCurrentOrder = {
 	toMutableJSON: () => ({ payload: { ...mockOrderJson } }),
 };
 
+// The store session's register binding, read at write time.
+let mockBoundRegister: string | null = null;
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => mockBoundRegister,
+}));
 jest.mock('expo-router', () => ({
 	useRouter: () => mockRouter,
 }));
@@ -896,6 +901,7 @@ it('stamps the original register through the real writer when binding switches d
 		'site',
 		1
 	);
+	mockBoundRegister = 'register';
 	const stored = { payload: { status: 'pos-open' } };
 	const resident = {
 		toJSON: () => stored,
@@ -942,6 +948,7 @@ it('stamps the original register through the real writer when binding switches d
 		'site',
 		2
 	);
+	mockBoundRegister = 'new-register';
 	refuse();
 	await waitFor(() =>
 		expect(mockEngine.write).toHaveBeenCalledWith(
@@ -956,6 +963,7 @@ it('stamps the original register through the real writer when binding switches d
 			})
 		)
 	);
+	mockBoundRegister = null;
 });
 
 jest.mock('@wcpos/query/temporary-order', () => ({}));

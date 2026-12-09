@@ -323,6 +323,31 @@ describe('refreshAccessToken', () => {
 		);
 	});
 
+	it('posts the same bytes when the site carries the whole transport profile', async () => {
+		const post = jest.fn().mockResolvedValue({
+			data: { access_token: 'new-token', expires_at: 9999 },
+			status: 200,
+		});
+		const site = { wcpos_api_url: 'https://example.test/wp-json/wcpos/v2/' };
+		const { config } = makeConfig(post, site);
+		await refreshAccessToken(config);
+		resetRefreshCooldown();
+		await refreshAccessToken({
+			...config,
+			site: {
+				...site,
+				use_jwt_as_param: true,
+				use_cache_buster: true,
+				use_instance_header: true,
+			},
+		});
+
+		const [bare, whole] = post.mock.calls;
+		expect(whole).toEqual(bare);
+		expect(new URL(whole[0]).searchParams.has('_wcpos_nocache')).toBe(false);
+		expect(new Headers(whole[2].headers).has('X-WCPOS-Instance')).toBe(false);
+	});
+
 	it('keeps the path form when the flag is set but wp_api_url is absent', async () => {
 		const post = jest.fn().mockResolvedValue({
 			data: { access_token: 'new-token', expires_at: 9999 },

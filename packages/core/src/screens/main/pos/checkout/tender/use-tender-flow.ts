@@ -8,7 +8,6 @@ import {
 	activeAwaitingCustomer,
 	calculateCartLine,
 	type DeclaredValues,
-	derive,
 	fromMinor,
 	type GatewayAttempt,
 	isLivePaymentStatus,
@@ -21,6 +20,7 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
+	readOrderPayments,
 	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
@@ -341,14 +341,12 @@ export function useTenderFlow(
 	const leaveHost = useLeaveCheckoutHost(host);
 	const t = useT();
 
-	const rows = React.useMemo(() => readLedger(payload.meta_data), [payload.meta_data]);
-	const derived = React.useMemo(
-		() => derive(payload.total, rows, methods, { dp }),
-		[payload.total, rows, methods, dp]
+	const { rows, paidMinor, balanceMinor } = React.useMemo(
+		() =>
+			readOrderPayments({ total: payload.total, meta_data: payload.meta_data }, { dp, methods }),
+		[payload.total, payload.meta_data, methods, dp]
 	);
 	const totalMinor = toMinor(payload.total, dp);
-	const paidMinor = toMinor(derived.paid, dp);
-	const balanceMinor = toMinor(derived.balance, dp);
 	// Initialised from the checkout store rather than always from scratch: the store carries
 	// the method the URL seeded or the cashier picked before switching tabs, so the keypad
 	// comes back the way it was left. The reducer stays the truth for the entry itself, and

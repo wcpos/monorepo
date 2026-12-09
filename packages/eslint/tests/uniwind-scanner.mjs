@@ -1,13 +1,12 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import ts from 'typescript';
 
+import { scanFiles, sourceFiles } from './fence.mjs';
 import { readTokenSheet } from './token-sheet.mjs';
 
-export const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(new URL('../../../apps/main/package.json', import.meta.url));
 const rules = {
 	'group-*': /(?:^|:)group-[^:]+:/,
@@ -49,6 +48,12 @@ const HEX_COLOUR = /(?<![\w&#-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,
 const HEX_EXEMPT = new Set(['apps/main/app.config.ts', 'apps/main/app/+html.tsx']);
 // The app trees whose screens the two rules above guard (the design system itself is exempt).
 const APP_TREES = ['packages/core/src', 'apps/main/app', 'apps/main/components', 'apps/main/lib'];
+// JS and TS sources, test fixtures and declarations aside (the text-ladder fence walks the same).
+export const APP_WALK = {
+	ext: /\.[jt]sx?$/,
+	skipDirs: /^(?:__tests__|__mocks__|fixtures)$/,
+	skip: /\.(?:test|spec|d)\.[jt]sx?$/,
+};
 
 export function animationTokens() {
 	// The token sheet and the two imported animation-owning sheets, not a hand-maintained name list.
@@ -196,69 +201,7 @@ export function scanSource(text, path, tokens = new Set()) {
 
 export function scanRepository() {
 	const tokens = animationTokens();
-	function walk(directory) {
-		return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-			const path = join(directory, entry.name);
-			if (entry.isDirectory())
-				return /^(?:__tests__|__mocks__|fixtures)$/.test(entry.name) ? [] : walk(path);
-			if (!/\.[jt]sx?$/.test(entry.name) || /\.(?:test|spec|d)\.[jt]sx?$/.test(entry.name))
-				return [];
-			return scanSource(readFileSync(path, 'utf8'), relative(ROOT, path), tokens);
-		});
-	}
-	const trees = ['packages/components/src', ...APP_TREES];
-	return trees
-		.filter((tree) => existsSync(join(ROOT, tree)))
-		.flatMap((tree) => walk(join(ROOT, tree)))
-		.sort();
-}
-
-function groupSites(sites) {
-	const grouped = {};
-	for (const site of sites) {
-		const [, path, line, construct] = site.match(/^(.*):(\d+):\d+:(.*)$/);
-		((grouped[path] ??= {})[construct] ??= []).push(Number(line));
-	}
-	return grouped;
-}
-
-export function countSites(sites) {
-	const grouped = groupSites(sites);
-	return Object.fromEntries(
-		Object.keys(grouped)
-			.sort()
-			.map((path) => [
-				path,
-				Object.fromEntries(
-					Object.keys(grouped[path])
-						.sort()
-						.map((construct) => [construct, grouped[path][construct].length])
-				),
-			])
+	return scanFiles(sourceFiles(['packages/components/src', ...APP_TREES], APP_WALK), (text, path) =>
+		scanSource(text, path, tokens)
 	);
-}
-
-export function ratchetErrors(sites, allowlist, baseline = allowlist) {
-	const live = groupSites(sites);
-	const errors = [];
-	for (const [path, constructs] of Object.entries(allowlist)) {
-		for (const [construct, allowed] of Object.entries(constructs)) {
-			const prior = baseline[path]?.[construct] ?? 0;
-			const count = live[path]?.[construct]?.length ?? 0;
-			if (allowed > prior)
-				errors.push(`Allowlist grew: ${path}:${construct} (${allowed} > ${prior})`);
-			if (allowed > count)
-				errors.push(`Stale allowlist entry: ${path}:${construct} (${allowed} > ${count})`);
-		}
-	}
-	for (const [path, constructs] of Object.entries(live)) {
-		for (const [construct, lines] of Object.entries(constructs)) {
-			const allowed = allowlist[path]?.[construct] ?? 0;
-			if (lines.length > allowed)
-				errors.push(
-					`New violation: ${path}:${construct} (${lines.length} > ${allowed}) at lines ${lines.sort((a, b) => a - b).join(', ')}`
-				);
-		}
-	}
-	return errors;
 }

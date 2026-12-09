@@ -1,11 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
 import ts from 'typescript';
 
-import { ROOT } from './uniwind-scanner.mjs';
-
-export { countSites, ROOT } from './uniwind-scanner.mjs';
+import { scanFiles, sourceFiles } from './fence.mjs';
 
 // Order document identifiers (the last segment of a member chain): any name with "order" or
 // "orders" as a camel-case word, so `freshOrder`, `currentOrderRecord` and `latestOrder` are
@@ -177,13 +172,5 @@ export function scanSource(text, path) {
 }
 
 export function scanRepository() {
-	function walk(directory) {
-		return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-			const path = join(directory, entry.name);
-			if (entry.isDirectory()) return walk(path);
-			if (!/\.tsx?$/.test(entry.name) || /\.(test|spec)\./.test(entry.name)) return [];
-			return scanSource(readFileSync(path, 'utf8'), relative(ROOT, path));
-		});
-	}
-	return SOURCE_ROOTS.flatMap((root) => walk(join(ROOT, root))).sort();
+	return scanFiles(sourceFiles(SOURCE_ROOTS.map((root) => root.slice(0, -1))), scanSource);
 }

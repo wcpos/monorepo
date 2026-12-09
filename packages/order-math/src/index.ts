@@ -66,6 +66,7 @@ export {
 	allowedOrderStatuses,
 	availableForRefund,
 	countsTowardPaid,
+	hasRefundableBalance,
 	hasRefundableMoney,
 	hasUnverifiedMoney,
 	netRefundable,

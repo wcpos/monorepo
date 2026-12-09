@@ -107,8 +107,8 @@ through the coupon field's own error line, not a toast. `cart.line.split` is adm
 price-affecting cart write goes through the chain, and the fence allowlist holds only the void (its
 own ruling), the payments mirrors, settlement, the order-meta form and the customer note.
 `cart.order.void` (ruled 2026-10-12): the button counts the payments ledger once into
-`paymentLegs`, dispatches inside the order's queue with `requiredGuards: ORDER_VOID_GUARD_IDS`, and
-the writer's first bounded outcome watch is the bottom handler; the 120 s late watch runs after
+`paymentLegs`, dispatches inside the order's queue (the event's required guard is `payments.gate`,
+see Required guards), and the writer's first bounded outcome watch is the bottom handler; the 120 s late watch runs after
 the slot. `payments.gate` refuses while the order has a live or captured leg
 (`pos_cart.void_payments_first`: the tender pane's Cancel reverses them first); there is no session
 gate, a void moves no money. `audit.order-voided` writes the `order.voided` row with the outcome.
@@ -155,7 +155,7 @@ const hook: ActionHook<'cart.line.add'> = async (ctx, e, next) => {
 
 ## Budget and strikes
 
-- `ACTION_BUDGET_MS[event]`: one budget per **tier** on a dispatch, started when that tier's
+- `ACTION_EVENT_SPECS[event].budgetMs` (also exported as `ACTION_BUDGET_MS[event]`): one budget per **tier** on a dispatch, started when that tier's
   first hook runs and shared by the tier's hooks, so a slow extension can never spend the guards'
   time (hook latency before the writer is bounded by two budgets; the after-work budgets below
   add one per hook that called `next`, since each starts when the chain beneath it settles); the bottom
@@ -181,10 +181,13 @@ on every other strike. The strike that switches a hook off also writes its own
 
 ## Required guards
 
-A money path passes `requiredGuards: [...ids]` to `dispatchAction`; if any is not registered as a
-guard the dispatch refuses with `actions.guard_missing` rather than running unguarded (the tender
-commit does this with `TENDER_GUARD_IDS`). Guards register by a side-effect import, so this is
-what keeps a lost import from becoming a silent hole.
+A money event declares its guards in `ACTION_EVENT_SPECS` (`types.ts`), beside its budget and
+rewritable keys: the tender commit's are `TENDER_GUARD_IDS`, the void's `ORDER_VOID_GUARD_IDS`,
+both derived from the record. `dispatchAction` refuses with `actions.guard_missing` if any of them,
+or any id the caller adds through its optional `requiredGuards`, is not registered as a guard,
+rather than running unguarded. A dispatcher passes nothing to get the event's own list, so a new
+dispatcher cannot forget it. Guards register by a side-effect import, so this is what keeps a lost
+import from becoming a silent hole.
 
 ## Where a dispatch runs
 
