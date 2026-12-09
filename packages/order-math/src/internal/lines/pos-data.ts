@@ -2,9 +2,11 @@ import toNumber from 'lodash/toNumber';
 
 import { POS_META_KEYS } from '@wcpos/sync-core';
 
-type LineItem = NonNullable<import('@wcpos/database').OrderDocument['line_items']>[number];
-type FeeLine = NonNullable<import('@wcpos/database').OrderDocument['fee_lines']>[number];
-type ShippingLine = NonNullable<import('@wcpos/database').OrderDocument['shipping_lines']>[number];
+import type { FeeLineInput, LineItemInput, ShippingLineInput } from '../../types';
+
+type LineItem = LineItemInput;
+type FeeLine = FeeLineInput;
+type ShippingLine = ShippingLineInput;
 export type CartLine = LineItem | FeeLine | ShippingLine;
 type TaxStatus = 'taxable' | 'none';
 type PosData = {
