@@ -10,6 +10,7 @@ import { useLineItemData } from '../../hooks/use-line-item-data';
 import { useUpdateCartLine } from '../../hooks/use-update-cart-line';
 import { ensureNumberArray } from './ensure-number-array';
 import { useCurrentOrderCurrencyFormat } from '../../../hooks/use-current-order-currency-format';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { useCartTableReadOnly } from './read-only';
 
 type LineItem = import('@wcpos/query').OrderLineItem;
@@ -20,7 +21,10 @@ interface Props {
 }
 
 export function RegularPrice(props: CellContext<Props, 'regular_price'>) {
-	return useCartTableReadOnly() ? (
+	const readOnly = useCartTableReadOnly();
+	const { caps } = useUserCapabilities();
+	// Without edit_woocommerce_pos_prices the regular price is read-only text (§3).
+	return readOnly || !caps.canEditPrices ? (
 		<ReadOnlyRegularPrice {...props} />
 	) : (
 		<EditableRegularPrice {...props} />
@@ -50,6 +54,7 @@ function EditableRegularPrice({ row }: CellContext<Props, 'regular_price'>) {
 	 */
 	const { uiSettings } = useUISettings('pos-cart');
 	const quickDiscounts = useDocField(uiSettings, (settings) => settings.quickDiscounts);
+	const { caps } = useUserCapabilities();
 
 	/**
 	 *
@@ -62,7 +67,7 @@ function EditableRegularPrice({ row }: CellContext<Props, 'regular_price'>) {
 			value={value}
 			textClassName="text-muted-foreground text-right"
 			onCommit={(regular_price) => updateCartLine('line_items', uuid, { regular_price })}
-			discounts={ensureNumberArray(quickDiscounts)}
+			discounts={caps.canApplyDiscounts ? ensureNumberArray(quickDiscounts) : []}
 		/>
 	);
 }

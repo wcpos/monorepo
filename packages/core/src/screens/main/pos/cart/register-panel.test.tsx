@@ -64,6 +64,7 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 }));
 let mockOverdue = false;
 let mockCanManageCash = true;
+let mockCanOpenDrawer = true;
 let mockRefusedClose = false;
 let mockUnreachable = false;
 const mockSetAside = jest.fn(async () => undefined);
@@ -119,10 +120,13 @@ const showToast = jest.fn();
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => ({
 		blind,
+		// As the hook does: the closure pane follows Reports, not expected cash.
+		reportsDenied: !capabilities?.includes('view_woocommerce_pos_reports'),
 		countingHere: mockCountingHere,
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		canOpenDrawer: mockCanOpenDrawer,
 		allowed: jest
 			.requireActual('../../../../services/register-session/register-state')
 			.deriveRegisterAllowed({
@@ -455,6 +459,7 @@ beforeEach(() => {
 	mockRefusedClose = false;
 	mockUnreachable = false;
 	mockCanManageCash = true;
+	mockCanOpenDrawer = true;
 	currentFiguresPending = false;
 	blind = false;
 	expected = { cash: '155', card: '30' };
@@ -665,6 +670,28 @@ describe('a paid out larger than the drawer', () => {
 		await recordsOnce('paid_in', '20');
 	});
 });
+const movementButtons = () =>
+	['paid-in', 'paid-out', 'no-sale'].filter((type) =>
+		screen.queryByTestId(`register-panel-${type}`)
+	);
+
+it('without open_woocommerce_pos_drawer there is no No sale; Paid in and Paid out stay', () => {
+	mockCanOpenDrawer = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out']);
+});
+
+it('with the drawer but without manage cash, only No sale shows', () => {
+	mockCanManageCash = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['no-sale']);
+});
+
+it('with the drawer and manage cash, all three movements show', () => {
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out', 'no-sale']);
+});
+
 it('no sale hides amount and opens the resolved drawer', async () => {
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
 	fireEvent.click(screen.getByTestId('register-panel-no-sale'));
@@ -965,28 +992,38 @@ it('#3753: an open session the store answered 404 for offers Set aside and no Re
 	expect(mockSetAside).toHaveBeenCalledTimes(1);
 });
 
-// Revert: leave the disabled closure control unexplained for blind cashiers.
-it('explains the closure restriction only while blind counting is enabled', () => {
-	blind = true;
-	capabilities = [];
-	const view = render(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		true
-	);
-	expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
-		'register.closure_blind_restricted'
-	);
-	blind = false;
-	capabilities = ['view_woocommerce_pos_reports'];
-	view.rerender(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect(screen.queryByTestId('register-panel-closure-restricted')).toBeNull();
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		false
-	);
+// Revert: leave the disabled closure control unexplained, hold it on expected cash, or blame
+// blind counting for a cashier who is not blind.
+it.each([
+	['expected cash without Reports', false, [], true, 'register.closure_reports_restricted'],
+	[
+		'Reports without expected cash (blind)',
+		true,
+		['view_woocommerce_pos_reports'],
+		false,
+		'register.closure_blind_restricted',
+	],
+	[
+		'neither Reports nor expected cash (blind)',
+		true,
+		[],
+		true,
+		'register.closure_blind_restricted',
+	],
+	['both', false, ['view_woocommerce_pos_reports'], false, null],
+])('the closure row follows Reports, not expected cash: %s', (_, isBlind, value, denied, text) => {
+	blind = isBlind;
+	capabilities = value;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const row = screen.getByTestId('register-panel-open-closure') as HTMLButtonElement;
+	expect(row.disabled).toBe(denied);
+	const note = screen.queryByTestId('register-panel-closure-restricted');
+	if (text) expect(note?.textContent).toBe(text);
+	else expect(note).toBeNull();
 });
 
-it.each([[undefined], [[]], [['view_woocommerce_pos_reports']]])(
-	'a blind closure row never opens the amount-bearing pane (%j)',
+it.each([[undefined], [[]]])(
+	'a closure row without Reports never opens the amount-bearing pane (%j)',
 	(value) => {
 		const previousBlind = blind,
 			previousCapabilities = capabilities;
@@ -1280,7 +1317,10 @@ it('a blind cashier gets no money even in a short closure badge', () => {
 		blind = true;
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
-		expect(screen.getByTestId('register-panel-closure-restricted')).toBeTruthy();
+		// Reports is held here, so the row opens, but the blind note still shows.
+		expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
+			'register.closure_blind_restricted'
+		);
 	} finally {
 		mockClosureOverrides = previous;
 		blind = previousBlind;
@@ -1707,14 +1747,16 @@ describe('without the cash permission', () => {
 	beforeEach(() => {
 		mockCanManageCash = false;
 	});
-	it('shows the sentence once and offers no close, movement or void', () => {
+	it('shows the sentence once and offers no close or movement; No sale stays with the drawer', () => {
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		const notices = screen.getAllByTestId('register-panel-no-cash-permission');
 		expect(notices).toHaveLength(1);
 		expect(notices[0].textContent).toContain('register.no_cash_permission');
 		expect(notices[0].getAttribute('data-docs')).toMatch(/REGISTER231$/);
-		for (const id of ['close-register', 'paid-in', 'paid-out', 'no-sale'])
+		for (const id of ['close-register', 'paid-in', 'paid-out'])
 			expect(screen.queryByTestId(`register-panel-${id}`)).toBeNull();
+		// No sale follows the drawer permission, which this suite still holds (627A D2).
+		expect(screen.getByTestId('register-panel-no-sale')).toBeTruthy();
 		expect(screen.getByTestId('movement-row-old')).toBeTruthy();
 		expect(screen.queryByTestId('movement-void-old')).toBeNull();
 	});

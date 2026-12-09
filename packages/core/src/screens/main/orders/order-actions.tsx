@@ -26,6 +26,7 @@ import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated
 import { useT } from '../../../contexts/translations';
 import { requestServerDelete } from '../hooks/mutations/request-server-delete';
 import { useStorageMoneyPathGuard } from '../hooks/use-storage-health';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { useReopenOrder } from './use-reopen-order';
 
 const syncLogger = getLogger(['wcpos', 'orders', 'actions', 'sync']);
@@ -52,8 +53,12 @@ export function useOrderActions(
 	const runtime = useQueryRuntime();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	// Money taken makes any status refundable; checkout's cancel refusal sends the cashier here.
+	// Without refund_woocommerce_pos_sales Refund (`order-modal-refund`) is gone (contract §3).
+	const { caps } = useUserCapabilities();
 	const canRefund =
-		!!orderID && ((!!status && REFUNDABLE_STATUSES.includes(status)) || hasRefundablePayment);
+		caps.canRefundSales &&
+		!!orderID &&
+		((!!status && REFUNDABLE_STATUSES.includes(status)) || hasRefundablePayment);
 
 	const sync = React.useCallback(() => {
 		if (!orderID) return;

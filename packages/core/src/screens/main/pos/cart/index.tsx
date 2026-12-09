@@ -17,6 +17,7 @@ import './register-cart-bar-entries';
 import { useEngineRecord } from '@wcpos/query/record-readers';
 
 import { useRegisterSurface } from '../../../../extensions/commands/use-register-surface';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { type ReadonlyView, Slot, type SlotContracts } from '../../../../extensions/slots';
 import { useUISettings } from '../../contexts/ui-settings';
 import { StilledCart } from './stilled-cart';
@@ -115,7 +116,9 @@ function CartColumn({
 	// `pos.cart.void` runs the void path while the cart column is mounted, sheet open or not; a
 	// void from a key closes the sheet first, as the sheet's own Void button does (roadmap#428).
 	const { voidOrder } = useVoidOrder({ onBeforeVoid: () => setEditingOrder(null) });
-	useRegisterSurface('void', voidOrder);
+	// Without void_woocommerce_pos_sales the command surface is detached (contract §3).
+	const { caps } = useUserCapabilities();
+	useRegisterSurface('void', voidOrder, caps.canVoidSales);
 	const stage = useOrderCheckoutStage(currentOrderRecord);
 	const { uiSettings } = useUISettings('pos-cart');
 	const position = useDocField(uiSettings, (value) => value.openOrdersPosition);

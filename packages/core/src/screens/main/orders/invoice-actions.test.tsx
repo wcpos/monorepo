@@ -190,6 +190,23 @@ it('a refused cancel is reported with the gateway code and nothing else changes'
 	expect(mockInfo).not.toHaveBeenCalled();
 });
 
+it('without reopen_woocommerce_pos_sales there is no Send again and no Cancel invoice', () => {
+	mockCaps = { ...allCaps(true), canReopenSales: false };
+	try {
+		render(<InvoiceActions order={order} stamp={stamp} />);
+		expect(screen.queryByTestId('orders-send-again')).toBeNull();
+		expect(screen.queryByTestId('orders-cancel-invoice')).toBeNull();
+	} finally {
+		mockCaps = allCaps(true);
+	}
+});
+
+const allCaps = (value: boolean) => ({ canReopenSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
+
 it('returns no invoice actions without an invoice stamp', () => {
 	const { result } = renderHook(() => useInvoiceActions({ order, stamp: null }));
 	expect(result.current.destructive).toEqual([]);

@@ -11,6 +11,7 @@ import { EditVariationForm } from './form';
 import { useT } from '../../../../../contexts/translations';
 import { RecordDialog } from '../../../components/record-dialog';
 import { taxClassFromWire } from '../../../hooks/tax-class';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 
 interface Props {
 	resource: ObservableResource<EngineRecord<'variations'> | null>;
@@ -18,7 +19,10 @@ interface Props {
 }
 
 export function EditVariationModal({ resource }: Props) {
-	const variation = useObservableSuspense(resource);
+	const loaded = useObservableSuspense(resource);
+	const { caps } = useUserCapabilities();
+	// A deep link without the variation edit capabilities shows the not-found shell, no form (roadmap#627).
+	const variation = caps.canEditVariations ? loaded : null;
 	const t = useT();
 	const name = useRecordField(variation, (record) => record.payload.name);
 	const payload = useRecordField(variation, (record) => record.payload);

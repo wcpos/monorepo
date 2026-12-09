@@ -69,6 +69,7 @@ export function RegisterPanel({
 		terms,
 		salesCount,
 		blind,
+		reportsDenied,
 		figuresPending,
 		overdue,
 		closeTime,
@@ -79,6 +80,7 @@ export function RegisterPanel({
 		lastClosure,
 		actions,
 		canManageCash,
+		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
@@ -127,8 +129,6 @@ export function RegisterPanel({
 	const { registers } = useRegisterBinding();
 	const { heading, time } = useStoreDayLabel(store.id);
 	const { timezone } = useStoreDay();
-	// The closure pane is the owner's ledger (§ 7): a blind cashier's row is held, with its note.
-	const reportsDenied = blind;
 	// The register panel opens from the right on every screen, as the cashier sheet does; what it
 	// opens (count, approval, movements, print sheet) follows its side (Paul 2026-10-30: "Cashier
 	// and Register modal come from the right, but not every modal").
@@ -400,28 +400,31 @@ export function RegisterPanel({
 						</Text>
 					</View>
 				)}
-				{session && canManageCash && (
+				{/* Paid in and out need manage_woocommerce_pos_cash; No sale needs open_woocommerce_pos_drawer (Q4). */}
+				{session && (canManageCash || canOpenDrawer) && (
 					<View className="flex-row gap-2 px-4">
-						{(['paid_in', 'paid_out', 'no_sale'] as const).map((type) => (
-							<Button
-								key={type}
-								size="stack"
-								variant="outline"
-								testID={`register-panel-${type.replace('_', '-')}`}
-								className="flex-1"
-								disabled={session?.status !== 'open'}
-								onPress={() => setMovement(type)}
-							>
-								<Icon
-									name={
-										type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
-									}
-								/>
-								<ButtonText numberOfLines={2} className="text-center">
-									{movementNames[type]}
-								</ButtonText>
-							</Button>
-						))}
+						{(['paid_in', 'paid_out', 'no_sale'] as const)
+							.filter((type) => (type === 'no_sale' ? canOpenDrawer : canManageCash))
+							.map((type) => (
+								<Button
+									key={type}
+									size="stack"
+									variant="outline"
+									testID={`register-panel-${type.replace('_', '-')}`}
+									className="flex-1"
+									disabled={session?.status !== 'open'}
+									onPress={() => setMovement(type)}
+								>
+									<Icon
+										name={
+											type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
+										}
+									/>
+									<ButtonText numberOfLines={2} className="text-center">
+										{movementNames[type]}
+									</ButtonText>
+								</Button>
+							))}
 					</View>
 				)}
 				<DialogBody className="gap-0">
@@ -596,13 +599,15 @@ export function RegisterPanel({
 									</Badge>
 								}
 							/>
-							{blind && (
+							{(blind || reportsDenied) && (
 								<Text
 									testID="register-panel-closure-restricted"
 									variant="key"
 									className={NOTE_INSET}
 								>
-									{t('register.closure_blind_restricted')}
+									{blind
+										? t('register.closure_blind_restricted')
+										: t('register.closure_reports_restricted')}
 								</Text>
 							)}
 							{lastClosure.sync_status === 'failed' && (
