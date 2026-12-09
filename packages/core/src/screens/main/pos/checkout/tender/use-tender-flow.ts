@@ -8,7 +8,6 @@ import {
 	activeAwaitingCustomer,
 	calculateCartLine,
 	type DeclaredValues,
-	derive,
 	fromMinor,
 	type GatewayAttempt,
 	isLivePaymentStatus,
@@ -21,6 +20,7 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
+	readOrderPayments,
 	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
@@ -341,14 +341,12 @@ export function useTenderFlow(
 	const leaveHost = useLeaveCheckoutHost(host);
 	const t = useT();
 
-	const rows = React.useMemo(() => readLedger(payload.meta_data), [payload.meta_data]);
-	const derived = React.useMemo(
-		() => derive(payload.total, rows, methods, { dp }),
-		[payload.total, rows, methods, dp]
+	const { rows, paidMinor, balanceMinor } = React.useMemo(
+		() =>
+			readOrderPayments({ total: payload.total, meta_data: payload.meta_data }, { dp, methods }),
+		[payload.total, payload.meta_data, methods, dp]
 	);
 	const totalMinor = toMinor(payload.total, dp);
-	const paidMinor = toMinor(derived.paid, dp);
-	const balanceMinor = toMinor(derived.balance, dp);
 	// Initialised from the checkout store rather than always from scratch: the store carries
 	// the method the URL seeded or the cashier picked before switching tabs, so the keypad
 	// comes back the way it was left. The reducer stays the truth for the entry itself, and
@@ -998,16 +996,19 @@ export function useTenderFlow(
 					// The store's answer on this sale is a notice; no close at all is a failed checkout.
 					if (closed.kind === 'unanswered')
 						sayMoneyReport(logger, attemptUnanswered(closed.attemptId, t), context);
-					else if (closed.kind === 'offline' || closed.kind === 'refused')
-						logger.error(closeMessage(closed, t), {
+					else if (closed.kind === 'offline' || closed.kind === 'refused') {
+						// The toast reads the store's sentence, not the bare "cart is safe" summary.
+						const sentence = closeMessage(closed, t);
+						logger.error(sentence, {
 							code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
 							showToast: true,
+							toast: { title: sentence },
 							context: {
 								...context,
 								...(closed.kind === 'refused' ? { reason: closed.code } : {}),
 							},
 						});
-					else logger.info(closeMessage(closed, t), { showToast: true, context });
+					} else logger.info(closeMessage(closed, t), { showToast: true, context });
 				}
 				return;
 			}

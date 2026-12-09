@@ -270,7 +270,11 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 }));
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	// The real hook always returns `expected` (an empty object with no drawer); the door's figure reads it.
-	useRegisterSession: () => ({ binding: { status: 'unbound' }, expected: {} }),
+	useRegisterSession: () => ({
+		binding: { status: 'unbound' },
+		expected: {},
+		state: { kind: 'unbound', ownsCount: false },
+	}),
 }));
 jest.mock('../contexts/current-order/context', () => ({
 	useCurrentOrderOptional: () => undefined,

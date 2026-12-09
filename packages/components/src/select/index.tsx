@@ -14,7 +14,7 @@ import {
 	SelectMultiTrigger,
 	SelectMultiValue,
 } from './select-multi';
-import { fieldBox } from '../field-box';
+import { fieldBox, type InvalidAria } from '../field-box';
 import { Icon } from '../icon';
 import {
 	AnchoredOverlay,
@@ -101,7 +101,7 @@ const SELECT_FACE = 'flex-row items-center justify-between gap-2 px-3 py-2 [&>sp
  * `tone="attention"` draws a changed value's box (a staged hand-over); open and disabled still win.
  * A multi-select trigger ignores it.
  */
-type SelectTriggerProps = SelectPrimitive.TriggerProps & { tone?: 'attention' };
+type SelectTriggerProps = SelectPrimitive.TriggerProps & InvalidAria & { tone?: 'attention' };
 
 function SelectTrigger({
 	className,
@@ -130,8 +130,8 @@ function SelectTrigger({
 /** The single select's field box, lit while its list is open. */
 function SingleSelectTrigger({ className, tone, ...props }: SelectTriggerProps) {
 	const { open } = SelectPrimitive.useRootContext();
-	const state = props.disabled ? 'disabled' : open ? 'open' : (tone ?? 'rest');
-	return <SelectPrimitiveTrigger className={cn(fieldBox({ state }), className)} {...props} />;
+	const box = fieldBox({ disabled: props.disabled, invalid: props['aria-invalid'], open, tone });
+	return <SelectPrimitiveTrigger className={cn(box, className)} {...props} />;
 }
 
 /**
@@ -371,10 +371,10 @@ type OptionSelectProps = Omit<SelectSingleRootProps, 'children' | 'onValueChange
 	valueClassName?: string;
 	/** The trigger's testID; each option takes `${triggerTestID}-option-${value}`. */
 	triggerTestID?: string;
-	/** The root takes no aria props, so a field's label reference goes to the trigger. */
+	/** The root takes no aria props, so a field's label reference and its error go to the trigger. */
 	'aria-labelledby'?: string;
 	portalHost?: string;
-};
+} & InvalidAria;
 
 function OptionSelect({
 	options,
@@ -388,6 +388,7 @@ function OptionSelect({
 	valueClassName,
 	triggerTestID,
 	'aria-labelledby': labelledBy,
+	'aria-invalid': invalid,
 	portalHost,
 	...props
 }: OptionSelectProps) {
@@ -411,6 +412,7 @@ function OptionSelect({
 				tone={tone}
 				disabled={props.disabled}
 				aria-labelledby={labelledBy}
+				aria-invalid={invalid}
 			>
 				<SelectValue className={valueClassName} placeholder={placeholder} />
 			</SelectTrigger>

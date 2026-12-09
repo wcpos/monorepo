@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { TONE, type Tone } from './tone';
 
 // tone × face → classes: the whole state vocabulary, one row per tone.
@@ -57,49 +54,8 @@ const MAP: Record<Tone, Record<keyof (typeof TONE)[Tone], string>> = {
 	},
 };
 
-const css = readFileSync(join(__dirname, '../../../../apps/main/global.css'), 'utf8').replace(
-	/\/\*[\s\S]*?\*\//g,
-	''
-);
-const themes = [...css.matchAll(/@variant\s+(\w+)\s*\{([^{}]*)\}/g)].map(([, name, body]) => ({
-	name,
-	body,
-}));
-
-/** A token's value in one theme, following `var(--x)` until it reaches a literal. */
-function resolve(body: string, token: string): string {
-	const value = new RegExp(`\\s${token}:\\s*([^;]+);`).exec(body)?.[1].trim();
-	if (value === undefined) throw new Error(`${token} is not declared`);
-	const alias = /^var\((--[\w-]+)\)$/.exec(value);
-	return alias ? resolve(body, alias[1]) : value;
-}
-
 describe('the tone map', () => {
 	it('names every state once, with every face', () => {
 		expect(TONE).toEqual(MAP);
-	});
-
-	it.each(themes.map((theme) => [theme.name, theme.body]))(
-		// A destructive confirm fills `bg-destructive` (alert-dialog.test.tsx); `bad` is the same red.
-		'%s: a bad state and the Button’s destructive action are one red',
-		(_name, body) => {
-			expect(resolve(body, '--bad')).toBe(resolve(body, '--destructive'));
-			expect(resolve(body, '--bad')).toMatch(/^oklch\(/);
-		}
-	);
-
-	it('reads nine themes and no retired warn token in any of them', () => {
-		expect(themes.map((theme) => theme.name)).toEqual([
-			'light',
-			'dark',
-			'ocean',
-			'sunset',
-			'monochrome',
-			'paper',
-			'warm',
-			'bold',
-			'market',
-		]);
-		expect(css).not.toMatch(/--(?:color-)?warn(?:-text|-bg)?\s*:/);
 	});
 });

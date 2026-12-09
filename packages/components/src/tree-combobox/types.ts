@@ -1,5 +1,6 @@
 import type { FlatTreeItem, HierarchicalOption, HierarchyConfig } from './use-hierarchy';
 import type { Option } from '../combobox/types';
+import type { InvalidAria } from '../field-box';
 
 // --- Root props ---
 
@@ -13,7 +14,7 @@ type TreeComboboxBaseProps<T = undefined> = {
 	expandedIds?: string[];
 	onExpandChange?: (ids: string[]) => void;
 	onOpenChange?: (open: boolean) => void;
-};
+} & InvalidAria;
 
 export type TreeComboboxSingleProps<T = undefined> = TreeComboboxBaseProps<T> & {
 	multiple?: false;

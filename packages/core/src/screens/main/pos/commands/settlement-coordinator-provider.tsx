@@ -105,7 +105,8 @@ export function SettlementCoordinatorProvider() {
 				settleOpenOrder(
 					{
 						...latest(),
-						write: (document, changes) => writeOrderChanges(manager, { document, changes }),
+						write: (document, changes) =>
+							writeOrderChanges(manager, { document, changes, registerId }),
 					},
 					...args
 				),

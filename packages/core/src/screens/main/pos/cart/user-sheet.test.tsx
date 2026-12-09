@@ -946,7 +946,11 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 			'../../../../services/register-session/register-state'
 		);
 		const facts = {
-			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			binding: {
+				status: mockDrawer.binding.status,
+				failed: false,
+				retrying: (mockDrawer.binding as { retrying?: false | 'none' }).retrying ?? false,
+			},
 			sessionsOn: true,
 			loaded: mockDrawer.loaded,
 			session: mockDrawer.session,
@@ -1387,15 +1391,65 @@ describe('switch confirmations and guards', () => {
 			mockDrawer.countingHere = previous;
 		}
 	});
-	// Pins today's sheet, unruled: the cart treats this as the till's own count (#2016) and asks for
-	// the count pane, while the sheet reads only the count mark, which went with the close.
-	it('a close the store refused back at counting reads as open here: register door, rows free', () => {
+	// Row 10 of the register state table. Paul, 2026-12-08, asked whether the cashier sheet should
+	// follow the cart when a close is refused while another till's count is in progress: "A". The
+	// cart treats it as this till's count (#2016); the sheet shows the count in progress and holds
+	// its rows, as for this till's own count (row 9).
+	it.each([
+		['row 9: this till counting', { countingHere: true }],
+		['row 9: this till counting, a close refused', { countingHere: true, refusedClose: true }],
+		['row 10: a close the store refused back at counting', { refusedClose: true }],
+	])('%s: shows the count in progress and holds the cashier rows', (_label, facts) => {
 		const previous = mockDrawer;
+		const timezone = mockStoreTimezone;
+		mockStoreTimezone = 'UTC';
 		mockDrawer = {
 			...mockDrawer,
 			session: { ...mockDrawer.session!, status: 'counting' },
 			countingHere: false,
-			refusedClose: true,
+			countingBy: { id: 7, name: 'Cashier', at: '2026-10-30T13:05:00Z' },
+			...facts,
+		} as typeof mockDrawer;
+		const onOpenRegister = jest.fn();
+		try {
+			render(<UserSheet open onOpenChange={jest.fn()} onOpenRegister={onOpenRegister} />);
+			expect(screen.getByTestId('user-sheet-drawer-verbs').textContent).toBe(
+				'Counting since 13:05 · back to the count'
+			);
+			expect(screen.getByTestId('user-sheet-user-other').getAttribute('aria-disabled')).toBe(
+				'true'
+			);
+			expect(screen.getByTestId('user-sheet-switch-user').textContent).toContain(
+				'Finish or abandon the count first'
+			);
+			for (const id of ['user-sheet-store-switch', 'user-sheet-register-switch'])
+				expect(screen.getByTestId(id).getAttribute('aria-disabled')).not.toBe('true');
+			fireEvent.click(screen.getByTestId('user-sheet-drawer'));
+			expect(onOpenRegister).toHaveBeenLastCalledWith('count');
+		} finally {
+			mockDrawer = previous;
+			mockStoreTimezone = timezone;
+		}
+	});
+	// Row 10's neighbours keep the open verbs, the register door and free rows: rows 8, 11 and 12,
+	// and a refused close at counting while a directory retry runs (the gate, row 1).
+	it.each([
+		['row 8: a close refused back at open', { status: 'open' }, { refusedClose: true }],
+		['row 11: another till counting', { status: 'counting' }, {}],
+		['row 12: closed, closure unwritten', { status: 'closed' }, {}],
+		['row 12: closed, close refused', { status: 'closed' }, { refusedClose: true }],
+		[
+			'a refused close at counting while a directory retry runs',
+			{ status: 'counting' },
+			{ refusedClose: true, binding: { ...mockDrawer.binding, retrying: 'none' } },
+		],
+	])('%s: open verbs, register door, rows free', (_label, session, facts) => {
+		const previous = mockDrawer;
+		mockDrawer = {
+			...mockDrawer,
+			session: { ...mockDrawer.session!, ...session },
+			countingHere: false,
+			...facts,
 		} as typeof mockDrawer;
 		const onOpenRegister = jest.fn();
 		try {

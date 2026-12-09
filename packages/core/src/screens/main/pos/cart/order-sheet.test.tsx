@@ -108,8 +108,8 @@ jest.mock('@wcpos/query', () => ({
 	useQueryRuntime: () => ({ engine: { write: mockDelete } }),
 	useRecordField: (record: unknown, select: (value: unknown) => unknown) => select(record),
 }));
-jest.mock('@wcpos/query/register-session', () => ({
-	getCurrentBoundRegisterId: () => undefined,
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
 }));
 jest.mock('../../hooks/mutations/use-local-mutation', () => ({}));
 jest.mock('../../hooks/use-storage-health', () => ({

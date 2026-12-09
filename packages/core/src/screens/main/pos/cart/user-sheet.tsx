@@ -183,16 +183,26 @@ export function DrawerTile({ label }: { label: string }) {
 	);
 }
 
+/**
+ * The sheet shows a count in progress and holds its cashier rows for this till's count (the count
+ * mark, row 9) and for a close the store refused back at counting (row 10): the cart treats that as
+ * this till's count too (Paul, 2026-12-08). The count mark stays the read for row 9: the derived
+ * state differs from it mid-abandon (#4054).
+ */
+const countInProgress = ({ countingHere, state }: ReturnType<typeof useRegisterSession>) =>
+	countingHere || (state.kind === 'own-count' && state.status === 'counting' && state.refused);
+
 function DrawerDoor({ onOpen, busy }: { onOpen: () => void; busy: boolean }) {
 	const { registers, registerName } = useRegisterBinding();
 	const { visible, figure, openerLine } = useDrawerFigure(
 		registers.length > 1 ? registerName : undefined
 	);
-	const { session, countingHere, countingBy } = useRegisterSession();
+	const registerSession = useRegisterSession();
+	const { session, countingBy } = registerSession;
 	const { timezone } = useStoreDay();
 	const t = useT();
 	if (!visible) return null;
-	const verbs = countingHere
+	const verbs = countInProgress(registerSession)
 		? t('register.drawer_counting_back', {
 				time: countingBy?.at
 					? formatDate(convertUTCStringToLocalDate(countingBy.at), 'HH:mm', zoneOptions(timezone))
@@ -503,7 +513,9 @@ export function UserSheet({
 	const { total } = useSalesToday();
 	const { format } = useCurrencyFormat();
 	const paying = usePaymentInFlight();
-	const { countingHere, session, loaded, actions, binding, allowed } = useRegisterSession();
+	const registerSession = useRegisterSession();
+	const { session, loaded, actions, binding, allowed } = registerSession;
+	const counting = countInProgress(registerSession);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const displayName = useDocField(wpCredentials, (value) => value.display_name) as string;
 	const { handleSwitchStore, isSwitching } = useSwitchStore();
@@ -724,7 +736,7 @@ export function UserSheet({
 								</View>
 								<DrawerDoor
 									busy={busy}
-									onOpen={() => openRegister(countingHere ? 'count' : 'register')}
+									onOpen={() => openRegister(counting ? 'count' : 'register')}
 								/>
 							</Suspense>
 							<AwaitingStore />
@@ -738,7 +750,7 @@ export function UserSheet({
 							<View testID="user-sheet-switch-user">
 								<View className="h-band border-border mt-2 flex-row items-center justify-between border-b px-2.5">
 									<Text variant="caption">{t('register.hand_the_till_to')}</Text>
-									{countingHere && !paying && (
+									{counting && !paying && (
 										<Text variant="key">{t('register.finish_count_first')}</Text>
 									)}
 								</View>
@@ -746,7 +758,7 @@ export function UserSheet({
 									<UserRows
 										busy={busy}
 										hold={paying}
-										counting={countingHere}
+										counting={counting}
 										registerId={binding.registerId}
 										onChoose={setRequest}
 									/>

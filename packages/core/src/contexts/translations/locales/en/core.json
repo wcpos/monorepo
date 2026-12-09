@@ -1494,6 +1494,7 @@
 	"settings.setup_unsure": "Test needed",
 	"settings.setup_unknown": "No connection",
 	"settings.setup_notprinter": "Office printer",
+	"settings.setup_use_anyway": "Use it anyway",
 	"settings.setup_scanning_sources": "USB, Bluetooth and Wi-Fi",
 	"settings.setup_scanning_sources_web": "Wi-Fi",
 	"settings.setup_scanning_sources_native": "Wi-Fi, Bluetooth and USB (Epson and Star)",

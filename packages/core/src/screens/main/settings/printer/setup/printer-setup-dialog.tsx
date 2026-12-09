@@ -239,6 +239,7 @@ export function PrinterSetupDialog({
 		setup_trouble_unresponsive: t('settings.setup_trouble_unresponsive'),
 		setup_unknown: t('settings.setup_unknown'),
 		setup_unsure: t('settings.setup_unsure'),
+		setup_use_anyway: t('settings.setup_use_anyway'),
 		setup_which_printer: t('settings.setup_which_printer'),
 		setup_width_32: t('settings.setup_width_32'),
 		setup_width_42: t('settings.setup_width_42'),
@@ -363,7 +364,7 @@ export function PrinterSetupDialog({
 	};
 	const cards = found.map((p) => {
 		const status = classifyPrinter(p, platform);
-		return (
+		const item = (
 			<ListItem
 				key={p.address}
 				testID={`printer-setup-result-${p.address}`}
@@ -395,6 +396,19 @@ export function PrinterSetupDialog({
 				</View>
 			</ListItem>
 		);
+		if (status !== 'notprinter' && status !== 'unknown') return item;
+		// The label is a guess the cashier may overrule; the row stays disabled, the button beside it.
+		return (
+			<View key={p.address} className="gap-2">
+				{item}
+				{links(
+					action(`use-anyway-${p.address}`, () => flow.selectAnyway(p), {
+						disabled: printerBusy,
+						label: words.setup_use_anyway,
+					})
+				)}
+			</View>
+		);
 	});
 	const headline = (
 		<View className="gap-0.5">
@@ -415,7 +429,8 @@ export function PrinterSetupDialog({
 	const row = (...items: React.ReactNode[]) => (
 		<View className="flex-row flex-wrap items-center gap-2">{items}</View>
 	);
-	const selectedPrintable = selected && printable.some((p) => p.address === selected.address);
+	const selectedPrintable =
+		selected && (flow.state.usedAnyway || printable.some((p) => p.address === selected.address));
 	const printButton =
 		selectedPrintable &&
 		action('setup_print_test', () => void flow.testPrint(), {

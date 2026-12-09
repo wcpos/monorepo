@@ -10,6 +10,7 @@ import { useT } from '@wcpos/core/contexts/translations';
 import { registerEngineScopeSwitcher } from '@wcpos/core/contexts/app-state/engine-scope-port';
 import { useLocale } from '@wcpos/core/hooks/use-locale';
 import { useSiteInfo } from '@wcpos/core/hooks/use-site-info';
+import { useSiteTransport } from '@wcpos/core/hooks/use-site-transport';
 import { useUpdateRequired } from '@wcpos/core/hooks/use-update-required';
 import { useUserValidation } from '@wcpos/core/hooks/use-user-validation';
 import { OnlineStatusLogger } from '@wcpos/core/screens/main/components/online-status/online-status-logger';
@@ -48,10 +49,10 @@ import { setStoreCalculatedCouponTypes } from '../../lib/store-calculated-coupon
 import {
 	createAppSyncEngine,
 	createSessionFetcherOptions,
-	runLegacyInventory,
 	switchAppEngineScope,
 } from '../../lib/create-app-engine';
 import { recordScopeOpened, type ScopeHistoryDatabase } from '../../lib/legacy-scope-history';
+import { runLegacyInventory } from '../../lib/legacy-scope-inventory';
 import {
 	registryScopeIdentities,
 	type ScopeRegistryDatabase,
@@ -138,14 +139,7 @@ function AppStack() {
 	const wcposApiUrl = useDocField(site, (value) => value.wcpos_api_url) as string;
 	const storeID = useDocField(store, (value) => value.id) as number;
 	const cashierID = useDocField(wpCredentials, (value) => value.id) as number;
-	const useJwtAsParam = useDocField(site, (value) => value.use_jwt_as_param) as boolean;
-	const useRestRouteParamField = useDocField(
-		site,
-		(value) => value.use_rest_route_param
-	) as boolean;
-	const useCacheBuster = useDocField(site, (value) => value.use_cache_buster) as boolean;
-	const useProtocolHeaders = useDocField(site, (value) => value.use_protocol_headers) as boolean;
-	const useInstanceHeader = useDocField(site, (value) => value.use_instance_header) as boolean;
+	const transport = useSiteTransport(site);
 	const wcposVersion = useDocField(site, (value) => value.wcpos_version) as string;
 
 	// The credentials DOCUMENT is a stable identity; the engine reads the JWT
@@ -181,32 +175,14 @@ function AppStack() {
 						wcpos_api_url: wcposApiUrl,
 						wp_api_url: wpApiUrl,
 						wcpos_version: wcposVersion,
-						use_jwt_as_param: useJwtAsParam,
-						use_rest_route_param: useRestRouteParamField,
-						use_cache_buster: useCacheBuster,
-						use_protocol_headers: useProtocolHeaders,
-						use_instance_header: useInstanceHeader,
+						...transport,
 					},
 					credentialsTokenOwner(wpCredentials),
 					t('auth.session_renewed_automatically')
 				),
 				scope: { site: wpApiUrl, storeId: storeID, cashierId: cashierID },
 			}),
-		[
-			site,
-			wpApiUrl,
-			wcposApiUrl,
-			storeID,
-			cashierID,
-			useJwtAsParam,
-			useRestRouteParamField,
-			useCacheBuster,
-			wcposVersion,
-			useProtocolHeaders,
-			useInstanceHeader,
-			wpCredentials,
-			t,
-		]
+		[site, wpApiUrl, wcposApiUrl, storeID, cashierID, transport, wcposVersion, wpCredentials, t]
 	);
 
 	React.useEffect(() => {

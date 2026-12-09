@@ -19,7 +19,7 @@ import {
 	redactSensitiveText,
 } from '@wcpos/utils/logger';
 import { ERROR_CATALOGUE, ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { toPreambleSite } from '@wcpos/utils/request-preamble';
+import { siteTransportOf, toPreambleSite } from '@wcpos/utils/request-preamble';
 import { deriveSyntheticPathBase, deriveSyntheticPathRoot } from '@wcpos/utils/rest-transport';
 import { useDocField } from '@wcpos/query';
 import {
@@ -107,9 +107,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 	const siteUrl = site.url;
 	const apiUrl = site.wcpos_api_url;
 	const wpApiUrl = site.wp_api_url;
-	const useJwtAsParam = site.use_jwt_as_param;
-	const useRestRouteParam = site.use_rest_route_param;
-	const useProtocolHeaders = site.use_protocol_headers ?? false;
+	const transport = React.useMemo(() => siteTransportOf(site), [site]);
 	const wcposVersion = site.wcpos_version;
 
 	// Get userDB and user for store merging
@@ -124,9 +122,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 			site: {
 				wcpos_api_url: apiUrl,
 				wp_api_url: wpApiUrl,
-				use_jwt_as_param: useJwtAsParam,
-				use_rest_route_param: useRestRouteParam,
-				use_protocol_headers: useProtocolHeaders,
+				...transport,
 				wcpos_version: wcposVersion,
 				url: siteUrl,
 			},
@@ -136,9 +132,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 	}, [
 		apiUrl,
 		wpApiUrl,
-		useJwtAsParam,
-		useRestRouteParam,
-		useProtocolHeaders,
+		transport,
 		wcposVersion,
 		siteUrl,
 		userId,
@@ -227,7 +221,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 						context: {
 							userId,
 							siteUrl,
-							useJwtAsParam,
+							useJwtAsParam: transport.use_jwt_as_param,
 						},
 					});
 
@@ -391,9 +385,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 		httpClient,
 		apiUrl,
 		wpApiUrl,
-		useJwtAsParam,
-		useRestRouteParam,
-		useProtocolHeaders,
+		transport,
 		wcposVersion,
 		siteUrl,
 		userId,
