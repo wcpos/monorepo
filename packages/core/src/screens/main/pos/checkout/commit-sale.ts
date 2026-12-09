@@ -7,7 +7,6 @@ import {
 	type ActionRefusal,
 	dispatchAction,
 	TENDER_COMMIT_EVENT,
-	TENDER_GUARD_IDS,
 } from '../../../../extensions/actions';
 import { conditionRules } from '../conditions/evaluate';
 import { countConditionsInSlot } from '../conditions/snapshot';
@@ -117,7 +116,6 @@ export function commitSale<R>(
 		// The event leaves its result open; a non-refusal is the bottom handler's own return.
 		return dispatchAction({
 			event: TENDER_COMMIT_EVENT,
-			requiredGuards: TENDER_GUARD_IDS,
 			token: queue.dispatchToken,
 			ctx: ctx.actionCtx,
 			input: {

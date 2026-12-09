@@ -17,7 +17,6 @@ import {
 	dispatchAction,
 	isActionRefusal,
 	ORDER_VOID_EVENT,
-	ORDER_VOID_GUARD_IDS,
 	presentActionRefusal,
 } from '../../../../extensions/actions';
 import { getTerminalPaymentsService } from '../../../../services/terminal-payments';
@@ -160,7 +159,6 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 				voidedIn = sessionId;
 				return dispatchAction({
 					event: ORDER_VOID_EVENT,
-					requiredGuards: ORDER_VOID_GUARD_IDS,
 					token: queue.dispatchToken,
 					ctx,
 					input: {
