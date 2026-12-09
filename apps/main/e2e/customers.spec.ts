@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 import { LOADED_COUNT_TEST_ID } from './catalogue-readiness';
 import {
+	ensureRegisterOpen,
 	getStoreUrl,
 	getStoreVariant,
 	navigateToPage,
@@ -16,6 +17,10 @@ import {
 } from './search-probe';
 
 async function openAddCartItemsMenu(page: Page) {
+	// The cart renders only behind an open till; a peer shard may have closed the
+	// shared register since the suite opened it (run 48197188337 shard 4 read the
+	// open-register card and its count keypad where the cart should have been).
+	await ensureRegisterOpen(page);
 	const menuButton = page.getByTestId('add-cart-item-menu');
 	await expect(menuButton).toBeVisible({ timeout: 15_000 });
 	await menuButton.click();
@@ -28,6 +33,8 @@ test.describe('Customers in POS', () => {
 	test('opens the customer picker from the name and the address editor from the pin', async ({
 		posPage: page,
 	}) => {
+		// Same till rule as `openAddCartItemsMenu`: the customer chip is part of the cart.
+		await ensureRegisterOpen(page);
 		const customerPill = page.getByTestId('cart-customer-name');
 		await expect(customerPill).toBeVisible({ timeout: 15_000 });
 		// The chip is a dropdown: a tap swaps in the picker (its trigger replaces the chip).
