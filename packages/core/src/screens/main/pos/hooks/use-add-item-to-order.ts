@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { v4 as uuidv4 } from 'uuid';
 
-import { calculateCartLine, type CartConfig } from '@wcpos/order-math';
+import { calculateCartLine, type CartConfig, requantifyLineItem } from '@wcpos/order-math';
 import { type EngineRecord, inOpenOrdersScope, useDocField, useQueryRuntime } from '@wcpos/query';
 import { isMiscProductLine, POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { birthOrder, documentRecordId, findBirthState } from '@wcpos/query/mutations';
@@ -134,11 +134,9 @@ export const useAddItemToOrder = () => {
 			const match = matches[0];
 			// The merge recomputes an EXISTING line, so an unreadable price basis is
 			// reachable here in a way it is not for a line the POS has just authored.
-			const { line: merged, warnings } = calculateCartLine(
-				{
-					kind: 'line_item',
-					line: { ...match, quantity: (match.quantity ?? 0) + (lineItem.quantity ?? 1) },
-				},
+			const { line: merged, warnings } = requantifyLineItem(
+				match,
+				(match.quantity ?? 0) + (lineItem.quantity ?? 1),
 				cartConfig
 			);
 			reportEngineWarnings(warnings, { orderId, site: 'useAddItemToOrder' });

@@ -1,0 +1,270 @@
+{
+	"issue": "wcpos/monorepo#4127",
+	"base_commit": "b0685b4fb8c2238c376cdcb057fdd8d4079cb1d7",
+	"rule": "In a store where prices include tax, a line item with stored quantity > 0 whose stored ex-tax subtotal differs by more than 10^-(rounding precision - 1) from the ex-tax subtotal its POS price P gives at that quantity under the current tax config, and from the one its POS regular price gives when that differs (a legacy/server-shape line stores the latter), keeps its stored unit net round_half_up(subtotal / quantity, rounding precision) on a quantity change, a non-price edit, a merge, a split and the coupon reset (whose coupon base is then the stored subtotal + subtotal_tax); otherwise everything is derived from P as before.",
+	"rates": {
+		"1": {"rate":"7","class":"standard","compound":false,"order":1},
+		"2": {"rate":"19","class":"standard","compound":false,"order":1},
+		"3": {"rate":"5","class":"standard","compound":false,"order":1},
+		"4": {"rate":"3","class":"standard","compound":false,"order":2}
+	},
+	"vectors": [
+		{
+			"id": "Q1",
+			"description": "P 9.99 qty 1 created at 7%, moved to 19%, quantity edit 1 to 2",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.336449,"subtotal":"18.672898","total":"18.672898","subtotal_tax":"3.55","total_tax":"3.55","taxes":[{"id":2,"subtotal":"3.547851","total":"3.547851"}]}],
+			"base_subtotal": "16.789916"
+		},
+		{
+			"id": "Q2",
+			"description": "Q1's result, quantity edit 2 to 1",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"sequence","steps":[{"kind":"quantity","quantity":2},{"kind":"quantity","quantity":1}]},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]}],
+			"base_subtotal": "8.394958"
+		},
+		{
+			"id": "Q3",
+			"description": "Q1 then Q2 at 19%, then retaxLine back to 7%: the original gross 9.99 comes back",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"sequence","steps":[{"kind":"quantity","quantity":2},{"kind":"quantity","quantity":1},{"kind":"retax","rates":[1]}]},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"0.65","total_tax":"0.65","taxes":[{"id":1,"subtotal":"0.653551","total":"0.653551"}]}],
+			"base_subtotal": "8.394958"
+		},
+		{
+			"id": "Q4",
+			"description": "Q1's result moved back to 7%, then quantity edit 2 to 3: stored 18.672898 vs P-net 18.672897 is inside tolerance, so the P path",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"sequence","steps":[{"kind":"quantity","quantity":2},{"kind":"retax","rates":[1]},{"kind":"quantity","quantity":3}]},
+			"expected": [{"quantity":3,"price":9.336449,"subtotal":"28.009346","total":"28.009346","subtotal_tax":"1.96","total_tax":"1.96","taxes":[{"id":1,"subtotal":"1.960654","total":"1.960654"}]}]
+		},
+		{
+			"id": "Q5",
+			"description": "Q1's stored line (qty 1 at 19%), a name-only change",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"changes","changes":{"name":"x"}},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]}],
+			"base_subtotal": "8.394958"
+		},
+		{
+			"id": "M1",
+			"description": "moved line qty 1 at 19%, cart merge adds 1",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"merge","add":1},
+			"expected": [{"quantity":2,"price":9.336449,"subtotal":"18.672898","total":"18.672898","subtotal_tax":"3.55","total_tax":"3.55","taxes":[{"id":2,"subtotal":"3.547851","total":"3.547851"}]}],
+			"base_subtotal": "16.789916"
+		},
+		{
+			"id": "S1",
+			"description": "P 9.99 qty 3 created at 7%, moved to 19%, split",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":3,"price":9.336449,"subtotal":"28.009346","total":"28.009346","subtotal_tax":"5.32","total_tax":"5.32","taxes":[{"id":2,"subtotal":"5.321776","total":"5.321776"}]},
+			"operation": {"kind":"split"},
+			"expected": [
+				{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+				{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+				{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]}
+			],
+			"base_subtotal": "8.394958"
+		},
+		{
+			"id": "S2",
+			"description": "P 9.99 qty 2.5 created at 7%, moved to 19%, split into 1, 1, 0.5",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":2.5,"price":9.336449,"subtotal":"23.341122","total":"23.341122","subtotal_tax":"4.43","total_tax":"4.43","taxes":[{"id":2,"subtotal":"4.434813","total":"4.434813"}]},
+			"operation": {"kind":"split"},
+			"expected": [
+				{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+				{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+				{"quantity":0.5,"price":9.336449,"subtotal":"4.668225","total":"4.668225","subtotal_tax":"0.89","total_tax":"0.89","taxes":[{"id":2,"subtotal":"0.886963","total":"0.886963"}]}
+			],
+			"base_subtotal": "8.394958"
+		},
+		{
+			"id": "R1",
+			"description": "as Q1 with tax rounded at subtotal",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":true,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.773925","total_tax":"1.773925","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.336449,"subtotal":"18.672898","total":"18.672898","subtotal_tax":"3.547851","total_tax":"3.547851","taxes":[{"id":2,"subtotal":"3.547851","total":"3.547851"}]}],
+			"base_subtotal": "16.789916"
+		},
+		{
+			"id": "T2",
+			"description": "P 10.50 qty 1 created at 5%, moved to 5% + 3%, quantity edit 1 to 2",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[3],"rates_now":[3,4]},
+			"stored": {"pos_price":"10.50","tax_status":"taxable","quantity":1,"price":10,"subtotal":"10","total":"10","subtotal_tax":"0.8","total_tax":"0.8","taxes":[{"id":3,"subtotal":"0.500000","total":"0.500000"},{"id":4,"subtotal":"0.300000","total":"0.300000"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":10,"subtotal":"20","total":"20","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":3,"subtotal":"1.000000","total":"1.000000"},{"id":4,"subtotal":"0.600000","total":"0.600000"}]}],
+			"base_subtotal": "19.444444"
+		},
+		{
+			"id": "E1",
+			"description": "prices exclude tax: P 9.99 qty 1 created at 7%, moved to 19%, quantity edit 1 to 2",
+			"anchored": false,
+			"config": {"prices_include_tax":false,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.99,"subtotal":"9.99","total":"9.99","subtotal_tax":"1.9","total_tax":"1.9","taxes":[{"id":2,"subtotal":"1.898100","total":"1.898100"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.99,"subtotal":"19.98","total":"19.98","subtotal_tax":"3.8","total_tax":"3.8","taxes":[{"id":2,"subtotal":"3.796200","total":"3.796200"}]}]
+		},
+		{
+			"id": "U1",
+			"description": "P 9.99 created at 19%, never moved, quantity edit 1 to 2",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.595042","total":"1.595042"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":8.394958,"subtotal":"16.789916","total":"16.789916","subtotal_tax":"3.19","total_tax":"3.19","taxes":[{"id":2,"subtotal":"3.190084","total":"3.190084"}]}]
+		},
+		{
+			"id": "X1",
+			"description": "tax_status none, created at 7%, moved to 19%, quantity edit 1 to 2",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"none","quantity":1,"price":9.99,"subtotal":"9.99","total":"9.99","subtotal_tax":"0","total_tax":"0","taxes":[]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.99,"subtotal":"19.98","total":"19.98","subtotal_tax":"0","total_tax":"0","taxes":[]}]
+		},
+		{
+			"id": "V1",
+			"description": "created at 7%, customer becomes VAT exempt (rates still 7%), quantity edit 1 to 2",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":true,"rates_at_create":[1],"rates_now":[1]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"0","total_tax":"0","taxes":[]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.336449,"subtotal":"18.672897","total":"18.672897","subtotal_tax":"0","total_tax":"0","taxes":[]}]
+		},
+		{
+			"id": "P1",
+			"description": "Q1's stored line (qty 1 at 19%), a price edit to 12 is always from P",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"changes","changes":{"price":12}},
+			"expected": [{"quantity":1,"price":10.084034,"subtotal":"10.084034","total":"10.084034","subtotal_tax":"1.92","total_tax":"1.92","taxes":[{"id":2,"subtotal":"1.915966","total":"1.915966"}]}]
+		},
+		{
+			"id": "C1",
+			"description": "Q1's stored line (qty 1 at 19%), coupon reset with no active coupon lines copies the subtotal fields",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"coupon_reset","coupons":[]},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]}],
+			"expected_coupon_lines": [],
+			"base_total": "8.394958"
+		},
+		{
+			"id": "C2",
+			"description": "Q1's stored line (qty 1 at 19%), one active 10% percent coupon",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"8.403676","subtotal_tax":"1.77","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.773925","total":"1.596698"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.93","discount_tax":"0.18"}],
+			"base_total": "7.554622"
+		},
+		{
+			"id": "C3",
+			"description": "untouched line created at 19%, one active 10% percent coupon",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.595042","total":"1.595042"}]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":8.394958,"subtotal":"8.394958","total":"7.554622","subtotal_tax":"1.6","total_tax":"1.44","taxes":[{"id":2,"subtotal":"1.595042","total":"1.435378"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.84","discount_tax":"0.16"}]
+		},
+		{
+			"id": "C4",
+			"description": "Q1's stored line (qty 1 at 19%), one active 10% percent coupon; expected values match a real server response (captured 2026-12-09)",
+			"anchored": true,
+			"server_capture": {"woocommerce_pos_sha":"a490fbc524b5a6f66db9ed925ae8514fec1b558b","woocommerce_pos_pro":"not loaded (free write path only)","woocommerce_version":"10.4.3","endpoint":"POST /wcpos/v2/push/orders (create), X-WCPOS-Protocol 3","store":{"prices_include_tax":true,"price_num_decimals":2,"tax_round_at_subtotal":false,"base_country":"DE","rates":[{"server_id":9,"rate":"7.0000","country":"US","order":1},{"server_id":10,"rate":"19.0000","country":"DE","order":2}],"coupon":{"discount_type":"percent","amount":10}}},
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[1],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.336449,"subtotal":"9.336449","total":"9.336449","subtotal_tax":"1.77","total_tax":"1.77","taxes":[{"id":2,"subtotal":"1.773925","total":"1.773925"}]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":9.336449,"subtotal":"9.336449","total":"8.403676","subtotal_tax":"1.77","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.773925","total":"1.596698"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.93","discount_tax":"0.18"}],
+			"base_total": "7.554622"
+		},
+		{
+			"id": "D1",
+			"description": "legacy shape (subtotal from regular 10.00, total from P 8.00), unmoved at 19%, quantity 1 to 2: today's output",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","shape":"legacy","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"1.6","total_tax":"1.28","taxes":[{"id":2,"subtotal":"1.596639","total":"1.277311"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":6.722689,"subtotal":"13.445378","total":"13.445378","subtotal_tax":"2.55","total_tax":"2.55","taxes":[{"id":2,"subtotal":"2.554622","total":"2.554622"}]}]
+		},
+		{
+			"id": "D2",
+			"description": "app shape P 8.00 (regular 10.00) created at 19%, moved to 7%, quantity 1 to 2",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[1]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"6.722689","total":"6.722689","subtotal_tax":"0.47","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.470588","total":"0.470588"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":6.722689,"subtotal":"13.445378","total":"13.445378","subtotal_tax":"0.94","total_tax":"0.94","taxes":[{"id":1,"subtotal":"0.941176","total":"0.941176"}]}],
+			"base_subtotal": "14.953271"
+		},
+		{
+			"id": "C5",
+			"description": "app shape P 8.00 (regular 10.00), unmoved at 19%, one active 10% percent coupon: today's output",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"6.722689","total":"6.722689","subtotal_tax":"1.28","total_tax":"1.28","taxes":[{"id":2,"subtotal":"1.277311","total":"1.277311"}]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":6.722689,"subtotal":"6.722689","total":"6.05042","subtotal_tax":"1.28","total_tax":"1.15","taxes":[{"id":2,"subtotal":"1.277311","total":"1.149580"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.67","discount_tax":"0.13"}]
+		},
+		{
+			"id": "C6",
+			"description": "D2's stored line (moved to 7%), one active 10% percent coupon: the coupon base is the stored subtotal + subtotal_tax",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[1]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"6.722689","total":"6.722689","subtotal_tax":"0.47","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.470588","total":"0.470588"}]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":6.722689,"subtotal":"6.722689","total":"6.049792","subtotal_tax":"0.47","total_tax":"0.42","taxes":[{"id":1,"subtotal":"0.470588","total":"0.423485"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.67","discount_tax":"0.05"}],
+			"base_total": "6.728972"
+		},
+		{
+			"id": "Z1",
+			"description": "P 9.99 qty 1, no regular price, created for a zero-rate customer (the shape the #2593 helper used: gross = net, tax 0), moved to the 19% customer, quantity 1 to 2",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[],"rates_now":[2]},
+			"before_move": {"quantity":1,"price":9.99,"subtotal":"9.99","total":"9.99","subtotal_tax":"0","total_tax":"0","taxes":[]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.99,"subtotal":"9.99","total":"9.99","subtotal_tax":"1.9","total_tax":"1.9","taxes":[{"id":2,"subtotal":"1.898100","total":"1.898100"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":9.99,"subtotal":"19.98","total":"19.98","subtotal_tax":"3.8","total_tax":"3.8","taxes":[{"id":2,"subtotal":"3.796200","total":"3.796200"}]}],
+			"base_subtotal": "16.789916"
+		},
+		{
+			"id": "Z2",
+			"description": "P 9.99 qty 1, no regular price, created for a VAT-exempt customer at 19%, moved to the 19% customer, not exempt, quantity 1 to 2: the stored net is the one P gives",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2],"vat_exempt_at_create":true},
+			"before_move": {"quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"0","total_tax":"0","taxes":[]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.595042","total":"1.595042"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":8.394958,"subtotal":"16.789916","total":"16.789916","subtotal_tax":"3.19","total_tax":"3.19","taxes":[{"id":2,"subtotal":"3.190084","total":"3.190084"}]}]
+		}
+	]
+}
