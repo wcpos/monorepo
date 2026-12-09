@@ -15,6 +15,7 @@ import {
 
 import {
 	scopedRegisterId,
+	useBoundRegisterReader,
 	useRegisterBinding,
 	useRegisterBindingSession,
 	useRegisterDirectory,
@@ -255,6 +256,8 @@ it('clears a pointer from another store before asking for a choice', async () =>
 	const view = mount();
 	await waitFor(() => expect(view.result.current.status).toBe('choose'));
 	expect(await readBoundRegister(mockDB, mockSite, mockStoreId)).toBeNull();
+	// The unbind clears the document too, so order writes stamp no register while it asks.
+	expect(renderHook(() => useBoundRegisterReader()).result.current()).toBeNull();
 	expect(logger.info).toHaveBeenCalledWith('Register unbound automatically', {
 		context: { type: 'register.unbound', registerId: 'wrong-store' },
 	});
