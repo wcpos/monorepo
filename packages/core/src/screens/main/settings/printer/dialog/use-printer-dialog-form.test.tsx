@@ -11,6 +11,11 @@ import { usePrinterDialogForm, type VendorDefaults } from './use-printer-dialog-
 import { DEFAULT_FORM_VALUES, nativePrinterSchema, type PrinterFormValues } from '../schema';
 
 const mockMarkSaved = jest.fn();
+const mockTestPrint = jest.fn().mockResolvedValue({ status: null });
+let mockDrawer = { registry: false, caps: { canOpenDrawer: false } };
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => mockDrawer,
+}));
 jest.mock('@wcpos/components/form', () => ({
 	useFormChangeHandler: jest.requireActual('@wcpos/components/form/use-form-change-handler')
 		.useFormChangeHandler,
@@ -26,6 +31,7 @@ jest.mock('@wcpos/components/toast', () => ({ Toast: { show: jest.fn() } }));
 jest.mock('@wcpos/printer', () => ({
 	PrinterService: class {
 		setCloudEnqueueFactory() {}
+		testPrint = mockTestPrint;
 		dispose() {
 			return Promise.resolve();
 		}
@@ -602,5 +608,36 @@ describe('usePrinterDialogForm autosave', () => {
 			{ id: printer.id, reuseByAddress: true }
 		);
 		expect(mockMarkSaved).toHaveBeenCalledWith(['vendor']);
+	});
+});
+
+// #4094: a test print opens no drawer for a registry cashier without open_woocommerce_pos_drawer.
+describe('usePrinterDialogForm test print', () => {
+	beforeAll(() => Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }));
+	it.each([
+		['denied', { registry: true, caps: { canOpenDrawer: false } }, { openDrawer: false }],
+		['a holder', { registry: true, caps: { canOpenDrawer: true } }, undefined],
+		['pre-registry (flag off)', { registry: false, caps: { canOpenDrawer: false } }, undefined],
+	])('%s', async (_label, caps, option) => {
+		mockDrawer = caps;
+		type Form = ReturnType<typeof usePrinterDialogForm>;
+		function Harness({ onForm }: { onForm: (form: Form) => void }) {
+			onForm(
+				usePrinterDialogForm({
+					open: true,
+					schema: nativePrinterSchema,
+					defaultValues,
+					deriveVendorDefaults,
+					printer,
+					printerCount: 1,
+					onClose,
+				})
+			);
+			return null;
+		}
+		let form!: Form;
+		await act(async () => void create(<Harness onForm={(next) => (form = next)} />));
+		await act(async () => form.handleTestPrint());
+		expect(mockTestPrint.mock.lastCall?.[1]).toEqual(option);
 	});
 });

@@ -20,6 +20,7 @@ import { printNeedsLoadedPreview } from './utils/print-needs-loaded-preview';
 import { createCloudEnqueueFactory } from '../hooks/use-cloud-enqueue';
 import { classifyPrintFailure, reportPrintFailure } from '../hooks/use-print/print-failure';
 import { usePaymentGateways } from '../hooks/use-payment-gateways';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { useRestHttpClient } from '../hooks/use-rest-http-client';
 import { convertUTCStringToLocalDate } from '../../../hooks/use-local-date';
 import { useAppState } from '../../../contexts/app-state';
@@ -276,14 +277,20 @@ export function useReceiptDocument({
 	const cloudAwaiting = awaits === true && isOrderBasedCloudProfile(resolvedPrinter ?? undefined);
 	const reportSystemDialog =
 		sessionReport && isOrderBasedCloudProfile(resolvedPrinter ?? undefined);
+	const [printedTo, setPrintedTo] = React.useState<string | null>(null);
+	// Without open_woocommerce_pos_drawer (registry), only the sale's own first receipt keeps the
+	// profile's auto-open: a reprint or a second copy is not a sale and opens no drawer (#4094).
+	const { caps, registry } = useUserCapabilities();
+	const noDrawer =
+		sessionReport || (registry && !caps.canOpenDrawer && (!autoPrintAllowed || printedTo !== null));
 	const printerProfile = React.useMemo(
 		() =>
 			useSystemDialog || reportSystemDialog
 				? undefined
 				: resolvedPrinter
-					? { ...resolvedPrinter, ...(sessionReport ? { autoOpenDrawer: false } : {}) }
+					? { ...resolvedPrinter, ...(noDrawer ? { autoOpenDrawer: false } : {}) }
 					: undefined,
-		[useSystemDialog, reportSystemDialog, resolvedPrinter, sessionReport]
+		[useSystemDialog, reportSystemDialog, resolvedPrinter, noDrawer]
 	);
 	const { print: printReceipt, isPrinting } = usePrint({
 		preparePrint: async () => {
@@ -370,7 +377,6 @@ export function useReceiptDocument({
 		},
 	});
 
-	const [printedTo, setPrintedTo] = React.useState<string | null>(null);
 	const printDestination =
 		(reportSystemDialog ? undefined : resolvedPrinter?.name) ?? t('receipt.print_dialog');
 	// Failures are reported per INVOCATION (the transport rethrows), so a manual print

@@ -1759,3 +1759,61 @@ describe('a headless auto-print (no receipt on screen)', () => {
 		}
 	});
 });
+
+// #4094: without open_woocommerce_pos_drawer, only the sale's own first receipt opens the drawer.
+describe('the auto-open drawer on a print that is not the sale', () => {
+	const seen: unknown[] = [];
+	const asCashier = (version: string, capabilities: string[]) => {
+		mockSession.site.wcpos_version = version;
+		mockSession.wpCredentials.capabilities = capabilities as never[];
+	};
+	const printTwice = async (result: { current: ReturnType<typeof useReceiptDocument> }) => {
+		await act(async () => void (await result.current.print()));
+		await act(async () => void (await result.current.print()));
+	};
+	beforeEach(() => {
+		seen.length = 0;
+		mockAutoPrint = false;
+		mockPrinter = { resolvedPrinter: { name: 'Till printer', autoOpenDrawer: true } };
+		mockPrint.mockImplementation(async () => {
+			seen.push((mockPrintOptions.printerProfile as { autoOpenDrawer?: boolean })?.autoOpenDrawer);
+			return true;
+		});
+		asCashier('2.1.0', []);
+	});
+	afterEach(() => asCashier('plugin', []));
+
+	it("denied: the checkout's first Print opens it, the second does not", async () => {
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printTwice(result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	it('denied: the auto-print opens it, a manual print after it does not', async () => {
+		mockAutoPrint = true;
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await act(async () => result.current.previewProps.handleLoad());
+		await waitFor(() => expect(seen).toEqual([true]));
+		await act(async () => void (await result.current.print()));
+		expect(seen).toEqual([true, false]);
+	});
+
+	it.each([
+		['denied: never opens it', '2.1.0', [], false],
+		['a registry holder: keeps auto-open', '2.1.0', ['open_woocommerce_pos_drawer'], true],
+		['pre-registry (flag off): keeps auto-open', '2.0.5', [], true],
+	])('a reprint, %s', async (_label, version, capabilities, opens) => {
+		asCashier(version, capabilities);
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: false }));
+		await printTwice(result);
+		expect(seen).toEqual([opens, opens]);
+	});
+
+	it('denied: a session report still never opens it, even first', async () => {
+		const { result } = renderHook(() =>
+			useReceiptDocument({ autoPrintAllowed: true, templateType: 'report', localReport: {} })
+		);
+		await act(async () => void (await result.current.print()));
+		expect(seen).toEqual([false]);
+	});
+});
