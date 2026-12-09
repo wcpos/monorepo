@@ -4,37 +4,26 @@
  * or moves behind a bottom handler. The allowlist shrinks as they do, never grows.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 
-import { prContext, readBlob, readEvent } from '../../../scripts/check-test-removal.mjs';
+import { ratchetAgainstBase, ratchetErrors, ROOT } from './fence.mjs';
 import {
 	BOTTOM_HANDLERS,
 	COMMAND_MODULE_ROOT,
-	countSites,
-	ROOT,
 	scanRepository,
 	scanSource,
 } from './orders-write-scanner.mjs';
-import { ratchetErrors } from './uniwind-scanner.mjs';
 
-const allowlist = JSON.parse(
-	readFileSync(`${ROOT}/packages/eslint/orders-write-allowlist.json`, 'utf8')
-);
-const sites = scanRepository();
-// Reuse the Lint job's immutable PR base; local edits compare with HEAD. No fetch.
-const base = readEvent(prContext()?.eventPath)?.pull_request?.base?.sha ?? 'HEAD';
-const prior = readBlob(base, 'packages/eslint/orders-write-allowlist.json', ROOT);
-// Bootstrap only: today's exceptions must already exist in the base source.
-const baseline = prior
-	? JSON.parse(prior)
-	: countSites(
-			Object.keys(allowlist).flatMap((path) => scanSource(readBlob(base, path, ROOT), path))
-		);
 const path = 'packages/core/src/screens/main/pos/new-file.ts';
 
 test('orders writes match the shrinking allowlist exactly', () => {
-	assert.deepEqual(ratchetErrors(sites, allowlist, baseline), []);
+	const errors = ratchetAgainstBase({
+		allowlistPath: 'packages/eslint/orders-write-allowlist.json',
+		sites: scanRepository(),
+		rescan: scanSource,
+	});
+	assert.deepEqual(errors, []);
 });
 
 test('a direct incrementalModify on an order in a new file is a violation', () => {

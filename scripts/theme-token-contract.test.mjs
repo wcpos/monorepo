@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
+import { filesMatching, sourceFiles } from '../packages/eslint/tests/fence.mjs';
 import { encodeSrgb, gamutMapToSrgb } from '../packages/eslint/tests/oklch.mjs';
 import { readTokenSheet } from '../packages/eslint/tests/token-sheet.mjs';
 
@@ -274,28 +273,15 @@ test('the table-row-alt alias stays mapped and no imperative read names it', () 
 const RETIRED_IN_SOURCE =
 	/--(?:color-)?(?:tertiary|error)(?:-foreground)?\b|--(?:color-)?warn(?:-text|-bg)?\b|\b(?:bg|text|border)-warn(?:-text|-bg)?\b|duration-750/;
 const SOURCE_ROOTS = ['apps/main', 'packages/components/src', 'packages/core/src'];
-const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|css)$/;
-
-function* walk(dir) {
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-		const full = join(dir, entry.name);
-		if (entry.isDirectory()) yield* walk(full);
-		else if (SOURCE_EXT.test(entry.name)) yield full;
-	}
-}
+// Every script and stylesheet, tests included; dot-entries and the token sheet itself aside.
+const SOURCES = {
+	ext: /\.(?:[cm]?[jt]sx?|css)$/,
+	skipDirs: /^(?:node_modules|\..*)$/,
+	skip: /^\.|global\.css$/,
+};
 
 test('no source file reads a retired token by name', () => {
-	const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-	const offenders = [];
-	for (const root of SOURCE_ROOTS) {
-		for (const file of walk(join(repoRoot, root))) {
-			if (file.endsWith('global.css')) continue;
-			const text = readFileSync(file, 'utf8');
-			if (RETIRED_IN_SOURCE.test(text)) offenders.push(relative(repoRoot, file));
-		}
-	}
-	assert.deepEqual(offenders, []);
+	assert.deepEqual(filesMatching(sourceFiles(SOURCE_ROOTS, SOURCES), RETIRED_IN_SOURCE), []);
 });
 
 test('controls share the web keyboard focus outline', () => {
