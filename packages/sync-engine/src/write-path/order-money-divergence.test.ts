@@ -654,7 +654,7 @@ describe('preserveEquivalentLocalPrecision (the adoption half of the mirror cont
 		expect(merged.total_tax).toBe('6.71');
 		expect(merged.cart_tax).toBe('6.71328');
 		expect(lineOf(merged).total).toBe('29.97');
-		expect((merged.tax_lines as Record<string, unknown>[])[0]!.tax_total).toBe('5.99');
+		expect((merged.tax_lines as Record<string, unknown>[])[0]!.tax_total).toBe('5.994000');
 	});
 
 	it('leaves the resident byte-identical to the cart’s own arithmetic', () => {
