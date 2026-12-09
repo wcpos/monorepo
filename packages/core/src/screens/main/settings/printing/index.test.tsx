@@ -7,6 +7,9 @@ import { PrintingSettings } from './index';
 const mockDeletePrinterProfile = jest.fn().mockResolvedValue(true);
 const profile = { id: 'counter', name: 'Counter', isBuiltIn: false, connectionType: 'network' };
 const storeDB = {};
+const mockTestPrint = jest.fn().mockResolvedValue({ status: null });
+let mockDrawer = { registry: false, caps: { canOpenDrawer: false } };
+jest.mock('../../hooks/use-user-capabilities', () => ({ useUserCapabilities: () => mockDrawer }));
 const mockSetTemplatePrinterOverride = jest.fn().mockResolvedValue(undefined);
 let mockTemplates = {
 	receipt: [{ id: 'receipt-1', title: 'Sale receipt', type: 'receipt', output_type: 'html' }],
@@ -22,6 +25,7 @@ jest.mock('observable-hooks', () => ({ useObservableState: (value: unknown) => v
 jest.mock('@wcpos/printer', () => ({
 	PrinterService: class {
 		dispose = async () => {};
+		testPrint = mockTestPrint;
 	},
 	resolvePrinter: jest.fn(),
 }));
@@ -79,10 +83,23 @@ jest.mock('@wcpos/components/select', () => {
 	};
 });
 jest.mock('./printer-row', () => ({
-	PrinterRow: ({ onDelete }: { onDelete: (id: string) => void }) => (
-		<button data-testid="printer-row-counter-delete" onClick={() => onDelete('counter')}>
-			Delete
-		</button>
+	PrinterRow: ({
+		onDelete,
+		onTest,
+		profile: row,
+	}: {
+		onDelete: (id: string) => void;
+		onTest: (profile: unknown) => void;
+		profile: unknown;
+	}) => (
+		<>
+			<button data-testid="printer-row-counter-delete" onClick={() => onDelete('counter')}>
+				Delete
+			</button>
+			<button data-testid="printer-row-counter-test" onClick={() => onTest(row)}>
+				Test
+			</button>
+		</>
 	),
 }));
 jest.mock('@wcpos/components/button', () => ({ Button: () => null }));
@@ -186,4 +203,16 @@ it('groups all three template types with routing selects and per-type empty stat
 		expect(container.querySelectorAll('select')).toHaveLength(2);
 	}
 	mockTemplates = populated;
+});
+
+// #4094: a test print opens no drawer for a registry cashier without open_woocommerce_pos_drawer.
+it.each([
+	['denied', { registry: true, caps: { canOpenDrawer: false } }, [profile, { openDrawer: false }]],
+	['a holder', { registry: true, caps: { canOpenDrawer: true } }, [profile]],
+	['pre-registry (flag off)', { registry: false, caps: { canOpenDrawer: false } }, [profile]],
+])('test print, %s', async (_label, caps, args) => {
+	mockDrawer = caps;
+	const { getByTestId } = render(<PrintingSettings />);
+	await act(async () => fireEvent.click(getByTestId('printer-row-counter-test')));
+	expect(mockTestPrint.mock.lastCall?.filter((arg: unknown) => arg !== undefined)).toEqual(args);
 });

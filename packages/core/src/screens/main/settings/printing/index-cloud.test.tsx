@@ -236,6 +236,9 @@ jest.mock('../../receipt/hooks/use-active-templates', () => ({
 	useActiveTemplates: () => [],
 }));
 
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ registry: false, caps: {} }),
+}));
 jest.mock('../../../../contexts/app-state', () => {
 	const useAppState = () => ({
 		storeDB: {},

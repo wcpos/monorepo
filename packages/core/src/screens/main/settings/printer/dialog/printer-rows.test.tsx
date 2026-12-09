@@ -30,8 +30,8 @@ jest.mock('@wcpos/components/form', () => {
 		FormField: Controller,
 		FormItem: ({ children }: React.PropsWithChildren) => <>{children}</>,
 		FormInput: ({ testID }: Field) => <input data-testid={testID} />,
-		FormSwitch: ({ value, testID }: Field) => (
-			<input type="checkbox" data-testid={testID} checked={!!value} readOnly />
+		FormSwitch: ({ value, testID, disabled }: Field & { disabled?: boolean }) => (
+			<input type="checkbox" data-testid={testID} checked={!!value} disabled={disabled} readOnly />
 		),
 		// The selects are stubs: these tests pin which rows exist and where, not the pickers.
 		// Each stub records the values of the list it was handed.
@@ -65,6 +65,10 @@ jest.mock('@wcpos/components/button', () => ({
 	ButtonText: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 jest.mock('../../../components/form-errors', () => ({ FormErrors: () => null }));
+let mockDrawer = { registry: false, caps: { canOpenDrawer: false } };
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => mockDrawer,
+}));
 jest.mock('../../../../../contexts/translations', () => ({
 	useT: () => jest.requireActual('../../../../../../jest/translate').createTestT(),
 }));
@@ -240,5 +244,35 @@ describe('Edit Printer detected rows', () => {
 
 		expect(within(languageRow()).getByTestId('select')).toBeInTheDocument();
 		expect(languageRow()).not.toHaveTextContent('detected');
+	});
+});
+
+// #4094: rule 3, the switch shows its value read-only, with nothing added to the row.
+describe('Edit Printer auto-open drawer switch', () => {
+	afterEach(() => (mockDrawer = { registry: false, caps: { canOpenDrawer: false } }));
+	const row = () => screen.getByTestId('printer-row-autoOpenDrawer');
+
+	it.each([
+		['a holder', { registry: true, caps: { canOpenDrawer: true } }],
+		['a pre-registry user (flag off)', { registry: false, caps: { canOpenDrawer: false } }],
+	])('is enabled for %s', (_label, caps) => {
+		mockDrawer = caps;
+		render(<Layout values={{ autoOpenDrawer: true }} />);
+		expect(screen.getByTestId('add-printer-autodrawer-toggle')).toBeEnabled();
+		expect(screen.getByTestId('add-printer-autocut-toggle')).toBeEnabled();
+	});
+
+	it('is read-only, with the same row and no lock, without open_woocommerce_pos_drawer', () => {
+		const holder = render(<Layout values={{ autoOpenDrawer: true }} />);
+		const holderRow = row().innerHTML;
+		holder.unmount();
+		mockDrawer = { registry: true, caps: { canOpenDrawer: false } };
+		render(<Layout values={{ autoOpenDrawer: true }} />);
+		const toggle = screen.getByTestId('add-printer-autodrawer-toggle');
+		expect(toggle).toBeDisabled();
+		expect(toggle).toBeChecked();
+		expect(screen.getByTestId('add-printer-autocut-toggle')).toBeEnabled();
+		expect(row().innerHTML).toBe(holderRow.replace('readonly=""', 'disabled="" readonly=""'));
+		expect(screen.getByTestId('add-printer-drawer-connector-field')).toBeInTheDocument();
 	});
 });
