@@ -15,7 +15,12 @@ export {
 	withMetaReplaced,
 	readCompletions,
 } from './provenance';
-export { availableForRefund, hasRefundableMoney, netRefundable } from './derive';
+export {
+	availableForRefund,
+	hasRefundableBalance,
+	hasRefundableMoney,
+	netRefundable,
+} from './derive';
 export {
 	allowedOrderStatuses,
 	countedLegs,

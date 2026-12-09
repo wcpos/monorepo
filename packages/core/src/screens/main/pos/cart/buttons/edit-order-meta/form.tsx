@@ -28,7 +28,7 @@ import {
 import { Switch } from '@wcpos/components/switch';
 import { Text } from '@wcpos/components/text';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
-import { allowedOrderStatuses, readLedger } from '@wcpos/order-math';
+import { allowedOrderStatuses } from '@wcpos/order-math';
 import { OPEN_ORDER_STATUSES, useDocField, useRecordField } from '@wcpos/query';
 import {
 	isPushableOrderStatus,
@@ -203,7 +203,7 @@ export function EditOrderMetaForm({
 	const paymentFacts = useRecordField(order, ({ payload }) => ({
 		total: payload.total,
 		refunds: payload.refunds,
-		rows: readLedger(payload.meta_data),
+		meta_data: payload.meta_data,
 	}));
 	const allowedStatuses = allowedOrderStatuses(
 		statusPushable ? PUSHABLE_ORDER_STATUSES : [...PUSHABLE_ORDER_STATUSES, handOverData.status],
@@ -343,11 +343,7 @@ export function EditOrderMetaForm({
 		if (
 			status === 'cancelled' &&
 			statusChanged &&
-			allowedOrderStatuses(['cancelled'], previous.status ?? '', {
-				total: previous.total,
-				refunds: previous.refunds,
-				rows: readLedger(previous.meta_data),
-			}).length === 0
+			allowedOrderStatuses(['cancelled'], previous.status ?? '', previous).length === 0
 		) {
 			setLoading(false);
 			setPending(null);

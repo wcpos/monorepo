@@ -26,7 +26,7 @@ import {
 } from '@wcpos/components/property-row';
 import { Suspense } from '@wcpos/components/suspense';
 import { Text } from '@wcpos/components/text';
-import { allowedOrderStatuses, readLedger } from '@wcpos/order-math';
+import { allowedOrderStatuses } from '@wcpos/order-math';
 import {
 	type EngineRecord,
 	type OrderPayload,
@@ -229,7 +229,7 @@ function EditOrderFormFields({ order }: Props) {
 	const paymentFacts = useRecordField(order, ({ payload }) => ({
 		total: payload.total,
 		refunds: payload.refunds,
-		rows: readLedger(payload.meta_data),
+		meta_data: payload.meta_data,
 	}));
 	const statusForm = useForm<{ status: string }>({
 		resolver: zodResolver(statusSchema),
@@ -239,11 +239,7 @@ function EditOrderFormFields({ order }: Props) {
 	const onUpdateStatus = statusForm.handleSubmit((data) =>
 		sendIntent((latest) => {
 			const previous = latest.status ?? '';
-			const allowed = allowedOrderStatuses(PUSHABLE_ORDER_STATUSES, previous, {
-				total: latest.total,
-				refunds: latest.refunds,
-				rows: readLedger(latest.meta_data),
-			});
+			const allowed = allowedOrderStatuses(PUSHABLE_ORDER_STATUSES, previous, latest);
 			if (!allowed.includes(data.status)) {
 				statusForm.reset({ status: previous });
 				return null;
