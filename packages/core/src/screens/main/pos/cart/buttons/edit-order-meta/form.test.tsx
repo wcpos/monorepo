@@ -266,9 +266,14 @@ jest.mock('../../../../hooks/use-cashier-label', () => ({
 	useCashierLabel: (id: string) => ({ label: id === '10' ? '' : 'Cashier' }),
 }));
 // The cashier picker is a reassigning user's (Paul, 2026-11-20); the existing walks drive it.
-let mockCanReassign = true;
+const allCaps = (value: boolean) => ({
+	canReassignSales: value,
+	canEditOrderStatus: value,
+	canEditTaxes: value,
+});
+let mockCaps: Record<string, boolean> = allCaps(true);
 jest.mock('../../../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ known: true, caps: { canReassignSales: mockCanReassign } }),
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
 }));
 jest.mock('../../../../hooks/mutations/use-local-mutation', () => ({
 	useLocalMutation: () => ({ localPatch: mockPatch }),
@@ -329,7 +334,7 @@ async function confirm() {
 }
 beforeEach(() => {
 	jest.clearAllMocks();
-	mockCanReassign = true;
+	mockCaps = allCaps(true);
 	order.payload = payload;
 	mockPricesIncludeTax = false;
 	mockOnlineStatus = 'online-website-available';
@@ -805,21 +810,21 @@ describe('the hand-over box', () => {
 		expect(mockMove).toHaveBeenCalledWith('');
 	});
 
-	it('without the reassign capability draws no Cashier row; Status, Store and Register stay', () => {
-		mockCanReassign = false;
+	it("without the reassign capability the Cashier row shows the order's cashier as text, with no picker", () => {
+		mockCaps = { ...allCaps(true), canReassignSales: false };
 		mockStores = [
 			{ id: 2, name: 'Main' },
 			{ id: 6, name: 'Kiosk' },
 		];
 		renderBox();
-		expect(screen.queryByTestId('order-meta-row-cashier')).toBeNull();
 		expect(screen.queryByTestId('order-meta-cashier')).toBeNull();
+		expect(screen.getByTestId('order-meta-row-cashier').textContent).toContain('Cashier');
+		expect(mockComboboxProps).not.toHaveBeenCalled();
 		for (const id of ['status', 'store', 'register'])
 			expect(screen.getByTestId(`order-meta-row-${id}`)).toBeTruthy();
 	});
 
-	it('without the reassign capability a store-only send keeps the order cashier and names none', async () => {
-		mockCanReassign = false;
+	it("without the reassign capability the Store select is disabled and a send stamps the order's own store", async () => {
 		mockStores = [
 			{ id: 2, name: 'Main' },
 			{ id: 6, name: 'Kiosk' },
@@ -828,26 +833,52 @@ describe('the hand-over box', () => {
 		// The order is cashier 9's and the signed-in user is 7: the send keeps 9.
 		const meta_data = meta.map((row) => (row.key === '_pos_user' ? { ...row, value: '9' } : row));
 		order.payload = { ...payload, meta_data };
-		render(
-			<EditOrderMetaForm
-				order={order as never}
-				{...formProps({ ...payload, cashier_id: '9', meta_data })}
-			/>
-		);
+		const props = formProps({ ...payload, cashier_id: '9', meta_data });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		// A store (and its register) staged while the user could still reassign, then lost.
 		await choose('order-meta-store-select', '6');
+		mockCaps = { ...allCaps(true), canReassignSales: false };
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(selectProps('order-meta-store-select')!.disabled).toBe(true);
+		await stage({ status: 'on-hold' });
 		await act(async () => fireEvent.click(send()));
-		expect(screen.getByTestId('order-meta-send-title').textContent).toBe(
-			'pos_cart.send_order_to_question'
-		);
-		expect(screen.getByTestId('order-meta-send-changes').textContent).not.toContain(
-			'common.cashier'
-		);
+		const listed = screen.getByTestId('order-meta-send-changes').textContent;
+		expect(listed).not.toContain('common.cashier');
+		expect(listed).not.toContain('common.store');
+		expect(listed).not.toContain('register.register');
 		await confirm();
+		expect(mockPatch.mock.calls[0][0].data.status).toBe('on-hold');
 		expect(stamped('_pos_user')).toBe('9');
-		expect(stamped('_pos_store')).toBe('6');
+		expect(stamped('_pos_store')).toBe('2');
+		expect(stamped('_wcpos_register')).toBe('register');
 	});
 
-	it('a staged cashier is dropped when the reassign capability is lost while the sheet is open', async () => {
+	it('without edit_woocommerce_pos_order_status the status is disabled and a send carries no status', async () => {
+		mockCaps = { ...allCaps(true), canEditOrderStatus: false };
+		renderBox();
+		expect(statusProps().disabled).toBe(true);
+		// A status staged anyway (the select's own onChange) is neither a change nor sent.
+		await stage({ status: 'on-hold', cashier_id: '9' });
+		await act(async () => fireEvent.click(send()));
+		expect(screen.getByTestId('order-meta-send-changes').textContent).not.toContain(
+			'common.status'
+		);
+		await confirm();
+		expect(mockPatch.mock.calls[0][0].data).not.toHaveProperty('status');
+		expect(stamped('_pos_user')).toBe('9');
+	});
+
+	it('a status staged before edit_woocommerce_pos_order_status was lost shows the order’s own', async () => {
+		const props = formProps({ ...payload, cashier_id: '7' });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		await stage({ status: 'on-hold' });
+		expect(statusProps().value).toBe('on-hold');
+		mockCaps = { ...allCaps(true), canEditOrderStatus: false };
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(statusProps().value).toBe('pos-open');
+	});
+
+	it('a store staged before the reassign capability was lost shows the order’s own', async () => {
 		mockStores = [
 			{ id: 2, name: 'Main' },
 			{ id: 6, name: 'Kiosk' },
@@ -855,11 +886,28 @@ describe('the hand-over box', () => {
 		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
 		const props = formProps({ ...payload, cashier_id: '7' });
 		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		await choose('order-meta-store-select', '6');
+		expect(selectProps('order-meta-store-select')!.value).toBe('6');
+		mockCaps = { ...allCaps(true), canReassignSales: false };
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(selectProps('order-meta-store-select')!.value).toBe('2');
+	});
+
+	it('a staged cashier is dropped when the reassign capability is lost while the sheet is open', async () => {
+		// Without reassign the store is held, so the send is a register change at the order's store.
+		mockDirectories = {
+			'2': [
+				{ id: 'register', name: 'Till' },
+				{ id: 'r2', name: 'Till 2' },
+			],
+		};
+		const props = formProps({ ...payload, cashier_id: '7' });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
 		await stage({ cashier_id: '9' });
-		mockCanReassign = false;
+		mockCaps = { ...allCaps(true), canReassignSales: false };
 		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
 		expect(screen.queryByTestId('order-meta-cashier')).toBeNull();
-		await choose('order-meta-store-select', '6');
+		await choose('order-meta-register-select', 'r2');
 		await act(async () => fireEvent.click(send()));
 		expect(screen.getByTestId('order-meta-send-title').textContent).toBe(
 			'pos_cart.send_order_to_question'
@@ -869,18 +917,19 @@ describe('the hand-over box', () => {
 		);
 		await confirm();
 		expect(stamped('_pos_user')).toBe('7');
-		expect(stamped('_pos_store')).toBe('6');
+		expect(stamped('_wcpos_register')).toBe('r2');
 	});
 
 	it('without the reassign capability a send stamps the cashier the record holds at confirm', async () => {
-		mockCanReassign = false;
-		mockStores = [
-			{ id: 2, name: 'Main' },
-			{ id: 6, name: 'Kiosk' },
-		];
-		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		mockCaps = { ...allCaps(true), canReassignSales: false };
+		mockDirectories = {
+			'2': [
+				{ id: 'register', name: 'Till' },
+				{ id: 'r2', name: 'Till 2' },
+			],
+		};
 		renderBox();
-		await choose('order-meta-store-select', '6');
+		await choose('order-meta-register-select', 'r2');
 		await act(async () => fireEvent.click(send()));
 		// A pull adopts a manager's reassignment (7 to 9) while the confirm is open.
 		order.payload = {
@@ -889,7 +938,7 @@ describe('the hand-over box', () => {
 		};
 		await confirm();
 		expect(stamped('_pos_user')).toBe('9');
-		expect(stamped('_pos_store')).toBe('6');
+		expect(stamped('_wcpos_register')).toBe('r2');
 	});
 
 	it('a status-only send asks to send to the store and changes no identity', async () => {
@@ -1130,6 +1179,13 @@ describe('the Tax exempt row', () => {
 		} finally {
 			act(() => resetCheckoutMode());
 		}
+	});
+
+	it('without edit_woocommerce_pos_taxes the tax exempt switch is disabled', async () => {
+		mockCaps = { ...allCaps(true), canEditTaxes: false };
+		renderResident(meta);
+		const toggle = screen.getByTestId('order-meta-tax-exempt-switch') as HTMLInputElement;
+		expect(toggle.disabled).toBe(true);
 	});
 
 	it('is hidden on a store whose prices include tax', () => {

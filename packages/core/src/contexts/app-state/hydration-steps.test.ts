@@ -47,6 +47,11 @@ jest.mock('@wcpos/utils/platform', () => ({
 	Platform: mockPlatform,
 }));
 
+const mockBindOfflinePinDatabase = jest.fn();
+jest.mock('../../services/offline-pin/store', () => ({
+	bindOfflinePinDatabase: (...args: unknown[]) => mockBindOfflinePinDatabase(...args),
+}));
+
 jest.mock('./initial-props', () => ({
 	initialProps: null,
 }));
@@ -798,5 +803,28 @@ describe('TEST_AUTHORIZATION', () => {
 		).resolves.toEqual({});
 
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('INITIALIZE_USER_DB', () => {
+	it('step 1 binds the opened user DB and session pointer', async () => {
+		mockBindOfflinePinDatabase.mockClear();
+		const userDB = { name: 'user-db' };
+		const sessionPointer = { get: jest.fn() };
+		jest.mocked(openUserDatabase).mockResolvedValue({
+			userDB,
+			sessionPointer,
+			translationsCache: {},
+			user: { uuid: 'user-1' },
+		} as never);
+
+		const result = await hydrationSteps[0].execute({} as HydrationContext);
+
+		expect(hydrationSteps[0].name).toBe('INITIALIZE_USER_DB');
+		expect(mockBindOfflinePinDatabase).toHaveBeenCalledTimes(1);
+		expect(mockBindOfflinePinDatabase.mock.calls[0][0]).toBe(userDB);
+		expect(mockBindOfflinePinDatabase.mock.calls[0][1]).toBe(sessionPointer);
+		expect(result.userDB).toBe(userDB);
+		expect(result.appState).toBe(sessionPointer);
 	});
 });

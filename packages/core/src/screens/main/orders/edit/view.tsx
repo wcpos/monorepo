@@ -14,6 +14,7 @@ import { useT } from '../../../../contexts/translations';
 import { useStoreDayLabel } from '../../../../hooks/use-store-day-label';
 import { CreatedVia } from '../../components/order/created-via';
 import { useCashierLabel } from '../../hooks/use-cashier-label';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useStoreLabel } from '../../hooks/use-store-label';
 import { OrderStatusBadge } from '../cells/status';
 import { useInvoiceActions } from '../invoice-actions';
@@ -85,6 +86,8 @@ export function OrderView({
 	const router = useRouter();
 	const { close } = useDialog();
 	const actions = useOrderActions(order, { onDeleted: close });
+	// The `readOnly` prop is the licence; these are the user's own capabilities (contract §3).
+	const { caps } = useUserCapabilities();
 	const refundedAmount = totalRefunded(payload.refunds);
 	const status =
 		refundedAmount > 0 && refundedAmount < Number(payload.total)
@@ -133,7 +136,10 @@ export function OrderView({
 				</View>
 				<LineItemsSection order={payload} />
 				<TotalsSection order={payload} />
-				<PaymentSection order={order} canChangeTender={!readOnly && !actions.storageDegraded} />
+				<PaymentSection
+					order={order}
+					canChangeTender={!readOnly && caps.canReopenSales && !actions.storageDegraded}
+				/>
 				{payload.id ? (
 					<RefundsBoundary order={payload} orderUuid={order.uuid} orderId={payload.id} />
 				) : null}
@@ -145,13 +151,15 @@ export function OrderView({
 				<DialogFooter secondary={receipt} />
 			) : (
 				<DialogFooter
-					intent={{
-						label: t('orders.re-open'),
-						testID: 'order-modal-reopen',
-						onPress: () => void actions.reopen(),
-						loading: actions.reopening,
-						disabled: actions.storageDegraded || actions.reopening,
-					}}
+					intent={
+						caps.canReopenSales && {
+							label: t('orders.re-open'),
+							testID: 'order-modal-reopen',
+							onPress: () => void actions.reopen(),
+							loading: actions.reopening,
+							disabled: actions.storageDegraded || actions.reopening,
+						}
+					}
 					secondary={[...invoice.secondary, receipt]}
 					record={
 						!!payload.id && {
@@ -161,7 +169,8 @@ export function OrderView({
 						}
 					}
 					destructive={[
-						{
+						// Delete follows void_woocommerce_pos_sales (Q2).
+						caps.canVoidSales && {
 							label: t('common.delete'),
 							testID: 'order-modal-delete',
 							onPress: actions.requestDelete,

@@ -6,6 +6,7 @@ import * as React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import { AddCartItemsMenu } from './add-cart-items-menu';
+import { hasSurface, resetSurfaces } from '../../../../extensions/commands/surfaces';
 
 const mockTooltip = jest.fn();
 
@@ -54,9 +55,20 @@ jest.mock('../../components/capability-tooltip', () => ({
 jest.mock('../../../../hooks/use-app-info', () => ({
 	useAppInfo: () => ({ license: { isPro: false } }),
 }));
+const allCaps = (value: boolean) => ({
+	canCreateCustomers: value,
+	canAddCustomLines: value,
+	canApplyDiscounts: value,
+	canApplyCoupons: value,
+});
+let mockCaps: Record<string, boolean> = { ...allCaps(true), canCreateCustomers: false };
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ caps: { canCreateCustomers: false } }),
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
 }));
+beforeEach(() => {
+	mockCaps = { ...allCaps(true), canCreateCustomers: false };
+	resetSurfaces();
+});
 jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
@@ -111,6 +123,40 @@ it('replaces the discount sheet with the new coupon dialog', () => {
 	fireEvent.click(screen.getByTestId('add-coupon-new'));
 	expect(screen.getByTestId('add-new-coupon-dialog')).toBeTruthy();
 	expect(screen.queryByTestId('add-discount-dialog')).toBeNull();
+});
+
+describe('action permissions (roadmap#627)', () => {
+	it('without add_woocommerce_pos_custom_lines the menu has no custom item, fee or shipping entry', () => {
+		mockCaps = { ...allCaps(true), canAddCustomLines: false };
+		render(<AddCartItemsMenu />);
+		expect(screen.queryByTestId('menu-add-misc-product')).toBeNull();
+		expect(screen.queryByTestId('menu-add-fee')).toBeNull();
+		expect(screen.queryByTestId('menu-add-shipping')).toBeNull();
+		expect(screen.getByTestId('menu-add-discount')).toBeTruthy();
+	});
+
+	it('without discounts and coupons the menu has no discount entry and alt+d does nothing', () => {
+		mockCaps = { ...allCaps(true), canApplyDiscounts: false, canApplyCoupons: false };
+		render(<AddCartItemsMenu />);
+		expect(screen.queryByTestId('menu-add-discount')).toBeNull();
+		// alt+d is `pos.cart.discount`, which runs only while the discount surface is registered.
+		expect(hasSurface('discount')).toBe(false);
+	});
+
+	it('a cashier with every permission sees no change', () => {
+		mockCaps = allCaps(true);
+		render(<AddCartItemsMenu />);
+		for (const id of [
+			'menu-add-customer',
+			'menu-add-misc-product',
+			'menu-add-fee',
+			'menu-add-discount',
+			'menu-add-shipping',
+		]) {
+			expect(screen.getByTestId(id)).toBeTruthy();
+		}
+		expect(hasSurface('discount')).toBe(true);
+	});
 });
 
 // monorepo#2284: a root `style={{ display: 'none' }}` landed on the panel and every dialog opened hidden.

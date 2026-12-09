@@ -9,6 +9,7 @@ import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated
 
 import { useT } from '../../../contexts/translations';
 import { useExclusive } from '../hooks/use-exclusive';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { setTenderMethod } from '../pos/checkout/checkout-mode';
 import { useGatewayPayment } from '../pos/checkout/payments/use-gateway-payment';
 import { useReopenOrder } from './use-reopen-order';
@@ -32,6 +33,7 @@ export function useInvoiceActions({
 	const gateway = useGatewayPayment();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const { busy, exclusive } = useExclusive();
+	const { caps } = useUserCapabilities();
 	const runCancel = React.useCallback(async () => {
 		if (!stamp) return;
 		try {
@@ -85,7 +87,8 @@ export function useInvoiceActions({
 		}
 	}, [gateway, order, stamp, t]);
 	const cancel = () => exclusive('cancel', runCancel);
-	if (!stamp) return { destructive: [], secondary: [] };
+	// Send again and Cancel invoice both reopen the sale: gone without reopen_woocommerce_pos_sales (§3).
+	if (!stamp || !caps.canReopenSales) return { destructive: [], secondary: [] };
 	return {
 		destructive: [
 			{

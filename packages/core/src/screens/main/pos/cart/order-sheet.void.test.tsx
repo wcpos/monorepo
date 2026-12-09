@@ -982,6 +982,24 @@ it('registers no void surface: the cart column owns it (roadmap#428, PR 1b)', as
 jest.mock('./buttons/edit-order-meta', () => ({ EditOrderMeta: () => null }));
 jest.mock('../contexts/overlay-side', () => ({ usePanelSide: () => 'left' }));
 jest.mock('../../hooks/use-sync-order', () => ({ useSyncOrder: () => ({ sync: jest.fn() }) }));
+const allCaps = (value: boolean) => ({ canVoidSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
+
+describe('action permissions (roadmap#627)', () => {
+	afterEach(() => {
+		mockCaps = allCaps(true);
+	});
+
+	it('without void_woocommerce_pos_sales the order sheet has no Void', () => {
+		mockCaps = { ...allCaps(true), canVoidSales: false };
+		render(<Sheet />);
+		expect(screen.queryByTestId('void-button')).toBeNull();
+	});
+});
+
 function Sheet({ onBeforeVoid = () => {} }: { onBeforeVoid?: () => void }) {
 	return (
 		<OrderSheet
