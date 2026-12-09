@@ -25,6 +25,7 @@ import { PENDING_USER_DB_READ } from '@wcpos/query/user-db';
 import { LEDGER_META_KEY } from '@wcpos/order-math';
 
 import { createTestT } from '../../../../../jest/translate';
+import * as switchConfirm from './switch-confirm';
 import { DrawerTile, UserSheet, useSalesToday } from './user-sheet';
 import {
 	getTillLock,
@@ -1712,6 +1713,7 @@ describe('cashier PINs (roadmap#635)', () => {
 		lockTill('current');
 		render(<UserSheet open onOpenChange={onOpenChange} />);
 	};
+	let restore = () => {};
 	beforeEach(() => {
 		mockT = en;
 		mockPinSettings = { cashierPins: true, lockAfter: 'never' };
@@ -1729,6 +1731,9 @@ describe('cashier PINs (roadmap#635)', () => {
 		[mockLogin, mockLogout, mockSwitch, mockReplace, mockPush].forEach((fn) => fn.mockClear());
 	});
 	afterEach(() => {
+		restore();
+		restore = () => {};
+		mockStores = ['store-a'];
 		act(() => resetTillLockForTests());
 		mockT = (key) => key;
 		mockPinSettings = { cashierPins: false, lockAfter: 'never' };
@@ -1737,6 +1742,84 @@ describe('cashier PINs (roadmap#635)', () => {
 		delete current.id;
 		delete other.id;
 		delete other.capabilities;
+	});
+
+	// The render that takes the lock must show nothing that acts, whatever reset follows it.
+	// Records the store rows or a confirm rendered while locked, and the confirm's props.
+	const watchLocked = () => {
+		const seen: string[] = [];
+		const latest: { confirm?: React.ComponentProps<typeof switchConfirm.SwitchConfirm> } = {};
+		const hooks = jest.requireMock('observable-hooks');
+		const suspense = hooks.useObservableSuspense;
+		hooks.useObservableSuspense = (resource: unknown) => {
+			if (resource === 'stores' && getTillLock().locked) seen.push('store rows');
+			return suspense(resource);
+		};
+		const real = switchConfirm.SwitchConfirm;
+		const spy = jest.spyOn(switchConfirm, 'SwitchConfirm').mockImplementation((props) => {
+			latest.confirm = props;
+			if (props.request && getTillLock().locked) seen.push('confirm');
+			return real(props);
+		});
+		restore = () => {
+			hooks.useObservableSuspense = suspense;
+			spy.mockRestore();
+		};
+		return { seen, latest };
+	};
+
+	it('a lock while the Store pane is open drops it: the locked sheet, no store row, nothing switches', () => {
+		mockStores = ['store-a', 'store-b'];
+		const { seen } = watchLocked();
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('user-sheet-store-switch'));
+		expect(screen.getByTestId('user-sheet-store-store-b')).toBeTruthy();
+		act(() => lockTill('current'));
+		expect(seen).toEqual([]);
+		expect(screen.queryByTestId('user-sheet-store-store-b')).toBeNull();
+		expect(screen.queryByTestId('user-sheet-pane-back')).toBeNull();
+		expect(screen.getByText('Till locked')).toBeTruthy();
+		for (const fn of [mockSwitch, mockBind, mockLogin]) expect(fn).not.toHaveBeenCalled();
+	});
+
+	it('a lock with a confirm open closes it, and a confirm reached while locked does nothing', async () => {
+		// PINs off: unlocked, a cashier confirm would sign straight in.
+		mockPinSettings = { cashierPins: false, lockAfter: 'never' };
+		mockDrawer.actions.startCounting.mockClear();
+		mockStores = ['store-a', 'store-b'];
+		const { seen, latest } = watchLocked();
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('user-sheet-store-switch'));
+		fireEvent.click(screen.getByTestId('user-sheet-store-store-b'));
+		expect(screen.getByTestId('switch-confirm')).toBeTruthy();
+		act(() => lockTill('current'));
+		expect(seen).toEqual([]);
+		expect(screen.queryByTestId('switch-confirm')).toBeNull();
+		expect(screen.getByText('Till locked')).toBeTruthy();
+		// The locked render's own handlers, as a confirm opened in that render would call them.
+		const { onConfirm, onSignOutAnyway } = latest.confirm!;
+		const register = { id: 'back', name: 'Back office' } as never;
+		await act(async () => {
+			onConfirm({ kind: 'sign-out' });
+			onConfirm({ kind: 'register', register, state: '', open: false });
+			onConfirm({ kind: 'store', store: { localID: 'store-b', id: 3 } as never });
+			onConfirm({ kind: 'cashier', credential: other as never });
+			onSignOutAnyway();
+		});
+		for (const fn of [mockLogout, mockBind, mockSwitch, mockLogin])
+			expect(fn).not.toHaveBeenCalled();
+		expect(mockDrawer.actions.startCounting).not.toHaveBeenCalled();
+		expect(getTillLock().locked).toBe(true);
+	});
+
+	it('a lock taken with the sheet open still lets a locked row open the PIN pane', () => {
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		act(() => lockTill('current'));
+		fireEvent.click(row('other'));
+		expect(field()).toBe('Enter PIN');
+		expect(screen.getByTestId('pin-pane-submit').textContent).toContain(
+			'Take over as Other cashier'
+		);
 	});
 
 	it('PINs off: a cashier row hands over exactly as today, with no PIN pane', async () => {

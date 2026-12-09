@@ -543,6 +543,19 @@ export function UserSheet({
 	const pins = usePinSettings().cashierPins;
 	const lock = useTillLock();
 	const lockedBy = lock.locked ? lock.by : null;
+	const locked = lockedBy !== null;
+	// Fail closed: a lock drops whatever the sheet held open (a Store or Register pane, a confirm,
+	// a cashier pane) before that render commits, so nothing opened before it acts without a PIN.
+	// A PIN pane opened while locked survives: this acts only on the change into locked (#4074).
+	const [wasLocked, setWasLocked] = React.useState(locked);
+	if (locked !== wasLocked) {
+		setWasLocked(locked);
+		if (locked) {
+			setPane('sheet');
+			setRequest(null);
+			setTarget(null);
+		}
+	}
 	const { total } = useSalesToday();
 	const { format } = useCurrencyFormat();
 	const paying = usePaymentInFlight();
@@ -667,6 +680,7 @@ export function UserSheet({
 		onOpenChange(false);
 	};
 	const run = (request: SwitchRequest) => {
+		if (locked) return;
 		switch (request.kind) {
 			case 'cashier':
 				if (pins) return askPin(request.credential);
@@ -723,7 +737,6 @@ export function UserSheet({
 		}
 	};
 	const externalGlyph = <Icon name="openExternal" size="sm" className="text-muted-foreground" />;
-	const locked = lockedBy !== null;
 	const cashierPane = (pane === 'pin' || pane === 'password') && target ? target : null;
 	const targetLabel = (credential: ReadonlyWpCredentialsRecord) =>
 		credential.uuid === lockedBy
@@ -956,7 +969,7 @@ export function UserSheet({
 							)}
 						</DialogBody>
 					)}
-					{open && (pane === 'store' || pane === 'register') && (
+					{open && !locked && (pane === 'store' || pane === 'register') && (
 						<DialogBody>
 							<Suspense>
 								{pane === 'store' ? (
@@ -1025,12 +1038,14 @@ export function UserSheet({
 					/>
 				</DialogContent>
 				<SwitchConfirm
-					request={request}
+					request={locked ? null : request}
 					onOpenChange={(o) => {
 						if (!o) setRequest(null);
 					}}
 					onConfirm={run}
-					onSignOutAnyway={() => void act(() => logout())}
+					onSignOutAnyway={() => {
+						if (!locked) void act(() => logout());
+					}}
 				/>
 				{isSwitching ? (
 					<Portal name="store-switch-overlay">

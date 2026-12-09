@@ -23,6 +23,15 @@ jest.mock('../../../../services/till-lock/verify-pin-offline', () => ({
 	pinStatusOnDevice: () => 'unknown',
 }));
 jest.mock('@wcpos/components/loader', () => ({ Loader: () => null }));
+let mockWeb = false;
+jest.mock('@wcpos/utils/platform', () => ({
+	Platform: {
+		...jest.requireActual('@wcpos/utils/platform').Platform,
+		get isWeb() {
+			return mockWeb;
+		},
+	},
+}));
 // The till-lock barrel also exports the bridge, which loads the whole app-state tree.
 jest.mock('../../../../services/till-lock/till-lock-bridge', () => ({
 	TillLockBridge: () => null,
@@ -43,6 +52,7 @@ const en = createTestT();
 const credential = { id: 7, display_name: 'Sam Rivera' } as ReadonlyWpCredentialsRecord;
 const onVerified = jest.fn();
 const onNoPin = jest.fn();
+const storeRefusal = (status: number, code: string) => ({ response: { status, data: { code } } });
 
 function pane() {
 	render(
@@ -62,7 +72,31 @@ async function submitPin(digits: string) {
 beforeEach(() => {
 	jest.clearAllMocks();
 	mockOnline = true;
+	mockWeb = false;
 	mockVerifyOffline.mockResolvedValue('unavailable');
+});
+
+// The store removed the PIN: this device's verifier goes first, so it can never unlock offline.
+it("online 'wcpos_pin_not_set': the device verifier is removed before the password pane", async () => {
+	const order: string[] = [];
+	mockStorePinVerifier.mockImplementationOnce(async () => void order.push('store'));
+	onNoPin.mockImplementationOnce(() => order.push('no-pin'));
+	mockHttp.post.mockRejectedValue(storeRefusal(409, 'wcpos_pin_not_set'));
+	pane();
+	await submitPin('1234');
+	expect(mockStorePinVerifier).toHaveBeenCalledWith(7, null);
+	expect(order).toEqual(['store', 'no-pin']);
+	expect(onVerified).not.toHaveBeenCalled();
+	expect(mockVerifyOffline).not.toHaveBeenCalled();
+});
+
+it('on web the pane takes focus on open, so typed digits land without a click', () => {
+	mockWeb = true;
+	pane();
+	const root = screen.getByTestId('pin-pane-field').parentElement!;
+	expect(document.activeElement).toBe(root);
+	for (const key of ['1', '2', '3']) fireEvent.keyDown(document.activeElement!, { key });
+	expect(screen.getByTestId('pin-pane-field').textContent).toBe('•••');
 });
 
 it("offline 'locked': the locked-on-device line names the cashier, with the Offline badge and a held pad", async () => {
@@ -104,7 +138,6 @@ it.each([
 );
 
 // A store answer that is not ok never reaches the device check, even when the device would say ok.
-const storeRefusal = (status: number, code: string) => ({ response: { status, data: { code } } });
 it.each([
 	['wcpos_pin_forbidden', 403, en('register.check_connection_then_try_again')],
 	['wcpos_pin_disabled', 403, en('register.check_connection_then_try_again')],

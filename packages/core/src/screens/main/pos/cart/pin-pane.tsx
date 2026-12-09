@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { type KeyDownEvent, View } from 'react-native';
+import { type KeyDownEvent, View, type ViewInstance } from 'react-native';
 
 import type { ReadonlySiteRecord, ReadonlyWpCredentialsRecord } from '@wcpos/query/user-db';
 import { Button } from '@wcpos/components/button';
@@ -57,6 +57,11 @@ export function PinPane({
 	const [held, setHeld] = React.useState<'online' | 'offline' | null>(null);
 	const inert = checking || held !== null;
 	const checkConnection = { text: t('register.check_connection_then_try_again') };
+	// On web the pane holds focus from the start, so typed digits land without a click first.
+	const root = React.useRef<ViewInstance>(null);
+	React.useEffect(() => {
+		if (Platform.isWeb) root.current?.focus();
+	}, []);
 
 	const submit = async () => {
 		if (inert || !PIN_PATTERN.test(pin)) return;
@@ -79,7 +84,11 @@ export function PinPane({
 					text: t('register.pin_tries_locked', { minutes: answer.minutes }),
 				});
 			}
-			if (answer.kind === 'no-pin') return onNoPin();
+			if (answer.kind === 'no-pin') {
+				// The store removed the PIN: this device's verifier goes too, so it never unlocks offline.
+				await storePinVerifier(id, null);
+				return onNoPin();
+			}
 			if (answer.kind === 'refused') return setProblem(checkConnection);
 			const offline = await verifyPinOffline(id, entered);
 			if (offline === 'ok') return onVerified();
@@ -115,7 +124,12 @@ export function PinPane({
 	);
 
 	return (
-		<View className="gap-3" onKeyDown={Platform.isWeb ? onKeyDown : undefined}>
+		<View
+			ref={root}
+			tabIndex={Platform.isWeb ? -1 : undefined}
+			className="web:outline-none gap-3"
+			onKeyDown={Platform.isWeb ? onKeyDown : undefined}
+		>
 			{held === 'offline' && <StatusBadge label={t('common.status_offline')} variant="muted" />}
 			<View
 				testID="pin-pane-field"
