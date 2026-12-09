@@ -2,7 +2,9 @@ import { vi } from 'vitest';
 
 import { encodeReceipt } from '../encode-receipt';
 import { formatMoney } from '../format-money';
+import { encodeThermalTemplateForPrint } from '../thermal-print';
 import { sampleReceiptData } from './fixtures';
+import { serverPayload } from './server-receipt-payload.fixture';
 
 const { warn } = vi.hoisted(() => ({
 	warn: vi.fn<(message: string, options: { context: { count: number } }) => void>(),
@@ -193,3 +195,23 @@ it.each([undefined, { copy: '' }, { copy: '   ' }, { copy: 'COPIA' }])(
 		expect(text).toContain(i18n?.copy === 'COPIA' ? 'COPIA 1' : 'COPY 1');
 	}
 );
+
+describe('thermal print of a tax-exclusive store (#4095)', () => {
+	it('prints the excl line amounts the server sends behind tax.display', async () => {
+		const bytes = await encodeThermalTemplateForPrint({
+			templateXml:
+				'<receipt paper-width="48">{{#lines}}<text>{{name}} {{line_total_display}}</text>{{/lines}}<cut /></receipt>',
+			receiptData: serverPayload({
+				display: 'excl',
+				pricesEnteredWithTax: false,
+				breakdown: 'single',
+			}),
+			maxWidthDots: 576,
+		});
+		const text = new TextDecoder().decode(bytes);
+
+		// First line of the capture: $10.00 excl, $11.00 incl.
+		expect(text).toContain('Alpha Widget $10.00');
+		expect(text).not.toContain('$11.00');
+	});
+});
