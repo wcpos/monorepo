@@ -127,7 +127,6 @@ jest.mock('@wcpos/query/register-session', () => ({
 	boundRegisterIdOf: jest.requireActual(
 		'../../../../../../query/src/register-session/register-document'
 	).boundRegisterIdOf,
-	getCurrentBoundRegisterId: () => 'register',
 }));
 
 // The binding directory's register for this store: the one the `useRegister` mock below binds.

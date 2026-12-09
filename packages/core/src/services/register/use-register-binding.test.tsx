@@ -8,13 +8,13 @@ import { getLogger } from '@wcpos/utils/logger';
 import type { UserDatabase } from '@wcpos/database';
 import {
 	bindRegister,
-	getCurrentBoundRegisterId,
 	readBoundRegister,
 	readRegister,
 	recordLiveSession,
 } from '@wcpos/query/register-session';
 
 import {
+	scopedRegisterId,
 	useRegisterBinding,
 	useRegisterBindingSession,
 	useRegisterDirectory,
@@ -302,8 +302,8 @@ it("drops store A's late directory answer once the session has moved to store B"
 	});
 	expect(mockBindRegister).toHaveBeenCalledTimes(1);
 	expect(mockBindRegister).toHaveBeenCalledWith(mockDB, mockSite, rows[1], 3);
-	// New orders are stamped from the module's current site/store: still store B's register.
-	expect(getCurrentBoundRegisterId()).toBe('b');
+	// New orders are stamped from the store session's binding: still store B's register.
+	expect(scopedRegisterId(mockSite, 3)).toBe('b');
 	expect(await readBoundRegister(mockDB, mockSite, 2)).toBeNull();
 });
 

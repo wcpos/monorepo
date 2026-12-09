@@ -5,10 +5,7 @@ import { useQueryRuntime } from '@wcpos/query';
 import { restoreVoidedOrder, voidOrder, type VoidOrderResult } from '@wcpos/query/mutations';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import {
-	getCurrentBoundRegisterId,
-	RegisterSessionRequiredError,
-} from '@wcpos/query/register-session';
+import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 
 import { enqueueOrderMutation } from './order-mutation-queue';
 import { useActionContext } from './use-action-context';
@@ -20,6 +17,7 @@ import {
 	ORDER_VOID_GUARD_IDS,
 	presentActionRefusal,
 } from '../../../../extensions/actions';
+import { useBoundRegisterReader } from '../../../../services/register/use-register-binding';
 import { getTerminalPaymentsService } from '../../../../services/terminal-payments';
 import { useStorageMoneyPathGuard } from '../../hooks/use-storage-health';
 import '../cart/void-audit-hook';
@@ -44,6 +42,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	const t = useT();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	const { ctx, actor, cashier } = useActionContext();
+	const readRegisterId = useBoundRegisterReader();
 
 	/**
 	 *
@@ -74,7 +73,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	 */
 	const handleRemove = React.useCallback(async () => {
 		onBeforeVoid?.();
-		const registerId = getCurrentBoundRegisterId() ?? undefined;
+		const registerId = readRegisterId() ?? undefined;
 		// #163 ruling R5: voiding writes a delete (or a status change) that must be
 		// recorded locally. With the worker dead the order's fate is unknowable from
 		// this device, and the undo path below could not restore it either.
@@ -239,6 +238,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 		cashier,
 		getCurrentOrderRecord,
 		setCurrentOrderID,
+		readRegisterId,
 	]);
 
 	return { voidOrder: handleRemove, storageDegraded };
