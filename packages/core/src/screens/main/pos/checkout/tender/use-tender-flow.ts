@@ -48,7 +48,6 @@ import {
 } from '../../../../../services/terminal-payments';
 import { presentSessionRequired } from '../session-required';
 import { presentTenderRefusal } from '../present-tender-refusal';
-import { vetoSentence } from '../veto-sentence';
 import {
 	type CompletionResult,
 	persistSaleProvenance,
@@ -87,10 +86,13 @@ import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
 import {
 	attemptUnanswered,
+	clearFailure,
+	closeFailure,
+	gatewayRefusal,
+	invoiceCancelled,
 	pressFailure,
 	retryFailure,
 	sayMoneyReport,
-	storeSentence,
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
@@ -128,7 +130,7 @@ import {
 	selectableReaders,
 } from './tiles';
 import { writeZeroBalanceCompletion } from '../../commands/zero-balance-completion';
-import { type CloseOutcome, useCloseSale } from '../../commands/close-sale';
+import { useCloseSale } from '../../commands/close-sale';
 import {
 	answerOf,
 	landAnswer,
@@ -237,18 +239,6 @@ function withFees(latest: OrderPayload, dp: number, edit: (fees: FeeLines) => Fe
 	const fee_lines = edit(fees);
 	const totalMinor = toMinor(latest.total, dp) + feeMinor(fee_lines, dp) - feeMinor(fees, dp);
 	return { fee_lines, total: fromMinor(totalMinor, dp) };
-}
-/** A zero balance the store did not close: say why, and what is due when it said. */
-function closeMessage(
-	closed: Exclude<CloseOutcome, { kind: 'answered' | 'unanswered' }>,
-	t: ReturnType<typeof useT>
-): string {
-	if (closed.kind === 'refused') return closed.message;
-	if (closed.kind === 'order_changed')
-		return vetoSentence(closed.veto, t) ?? t('pos_checkout.order_changed_retry');
-	if (closed.kind === 'outstanding')
-		return t('pos_checkout.close_balance_outstanding', { balance: closed.order?.balance ?? '' });
-	return t('pos_checkout.close_needs_connection');
 }
 
 type LandOptions = {
@@ -987,29 +977,12 @@ export function useTenderFlow(
 						return closeSale.close(target, { sessionId, approval: closeApproval });
 					},
 				});
-				if (closed.kind !== 'closed' && closed.kind !== 'superseded') {
-					const context = {
+				if (closed.kind !== 'closed' && closed.kind !== 'superseded')
+					sayMoneyReport(logger, closeFailure(closed, t), {
 						orderId: payload.id ?? null,
 						orderUUID: order.uuid,
 						close: closed.kind,
-					};
-					// The store's answer on this sale is a notice; no close at all is a failed checkout.
-					if (closed.kind === 'unanswered')
-						sayMoneyReport(logger, attemptUnanswered(closed.attemptId, t), context);
-					else if (closed.kind === 'offline' || closed.kind === 'refused') {
-						// The toast reads the store's sentence, not the bare "cart is safe" summary.
-						const sentence = closeMessage(closed, t);
-						logger.error(sentence, {
-							code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
-							showToast: true,
-							toast: { title: sentence },
-							context: {
-								...context,
-								...(closed.kind === 'refused' ? { reason: closed.code } : {}),
-							},
-						});
-					} else logger.info(closeMessage(closed, t), { showToast: true, context });
-				}
+					});
 				return;
 			}
 			if (!method) return;
@@ -1194,13 +1167,8 @@ export function useTenderFlow(
 					return;
 				}
 				if (outcome.kind === 'refused') {
-					// The gateway's own sentence is the cashier copy; a contract refusal gets its code's summary.
-					logger.error(outcome.message, {
-						code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-						showToast: true,
-						...(outcome.provider ? { toast: { title: outcome.message } } : {}),
-						context: { ...orderContext, method: method.id, refusal: outcome.code },
-					});
+					const context = { ...orderContext, method: method.id };
+					sayMoneyReport(logger, gatewayRefusal(outcome, 'submit'), context);
 					return;
 				}
 				answered = true;
@@ -1489,18 +1457,13 @@ export function useTenderFlow(
 		try {
 			attemptRef.current = null;
 			const outcome = await gateway.cancel(order, invoiceSent);
+			const context = { ...orderContext, method: invoiceSent.method_id };
 			if (outcome.kind === 'refused') {
-				// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
-				const context = { method: invoiceSent.method_id, refusal: outcome.code };
-				sayMoneyReport(logger, storeSentence(outcome.message, context), orderContext);
+				sayMoneyReport(logger, gatewayRefusal(outcome, 'cancel'), context);
 				return;
 			}
-			// Answered, but the order is not open again: the invoice stands (it may have been paid).
 			if (!outcome.reopened) {
-				logger.warn(t('pos_checkout.invoice_not_cancelled'), {
-					showToast: true,
-					context: { ...orderContext, method: invoiceSent.method_id, status: outcome.order.status },
-				});
+				sayMoneyReport(logger, invoiceCancelled(outcome, t), context);
 				return;
 			}
 			logger.info(t('pos_checkout.invoice_cancelled'), {
@@ -1527,14 +1490,7 @@ export function useTenderFlow(
 					},
 				});
 		} catch (error) {
-			logger.error(t('pos_checkout.invoice_cancel_failed'), {
-				code: ERROR_CODES.PAYMENT_UNEXPECTED,
-				showToast: true,
-				context: {
-					...orderContext,
-					error: error instanceof Error ? error.message : String(error),
-				},
-			});
+			sayMoneyReport(logger, invoiceCancelled({ thrown: error }, t), orderContext);
 		}
 	}, [gateway, invoiceSent, order, orderContext, actor, t]);
 	const cancelInvoice = React.useCallback(
@@ -1558,11 +1514,7 @@ export function useTenderFlow(
 			attemptRef.current = null;
 			const outcome = await gateway.clear(order, unansweredAttempt);
 			if (outcome.kind === 'refused') {
-				const invalid = outcome.code === 'wcpos_invalid_transition';
-				logger.warn(invalid ? t('pos_checkout.attempt_not_cleared') : outcome.message, {
-					showToast: true,
-					context: { ...context, refusal: outcome.code },
-				});
+				sayMoneyReport(logger, clearFailure(outcome, t), context);
 				return;
 			}
 			// Covered first: a covered sale can sit in an open status, and "open for payment" there
@@ -1576,10 +1528,7 @@ export function useTenderFlow(
 						: t('pos_checkout.attempt_cleared');
 			logger.info(said, { actor, showToast: true, context });
 		} catch (error) {
-			logger.warn(t('pos_checkout.attempt_clear_unanswered'), {
-				showToast: true,
-				context: { ...context, error: getErrorMessage(error) },
-			});
+			sayMoneyReport(logger, clearFailure({ thrown: error }, t), context);
 		}
 	}, [gateway, unansweredAttempt, confirm, order, orderContext, actor, dp, t]);
 	const clearAttempt = React.useCallback(

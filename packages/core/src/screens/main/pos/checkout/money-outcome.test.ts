@@ -3,6 +3,10 @@ import type { PaymentRow } from '@wcpos/order-math';
 
 import {
 	attemptUnanswered,
+	clearFailure,
+	closeFailure,
+	gatewayRefusal,
+	invoiceCancelled,
 	type MoneyReport,
 	pressFailure,
 	recordFailure,
@@ -621,6 +625,185 @@ describe('recordFailure: what the cashier reads when a manual record fails', () 
 				showToast: true,
 				context: { orderId: 42, paymentId: 'payment-1', amount: '50.00', reason: 'lost' },
 			},
+		]);
+	});
+});
+
+describe('closeFailure (PZ): what the cashier reads when a zero balance does not close', () => {
+	type Closed = Parameters<typeof closeFailure>[0];
+	const rows: [string, Closed, unknown[]][] = [
+		[
+			// from use-tender-flow.test "a zero-balance close answered in flight warns the same, never CHECKOUT101"
+			'in flight → "attempt unanswered", no code',
+			{ kind: 'unanswered', attemptId: 'attempt-9' },
+			[
+				'warn',
+				'pos_checkout.attempt_unanswered',
+				{ showToast: true, context: { ...base, attemptId: 'attempt-9' } },
+			],
+		],
+		[
+			// from use-tender-flow.test "a zero balance whose close is refused toasts the store sentence under CHECKOUT101"
+			"refused → CHECKOUT101 under the store's sentence, naming its code",
+			{
+				kind: 'refused',
+				code: 'wcpos_invalid_transition',
+				message: 'Payment transition is invalid.',
+			},
+			[
+				'error',
+				'Payment transition is invalid.',
+				{
+					code: 'CHECKOUT101',
+					showToast: true,
+					toast: { title: 'Payment transition is invalid.' },
+					context: { ...base, reason: 'wcpos_invalid_transition' },
+				},
+			],
+		],
+		[
+			// from use-tender-flow.test "a zero balance offline is refused with CHECKOUT101 and writes nothing"
+			'offline → CHECKOUT101 under "needs the store", no reason',
+			{ kind: 'offline' },
+			[
+				'error',
+				'pos_checkout.close_needs_connection',
+				{
+					code: 'CHECKOUT101',
+					showToast: true,
+					toast: { title: 'pos_checkout.close_needs_connection' },
+					context: base,
+				},
+			],
+		],
+		...[
+			['There is not enough store credit.', 'There is not enough store credit.'],
+			[null, 'pos_checkout.payment_vetoed'],
+		].map(([message, expected]): [string, Closed, unknown[]] => [
+			`vetoed ${JSON.stringify(message)} → info, no code`,
+			{ kind: 'order_changed', veto: { message } },
+			['info', expected, { showToast: true, context: base }],
+		]),
+		[
+			'order changed, no veto → info "order changed", no code',
+			{ kind: 'order_changed' },
+			['info', 'pos_checkout.order_changed_retry', { showToast: true, context: base }],
+		],
+		...[
+			[{ balance: '5.00' }, '5.00'],
+			[null, ''],
+		].map(([order, balance]): [string, Closed, unknown[]] => [
+			`balance outstanding (${balance || 'no summary'}) → info naming what is due`,
+			{ kind: 'outstanding', order: order as never },
+			[
+				'info',
+				`pos_checkout.close_balance_outstanding ${JSON.stringify({ balance })}`,
+				{ showToast: true, context: base },
+			],
+		]),
+	];
+	it.each(rows)('%s', (_name, closed, expected) => {
+		expect(said(closeFailure(closed, t))).toStrictEqual(expected);
+	});
+});
+
+describe('gatewayRefusal (PG, I): a gateway submit or Cancel invoice the store refused', () => {
+	const refused = { kind: 'refused' as const, code: 'wcpos_provider_error', message: 'No mail.' };
+	const rows: [string, Parameters<typeof gatewayRefusal>, unknown[]][] = [
+		[
+			// from use-tender-flow.test "the gateway's own refusal is the toast; nothing is completed"
+			"submit, the gateway's own refusal → PAYMENT212 under its sentence",
+			[{ ...refused, provider: true }, 'submit'],
+			[
+				'error',
+				'No mail.',
+				{
+					code: 'PAYMENT212',
+					showToast: true,
+					toast: { title: 'No mail.' },
+					context: { ...base, refusal: 'wcpos_provider_error' },
+				},
+			],
+		],
+		[
+			"submit, a contract refusal → PAYMENT212 with the code's summary, no toast key",
+			[{ ...refused, code: 'wcpos_invalid_transition', provider: false }, 'submit'],
+			[
+				'error',
+				'No mail.',
+				{
+					code: 'PAYMENT212',
+					showToast: true,
+					context: { ...base, refusal: 'wcpos_invalid_transition' },
+				},
+			],
+		],
+		[
+			// from use-tender-flow.test "a cancel the store refused says its sentence with no code, never PAYMENT212"
+			"cancel → the store's sentence, no code",
+			[{ ...refused, code: 'wcpos_invalid_transition' }, 'cancel'],
+			[
+				'warn',
+				'No mail.',
+				{ showToast: true, context: { ...base, refusal: 'wcpos_invalid_transition' } },
+			],
+		],
+	];
+	it.each(rows)('%s', (_name, args, expected) => {
+		expect(said(gatewayRefusal(...args))).toStrictEqual(expected);
+	});
+});
+
+describe('invoiceCancelled (I): a Cancel invoice that did not cancel it', () => {
+	it('answered, the order not open again → the invoice stands, no code', () => {
+		// from use-tender-flow.test "a cancel answered with the order not open again says the invoice stands"
+		expect(said(invoiceCancelled({ order: { status: 'completed' } }, t))).toStrictEqual([
+			'warn',
+			'pos_checkout.invoice_not_cancelled',
+			{ showToast: true, context: { ...base, status: 'completed' } },
+		]);
+	});
+
+	it.each([
+		[new Error('down'), 'down'],
+		['plain', 'plain'],
+	])('thrown (%p) → PAYMENT999 "could not be cancelled"', (thrown, error) => {
+		expect(said(invoiceCancelled({ thrown }, t))).toStrictEqual([
+			'error',
+			'pos_checkout.invoice_cancel_failed',
+			{ code: 'PAYMENT999', showToast: true, context: { ...base, error } },
+		]);
+	});
+});
+
+describe('clearFailure (C): a clear that did not clear the attempt, never a code', () => {
+	const rows: [string, Parameters<typeof clearFailure>[0], string, object][] = [
+		[
+			// from use-tender-flow.test "clearAttempt the store will not do yet warns attempt_not_cleared, no code"
+			'refused as an invalid transition → "not cleared yet"',
+			{ kind: 'refused', code: 'wcpos_invalid_transition', message: 'Not yet.' },
+			'pos_checkout.attempt_not_cleared',
+			{ refusal: 'wcpos_invalid_transition' },
+		],
+		[
+			"refused for another reason → the store's sentence",
+			{ kind: 'refused', code: 'wcpos_attempt_unknown', message: 'No such attempt.' },
+			'No such attempt.',
+			{ refusal: 'wcpos_attempt_unknown' },
+		],
+		[
+			// from use-tender-flow.test "clearAttempt with no answer warns that the clear is unanswered, no code"
+			'thrown → "the clear is unanswered"',
+			{ thrown: Object.assign(new Error('down'), { response: { status: 503 } }) },
+			'pos_checkout.attempt_clear_unanswered',
+			{ error: 'down' },
+		],
+	];
+	it.each(rows)('%s', (_name, failure, message, context) => {
+		expect(said(clearFailure(failure, t))).toStrictEqual([
+			'warn',
+			message,
+			{ showToast: true, context: { ...base, ...context } },
 		]);
 	});
 });
