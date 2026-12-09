@@ -196,13 +196,11 @@ function loadCreateAppEngine(
 		getMetricsEpoch: jest.fn(() => 0),
 	}));
 
-	const {
-		createAppSyncEngine,
-		switchAppEngineScope,
-		createSessionFetcherOptions,
-		inventoryLegacyScopeDatabases,
-		runLegacyInventory,
-	} = jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { createAppSyncEngine, switchAppEngineScope, createSessionFetcherOptions } =
+		jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { inventoryLegacyScopeDatabases, runLegacyInventory } = jest.requireActual<
+		typeof import('./legacy-scope-inventory')
+	>('./legacy-scope-inventory');
 	const { setAppOnlineStatus } =
 		jest.requireActual<typeof import('./connectivity')>('./connectivity');
 	return {

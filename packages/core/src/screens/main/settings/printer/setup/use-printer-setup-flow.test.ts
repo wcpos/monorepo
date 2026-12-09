@@ -5,6 +5,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { DiscoveredPrinter, DiscoveryError } from '@wcpos/printer';
 
 import { isWindowsPlatform } from '../dialog/connection/is-windows';
+import { DEFAULT_FORM_VALUES } from '../schema';
 import {
 	classifyPrinter,
 	type SetupPlatform,
@@ -26,6 +27,8 @@ jest.mock('@wcpos/printer', () => ({
 	createIdentifyProbes: () => ({}),
 	identifyPrinter: jest.fn(),
 	isPrinterConnectionError: () => false,
+	isStarLanSdkProfile: jest.requireActual('@wcpos/printer/transport/star-lan-sdk')
+		.isStarLanSdkProfile,
 	describeStatus: jest.requireActual('@wcpos/printer/transport/escpos-status').describeStatus,
 }));
 const epson: DiscoveredPrinter = {
@@ -216,6 +219,71 @@ it('lists an office printer without testing it', async () => {
 	expect(flow.state.phase).toBe('results');
 	expect(classifyPrinter(flow.state.found[0])).toBe('notprinter');
 	expect(printerService.testPrint).not.toHaveBeenCalled();
+});
+it('saves an office printer the cashier chose to use anyway, address, vendor and port', async () => {
+	const office: DiscoveredPrinter = {
+		id: 'office',
+		name: 'Back office',
+		address: '192.168.1.60',
+		connectionType: 'network',
+		port: 9100,
+		vendor: 'star',
+		identity: { vendor: null, lane: null, ports: [], notReceiptPrinter: true },
+	};
+	await scan([office]);
+	expect(classifyPrinter(office)).toBe('notprinter');
+	expect(flow.state.selected).toBeUndefined();
+	act(() => flow.selectAnyway(office));
+	expect(flow.state.selected?.address).toBe(office.address);
+	expect(flow.state.usedAnyway).toBe(true);
+	// The override selects; the test page is still the cashier's tap.
+	expect(printerService.testPrint).not.toHaveBeenCalled();
+	await act(async () => {
+		await flow.testPrint();
+	});
+	await act(async () => {
+		await flow.answer('ok');
+	});
+	expect(flow.state.phase).toBe('saved');
+	expect(persist).toHaveBeenCalledWith(
+		expect.objectContaining({ address: '192.168.1.60', vendor: 'star', port: 9100 })
+	);
+});
+it('keeps the typed port when the cashier uses a checked no-connection printer anyway', async () => {
+	const { identifyPrinter } = jest.requireMock('@wcpos/printer') as { identifyPrinter: jest.Mock };
+	identifyPrinter.mockResolvedValueOnce({ vendor: null, lane: null, ports: [] });
+	await scan([]);
+	await act(async () => {
+		await flow.checkAddress({
+			...DEFAULT_FORM_VALUES,
+			name: 'Counter',
+			address: '192.168.1.70',
+			port: 9101,
+		});
+	});
+	const checked = flow.state.found.find((p) => p.address === '192.168.1.70');
+	expect(checked).toBeDefined();
+	act(() => flow.selectAnyway(checked!));
+	expect(flow.state.usedAnyway).toBe(true);
+	expect(flow.state.profileDraft).toMatchObject({
+		name: 'Counter',
+		address: '192.168.1.70',
+		port: 9101,
+	});
+	// A row at another address is a different printer: it still starts from the defaults.
+	const office: DiscoveredPrinter = {
+		id: 'office',
+		name: 'Back office',
+		address: '192.168.1.60',
+		connectionType: 'network',
+		identity: { vendor: null, lane: null, ports: [], notReceiptPrinter: true },
+	};
+	act(() => flow.selectAnyway(office));
+	expect(flow.state.profileDraft).toMatchObject({
+		name: 'Back office',
+		address: '192.168.1.60',
+		port: 9100,
+	});
 });
 it('shows empty results when nothing is found', async () => {
 	await scan([]);
@@ -477,6 +545,25 @@ describe('native', () => {
 			}),
 			{ openDrawer: false }
 		);
+	});
+
+	it('lists a Star LAN printer from the SDK scan as ready on native only', () => {
+		// The SDK identifier is not a host, so a stale identity from probing it proves nothing.
+		const starLan: DiscoveredPrinter = {
+			id: 'star-001162425C79',
+			name: 'TSP100IV',
+			address: '001162425C79',
+			connectionType: 'network',
+			port: 9100,
+			vendor: 'star',
+			nativeInterfaceType: 'Lan',
+			identity: { vendor: null, lane: null, ports: [], notReceiptPrinter: true },
+		};
+		expect(classifyPrinter(starLan, 'native')).toBe('ready');
+		expect(classifyPrinter({ ...starLan, identity: undefined }, 'native')).toBe('ready');
+		expect(classifyPrinter(starLan, 'web')).toBe('notprinter');
+		expect(classifyPrinter(starLan, 'electron')).toBe('notprinter');
+		expect(classifyPrinter({ ...starLan, identity: undefined }, 'web')).not.toBe('ready');
 	});
 
 	it('keeps a paired Bluetooth Classic printer on plain ESC/POS at 58 mm', async () => {

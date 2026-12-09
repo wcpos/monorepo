@@ -321,6 +321,8 @@ describe('RefundOrderForm', () => {
 		mockSpacingUnit = 4;
 	});
 
+	// The first test pays the form's cold first render (59 ms here vs 13 ms for the next);
+	// slow CI runners took it past jest's 5 s default (#4065).
 	it('formats the summary totals and enables original-method refunds when supported', async () => {
 		mockGet.mockImplementation((url: string) => {
 			if (url === 'payment-gateways') {
@@ -356,7 +358,7 @@ describe('RefundOrderForm', () => {
 			expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
 		);
 		expect(screen.getByLabelText('orders.refund_to_cash')).toBeEnabled();
-	});
+	}, 20000);
 
 	it('holds Process Refund while gateways load, then defaults the destination from the gateway', async () => {
 		let resolveGateways!: (value: unknown) => void;
