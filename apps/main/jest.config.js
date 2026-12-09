@@ -11,8 +11,9 @@ const expoPreset = require('jest-expo/jest-preset');
 // `@shopify/flash-list` 2.3.2 ships an ESM `dist/` with no "type": "module", which the
 // preset's ignore list does not allow through; widen the same entry so the app's grid renders
 // in tests (core and components do the same in their ts-jest configs).
+// The till lock's offline PIN check imports @noble/hashes v2 (ESM only), and `_layout` reaches it.
 const transformIgnorePatterns = expoPreset.transformIgnorePatterns.map((pattern) =>
-	pattern.replace('@sentry/react-native', '@sentry|@shopify/flash-list')
+	pattern.replace('@sentry/react-native', '@sentry|@shopify/flash-list|@noble/hashes')
 );
 if (transformIgnorePatterns.join('\n') === expoPreset.transformIgnorePatterns.join('\n')) {
 	throw new Error(

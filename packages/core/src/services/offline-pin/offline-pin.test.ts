@@ -11,6 +11,8 @@ import {
 	storePinVerifierForSite,
 } from './store';
 import { verifyPinOffline } from './verify';
+import * as offlinePin from './index';
+import * as tillLockSeam from '../till-lock/verify-pin-offline';
 
 import type { PinVerifier } from './verifier';
 
@@ -362,4 +364,10 @@ it('pinStatusOnDevice follows store and verify', async () => {
 	expect(fresh.store.pinStatusOnDevice(7)).toBe('unknown');
 	await fresh.verify.verifyPinOffline(7, '000000');
 	expect(fresh.store.pinStatusOnDevice(7)).toBe('set');
+});
+
+it("44. 635A's seam is this implementation", () => {
+	expect(tillLockSeam.verifyPinOffline).toBe(offlinePin.verifyPinOffline);
+	expect(tillLockSeam.storePinVerifier).toBe(offlinePin.storePinVerifier);
+	expect(tillLockSeam.pinStatusOnDevice).toBe(offlinePin.pinStatusOnDevice);
 });
