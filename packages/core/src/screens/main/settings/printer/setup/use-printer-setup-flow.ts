@@ -317,7 +317,7 @@ export function usePrinterSetupFlow(
 	}
 	/** The cashier overrules an office-printer or no-connection label; the test page is still their tap. */
 	function selectAnyway(printer: DiscoveredPrinter) {
-		select(printer);
+		select(printer, printer.address === current.current.profileDraft.address);
 		update({ usedAnyway: true });
 	}
 	async function queryUsbColumns(address: string) {

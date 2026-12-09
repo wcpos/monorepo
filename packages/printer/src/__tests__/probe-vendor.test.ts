@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildSweepCandidates, sweepForPrinters } from '../discovery/network-sweep';
-import { probeVendor, probeVendorEndpoint } from '../utils/probe-vendor';
+import { fetchStar } from '../discovery/identify-probes-fetch';
+import { probeStarEndpoint, probeVendor, probeVendorEndpoint } from '../utils/probe-vendor';
 
 describe('probeVendor', () => {
 	afterEach(() => {
@@ -200,5 +201,65 @@ describe('probeVendorEndpoint', () => {
 			protocol: 'http',
 			status: 405,
 		});
+	});
+});
+
+describe('probeStarEndpoint', () => {
+	// A host that never answers: the request settles only when its own signal aborts.
+	const hang = (init?: RequestInit) =>
+		new Promise<Response>((_, reject) => {
+			init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+		});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it.each([
+		['probeStarEndpoint', probeStarEndpoint],
+		["identify's fetchStar", fetchStar],
+	])(
+		'%s returns HTTPS WebPRNT at once while :8008 never settles, never asking Epson',
+		async (_, probe) => {
+			// identify bounds fetchStar by its HTTP deadline (2 800 ms by default); a Star probe that also
+			// waited on the Epson port ran to the 3 000 ms vendor abort and lost the WebPRNT lane.
+			vi.useFakeTimers();
+			const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+				const url = String(input);
+				if (url === 'https://192.168.1.150/StarWebPRNT/SendMessage') {
+					return Promise.resolve(new Response('OK', { status: 200 }));
+				}
+				return hang(init);
+			});
+			let settled: unknown = 'pending';
+			void probe('192.168.1.150').then((endpoint) => (settled = endpoint));
+			await vi.advanceTimersByTimeAsync(100);
+			expect(settled).toEqual({ vendor: 'star', port: 443, protocol: 'https', status: 200 });
+			const asked = fetchMock.mock.calls.map(([input]) => String(input));
+			expect(asked.some((url) => url.includes('/cgi-bin/epos/service.cgi'))).toBe(false);
+			expect(vi.getTimerCount()).toBe(0);
+		}
+	);
+
+	it('still finds the http-80 fallback when the HTTPS attempt never settles', async () => {
+		vi.useFakeTimers();
+		vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+			const url = String(input);
+			if (url === 'http://192.168.1.151:80/StarWebPRNT/SendMessage') {
+				return Promise.resolve(new Response('Method Not Allowed', { status: 405 }));
+			}
+			return hang(init);
+		});
+		const result = probeStarEndpoint('192.168.1.151');
+		// Past the HTTPS slice (STAR_HTTPS_ATTEMPT_MS, 1 200 ms) and well inside the shared 3 000 ms.
+		await vi.advanceTimersByTimeAsync(1_300);
+		await expect(result).resolves.toEqual({
+			vendor: 'star',
+			port: 80,
+			protocol: 'http',
+			status: 405,
+		});
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

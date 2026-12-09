@@ -5,6 +5,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { DiscoveredPrinter, DiscoveryError } from '@wcpos/printer';
 
 import { isWindowsPlatform } from '../dialog/connection/is-windows';
+import { DEFAULT_FORM_VALUES } from '../schema';
 import {
 	classifyPrinter,
 	type SetupPlatform,
@@ -247,6 +248,42 @@ it('saves an office printer the cashier chose to use anyway, address, vendor and
 	expect(persist).toHaveBeenCalledWith(
 		expect.objectContaining({ address: '192.168.1.60', vendor: 'star', port: 9100 })
 	);
+});
+it('keeps the typed port when the cashier uses a checked no-connection printer anyway', async () => {
+	const { identifyPrinter } = jest.requireMock('@wcpos/printer') as { identifyPrinter: jest.Mock };
+	identifyPrinter.mockResolvedValueOnce({ vendor: null, lane: null, ports: [] });
+	await scan([]);
+	await act(async () => {
+		await flow.checkAddress({
+			...DEFAULT_FORM_VALUES,
+			name: 'Counter',
+			address: '192.168.1.70',
+			port: 9101,
+		});
+	});
+	const checked = flow.state.found.find((p) => p.address === '192.168.1.70');
+	expect(checked).toBeDefined();
+	act(() => flow.selectAnyway(checked!));
+	expect(flow.state.usedAnyway).toBe(true);
+	expect(flow.state.profileDraft).toMatchObject({
+		name: 'Counter',
+		address: '192.168.1.70',
+		port: 9101,
+	});
+	// A row at another address is a different printer: it still starts from the defaults.
+	const office: DiscoveredPrinter = {
+		id: 'office',
+		name: 'Back office',
+		address: '192.168.1.60',
+		connectionType: 'network',
+		identity: { vendor: null, lane: null, ports: [], notReceiptPrinter: true },
+	};
+	act(() => flow.selectAnyway(office));
+	expect(flow.state.profileDraft).toMatchObject({
+		name: 'Back office',
+		address: '192.168.1.60',
+		port: 9100,
+	});
 });
 it('shows empty results when nothing is found', async () => {
 	await scan([]);
