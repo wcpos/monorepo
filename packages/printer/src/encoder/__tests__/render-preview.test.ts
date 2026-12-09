@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { renderPreview } from '../render-preview';
 import { sampleReceiptData } from './fixtures';
+import { serverPayload } from './server-receipt-payload.fixture';
 
 /**
  * Regression test for the POS receipt preview dropping the tax breakdown.
@@ -55,5 +56,42 @@ describe('renderPreview tax breakdown', () => {
 		expect(result.html).not.toContain('<table>');
 		// The totals tax-row label outside the guard still renders.
 		expect(result.html).toContain('Tax included');
+	});
+});
+
+/**
+ * #4095: a 2.0.x plugin sends a tax-exclusive store's setting only as
+ * `tax.display`. The server copy must render exactly like the device-built
+ * receipt, which carries `presentation_hints.display_tax: 'excl'`.
+ */
+const DISPLAY_TAX_TEMPLATE = `
+{{#lines}}<p class="line">{{line_total_display}}</p>{{/lines}}
+<p class="subtotal">{{totals.subtotal_display}}</p>
+<p class="total">{{totals.total_display}}</p>
+<p class="tax-display">{{tax.display}}</p>
+<p class="display-tax">{{presentation_hints.display_tax}}</p>
+`;
+
+describe('renderPreview of a tax-exclusive store (#4095)', () => {
+	it('renders the server payload as the device-built receipt does', () => {
+		const asSent = serverPayload({
+			display: 'excl',
+			pricesEnteredWithTax: false,
+			breakdown: 'single',
+		});
+		const withHint = structuredClone(asSent);
+		withHint.presentation_hints.display_tax = 'excl';
+
+		const a = renderPreview({ template: DISPLAY_TAX_TEMPLATE, engine: 'logicless', data: asSent });
+		const b = renderPreview({
+			template: DISPLAY_TAX_TEMPLATE,
+			engine: 'logicless',
+			data: withHint,
+		});
+
+		expect(a.html).toBe(b.html);
+		// First line of the capture: $10.00 excl, $11.00 incl.
+		expect(a.html).toContain('$10.00');
+		expect(a.html).not.toContain('$11.00');
 	});
 });
