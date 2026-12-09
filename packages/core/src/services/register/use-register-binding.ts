@@ -99,7 +99,12 @@ export function useBoundRegisterReader(): () => string | null {
 	const { site, store } = useStoreSession();
 	const siteUuid = site.uuid!;
 	const storeId = store.id;
-	return React.useCallback(() => scopedRegisterId(siteUuid, storeId), [siteUuid, storeId]);
+	// The document's own binding when the directory has none yet: a drawer carry binds the target
+	// store before the switch, and a directory loaded earlier holds no register until its sync.
+	return React.useCallback(
+		() => scopedRegisterId(siteUuid, storeId) ?? getBoundRegister(siteUuid, storeId)?.id ?? null,
+		[siteUuid, storeId]
+	);
 }
 
 function publish(entry: Directory, changes: Partial<Binding>) {
