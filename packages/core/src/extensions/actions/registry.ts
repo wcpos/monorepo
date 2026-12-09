@@ -1,21 +1,11 @@
-import { CHECKOUT_COMPLETE_EVENT, ORDER_VOID_EVENT } from './types';
+import { ACTION_EVENT_SPECS, ACTION_EVENTS } from './types';
 
 import type { ActionEvent, ActionHook, ActionHookRegistration, ActionHookState } from './types';
 
-/** A tap must not feel stuck. */
-export const ACTION_BUDGET_MS: Record<ActionEvent, number> = {
-	[CHECKOUT_COMPLETE_EVENT]: 5_000, // an observer has no business being slow, but a replay runs many
-	'cart.line.add': 1500,
-	'cart.line.update': 1500,
-	'cart.line.remove': 1500,
-	'cart.line.split': 1500,
-	'cart.coupon.apply': 1500,
-	'cart.coupon.remove': 1500,
-	'cart.customer.set': 1500,
-	'cart.tax_exempt.set': 1500,
-	[ORDER_VOID_EVENT]: 1500, // the gate reads counts the dispatcher already took
-	'checkout.tender.commit': 5_000, // a card leg already waits longer
-};
+/** A tap must not feel stuck. Read from `ACTION_EVENT_SPECS`. */
+export const ACTION_BUDGET_MS = Object.fromEntries(
+	ACTION_EVENTS.map((event) => [event, ACTION_EVENT_SPECS[event].budgetMs])
+) as Record<ActionEvent, number>;
 /** Three failures switch off a repeatedly broken hook for this session. */
 export const ACTION_HOOK_STRIKES = 3;
 export type Registration<E extends ActionEvent> = Required<ActionHookRegistration> & {
