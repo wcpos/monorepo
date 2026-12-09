@@ -13,6 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Typed product and variation search requires every typed word to match, in any order and in any of name, SKU, or barcode, short words included; pairs with the companion WCPOS plugin release.
 
+## [2.0.6] - unreleased
+
+### Fixed
+- When the session expires, each site asks for its login once instead of opening a prompt per request (#4081).
+- Star LAN printers found by the iPad network scan are added and print through the Star SDK; a checked printer keeps its port when you choose "Use it anyway" (#4075).
+- A till close the store refuses, or one tried offline, shows the store's own message (#4070).
+- A payment's re-adoption fetches its own order rather than other walks' leftovers, and checkout readbacks recover from an expired token (#4063).
+- On a tax-exclusive store, the receipt keeps its tax-exclusive amounts once the server's receipt data arrives (#4096).
+- A card or other non-provider sale can be refunded as "record only", and is by default (#4050).
+- Order writes are stamped with the store session's register, including after a drawer is carried to another register (#4104, #4110).
+- The cashier sheet keeps its rows when a close is refused back at counting (#4060).
+- Form fields, including the coupon amount, show the red invalid state and its accessible label on a form error (#4062, #4076).
+- Sync: a corrective refresh keeps an answer recorded while it runs, and a pull's adoption is dated at its request (#4002, #4051).
+
+### Changed
+- Translations updated to version 2026.12.2 (#4048).
+- A push to `main` now deploys a preview only; the hosted web app is published from the release run (#4114).
+
 ## [1.9.1] - 2026-05-19
 
 ### Changed
