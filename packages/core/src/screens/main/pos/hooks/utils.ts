@@ -17,18 +17,15 @@ import {
 	updatePosDataMeta,
 } from '@wcpos/order-math/internal';
 import { MISC_PRODUCT_ID, NO_STORE, POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
-import type { OrderDocument } from '@wcpos/database';
+import type { OrderFeeLine, OrderLineItem, OrderShippingLine } from '@wcpos/query';
 
 import { resolveImageEntry } from '../../components/product/resolve-image-src';
 
 /**
- * A cart line as the order document stores it. order-math's own `CartLine` is its structural
+ * A cart line as the order record stores it. order-math's own `CartLine` is its structural
  * `*Input` union, which does not model `id`; the cart table keys rows on it.
  */
-export type CartLine =
-	| NonNullable<OrderDocument['line_items']>[number]
-	| NonNullable<OrderDocument['fee_lines']>[number]
-	| NonNullable<OrderDocument['shipping_lines']>[number];
+export type CartLine = OrderLineItem | OrderFeeLine | OrderShippingLine;
 
 // Local barrel: the POS cart's line vocabulary in one import. These are pure
 // functions owned by @wcpos/order-math/internal, re-exported alongside the
