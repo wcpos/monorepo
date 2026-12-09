@@ -8,10 +8,12 @@ import {
 	gatewayRefusal,
 	invoiceCancelled,
 	type MoneyReport,
+	notMirrored,
 	pressFailure,
 	recordFailure,
 	retryFailure,
 	sayMoneyReport,
+	voidReport,
 } from './money-outcome';
 import { RecordManualPaymentError } from './payments/record-manual-payment';
 
@@ -805,6 +807,197 @@ describe('clearFailure (C): a clear that did not clear the attempt, never a code
 			message,
 			{ showToast: true, context: { ...base, ...context } },
 		]);
+	});
+});
+
+describe("voidReport (V): what a cancel's void says beyond each voided row", () => {
+	type Outcome = Parameters<typeof voidReport>[0];
+	const voided = (failed: { paymentId: string; message: string; refused: boolean }[]): Outcome => ({
+		kind: 'voided',
+		via: 'online',
+		rows: [{ id: 'done' } as PaymentRow],
+		failed,
+		order: null,
+	});
+	const refusedLeg = { paymentId: 'a', message: 'Provider refused', refused: true };
+	const lostLeg = { paymentId: 'b', message: 'network', refused: false };
+	const keptLeg = { paymentId: 'k', message: 'captured_refund_required', refused: true };
+	const failedReport = (code: string, type: string, legs: (typeof refusedLeg)[]) => [
+		'error',
+		'pos_checkout.void_failed',
+		{
+			code,
+			showToast: true,
+			context: {
+				...base,
+				type,
+				paymentId: legs.map((leg) => leg.paymentId).join(', '),
+				reason: legs.map((leg) => `${leg.paymentId}: ${leg.message}`).join('; '),
+				voided: 1,
+			},
+		},
+	];
+	const keptReport = [
+		'info',
+		'pos_checkout.cancel_refund_required',
+		{
+			showToast: true,
+			context: { ...base, type: 'payment.void-refused', paymentId: 'k', voided: 1 },
+		},
+	];
+	const rows: [string, Outcome, unknown[][]][] = [
+		[
+			// from use-tender-flow.test "a void the store answered but this till could not mirror is outcome-unknown, never PAYMENT221" (D1)
+			'thrown → PAYMENT201 "void-unknown", never PAYMENT221',
+			{ thrown: new Error('mirror failed') },
+			[
+				[
+					'error',
+					'pos_checkout.void_failed',
+					{
+						code: 'PAYMENT201',
+						showToast: true,
+						context: { ...base, type: 'payment.void-unknown', error: 'mirror failed' },
+					},
+				],
+			],
+		],
+		[
+			'thrown, not an Error → its string',
+			{ thrown: 'down' },
+			[
+				[
+					'error',
+					'pos_checkout.void_failed',
+					{
+						code: 'PAYMENT201',
+						showToast: true,
+						context: { ...base, type: 'payment.void-unknown', error: 'down' },
+					},
+				],
+			],
+		],
+		[
+			// from use-tender-flow.test "an offline cancel says it needs the store and never promises a hand refund"
+			'offline → info "needs a connection", no code',
+			{ kind: 'offline', paymentIds: ['a', 'b'] },
+			[
+				[
+					'info',
+					'pos_checkout.void_needs_connection',
+					{ showToast: true, context: { ...base, paymentId: 'a, b' } },
+				],
+			],
+		],
+		[
+			// from use-tender-flow.test "stays put when a provider reports a failed void"
+			'every failure refused by the store → PAYMENT221 "void-refused", naming each',
+			voided([refusedLeg, { ...refusedLeg, paymentId: 'c' }]),
+			[
+				failedReport('PAYMENT221', 'payment.void-refused', [
+					refusedLeg,
+					{ ...refusedLeg, paymentId: 'c' },
+				]),
+			],
+		],
+		[
+			// from use-tender-flow.test "keeps a lost void answer outcome-unknown rather than promising a refund"
+			'one answer lost → PAYMENT201 "void-unknown" for the run',
+			voided([refusedLeg, lostLeg]),
+			[failedReport('PAYMENT201', 'payment.void-unknown', [refusedLeg, lostLeg])],
+		],
+		[
+			// from use-tender-flow.test "a cancel whose only remaining legs the store keeps for a refund is reported once, as information"
+			'kept for a refund only → info, no code',
+			voided([keptLeg]),
+			[keptReport],
+		],
+		[
+			// from use-tender-flow.test "a cancel with %s payments reports each"
+			'refused and kept → the failure, then the kept leg',
+			voided([keptLeg, refusedLeg]),
+			[failedReport('PAYMENT221', 'payment.void-refused', [refusedLeg]), keptReport],
+		],
+		['every leg voided → nothing to say', voided([]), []],
+	];
+	it.each(rows)('%s', (_name, outcome, expected) => {
+		expect(voidReport(outcome, t).map((report) => said(report))).toStrictEqual(expected);
+	});
+});
+
+describe("notMirrored (N): a store answer this till's copy could not save", () => {
+	type Answer = Parameters<typeof notMirrored>[0];
+	const row = { id: 'payment-1', amount: '5.00', status: 'captured' } as PaymentRow;
+	const order = { status: 'completed', balance: '0.00' } as never;
+	const cause = new Error('resident write failed');
+	const rows: [string, Answer, string, object][] = [
+		[
+			// from use-tender-flow.test "reports a payment the store took but the till could not mirror, and never says it was not recorded"
+			'recorded → PAYMENT111 naming the payment, no toast key',
+			{ kind: 'recorded', via: 'online', row, order },
+			'pos_checkout.payment_recorded_not_synced',
+			{
+				code: 'PAYMENT111',
+				showToast: true,
+				terminal: { operationId: 'payment-1' },
+				context: {
+					...base,
+					paymentId: 'payment-1',
+					amount: '5.00',
+					status: 'captured',
+					error: 'resident write failed',
+				},
+			},
+		],
+		[
+			'settled → PAYMENT111 "payment recorded", no payment named',
+			{ kind: 'settled', order },
+			'pos_checkout.payment_recorded_not_synced',
+			{ code: 'PAYMENT111', showToast: true, context: { ...base, error: 'resident write failed' } },
+		],
+		[
+			// from use-tender-flow.test "whose mirror throws says the sale is "not synced" (PAYMENT111) …"
+			"zero-balance close → PAYMENT111 under the sale's own sentences, no Help link",
+			{ kind: 'close', order },
+			'pos_checkout.sale_closed_not_synced',
+			{
+				code: 'PAYMENT111',
+				showToast: true,
+				toast: {
+					title: 'pos_checkout.sale_closed_not_synced',
+					text2: 'pos_checkout.sale_closed_not_synced_description',
+					showErrorCode: false,
+				},
+				context: { ...base, error: 'resident write failed' },
+			},
+		],
+		[
+			// from use-tender-flow.test "a mirror failure after the store answered sent completes the sale and warns, never "try again""
+			'invoice sent → PAYMENT113 under its sentence',
+			{ kind: 'sent', order, stamp: {} as never },
+			'pos_checkout.invoice_sent_not_synced',
+			{
+				code: 'PAYMENT113',
+				showToast: true,
+				toast: { title: 'pos_checkout.invoice_sent_not_synced' },
+				context: { ...base, error: 'resident write failed' },
+			},
+		],
+		[
+			// from use-tender-flow.test "a cancel the store applied but the till could not save is still a cancel"
+			'invoice cancelled → PAYMENT113 under its sentence',
+			{ kind: 'cancel' },
+			'pos_checkout.invoice_cancelled_not_synced',
+			{
+				code: 'PAYMENT113',
+				showToast: true,
+				toast: { title: 'pos_checkout.invoice_cancelled_not_synced' },
+				context: { ...base, error: 'resident write failed' },
+			},
+		],
+	];
+	it.each(rows)('%s', (_name, answer, message, options) => {
+		expect(said(notMirrored(answer, cause, t))).toStrictEqual(['warn', message, options]);
 	});
 });
 

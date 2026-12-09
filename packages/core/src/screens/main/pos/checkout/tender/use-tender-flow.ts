@@ -34,7 +34,7 @@ import {
 import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
-import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { isActionRefusal } from '../../../../../extensions/actions';
@@ -90,9 +90,12 @@ import {
 	closeFailure,
 	gatewayRefusal,
 	invoiceCancelled,
+	// The land site's local `notMirrored` is the mirror's failure; this is what it says.
+	notMirrored as notMirroredReport,
 	pressFailure,
 	retryFailure,
 	sayMoneyReport,
+	voidReport,
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
@@ -708,37 +711,11 @@ export function useTenderFlow(
 			const toast = (sentence: string) => logger.info(sentence, { showToast: true, context });
 			// The store answered; only this till's copy failed to save, said before the finish (which
 			// can still throw). PAYMENT111 names a payment; a reopened replay took no money.
-			if (notMirrored && answer.kind !== 'reopened') {
-				const sent = answer.kind === 'sent';
-				const close = answer.kind === 'close';
-				const row = answer.kind === 'recorded' ? answer.row : null;
-				// A zero-balance close took no payment: its sentences name the sale, and the toast
-				// carries them itself (the code's own summary and Help page describe a payment).
-				const sentence = sent
-					? t('pos_checkout.invoice_sent_not_synced')
-					: close
-						? t('pos_checkout.sale_closed_not_synced')
-						: t('pos_checkout.payment_recorded_not_synced');
-				const closeToast = {
-					title: sentence,
-					text2: t('pos_checkout.sale_closed_not_synced_description'),
-					showErrorCode: false,
-				};
-				logger.warn(sentence, {
-					code: ERROR_CODES[
-						sent ? 'PAYMENT_INVOICE_NOT_MIRRORED' : 'PAYMENT_RECORDED_NOT_MIRRORED'
-					],
-					showToast: true,
-					...(sent ? { toast: { title: sentence } } : close ? { toast: closeToast } : {}),
-					...(row ? { terminal: { operationId: row.id } } : {}),
-					context: {
-						...context,
-						type: 'payment.not-mirrored',
-						...(row ? { paymentId: row.id, amount: row.amount, status: row.status } : {}),
-						error: getErrorMessage(notMirrored.cause),
-					},
+			if (notMirrored && answer.kind !== 'reopened')
+				sayMoneyReport(logger, notMirroredReport(answer, notMirrored.cause, t), {
+					...context,
+					type: 'payment.not-mirrored',
 				});
-			}
 			// A reopen is said however the answer arrived; the press's own moments (paid for the
 			// order, invoice sent, open again) only at the press, never over "not synced".
 			const presentLanded = (result: CompletionResult | 'reopened') => {
@@ -1479,16 +1456,11 @@ export function useTenderFlow(
 			});
 			// The store cancelled it; only this till's copy is behind. "Try again" would 409.
 			if (outcome.notMirrored)
-				// The code's own summary would replace this sentence on the toast; name it explicitly.
-				logger.warn(t('pos_checkout.invoice_cancelled_not_synced'), {
-					code: ERROR_CODES.PAYMENT_INVOICE_NOT_MIRRORED,
-					showToast: true,
-					toast: { title: t('pos_checkout.invoice_cancelled_not_synced') },
-					context: {
-						...orderContext,
-						error: getErrorMessage(outcome.notMirrored.cause),
-					},
-				});
+				sayMoneyReport(
+					logger,
+					notMirroredReport({ kind: 'cancel' }, outcome.notMirrored.cause, t),
+					orderContext
+				);
 		} catch (error) {
 			sayMoneyReport(logger, invoiceCancelled({ thrown: error }, t), orderContext);
 		}
@@ -1538,6 +1510,7 @@ export function useTenderFlow(
 
 	/** The void and what it says, shared by both cancels: false unless every named leg is voided. */
 	async function voidAndReport(paymentIds?: string[]) {
+		let outcome: Parameters<typeof voidReport>[0];
 		try {
 			if (
 				rows.some(
@@ -1553,17 +1526,8 @@ export function useTenderFlow(
 				});
 				return false;
 			}
-			const outcome = await voidPayments(order, paymentIds);
-			// Nothing reached the store: no leg was voided and none was refused, so the cashier is
-			// told the cancel needs a connection, never to refund by hand (the legs are still held).
-			if (outcome.kind === 'offline') {
-				logger.info(t('pos_checkout.void_needs_connection'), {
-					showToast: true,
-					context: { ...orderContext, paymentId: outcome.paymentIds.join(', ') },
-				});
-				return false;
-			}
-			for (const row of outcome.rows) {
+			outcome = await voidPayments(order, paymentIds);
+			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) {
 				logger.info('Payment voided', {
 					actor,
 					terminal: { operationId: row.id },
@@ -1576,67 +1540,12 @@ export function useTenderFlow(
 					},
 				});
 			}
-			// A leg the store keeps by its own rule (a captured card leg, a captured row a completion
-			// counted) was announced as a refund on the confirm and is never sent a void, so it is
-			// not a failed void and "Try again" is wrong advice: it is reported once, as information.
-			// The sale stays in checkout, because money is still held (the stage is derived from the
-			// live ledger rows, #2861); the leg leaves through a refund from the order (tender flows
-			// §6 rule 6: a settled leg leaves through `refund`).
-			const retained = outcome.failed.filter(
-				({ message }) => message === 'captured_refund_required'
-			);
-			const failed = outcome.failed.filter(({ message }) => message !== 'captured_refund_required');
-			if (failed.length > 0) {
-				// Each of these is money still held on the customer's card. The row has to
-				// name them, or the merchant cannot tell which payment to refund by hand.
-				//
-				// Only a refusal the store actually answered earns the definitive "refund
-				// these" instruction. A void whose answer was lost may already have been
-				// applied, and refunding it by hand would return the money twice.
-				const everyoneRefused = failed.every((failure) => failure.refused);
-				logger.error(t('pos_checkout.void_failed'), {
-					code: everyoneRefused
-						? ERROR_CODES.PAYMENT_VOID_REFUSED
-						: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-					showToast: true,
-					context: {
-						// The type is the row's title on every till; it must not promise a
-						// refusal the store never gave.
-						type: everyoneRefused ? 'payment.void-refused' : 'payment.void-unknown',
-						...orderContext,
-						paymentId: failed.map((failure) => failure.paymentId).join(', '),
-						reason: failed.map((failure) => `${failure.paymentId}: ${failure.message}`).join('; '),
-						voided: outcome.rows.length,
-					},
-				});
-			}
-			// Each kind of unvoided payment has its own report, whichever others the run holds.
-			if (retained.length > 0) {
-				logger.info(t('pos_checkout.cancel_refund_required'), {
-					showToast: true,
-					context: {
-						type: 'payment.void-refused',
-						...orderContext,
-						paymentId: retained.map((failure) => failure.paymentId).join(', '),
-						voided: outcome.rows.length,
-					},
-				});
-			}
-			return outcome.failed.length > 0 ? false : outcome.rows.length;
-		} catch (error) {
-			// `voidPayments` reports every send failure itself; what escapes it is a store answer
-			// this till could not mirror or settle. The void may well be applied: never "refund these".
-			logger.error(t('pos_checkout.void_failed'), {
-				code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-				showToast: true,
-				context: {
-					type: 'payment.void-unknown',
-					...orderContext,
-					error: error instanceof Error ? error.message : String(error),
-				},
-			});
-			return false;
+		} catch (thrown) {
+			outcome = { thrown };
 		}
+		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
+		if ('thrown' in outcome || outcome.kind === 'offline') return false;
+		return outcome.failed.length > 0 ? false : outcome.rows.length;
 	}
 
 	const runCancelPayment = React.useCallback(async () => {
