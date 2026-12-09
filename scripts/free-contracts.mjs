@@ -79,12 +79,12 @@ const hashesOf = (files) =>
 			.map((file) => [file, sha256(files[file])])
 	);
 
-async function pull(manifest, commit) {
+export async function pull(manifest, commit, root = ROOT) {
 	if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error('pull needs a full 40-char Free sha');
 	for (const entry of manifest.entries) {
 		const files = await freeJsonFiles(manifest.repo, commit, entry.free);
 		if (!Object.keys(files).length) throw new Error(`no .json files in ${entry.free}`);
-		const dir = path.join(ROOT, entry.app);
+		const dir = path.join(root, entry.app);
 		mkdirSync(dir, { recursive: true });
 		for (const file of localJsonFiles(dir)) if (!(file in files)) rmSync(path.join(dir, file));
 		for (const [file, bytes] of Object.entries(files)) {
@@ -94,11 +94,12 @@ async function pull(manifest, commit) {
 		entry.files = hashesOf(files);
 	}
 	manifest.commit = commit;
-	writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, '\t')}\n`);
+	const manifestPath = path.join(root, path.relative(ROOT, MANIFEST_PATH));
+	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, '\t')}\n`);
 	console.log(`Pulled ${manifest.repo}@${commit}`);
 }
 
-async function checkOnline(manifest) {
+export async function checkOnline(manifest) {
 	const { sha } = await github(manifest.repo, 'commits/main', 'application/vnd.github+json');
 	const problems = [];
 	for (const { free, files } of manifest.entries) {
