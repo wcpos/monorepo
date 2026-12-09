@@ -47,6 +47,11 @@ jest.mock('@wcpos/utils/logger', () => ({
 	}),
 }));
 
+// Every permission held: the gate has its own tests in route-dialogs.test (roadmap#627).
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
+
 jest.mock('../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));

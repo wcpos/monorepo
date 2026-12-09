@@ -1,6 +1,7 @@
 import { WriteDeferredError, WriteOutcomeError, WriteOutcomeTimeoutError } from '@wcpos/query';
 
 import { pushFailureCode, reportPushFailure } from './push-failure-code';
+import { permissionMessage } from '../pos/checkout/permission-message';
 
 const logger = { error: jest.fn(), warn: jest.fn(), debug: jest.fn() };
 const report = (error: unknown) =>
@@ -44,6 +45,50 @@ describe('reportPushFailure', () => {
 				code: 'SYNC201',
 				toast: { type: 'error', title: 'Email already in use.' },
 				context: expect.objectContaining({ orderId: 7, reportedBy: 'sync-observer' }),
+			})
+		);
+	});
+
+	it('an outright permission code toasts the permission message', () => {
+		const refused = new WriteOutcomeError(
+			'write-rejected',
+			'm-1',
+			403,
+			'wcpos_order_status_not_permitted',
+			'You are not allowed to change order status.'
+		);
+		reportPushFailure(logger as never, 'Failed to save order', refused, {
+			title: 'Failed to save order',
+			messageFor: (code) => permissionMessage((key) => `t:${key}`, code),
+		});
+
+		expect(logger.error).not.toHaveBeenCalled();
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({
+				showToast: true,
+				code: 'AUTH201',
+				toast: { type: 'error', title: 't:permissions.refused_status' },
+			})
+		);
+	});
+
+	it('a permission code without a translator keeps the store’s sentence', () => {
+		report(
+			new WriteOutcomeError(
+				'write-rejected',
+				'm-1',
+				403,
+				'wcpos_void_not_permitted',
+				'You are not allowed to void orders.'
+			)
+		);
+
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({
+				code: 'AUTH201',
+				toast: { type: 'error', title: 'You are not allowed to void orders.' },
 			})
 		);
 	});

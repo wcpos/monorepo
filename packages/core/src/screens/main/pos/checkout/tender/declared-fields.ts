@@ -3,6 +3,8 @@ import {
 	type DeclaredFields,
 	type DeclaredValues,
 	KNOWN_PREFILLS,
+	type PaymentMethodDescriptor,
+	serverHardware,
 } from '@wcpos/order-math';
 
 /**
@@ -93,4 +95,30 @@ export function declaredValues(fields: DeclaredFields, values: DeclaredValues): 
 		else if (typeof value === 'string') posted[component.id] = value;
 	}
 	return posted;
+}
+
+/**
+ * Contract 1.4 (#3992): the checkboxes the selected reader accepts, drawn on the reader tile.
+ * Only a `server` method with no gateway mode may scope a checkbox to a reader; anything
+ * else (an older store, another component, an unknown scope) gives nothing.
+ */
+export function readerScopedFields(
+	method: PaymentMethodDescriptor | null | undefined,
+	readerId: string | null
+): DeclaredFields | null {
+	if (method?.capture.mode !== 'server') return null;
+	if (method.capture.modes?.some((entry) => entry.mode === 'gateway')) return null;
+	if (!method.fields || readerId === null) return null;
+	const reader = serverHardware(method)?.readers.find((candidate) => candidate.id === readerId);
+	const accepted = reader?.fields;
+	if (!Array.isArray(accepted) || !accepted.length) return null;
+	if (!Array.isArray(method.fields.components)) return null;
+	const kept = method.fields.components.filter(
+		(component) =>
+			isValueComponent(component) &&
+			component.component === 'checkbox' &&
+			component.scope === 'reader' &&
+			accepted.includes(component.id)
+	);
+	return kept.length ? { ...method.fields, components: kept } : null;
 }

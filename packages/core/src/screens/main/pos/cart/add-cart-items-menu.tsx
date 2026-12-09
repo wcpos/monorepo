@@ -37,8 +37,10 @@ export function AddCartItemsMenu() {
 	const isPro = license?.isPro ?? false;
 	const { caps } = useUserCapabilities();
 	const [openDialog, setOpenDialog] = React.useState<DialogType>(null);
+	// Discounts and coupons share the one entry; it goes only when both are withheld (§3).
+	const canDiscount = caps.canApplyDiscounts || caps.canApplyCoupons;
 	// `pos.cart.discount` opens the same dialog while the menu is mounted (roadmap#428).
-	useRegisterSurface('discount', () => setOpenDialog('discount'));
+	useRegisterSurface('discount', () => setOpenDialog('discount'), canDiscount);
 
 	return (
 		<>
@@ -73,26 +75,34 @@ export function AddCartItemsMenu() {
 							</TooltipContent>
 						</Tooltip>
 					)}
-					<DropdownMenuSeparator />
-					<DropdownMenuItem
-						testID="menu-add-misc-product"
-						onPress={() => setOpenDialog('misc-product')}
-					>
-						<Icon name="product" />
-						<Text>{t('pos_cart.add_miscellaneous_product')}</Text>
-					</DropdownMenuItem>
-					<DropdownMenuItem testID="menu-add-fee" onPress={() => setOpenDialog('fee')}>
-						<Icon name="invoice" />
-						<Text>{t('pos_cart.add_fee')}</Text>
-					</DropdownMenuItem>
-					<DropdownMenuItem testID="menu-add-discount" onPress={() => setOpenDialog('discount')}>
-						<Icon name="tag" />
-						<Text>{t('pos_cart.add_discount')}</Text>
-					</DropdownMenuItem>
-					<DropdownMenuItem testID="menu-add-shipping" onPress={() => setOpenDialog('shipping')}>
-						<Icon name="shipping" />
-						<Text>{t('pos_cart.add_shipping')}</Text>
-					</DropdownMenuItem>
+					{(caps.canAddCustomLines || canDiscount) && <DropdownMenuSeparator />}
+					{caps.canAddCustomLines && (
+						<DropdownMenuItem
+							testID="menu-add-misc-product"
+							onPress={() => setOpenDialog('misc-product')}
+						>
+							<Icon name="product" />
+							<Text>{t('pos_cart.add_miscellaneous_product')}</Text>
+						</DropdownMenuItem>
+					)}
+					{caps.canAddCustomLines && (
+						<DropdownMenuItem testID="menu-add-fee" onPress={() => setOpenDialog('fee')}>
+							<Icon name="invoice" />
+							<Text>{t('pos_cart.add_fee')}</Text>
+						</DropdownMenuItem>
+					)}
+					{canDiscount && (
+						<DropdownMenuItem testID="menu-add-discount" onPress={() => setOpenDialog('discount')}>
+							<Icon name="tag" />
+							<Text>{t('pos_cart.add_discount')}</Text>
+						</DropdownMenuItem>
+					)}
+					{caps.canAddCustomLines && (
+						<DropdownMenuItem testID="menu-add-shipping" onPress={() => setOpenDialog('shipping')}>
+							<Icon name="shipping" />
+							<Text>{t('pos_cart.add_shipping')}</Text>
+						</DropdownMenuItem>
+					)}
 				</DropdownMenuContent>
 			</DropdownMenu>
 

@@ -584,10 +584,34 @@ jobs:
           expo-token: ${{ secrets.EXPO_TOKEN }}
           rxdb-license-key: ${{ secrets.RXDB_LICENSE_KEY }}
           skip-install-scripts: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' }}
-      - &gallery-chromium
-        name: Install Chromium
+      # On #4070 the apt half of `--with-deps` took 11m46s (19s on a green run) and the job
+      # limit cancelled the shard: the browser is cached and each install try gets 5 min.
+      # The key has its own prefix: deploy.yml caches the headless shell only.
+      - name: Cache the Playwright browser
+        id: pw-cache
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-gallery-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Chromium
+        id: pw-install
+        timeout-minutes: 5
+        continue-on-error: true
         working-directory: apps/main
-        run: npx playwright install --with-deps chromium
+        env:
+          CACHE_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then npx playwright install-deps chromium
+          else npx playwright install --with-deps chromium; fi
+      - name: Install Chromium (retry)
+        if: steps.pw-install.outcome != 'success'
+        timeout-minutes: 5
+        working-directory: apps/main
+        env:
+          CACHE_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then npx playwright install-deps chromium
+          else npx playwright install --with-deps chromium; fi
       - &gallery-build
         name: Build gallery
         working-directory: apps/main
@@ -652,7 +676,9 @@ jobs:
     steps:
       - *gallery-checkout
       - *gallery-setup
-      - *gallery-chromium
+      - name: Install Chromium
+        working-directory: apps/main
+        run: npx playwright install --with-deps chromium
       - *gallery-build
       - name: Update baselines
         working-directory: apps/main

@@ -26,13 +26,27 @@ jest.mock('@wcpos/components/form', () => ({
 		name,
 		value,
 		onChange,
+		testID,
+		disabled,
 	}: {
 		name: string;
 		value?: string;
 		onChange: (value: string) => void;
-	}) => <input aria-label={name} value={value ?? ''} onChange={(e) => onChange(e.target.value)} />,
+		testID?: string;
+		disabled?: boolean;
+	}) => (
+		<input
+			aria-label={name}
+			data-testid={testID}
+			disabled={disabled}
+			value={value ?? ''}
+			onChange={(e) => onChange(e.target.value)}
+		/>
+	),
 	FormSelect: () => null,
-	FormSwitch: () => null,
+	FormSwitch: ({ testID, disabled }: { testID?: string; disabled?: boolean }) => (
+		<input type="checkbox" data-testid={testID} disabled={disabled} />
+	),
 	FormSegmentedControl: () => null,
 }));
 jest.mock('@wcpos/components/hstack', () => ({ HStack: mockWrap }));
@@ -46,8 +60,27 @@ jest.mock('../../../../components/amount-field', () => ({
 		return <FormInput {...props} />;
 	},
 }));
-jest.mock('../../../../components/tax-select', () => ({ TaxSelect: () => null }));
-jest.mock('../../../../components/amount-unit-toggle', () => ({ AmountUnitToggle: () => null }));
+jest.mock('../../../../components/tax-select', () => ({
+	TaxSelect: ({ testID, disabled }: { testID?: string; disabled?: boolean }) => (
+		<select data-testid={testID} disabled={disabled} />
+	),
+}));
+jest.mock('../../../../components/amount-unit-toggle', () => ({
+	AmountUnitToggle: ({
+		testID,
+		onChange,
+		'aria-disabled': ariaDisabled,
+	}: {
+		testID?: string;
+		onChange: (next: boolean) => void;
+		'aria-disabled'?: boolean;
+	}) => <button data-testid={testID} aria-disabled={ariaDisabled} onClick={() => onChange(true)} />,
+}));
+const allCaps = (value: boolean) => ({ canEditPrices: value, canEditTaxes: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 jest.mock('../../../../components/meta-data-form', () => ({
 	MetaDataForm: () => null,
 	metaDataSchema: jest.requireActual('zod').array(jest.requireActual('zod').unknown()),
@@ -78,6 +111,36 @@ jest.mock('../../../hooks/use-fee-line-data', () => ({
 beforeEach(() => {
 	jest.clearAllMocks();
 	mockUpdate.mockResolvedValue(true);
+	mockCaps = allCaps(true);
+});
+describe('action permissions (roadmap#627)', () => {
+	it('without edit_woocommerce_pos_prices the fee amount and its percent toggle are disabled', () => {
+		mockCaps = { ...allCaps(true), canEditPrices: false };
+		render(<EditFeeLineForm uuid="fee-1" item={{ name: 'Fee', meta_data: [] }} />);
+		expect((screen.getByTestId('edit-fee-line-amount-input') as HTMLInputElement).disabled).toBe(
+			true
+		);
+		const toggle = screen.getByTestId('fee-line-percent-switch');
+		expect(toggle.getAttribute('aria-disabled')).toBe('true');
+		fireEvent.click(toggle);
+		expect(mockUpdate).not.toHaveBeenCalled();
+		// The tax controls stay with their own capability.
+		expect(
+			(screen.getByTestId('edit-fee-line-includes-tax-switch') as HTMLInputElement).disabled
+		).toBe(false);
+	});
+
+	it('without edit_woocommerce_pos_taxes the fee tax select and includes-tax switch are disabled', () => {
+		mockCaps = { ...allCaps(true), canEditTaxes: false };
+		render(<EditFeeLineForm uuid="fee-1" item={{ name: 'Fee', meta_data: [] }} />);
+		expect((screen.getByTestId('fee-line-tax-select') as HTMLSelectElement).disabled).toBe(true);
+		expect(
+			(screen.getByTestId('edit-fee-line-includes-tax-switch') as HTMLInputElement).disabled
+		).toBe(true);
+		expect((screen.getByTestId('edit-fee-line-amount-input') as HTMLInputElement).disabled).toBe(
+			false
+		);
+	});
 });
 it('autosaves only the amount as a wire string and marks it saved', async () => {
 	render(<EditFeeLineForm uuid="fee-1" item={{ name: 'Fee', meta_data: [] }} />);

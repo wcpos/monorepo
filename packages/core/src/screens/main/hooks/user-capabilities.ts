@@ -31,11 +31,37 @@ export interface UserCapabilities {
 	canManageClosures: boolean;
 	/** Manage POS with `manage_woocommerce_pos`. */
 	canManagePos: boolean;
+	/** §3 Selling, "Give a discount": `apply_woocommerce_pos_discounts`. */
+	canApplyDiscounts: boolean;
+	/** §3 Selling, "Change a line's price": `edit_woocommerce_pos_prices`. */
+	canEditPrices: boolean;
+	/** §3 Selling, "Apply a coupon": `apply_woocommerce_pos_coupons`. */
+	canApplyCoupons: boolean;
+	/** §3 Selling, "Add a custom item, fee or shipping": `add_woocommerce_pos_custom_lines`. */
+	canAddCustomLines: boolean;
+	/** §3 Selling, "Change tax or mark a sale tax exempt": `edit_woocommerce_pos_taxes`. */
+	canEditTaxes: boolean;
+	/** §3 Selling, "Void an open sale": `void_woocommerce_pos_sales`. */
+	canVoidSales: boolean;
+	/** §3 After the sale, "Refund": `refund_woocommerce_pos_sales`. */
+	canRefundSales: boolean;
+	/** §3 After the sale, "Reopen or edit a completed sale": `reopen_woocommerce_pos_sales`. */
+	canReopenSales: boolean;
+	/** §3 After the sale, "Change an order's status": `edit_woocommerce_pos_order_status`. */
+	canEditOrderStatus: boolean;
+	/** §3 Products, "Change stock levels": `edit_woocommerce_pos_stock`. */
+	canEditStock: boolean;
+	/** §3 Cash, "Open the drawer without a sale": `open_woocommerce_pos_drawer`. */
+	canOpenDrawer: boolean;
+	/** §3 Cash, "See expected cash": `view_woocommerce_pos_expected_cash`. */
+	canViewExpectedCash: boolean;
 }
 
 export interface DerivedUserCapabilities {
 	caps: UserCapabilities;
 	known: boolean;
+	/** The plugin has the permission registry (2.1+): the `registry` the caps were derived with. */
+	registry: boolean;
 }
 
 /**
@@ -59,6 +85,7 @@ export function deriveUserCapabilities(
 
 	return {
 		known,
+		registry,
 		caps: {
 			canEditProducts,
 			canEditVariations: canEditProducts && has('edit_product'),
@@ -92,6 +119,24 @@ export function deriveUserCapabilities(
 			canManageClosures: hasKnown('manage_woocommerce_pos_closures'),
 			// pos/cart/register-gate-card.tsx:31, unknown denies.
 			canManagePos: hasKnown('manage_woocommerce_pos'),
+			// The §3 action rows main never gated: ungated before the registry, as canViewCosts.
+			canApplyDiscounts: !registry || has('apply_woocommerce_pos_discounts'),
+			canEditPrices: !registry || has('edit_woocommerce_pos_prices'),
+			canApplyCoupons: !registry || has('apply_woocommerce_pos_coupons'),
+			canAddCustomLines: !registry || has('add_woocommerce_pos_custom_lines'),
+			canEditTaxes: !registry || has('edit_woocommerce_pos_taxes'),
+			canVoidSales: !registry || has('void_woocommerce_pos_sales'),
+			canRefundSales: !registry || has('refund_woocommerce_pos_sales'),
+			canReopenSales: !registry || has('reopen_woocommerce_pos_sales'),
+			canEditOrderStatus: !registry || has('edit_woocommerce_pos_order_status'),
+			canEditStock: !registry || has('edit_woocommerce_pos_stock'),
+			// Splits: on 2.0.x each follows the capability it was split from (§2 rule 4, §3 "the three splits").
+			canOpenDrawer: registry
+				? has('open_woocommerce_pos_drawer')
+				: has('manage_woocommerce_pos_cash'),
+			canViewExpectedCash: registry
+				? hasKnown('view_woocommerce_pos_expected_cash')
+				: hasKnown('view_woocommerce_pos_reports'),
 		},
 	};
 }

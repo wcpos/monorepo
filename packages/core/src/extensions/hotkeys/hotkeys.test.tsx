@@ -10,6 +10,7 @@ import { Hotkeys as NativeHotkeys } from './hotkeys';
 // eslint-disable-next-line import/no-duplicates
 import { Hotkeys } from './hotkeys.web';
 import { CommandsProvider, registerSurface, resetSurfaces } from '../commands';
+import { lockTill, resetTillLockForTests } from '../../services/till-lock/till-lock-store';
 
 // The provider's inputs, as `extensions/commands/provider.test.tsx` mocks them.
 const mockLog = jest.fn();
@@ -260,6 +261,23 @@ it('a second press before a deferred run fires runs the command once', async () 
 	} finally {
 		jest.useRealTimers();
 	}
+});
+
+it('hotkeys are disabled while locked', async () => {
+	mount();
+	try {
+		await act(async () => lockTill('cashier'));
+		await act(async () => {
+			fireEvent.keyDown(document.body, ALT_N);
+		});
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	} finally {
+		await act(async () => resetTillLockForTests());
+	}
+	await act(async () => {
+		fireEvent.keyDown(document.body, ALT_N);
+	});
+	expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
 });
 
 it('renders nothing on native', () => {

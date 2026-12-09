@@ -120,7 +120,22 @@ jest.mock('../invoice-actions', () => ({
 jest.mock('../view/refunds-boundary', () => ({ RefundsBoundary: () => null }));
 jest.mock('../view/sections/line-items', () => ({ LineItemsSection: () => null }));
 jest.mock('../view/sections/totals', () => ({ TotalsSection: () => null }));
-jest.mock('../view/sections/payment', () => ({ PaymentSection: () => null }));
+const mockPaymentProps = jest.fn();
+jest.mock('../view/sections/payment', () => ({
+	PaymentSection: (props: unknown) => {
+		mockPaymentProps(props);
+		return null;
+	},
+}));
+const allCaps = (value: boolean) => ({
+	canReopenSales: value,
+	canRefundSales: value,
+	canVoidSales: value,
+});
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 jest.mock('../view/sections/customer', () => ({ CustomerSection: () => null }));
 
 const footer = () =>
@@ -132,6 +147,7 @@ beforeEach(() => {
 	jest.clearAllMocks();
 	mockTab = undefined;
 	mockReadOnly = false;
+	mockCaps = allCaps(true);
 	mockOrder.payload.id = 42;
 	mockOrder.payload.status = 'completed';
 	mockOrder.payload.meta_data = [];
@@ -182,6 +198,51 @@ it('offers only the receipt when read-only, and no Edit tab even when the route 
 	expect(screen.queryByText('common.edit')).toBeNull();
 	expect(screen.queryByTestId('order-edit-form')).toBeNull();
 	expect(screen.getByTestId('order-modal-view')).toBeTruthy();
+});
+
+describe('action permissions (roadmap#627)', () => {
+	const lastPaymentProps = () =>
+		mockPaymentProps.mock.calls.at(-1)?.[0] as { canChangeTender: boolean };
+
+	it('a cashier with every permission sees no change', () => {
+		mockTab = 'edit';
+		const { unmount } = render(<OrderModal resource={{} as never} />);
+		expect(screen.getByText('common.edit')).toBeTruthy();
+		expect(screen.getByTestId('order-edit-form')).toBeTruthy();
+		unmount();
+		mockTab = undefined;
+		render(<OrderModal resource={{} as never} />);
+		expect(footer()).toEqual(['delete', 'refund', 'sync', 'receipt', 'reopen']);
+		expect(lastPaymentProps().canChangeTender).toBe(true);
+	});
+
+	it('without refund_woocommerce_pos_sales the order modal has no Refund', () => {
+		mockCaps = { ...allCaps(true), canRefundSales: false };
+		render(<OrderModal resource={{} as never} />);
+		expect(footer()).toEqual(['delete', 'sync', 'receipt', 'reopen']);
+	});
+
+	it('without reopen_woocommerce_pos_sales the order modal has no Edit tab and no Re-open', () => {
+		mockCaps = { ...allCaps(true), canReopenSales: false };
+		mockTab = 'edit';
+		render(<OrderModal resource={{} as never} />);
+		expect(screen.queryByText('common.edit')).toBeNull();
+		expect(screen.queryByTestId('order-edit-form')).toBeNull();
+		expect(screen.getByTestId('order-modal-view')).toBeTruthy();
+		expect(footer()).toEqual(['delete', 'refund', 'sync', 'receipt']);
+	});
+
+	it('without void_woocommerce_pos_sales the order modal has no Delete', () => {
+		mockCaps = { ...allCaps(true), canVoidSales: false };
+		render(<OrderModal resource={{} as never} />);
+		expect(footer()).toEqual(['refund', 'sync', 'receipt', 'reopen']);
+	});
+
+	it('without reopen_woocommerce_pos_sales a paid sale offers no change of tender', () => {
+		mockCaps = { ...allCaps(true), canReopenSales: false };
+		render(<OrderModal resource={{} as never} />);
+		expect(lastPaymentProps().canChangeTender).toBe(false);
+	});
 });
 
 it('leads with the status and one identity line, no big total; the store only when the order has one', () => {

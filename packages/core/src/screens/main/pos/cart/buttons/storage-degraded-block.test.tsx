@@ -44,6 +44,14 @@ const mockLogger = getLogger(['test']) as unknown as {
 	success: jest.Mock;
 };
 
+// The order sheet gates on the user's capabilities; every flag is on so the hook never loads app-state.
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy({}, { get: () => true }),
+	}),
+}));
 jest.mock('../../hooks/use-action-context', () => ({
 	useActionContext: () => ({
 		ctx: {

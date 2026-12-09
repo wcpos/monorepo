@@ -1,4 +1,4 @@
-import type { PaymentTransport } from '@wcpos/order-math';
+import type { DeclaredValues, PaymentTransport } from '@wcpos/order-math';
 
 export type TenderTab = 'payments' | 'legacy';
 export type TenderView = 'select' | 'amount' | 'cancel';
@@ -33,6 +33,8 @@ export interface TenderState {
 	entryMode: 'money' | 'percent';
 	pickerOpen: boolean;
 	doneOpen: boolean;
+	/** A tick is for one press; never carried to the next leg or sale (#3992: a carried tick would key the next sale as MOTO). */
+	readerFieldValues: DeclaredValues;
 }
 
 /** '0'..'9' plus the two edit keys. There is deliberately no decimal key: digits shift in from the right. */
@@ -50,6 +52,7 @@ export type TenderAction =
 	| { type: 'pick-transport'; transport: PaymentTransport }
 	| { type: 'pick-reader'; readerId: string | null }
 	| { type: 'tender-started' }
+	| { type: 'set-reader-fields'; values: DeclaredValues }
 	| { type: 'key'; key: TenderKey }
 	| { type: 'set-entry'; minor: number }
 	/** A quick-cash tile: takes exactly its figure and switches "+ amount" off. */
@@ -97,6 +100,7 @@ export const initialTenderState: TenderState = {
 	entryMinor: 0,
 	entryDirty: false,
 	plan: null,
+	readerFieldValues: {},
 };
 
 /**
@@ -128,11 +132,18 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				transport: null,
 				entryMinor: state.entryDirty ? state.entryMinor : action.prefillMinor,
 				entryDirty: state.entryDirty,
+				readerFieldValues: {},
 			};
 		case 'pick-transport':
 			return { ...state, transport: action.transport };
 		case 'pick-reader':
-			return { ...state, readerId: action.readerId };
+			return {
+				...state,
+				readerId: action.readerId,
+				readerFieldValues: action.readerId === state.readerId ? state.readerFieldValues : {},
+			};
+		case 'set-reader-fields':
+			return { ...state, readerFieldValues: action.values };
 		case 'picks-changed':
 			// Picking is a different way to build the payment: a percent share ends, and the typed
 			// share is cleared with it so it can never be read back as money (Greptile on #3412).
@@ -192,7 +203,13 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 		case 'tender-started':
 			// A leg is being recorded: the method stays chosen for the next one; the entry
 			// clears until `tender-recorded` pre-types the next planned leg.
-			return { ...state, ...emptyPickedEntry, entryMinor: 0, entryDirty: false };
+			return {
+				...state,
+				...emptyPickedEntry,
+				entryMinor: 0,
+				entryDirty: false,
+				readerFieldValues: {},
+			};
 		case 'back':
 			return {
 				...state,
@@ -203,6 +220,7 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				transport: null,
 				entryMinor: 0,
 				entryDirty: false,
+				readerFieldValues: {},
 			};
 		case 'tender-recorded': {
 			// The method stays chosen for the next leg (the selector is always on screen now);

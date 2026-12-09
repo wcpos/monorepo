@@ -16,6 +16,8 @@ interface TaxSelectProps {
 	onChange: (value: TaxValue) => void;
 	/** A variation's 'parent' sentinel as a class option ("Same as parent"); it stays taxable. */
 	includeParent?: boolean;
+	/** Read-only: the trigger shows the value and does not open. */
+	disabled?: boolean;
 	testID?: string;
 	'aria-labelledby'?: string;
 }

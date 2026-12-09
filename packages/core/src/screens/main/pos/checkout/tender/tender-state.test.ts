@@ -483,3 +483,38 @@ describe('a quick-cash tile (F45)', () => {
 		);
 	});
 });
+
+describe('reader-scoped ticks (#3992)', () => {
+	it('set-reader-fields stores the ticks; the initial state has none', () => {
+		expect(initialTenderState.readerFieldValues).toEqual({});
+		expect(
+			tenderReducer(initialTenderState, { type: 'set-reader-fields', values: { moto: true } })
+				.readerFieldValues
+		).toEqual({ moto: true });
+	});
+	it('a tick never outlives its press', () => {
+		const ticked: TenderState = {
+			...initialTenderState,
+			view: 'amount',
+			methodId: 'stripe_terminal',
+			readerId: 'r1',
+			readerFieldValues: { moto: true },
+		};
+		const clearing: TenderAction[] = [
+			{ type: 'tender-started' },
+			{ type: 'pick-method', methodId: 'stripe_terminal', prefillMinor: 100, readerId: 'r1' },
+			{ type: 'back' },
+			{ type: 'reset' },
+			{ type: 'pick-reader', readerId: 'r2' },
+		];
+		for (const action of clearing) {
+			expect({
+				action: action.type,
+				values: tenderReducer(ticked, action).readerFieldValues,
+			}).toEqual({ action: action.type, values: {} });
+		}
+		expect(
+			tenderReducer(ticked, { type: 'pick-reader', readerId: 'r1' }).readerFieldValues
+		).toEqual({ moto: true });
+	});
+});
