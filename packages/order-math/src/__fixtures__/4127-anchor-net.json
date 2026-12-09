@@ -1,7 +1,7 @@
 {
 	"issue": "wcpos/monorepo#4127",
 	"base_commit": "b0685b4fb8c2238c376cdcb057fdd8d4079cb1d7",
-	"rule": "In a store where prices include tax, a line item with stored quantity > 0 whose stored ex-tax subtotal differs by more than 10^-(rounding precision - 1) from the ex-tax subtotal its POS price P gives at that quantity under the current tax config, and from the one its POS regular price gives when that differs (a legacy/server-shape line stores the latter), keeps its stored unit net round_half_up(subtotal / quantity, rounding precision) on a quantity change, a non-price edit, a merge, a split and the coupon reset (whose coupon base is then the stored subtotal + subtotal_tax); otherwise everything is derived from P as before.",
+	"rule": "In a store where prices include tax and taxes are calculated, a line item with stored quantity > 0 whose stored ex-tax subtotal differs by more than 10^-(rounding precision - 1) from the ex-tax subtotal its POS price P gives at that quantity under the current tax config, and from the one its POS regular price gives when that differs (a legacy/server-shape line stores the latter), keeps its stored unit subtotal and unit total, each round_half_up(stored / quantity, rounding precision), on a quantity change, a non-price edit, a merge and a split; in the coupon reset it takes total = subtotal, as the server does, and its coupon base is the stored subtotal + subtotal_tax; otherwise everything is derived from P as before.",
 	"rates": {
 		"1": {"rate":"7","class":"standard","compound":false,"order":1},
 		"2": {"rate":"19","class":"standard","compound":false,"order":1},
@@ -265,6 +265,60 @@
 			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.595042","total":"1.595042"}]},
 			"operation": {"kind":"quantity","quantity":2},
 			"expected": [{"quantity":2,"price":8.394958,"subtotal":"16.789916","total":"16.789916","subtotal_tax":"3.19","total_tax":"3.19","taxes":[{"id":2,"subtotal":"3.190084","total":"3.190084"}]}]
+		},
+		{
+			"id": "D3",
+			"description": "legacy shape P 8.00 (regular 10.00) stored at 19%, moved to 7% (both nets kept), quantity 1 to 2: subtotal and total anchor separately, so the POS discount in total < subtotal survives",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[1]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","shape":"legacy","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"0.59","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.588235","total":"0.470588"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":6.722689,"subtotal":"16.806722","total":"13.445378","subtotal_tax":"1.18","total_tax":"0.94","taxes":[{"id":1,"subtotal":"1.176471","total":"0.941176"}]}],
+			"base_total": "14.953271"
+		},
+		{
+			"id": "D3M",
+			"description": "D3's stored line, cart merge adds 1",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[1]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","shape":"legacy","tax_status":"taxable","quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"0.59","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.588235","total":"0.470588"}]},
+			"operation": {"kind":"merge","add":1},
+			"expected": [{"quantity":2,"price":6.722689,"subtotal":"16.806722","total":"13.445378","subtotal_tax":"1.18","total_tax":"0.94","taxes":[{"id":1,"subtotal":"1.176471","total":"0.941176"}]}],
+			"base_total": "14.953271"
+		},
+		{
+			"id": "D3S",
+			"description": "D3's legacy line stored at qty 3 (19%), moved to 7%, split",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[1]},
+			"stored": {"pos_price":"8.00","regular_price":"10.00","shape":"legacy","tax_status":"taxable","quantity":3,"price":6.722689,"subtotal":"25.210084","total":"20.168067","subtotal_tax":"1.76","total_tax":"1.41","taxes":[{"id":1,"subtotal":"1.764706","total":"1.411765"}]},
+			"operation": {"kind":"split"},
+			"expected": [
+				{"quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"0.59","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.588235","total":"0.470588"}]},
+				{"quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"0.59","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.588235","total":"0.470588"}]},
+				{"quantity":1,"price":6.722689,"subtotal":"8.403361","total":"6.722689","subtotal_tax":"0.59","total_tax":"0.47","taxes":[{"id":1,"subtotal":"0.588235","total":"0.470588"}]}
+			],
+			"base_total": "7.476636"
+		},
+		{
+			"id": "N1",
+			"description": "no _woocommerce_pos_data meta (created from P 9.99 at 19%, then the meta dropped), quantity 1 to 2: keeps the stored net (base re-derived the gross from the rounded stored tax)",
+			"anchored": true,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","shape":"no_pos_data","tax_status":"taxable","quantity":1,"price":8.394958,"subtotal":"8.394958","total":"8.394958","subtotal_tax":"1.6","total_tax":"1.6","taxes":[{"id":2,"subtotal":"1.595042","total":"1.595042"}]},
+			"operation": {"kind":"quantity","quantity":2},
+			"expected": [{"quantity":2,"price":8.394958,"subtotal":"16.789916","total":"16.789916","subtotal_tax":"3.19","total_tax":"3.19","taxes":[{"id":2,"subtotal":"3.190084","total":"3.190084"}]}],
+			"base_total": "16.798249"
+		},
+		{
+			"id": "F1",
+			"description": "taxes off (calc_taxes false) with a 19% rate still in the config, P 9.99 stored with no tax, one active 10% percent coupon: no anchoring; the coupon reset re-taxes from the ungated rates, the QUIRK(parity) SPEC §8.4 value, unchanged from base",
+			"anchored": false,
+			"config": {"prices_include_tax":true,"dp":2,"tax_round_at_subtotal":false,"vat_exempt":false,"calc_taxes":false,"rates_at_create":[2],"rates_now":[2]},
+			"stored": {"pos_price":"9.99","tax_status":"taxable","quantity":1,"price":9.99,"subtotal":"9.99","total":"9.99","subtotal_tax":"0","total_tax":"0","taxes":[]},
+			"operation": {"kind":"coupon_reset","coupons":[{"code":"ten","discount_type":"percent","amount":"10"}]},
+			"expected": [{"quantity":1,"price":9.99,"subtotal":"9.99","total":"7.554622","subtotal_tax":"0","total_tax":"1.44","taxes":[{"id":2,"subtotal":"1.595042","total":"1.435378"}]}],
+			"expected_coupon_lines": [{"code":"ten","discount":"0.84","discount_tax":"0.16"}]
 		}
 	]
 }

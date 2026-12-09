@@ -46,6 +46,8 @@ export interface RecalculateInput {
 	taxRoundAtSubtotal?: boolean;
 	/** Price decimal places (default 2) */
 	dp?: number;
+	/** The store calculates taxes (default true); with taxes off no line anchors (#4127). */
+	calcTaxes?: boolean;
 }
 
 export interface RecalculateResult {
@@ -196,6 +198,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		productCategories,
 		taxRoundAtSubtotal = false,
 		dp = 2,
+		calcTaxes = true,
 	} = input;
 
 	const statusOf = (item: LineItem): TaxStatus =>
@@ -290,12 +293,15 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 			if (
 				anchoredUnitNet({
 					pricesIncludeTax,
+					calcTaxes,
 					subtotal: item.subtotal,
 					quantity: qty,
 					netsFromPrices,
 					dp,
 				}) !== undefined
 			) {
+				// total = subtotal, as the server's set_total(get_subtotal()) (no subtotal filter in
+				// woocommerce-pos a490fbc5): a legacy-shape line's POS discount is reset here, as there.
 				anchoredLines.add(index);
 				return standardReset(item);
 			}

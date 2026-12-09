@@ -9,10 +9,12 @@ import { getRoundingPrecision, roundHalfUp } from '../money/precision';
  *
  * Returns the stored unit net, `round6(subtotal / quantity)`, when the stored subtotal differs
  * from every net in `netsFromPrices` by more than one unit in the fifth decimal (at dp 2);
- * otherwise `undefined`, and the caller keeps today's price-derived maths byte for byte.
+ * otherwise `undefined`, and the caller keeps today's price-derived maths byte for byte. With
+ * taxes off there is no rate to move between, so nothing anchors.
  */
 export function anchoredUnitNet(input: {
 	pricesIncludeTax: boolean;
+	calcTaxes: boolean;
 	/** Stored ex-tax subtotal. */
 	subtotal: string | number | null | undefined;
 	/** Stored quantity. */
@@ -25,8 +27,8 @@ export function anchoredUnitNet(input: {
 	netsFromPrices: number[];
 	dp: number;
 }): number | undefined {
-	const { pricesIncludeTax, quantity, netsFromPrices, dp } = input;
-	if (!pricesIncludeTax || quantity == null || !(quantity > 0)) return undefined;
+	const { pricesIncludeTax, calcTaxes, quantity, netsFromPrices, dp } = input;
+	if (!pricesIncludeTax || !calcTaxes || quantity == null || !(quantity > 0)) return undefined;
 	const subtotal = parseFloat(String(input.subtotal));
 	if (!Number.isFinite(subtotal)) return undefined;
 	const roundingPrecision = getRoundingPrecision(dp);

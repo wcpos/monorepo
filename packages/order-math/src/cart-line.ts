@@ -408,10 +408,10 @@ const PRICE_BASIS_CHANGE_KEYS = [
 ] as const;
 
 /**
- * #4127: keep `prev`'s stored unit net on `computed` (same line, new quantity or a non-price
- * edit) when `anchoredUnitNet` says the stored net is neither the one P gives nor the one the
- * pos_data regular price gives (either shape is an unmoved line); taxes are then recomputed
- * from that net. Otherwise `computed` is returned as is.
+ * #4127: keep `prev`'s stored unit subtotal and unit total on `computed` (same line, new quantity
+ * or a non-price edit) when `anchoredUnitNet` says the stored net is neither the one P gives nor
+ * the one the pos_data regular price gives (either shape is an unmoved line); taxes are then
+ * recomputed from those nets. Otherwise `computed` is returned as is.
  */
 function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConfig): LineItemInput {
 	const { price } = extractLineItemData(prev, config.pricesIncludeTax);
@@ -424,15 +424,25 @@ function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConf
 	}
 	const unit = anchoredUnitNet({
 		pricesIncludeTax: config.pricesIncludeTax,
+		calcTaxes: config.calcTaxes,
 		subtotal: prev.subtotal,
 		quantity: prev.quantity,
 		netsFromPrices,
 		dp: config.dp,
 	});
 	if (unit === undefined) return computed;
-	const net = String(roundHalfUp(unit * (computed.quantity ?? 0), getRoundingPrecision(config.dp)));
+	// Subtotal and total anchor separately: a legacy-shape line keeps its POS discount in total.
+	const rp = getRoundingPrecision(config.dp);
+	const storedTotal = parseFloat(String(prev.total));
+	const unitTotal = Number.isFinite(storedTotal)
+		? roundHalfUp(storedTotal / (prev.quantity ?? 1), rp)
+		: unit;
+	const at = (perUnit: number) => String(roundHalfUp(perUnit * (computed.quantity ?? 0), rp));
 	return retaxLine(
-		{ kind: 'line_item', line: { ...computed, subtotal: net, total: net, price: unit } },
+		{
+			kind: 'line_item',
+			line: { ...computed, subtotal: at(unit), total: at(unitTotal), price: unitTotal },
+		},
 		config
 	).line;
 }

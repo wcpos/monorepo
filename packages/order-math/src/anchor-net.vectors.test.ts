@@ -23,6 +23,8 @@ interface VectorConfig {
 	dp: number;
 	tax_round_at_subtotal: boolean;
 	vat_exempt: boolean;
+	/** The store calculates taxes (default true). */
+	calc_taxes?: boolean;
 	/** The customer the line was created for was VAT exempt (default false). */
 	vat_exempt_at_create?: boolean;
 	rates_at_create: number[];
@@ -57,7 +59,11 @@ interface Vector {
 	stored: MoneyFields & {
 		pos_price: string;
 		regular_price?: string;
-		shape?: 'legacy';
+		/**
+		 * legacy: subtotal fields from the regular price, totals from P. no_pos_data: created from
+		 * `pos_price`, then its `_woocommerce_pos_data` meta is dropped.
+		 */
+		shape?: 'legacy' | 'no_pos_data';
 		tax_status: 'taxable' | 'none';
 	};
 	operation: Operation;
@@ -81,7 +87,7 @@ const fixture: Fixture = JSON.parse(
 const TABLE_IDS = [
 	'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'M1', 'S1', 'S2', 'R1', 'T2',
 	'E1', 'U1', 'X1', 'V1', 'P1', 'C1', 'C2', 'C3', 'C4', 'D1',
-	'D2', 'C5', 'C6', 'Z1', 'Z2',
+	'D2', 'C5', 'C6', 'Z1', 'Z2', 'D3', 'D3M', 'D3S', 'N1', 'F1',
 ]; // prettier-ignore
 
 const rateList = (ids: number[]) =>
@@ -91,7 +97,7 @@ const cartConfig = (c: VectorConfig, rates: number[], vatExempt: boolean) =>
 	createCartConfig({
 		rates: rateList(rates),
 		allRates: rateList(rates),
-		calcTaxes: true,
+		calcTaxes: c.calc_taxes ?? true,
 		vatExempt,
 		pricesIncludeTax: c.prices_include_tax,
 		taxRoundAtSubtotal: c.tax_round_at_subtotal,
@@ -181,6 +187,7 @@ function run(state: State, op: Operation, c: VectorConfig): State {
 				productCategories: new Map(),
 				taxRoundAtSubtotal: c.tax_round_at_subtotal,
 				dp: c.dp,
+				calcTaxes: c.calc_taxes ?? true,
 			});
 			return { ...state, lines: result.lineItems, couponLines: result.couponLines };
 		}
@@ -236,7 +243,9 @@ describe.each(fixture.vectors.map((v) => [v.id, v] as const))('%s', (_id, v) => 
 					subtotal: regular.taxes?.find(({ id }) => id === tax.id)?.subtotal,
 				})),
 			}
-		: app;
+		: v.stored.shape === 'no_pos_data'
+			? { ...app, meta_data: [] }
+			: app;
 	const stored = retaxLine(
 		{ kind: 'line_item', line: created },
 		cartConfig(c, c.rates_now, c.vat_exempt)

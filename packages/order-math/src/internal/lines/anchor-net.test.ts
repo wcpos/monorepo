@@ -3,6 +3,7 @@ import { anchoredUnitNet } from './anchor-net';
 // P 9.99 at 19% gives a net of 8.394958; the line stored 9.336449 when it was taxed at 7%.
 const moved = {
 	pricesIncludeTax: true,
+	calcTaxes: true,
 	subtotal: '9.336449',
 	quantity: 1,
 	netsFromPrices: [8.394958],
@@ -20,6 +21,10 @@ describe('anchoredUnitNet (#4127)', () => {
 
 	it('never anchors when prices exclude tax', () => {
 		expect(anchoredUnitNet({ ...moved, pricesIncludeTax: false })).toBeUndefined();
+	});
+
+	it('never anchors when the store does not calculate taxes', () => {
+		expect(anchoredUnitNet({ ...moved, calcTaxes: false })).toBeUndefined();
 	});
 
 	it.each([0, -1, null, undefined])('never anchors a stored quantity of %p', (quantity) => {
