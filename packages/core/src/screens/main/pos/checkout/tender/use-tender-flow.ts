@@ -6,7 +6,6 @@ import { Toast } from '@wcpos/components/toast';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	activeAwaitingCustomer,
-	calculateCartLine,
 	type DeclaredValues,
 	fromMinor,
 	type GatewayAttempt,
@@ -31,7 +30,6 @@ import {
 } from '@wcpos/query';
 import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
-import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
@@ -96,6 +94,7 @@ import {
 	voidReport,
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
+import { roundingFee } from '../payments/rounding-fee';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
@@ -226,23 +225,6 @@ export interface TenderFlow extends LedgerView {
 
 type TenderCommand =
 	'takeTender' | 'retryCommand' | 'cancelInvoice' | 'clearAttempt' | 'cancelPayment';
-type OrderPayload = EngineRecord<'orders'>['payload'];
-type FeeLines = NonNullable<OrderPayload['fee_lines']>;
-// A fee edit moves the stored total by the fee money alone (the rounding fee has no tax) and
-// recomputes nothing: the store may own the order's money (ADR 0032).
-const feeMinor = (fees: FeeLines, dp: number) =>
-	fees.reduce(
-		(sum, fee) =>
-			fee.name == null ? sum : sum + toMinor(fee.total, dp) + toMinor(fee.total_tax, dp),
-		0
-	);
-function withFees(latest: OrderPayload, dp: number, edit: (fees: FeeLines) => FeeLines) {
-	const fees = latest.fee_lines ?? [];
-	const fee_lines = edit(fees);
-	const totalMinor = toMinor(latest.total, dp) + feeMinor(fee_lines, dp) - feeMinor(fees, dp);
-	return { fee_lines, total: fromMinor(totalMinor, dp) };
-}
-
 type LandOptions = {
 	notMirrored?: NotMirrored;
 	queue?: OrderMutationContext;
@@ -871,35 +853,17 @@ export function useTenderFlow(
 				balanceMinor,
 				amountMinor,
 			});
-			// The rounding fee (#66, #84) lands before the leg, so the writer's total, the provenance
-			// push and the store's ledger all see the rounded due; it names the row it rounds.
 			const target = queue.order ?? order;
-			const roundingFee = (latest: typeof payload, paymentRef: string | null) =>
-				withFees(latest, dp, (fees) => {
-					const posData = {
-						amount: fromMinor(roundingMinor, dp),
-						percent: false,
-						prices_include_tax: false,
-						rounding: { ...method?.defaults.rounding, payment_ref: paymentRef },
-					};
-					const line = wooMetaCarrier.ensureLineUuid(
-						{
-							name: t('pos_checkout.rounding'),
-							tax_class: '',
-							tax_status: 'none',
-							meta_data: [{ key: POS_META_KEYS.posData, value: posData }],
-						},
-						uuidv4
-					);
-					const fee = calculateCartLine(
-						{ kind: 'fee', line, cartLineItems: latest.line_items ?? [] },
-						cartConfig
-					);
-					return [...fees, fee.line] as FeeLines;
-				});
-			const patchFees = async (data: ReturnType<typeof withFees>) => {
-				if (!(await recordLedger(target, data))) throw new Error('rounding_fee_failed');
-			};
+			const rounding = roundingFee({
+				storeDB,
+				target,
+				dp,
+				roundingMinor,
+				rounding: method?.defaults.rounding,
+				cartConfig,
+				t,
+				write: (changes) => recordLedger(target, changes),
+			});
 			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
 			const attempt: Parameters<typeof recordSaleAttempt>[1] = {
 				order,
@@ -938,7 +902,7 @@ export function useTenderFlow(
 					sessionId,
 					queue,
 					write: (changes) => writeLedgerChanges(order, changes),
-					changes: (latest) => (roundingMinor !== 0 ? roundingFee(latest, null) : {}),
+					changes: rounding.closeChanges,
 					complete: (_order, slot, { order: summary, notMirrored }) => {
 						answered = true;
 						return land(
@@ -1084,33 +1048,25 @@ export function useTenderFlow(
 			}
 
 			if (!sale.lane) throw new Error('press_lane_missing');
+			const lane = sale.lane;
 			const tendered = method.capabilities.change ? fromMinor(sale.tenderedMinor, dp) : null;
 			const paymentId = roundingMinor !== 0 || split.legUnits ? uuidv4() : undefined;
 			// A stamp the last leg left in flight lands before this leg's meta is composed.
 			const extraMeta = await leg.completionMeta(paymentId);
 			if (paymentId) leg.legPressed(paymentId);
-			// The id is also minted for picked units; only a rounded leg carries a fee.
-			if (roundingMinor !== 0 && paymentId)
-				await patchFees(roundingFee(target.getLatest().payload, paymentId));
-			// A leg that did not land takes its rounding with it: the next tender may be a card.
-			const unround = () => sweepDeadRounding(storeDB, target, dp, patchFees);
+			// The rounding fee (#66, #84) lands before the record and comes off if it does not land.
 			// The slot's record has a server id here: the engine resident, never a temporary order.
-			const outcome = await recordManualPayment(target as EngineRecord<'orders'>, method, {
-				amount: fromMinor(amountMinor, dp),
-				tendered,
-				lane: sale.lane,
-				...(paymentId ? { paymentId } : {}),
-				...(extraMeta ? { extraMeta } : {}),
-				// The gate resolved and the handler wrote; the writer must not resolve again.
-				session: { registerId, sessionId },
-			}).catch(async (error: unknown) => {
-				// A thrown refusal of a replay takes back its row's fee, as a returned one does.
-				await unround().catch(() => undefined);
-				throw error;
-			});
-			// An unanswered record keeps its rounding: the journal re-sends it at the rounded amount.
-			// A refused replay takes back the fee its own row carried (Codex 4343139031 on #2832).
-			if (outcome.kind !== 'recorded' && outcome.kind !== 'unknown') await unround();
+			const outcome = await rounding.record(paymentId, () =>
+				recordManualPayment(target as EngineRecord<'orders'>, method, {
+					amount: fromMinor(amountMinor, dp),
+					tendered,
+					lane,
+					...(paymentId ? { paymentId } : {}),
+					...(extraMeta ? { extraMeta } : {}),
+					// The gate resolved and the handler wrote; the writer must not resolve again.
+					session: { registerId, sessionId },
+				})
+			);
 			if (outcome.kind === 'recorded') {
 				answered = true;
 				// A failed mirror trusts only the store's summary: the pane stays on what is left to pay.
