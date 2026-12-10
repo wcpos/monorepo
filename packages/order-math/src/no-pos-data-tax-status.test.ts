@@ -140,6 +140,22 @@ test('row S: an untaxed bare line with catalog shipping goes to net 20 / tax 0 o
 	expect(stamp(line)).toBe('shipping');
 });
 
+test('row S split: an untaxed bare line at qty 2 with catalog shipping splits into 10 / tax 0 and 10 / tax 0', () => {
+	const config = configFor({ ...INCL, taxStatusFor: () => 'shipping' });
+	// Probe 2026-12-10, WC 10.4.3: a shipping-status product's bare line holds tax 0 (row S).
+	const [unit, rest] = split(bare(2, 0, false), config);
+	for (const line of [unit.line, rest.line]) {
+		expect(line).toMatchObject({
+			quantity: 1,
+			subtotal: '10',
+			total: '10',
+			subtotal_tax: '0',
+			total_tax: '0',
+		});
+		expect(stamp(line)).toBe('shipping');
+	}
+});
+
 test('row N: a name-only edit of a taxed bare line with catalog none drops the tax to 0, net kept (WooCommerce stores the same)', () => {
 	const stored = { ...bare(1, 1.596639), subtotal: '8.403361', total: '8.403361' };
 	// Probe 2026-12-10, WC 10.4.3, PUT wc/v3 name only: subtotal 8.403361 / total 8.403361 / tax 0.
