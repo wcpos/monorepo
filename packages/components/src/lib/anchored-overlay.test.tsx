@@ -1,6 +1,6 @@
 import '../popover/overlay.test-utils';
 import * as React from 'react';
-import type { LayoutChangeEvent } from 'react-native';
+import { type LayoutChangeEvent, type StyleProp, StyleSheet, type ViewStyle } from 'react-native';
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
@@ -11,8 +11,12 @@ import {
 	AnchoredOverlay,
 	type OverlayAnchor,
 	TriggerWidthScope,
+	useOverlayListFrame,
 	useTriggerLayout,
 } from './overlay';
+
+// The app's platform module, which a searched list's sizing reads per render (`searched` below).
+jest.mock('@wcpos/utils/platform', () => ({ Platform: { OS: 'web' } }));
 
 const { View: Part } = jest.requireMock('react-native');
 const ANCHOR: OverlayAnchor = {
@@ -263,5 +267,119 @@ describe('fit', () => {
 		measure(240);
 		expect(seen).not.toHaveBeenCalled();
 		expect(screen.getByTestId('panel')).toHaveClass('w-full');
+	});
+});
+
+// A searched, virtualised list (combobox, tree combobox): the overlay caps the sheet at 70% of the
+// window and the native anchored panel at 300 pt, and gives the list its native frame.
+describe('searched', () => {
+	const app = jest.requireMock('@wcpos/utils/platform').Platform;
+	const rn = jest.requireMock('react-native');
+	const KeepView = rn.View;
+	type Recorded = { testID?: string; style?: StyleProp<ViewStyle> };
+	const views: Recorded[] = [];
+	beforeAll(() =>
+		Object.assign(rn, {
+			View: (props: Recorded) => {
+				views.push(props);
+				return <KeepView {...props} />;
+			},
+		})
+	);
+	afterAll(() => Object.assign(rn, { View: KeepView }));
+	afterEach(() => {
+		app.OS = 'web';
+		views.length = 0;
+	});
+	const seen = jest.fn();
+	const frame = jest.fn();
+	const SPY: OverlayAnchor = {
+		...ANCHOR,
+		Content: ({ style, children }) => {
+			seen(style);
+			return <>{children}</>;
+		},
+	};
+	function Rows({ count }: { count: number }) {
+		frame(useOverlayListFrame(count, 36));
+		return null;
+	}
+	function searched(phone: boolean, props: { style?: object; sheetStyle?: object; rows?: number }) {
+		render(
+			<DeviceScope phone={phone}>
+				<AnchoredOverlay
+					anchor={SPY}
+					open
+					onOpenChange={onOpenChange}
+					size="max-h-75 w-80"
+					searched
+					sheetStyle={props.sheetStyle}
+					content={{
+						testID: 'panel',
+						inline: true,
+						style: props.style,
+						children: <Rows count={props.rows ?? 20} />,
+					}}
+				/>
+			</DeviceScope>
+		);
+	}
+	const sheetStyle = () =>
+		StyleSheet.flatten(views.filter((view) => view.testID === 'panel').at(-1)?.style);
+	beforeEach(() => {
+		seen.mockClear();
+		frame.mockClear();
+	});
+
+	it.each([
+		['ios', undefined, { maxHeight: 300 }],
+		// A caller's panel style comes before the cap.
+		['ios', { maxHeight: 500, minWidth: 10 }, { maxHeight: 300, minWidth: 10 }],
+		['web', undefined, undefined],
+		['web', { minWidth: 10 }, { minWidth: 10 }],
+	] as const)('on %s with a caller style %j caps the anchored panel at %j', (OS, style, capped) => {
+		app.OS = OS;
+		searched(false, { style });
+		expect(seen.mock.calls.at(-1)![0]).toEqual(capped);
+	});
+
+	// 70% of the 768 window; a caller's sheet style comes after the cap.
+	it.each(['ios', 'web'])('on %s caps the sheet at 70%% of the window', (OS) => {
+		app.OS = OS;
+		searched(true, { sheetStyle: { paddingTop: 4 } });
+		expect(sheetStyle()).toMatchObject({ maxHeight: 538, paddingTop: 4 });
+		views.length = 0;
+		searched(true, { sheetStyle: { maxHeight: 400 } });
+		expect(sheetStyle()).toMatchObject({ maxHeight: 400 });
+	});
+
+	it('leaves a sheet that is not searched uncapped', () => {
+		render(
+			<DeviceScope phone>
+				<AnchoredOverlay
+					anchor={SPY}
+					open
+					onOpenChange={onOpenChange}
+					size="w-80"
+					content={{ testID: 'panel', inline: true, children: null }}
+				/>
+			</DeviceScope>
+		);
+		expect(sheetStyle()?.maxHeight).toBeUndefined();
+	});
+
+	// The sheet's list cap is what 70% of 768 leaves after the search field and padding, capped at
+	// 420; the anchored panel's is 300 less the same; no rows still get one (an empty state's).
+	it.each([
+		[true, 'ios', 20, { height: 420, maxHeight: 420 }],
+		[false, 'ios', 20, { height: 236, maxHeight: 236 }],
+		[false, 'android', 2, { height: 72, maxHeight: 236 }],
+		[false, 'ios', 0, { height: 36, maxHeight: 236 }],
+		[true, 'web', 20, undefined],
+		[false, 'web', 20, undefined],
+	] as const)('phone=%s on %s frames %s rows as %j', (phone, OS, rows, expected) => {
+		app.OS = OS;
+		searched(phone, { rows });
+		expect(frame.mock.calls.at(-1)![0]).toEqual(expected);
 	});
 });

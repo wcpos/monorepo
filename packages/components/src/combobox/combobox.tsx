@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 
 import { useControllableState } from '@rn-primitives/hooks';
 import * as PopoverPrimitive from '@rn-primitives/popover';
@@ -12,18 +12,11 @@ import { FieldBox, TriggerDisabledContext } from '../field-box';
 import { Input } from '../input';
 import * as VirtualizedListPrimitive from '../virtualized-list';
 import { getDisplayLabel, isSelectedIn, toggleMultiValue } from '../lib/multi-select';
-import {
-	getNativeListHeight,
-	NATIVE_LIST_MAX_HEIGHT,
-	NATIVE_POPOVER_MAX_HEIGHT,
-	usePhoneSheetMetrics,
-} from '../lib/native-popover-sizing';
 import { defaultFilter } from './utils/filter';
-import { AnchoredOverlay } from '../lib/overlay';
+import { AnchoredOverlay, useOverlayListFrame } from '../lib/overlay';
 import { cn } from '../lib/utils';
 import { MenuRow } from '../menu-row';
 import { POPOVER_ANCHOR } from '../popover/anchor';
-import { useIsPhone } from '../lib/device';
 import { useArrowKeyNavigation } from '../lib/use-arrow-key-navigation';
 import { Text } from '../text';
 import { Icon } from '../icon';
@@ -168,15 +161,6 @@ function ComboboxContent({
 }: PopoverPrimitive.ContentProps & { portalHost?: string; inline?: boolean }) {
 	const context = useComboboxRootContext();
 	const { open, onOpenChange } = PopoverPrimitive.useRootContext();
-	const sheet = usePhoneSheetMetrics();
-	const isNative = Platform.OS !== 'web';
-	const contentStyle = React.useMemo(() => {
-		if (!isNative) return style;
-		return {
-			...StyleSheet.flatten(style),
-			maxHeight: NATIVE_POPOVER_MAX_HEIGHT,
-		};
-	}, [isNative, style]);
 
 	// Enable arrow key navigation when combobox is open
 	useArrowKeyNavigation();
@@ -187,15 +171,16 @@ function ComboboxContent({
 			open={open}
 			onOpenChange={onOpenChange}
 			size="web:cursor-auto web:outline-none max-h-75 w-80"
+			searched
 			content={{
 				...props,
-				style: contentStyle,
+				style,
 				children: (
 					<ComboboxRootContext.Provider value={context}>{children}</ComboboxRootContext.Provider>
 				),
 			}}
 			// The shell pads the safe area; the sheet adds only its own inset.
-			sheetStyle={[{ maxHeight: sheet.maxHeight }, style]}
+			sheetStyle={style}
 		/>
 	);
 }
@@ -263,9 +248,6 @@ function ComboboxList({
 	...restVirtualizedListProps
 }: ComboboxListProps<Option>) {
 	const { filterValue } = useComboboxRootContext();
-	const isPhone = useIsPhone();
-	const sheet = usePhoneSheetMetrics();
-	const isNative = Platform.OS !== 'web';
 	const isAndroid = Platform.OS === 'android';
 
 	const filteredData = React.useMemo(() => {
@@ -276,19 +258,13 @@ function ComboboxList({
 		return filter(dataToFilter, filterValue);
 	}, [data, filterValue, shouldFilter, filter]);
 
-	if (isNative) {
-		const itemCountForHeight =
-			filteredData.length === 0 && ListEmptyComponent ? 1 : filteredData.length;
-		if (itemCountForHeight === 0) return null;
-		const maxHeight = isPhone ? sheet.listMaxHeight : NATIVE_LIST_MAX_HEIGHT;
-		const listHeight = getNativeListHeight(itemCountForHeight, estimatedItemSize, maxHeight);
+	const frame = useOverlayListFrame(filteredData.length, estimatedItemSize);
+
+	if (frame) {
+		// The frame keeps one row for an empty state; with none to show, there is no list.
+		if (filteredData.length === 0 && !ListEmptyComponent) return null;
 		return (
-			<View
-				style={{
-					height: listHeight,
-					maxHeight,
-				}}
-			>
+			<View style={frame}>
 				<VirtualizedListPrimitive.Root className="flex-1">
 					<VirtualizedListPrimitive.List
 						data={filteredData}
