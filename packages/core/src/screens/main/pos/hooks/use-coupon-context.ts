@@ -9,7 +9,15 @@ import {
 	useQueryRuntime,
 } from '@wcpos/query';
 import { wooIdOf } from '@wcpos/sync-core';
-import type { CouponContext, CouponInput, LineItemInput, TaxStatus } from '@wcpos/order-math';
+import {
+	type CartConfig,
+	type CouponContext,
+	type CouponInput,
+	createCartConfig,
+	type LineItemInput,
+	type TaxStatus,
+} from '@wcpos/order-math';
+import { parsePosData } from '@wcpos/order-math/internal';
 
 import { quickDiscountCouponInput, readQuickDiscountIntent } from './quick-discount';
 import { useStoreCalculatedCouponTypes } from '../../hooks/use-coupon-types';
@@ -44,6 +52,17 @@ export async function readCatalogTaxStatuses(
 			statuses.set(key(line), own ?? status(products, line.product_id));
 		}
 	return (line) => statuses.get(key(line));
+}
+
+/** #4136: `config` plus the catalog tax status of lines with no pos_data; no read if none. */
+export async function withCatalogTaxStatus(
+	engine: QueryRuntime['engine'],
+	config: CartConfig,
+	lines: readonly LineItemInput[]
+): Promise<CartConfig> {
+	const bare = lines.filter((line) => parsePosData(line) == null);
+	if (bare.length === 0) return config;
+	return createCartConfig({ ...config, taxStatusFor: await readCatalogTaxStatuses(engine, bare) });
 }
 
 function isDiscountType(value: unknown): value is CouponInput['discount_type'] {

@@ -51,3 +51,12 @@ test('VAT exemption defaults false and accepts only booleans', () => {
 		new TypeError('createCartConfig: vatExempt must be boolean')
 	);
 });
+
+test('#4136: taxStatusFor is optional and must be a function', () => {
+	expect('taxStatusFor' in createCartConfig(valid)).toBe(false);
+	const taxStatusFor = () => 'none' as const;
+	expect(createCartConfig({ ...valid, taxStatusFor }).taxStatusFor).toBe(taxStatusFor);
+	expect(() => createCartConfig({ ...valid, taxStatusFor: 'none' } as never)).toThrow(
+		new TypeError('createCartConfig: taxStatusFor must be a function')
+	);
+});

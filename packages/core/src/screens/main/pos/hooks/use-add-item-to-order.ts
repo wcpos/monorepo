@@ -14,6 +14,7 @@ import { useCartWrite } from '../commands/use-cart-write';
 import { useRegister } from '../../../../services/register/use-register';
 import { scopedRegisterId } from '../../../../services/register/use-register-binding';
 import { useCartConfigReader } from './use-cart-config';
+import { withCatalogTaxStatus } from './use-coupon-context';
 import './stock-guard-hook';
 import { useActionContext } from './use-action-context';
 import { dispatchAction } from '../../../../extensions/actions';
@@ -112,7 +113,7 @@ export const useAddItemToOrder = () => {
 	 * caller would have made had it seen the current cart.
 	 */
 	const buildCartLines = React.useCallback(
-		(
+		async (
 			orderId: string | undefined,
 			existing: CartLine[],
 			type: CartLineType,
@@ -137,12 +138,12 @@ export const useAddItemToOrder = () => {
 			const { line: merged, warnings } = requantifyLineItem(
 				match,
 				(match.quantity ?? 0) + (lineItem.quantity ?? 1),
-				cartConfig
+				await withCatalogTaxStatus(runtime.engine, cartConfig, [match])
 			);
 			reportEngineWarnings(warnings, { orderId, site: 'useAddItemToOrder' });
 			return (existing as LineItem[]).map((item) => (item === match ? (merged as LineItem) : item));
 		},
-		[reportEngineWarnings]
+		[reportEngineWarnings, runtime]
 	);
 
 	/**
@@ -169,7 +170,7 @@ export const useAddItemToOrder = () => {
 			if (orphanedSkeleton) {
 				const priorPayload = options.priorPayload;
 				payload = settleIntent(orphanedSkeleton, {
-					[type]: buildCartLines(
+					[type]: await buildCartLines(
 						recordId,
 						(priorPayload[type] as CartLine[] | undefined) ?? [],
 						type,
@@ -326,7 +327,7 @@ export const useAddItemToOrder = () => {
 								document: latest,
 								data: {
 									...restart,
-									[type]: buildCartLines(
+									[type]: await buildCartLines(
 										latest.uuid,
 										(latest.payload[type] as CartLine[] | undefined) ?? [],
 										type,

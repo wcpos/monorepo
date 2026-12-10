@@ -1,6 +1,9 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from '@testing-library/react';
 
+import { calculateCartLine } from '@wcpos/order-math';
+import { parsePosData } from '@wcpos/order-math/internal';
+
 import { expectSettledWrites } from '../../../../../jest/cart-write';
 import { enqueueOrderMutation, resetOrderMutationQueues } from './order-mutation-queue';
 import { useUpdateCartLine as useWriter } from './use-update-cart-line';
@@ -35,6 +38,29 @@ const product = (quantity = 1) => ({
 		...meta('line'),
 		{ key: '_woocommerce_pos_data', value: { price: 10, tax_status: 'taxable' } },
 	],
+});
+// #4136: the catalog read is observable, and a test puts the products it answers with in it.
+let mockCatalogProducts: { remoteId: string; payload: { tax_status: string } }[] = [];
+// #4136: every config the reader hands out, so a test can tell whether the write got the same one.
+const mockReadConfigs: unknown[] = [];
+const mockObserveCatalog = jest.fn();
+jest.mock('@wcpos/query', () => ({
+	...jest.requireActual('@wcpos/query'),
+	useQueryRuntime: () => ({ engine: {} }),
+	observeCatalogByWooIds: (...args: unknown[]) => {
+		mockObserveCatalog(...args);
+		return jest
+			.requireActual('rxjs')
+			.of({ available: true, products: mockCatalogProducts, variations: [] });
+	},
+}));
+// #4136: a passthrough spy, so the config the writer hands order-math is observable.
+jest.mock('@wcpos/order-math', () => {
+	const actual = jest.requireActual('@wcpos/order-math');
+	return {
+		...actual,
+		calculateCartLine: jest.fn((...args: unknown[]) => actual.calculateCartLine(...args)),
+	};
 });
 jest.mock('uuid', () => ({ v4: () => 'uuid' }));
 jest.mock('@wcpos/utils/logger', () => ({
@@ -80,7 +106,11 @@ jest.mock('./use-action-context', () => ({
 jest.mock('./use-cart-config', () => {
 	const { createCartConfig } = jest.requireActual('@wcpos/order-math');
 	return {
-		useCartConfigReader: () => () => jest.requireMock('./use-cart-config').useCartConfig(),
+		useCartConfigReader: () => () => {
+			const read = jest.requireMock('./use-cart-config').useCartConfig();
+			mockReadConfigs.push(read);
+			return read;
+		},
 		useCartConfig: () =>
 			createCartConfig({
 				rates: [],
@@ -102,6 +132,8 @@ beforeEach(() => {
 	resetOrderMutationQueues();
 	resetActionRegistry();
 	mockTaxSettings = {};
+	mockCatalogProducts = [];
+	mockReadConfigs.length = 0;
 	mockOrder = record('order', {
 		id: 17,
 		line_items: [product()],
@@ -296,6 +328,71 @@ it('uses one writer snapshot for a percentage fee even when getLatest advances',
 	});
 	expect(mockPatch).toHaveBeenCalledWith(expect.objectContaining({ document: writer }));
 	expect(writer.payload.fee_lines?.[0].total).toBe('20');
+});
+
+describe('#4136: the catalog tax status of a line with no pos_data', () => {
+	const bare = () => ({
+		product_id: 1,
+		name: 'Product',
+		quantity: 1,
+		total: '10',
+		subtotal: '10',
+		meta_data: meta('line'),
+	});
+	beforeEach(() => {
+		mockTaxSettings = {
+			rates: [{ id: 1, rate: '10', compound: false, order: 1, class: 'standard' }],
+		};
+	});
+
+	it('a line with pos_data is written with the config as read, and no catalog query', async () => {
+		const { result } = renderHook(useWriter);
+		await act(async () => {
+			await result.current.updateCartLine('line_items', 'line', { quantity: 2 });
+		});
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+		// The very object the reader returned, not a rebuilt copy.
+		const lineCalls = (calculateCartLine as jest.Mock).mock.calls.filter(
+			([input]) => input.kind === 'line_item'
+		);
+		expect(lineCalls).toHaveLength(1);
+		expect(mockReadConfigs).toContain(lineCalls[0][1]);
+	});
+
+	it.each([
+		[
+			'a quantity edit',
+			(writer: ReturnType<typeof useWriter>) =>
+				writer.updateCartLine('line_items', 'line', { quantity: 2 }),
+		],
+		['an increment', (writer: ReturnType<typeof useWriter>) => writer.incrementLineItem('line', 1)],
+	])('%s stamps the catalog status', async (_name, press) => {
+		mockCatalogProducts = [{ remoteId: '1', payload: { tax_status: 'none' } }];
+		mockOrder.payload.line_items = [bare()];
+		const { result } = renderHook(useWriter);
+		await act(async () => {
+			await press(result.current);
+		});
+		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
+		const config = (calculateCartLine as jest.Mock).mock.calls[0][1];
+		expect(config.taxStatusFor(bare())).toBe('none');
+		const written = mockOrder.payload.line_items?.[0];
+		expect(written).toMatchObject({ quantity: 2, total: '20', total_tax: '0' });
+		expect(parsePosData(written ?? {})?.tax_status).toBe('none');
+	});
+
+	it.each([
+		['fee_lines', 'fee', { amount: 4 }],
+		['shipping_lines', 'shipping', { amount: 4 }],
+	] as const)('a %s edit never queries the catalog', async (type, uuid, changes) => {
+		mockOrder.payload.line_items = [bare()];
+		const { result } = renderHook(useWriter);
+		await act(async () => {
+			await result.current.updateCartLine(type, uuid, changes);
+		});
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+		expect(mockPatch).toHaveBeenCalledTimes(1);
+	});
 });
 
 it('passes cart lines for inherited shipping tax with an inclusive amount', async () => {

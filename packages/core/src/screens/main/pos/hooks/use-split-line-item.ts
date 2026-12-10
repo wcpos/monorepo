@@ -4,12 +4,14 @@ import unset from 'lodash/unset';
 import { v4 as uuidv4 } from 'uuid';
 
 import { type CartConfig, requantifyLineItem } from '@wcpos/order-math';
+import { useQueryRuntime } from '@wcpos/query';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { reportStaleCartLine } from './cart-failure';
 import { reducedStockQuantity } from './stock-guard';
 import { useCartConfigReader } from './use-cart-config';
+import { withCatalogTaxStatus } from './use-coupon-context';
 import { useCartCommand } from '../commands/use-cart-command';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
 
@@ -77,6 +79,7 @@ function splitLine(lineItemToSplit: LineItem, cartConfig: CartConfig) {
 export const useSplitLineItem = () => {
 	const command = useCartCommand('cart.line.split');
 	const configForOrder = useCartConfigReader();
+	const { engine } = useQueryRuntime();
 	const reportEngineWarnings = useReportEngineWarnings();
 	const splitLineItem = React.useCallback(
 		(uuid: string) =>
@@ -94,7 +97,8 @@ export const useSplitLineItem = () => {
 						return;
 					}
 					if ((line.quantity ?? 0) <= 1) return;
-					const { lines, warnings } = splitLine(line, configForOrder(order.payload));
+					const config = await withCatalogTaxStatus(engine, configForOrder(order.payload), [line]);
+					const { lines, warnings } = splitLine(line, config);
 					return dispatch({ lineUuid: uuid, line, lines, lineItems }, (e, write) => {
 						// `index` was found in this same snapshot of `order`, so it still points at the line.
 						const currentLines = order.payload.line_items ?? [];
@@ -110,7 +114,7 @@ export const useSplitLineItem = () => {
 				},
 				(record) => ({ orderId: record.uuid, uuid })
 			),
-		[command, configForOrder, reportEngineWarnings]
+		[command, configForOrder, engine, reportEngineWarnings]
 	);
 	return { splitLineItem };
 };

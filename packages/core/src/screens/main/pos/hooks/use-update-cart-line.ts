@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { calculateCartLine, type EngineWarning } from '@wcpos/order-math';
+import { useQueryRuntime } from '@wcpos/query';
 import { wooMetaCarrier } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -8,6 +9,7 @@ import { reportStaleCartLine } from './cart-failure';
 import { type IncrementFold, incrementFolds } from './increment-folds';
 import { allowedLineQuantity } from './stock-guard-hook';
 import { useCartConfigReader } from './use-cart-config';
+import { withCatalogTaxStatus } from './use-coupon-context';
 import { extractLineItemData, lineMetaForWrite } from './utils';
 import {
 	type ActionContext,
@@ -108,6 +110,7 @@ export const useUpdateCartLine = () => {
 	const command = useCartCommand('cart.line.update');
 	const { getCurrentOrderRecord } = useCurrentOrderActions();
 	const configForOrder = useCartConfigReader();
+	const { engine } = useQueryRuntime();
 	const reportEngineWarnings = useReportEngineWarnings();
 	const write = React.useCallback(
 		async (
@@ -119,10 +122,12 @@ export const useUpdateCartLine = () => {
 		) => {
 			const order = record.getLatest();
 			const json = order.toMutableJSON().payload;
-			const cartConfig = configForOrder(json);
+			let cartConfig = configForOrder(json);
 			let updated = false;
 			let warnings: readonly EngineWarning[] = [];
 			const previous = json[type]?.find((line) => wooMetaCarrier.lineUuid(line) === uuid);
+			if (type === 'line_items' && previous)
+				cartConfig = await withCatalogTaxStatus(engine, cartConfig, [previous as LineItem]);
 			const updatedLines = json[type]?.map((line) => {
 				if (updated || wooMetaCarrier.lineUuid(line) !== uuid) return line;
 				// A supplied meta_data is reconciled with the line AS IT STANDS here, inside the
@@ -187,7 +192,7 @@ export const useUpdateCartLine = () => {
 			}
 			return result;
 		},
-		[configForOrder, reportEngineWarnings]
+		[configForOrder, engine, reportEngineWarnings]
 	);
 	const apply = React.useCallback(
 		(

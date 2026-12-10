@@ -206,7 +206,11 @@ function applyLineItemChanges(
 	return updatePosDataMeta(updatedItem, {
 		price: price ?? prevData.price,
 		regular_price: regular_price ?? prevData.regular_price,
-		tax_status: tax_status ?? prevData.tax_status,
+		// #4136: a line with no pos_data takes the catalog's status, as WC_Order_Item_Product does.
+		tax_status:
+			tax_status ??
+			(parsePosData(line) == null ? config.taxStatusFor?.(line) : undefined) ??
+			prevData.tax_status,
 		...(virtual !== undefined && { virtual }),
 		...(downloadable !== undefined && { downloadable }),
 		...(categories !== undefined && { categories }),
