@@ -6,6 +6,7 @@ import * as React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
+import { holdWatchedRefusal } from '@wcpos/utils/logger/refusal-watch';
 
 import { OrderSheet } from './order-sheet';
 import { invokeSurface, SurfaceNotMountedError } from '../../../../extensions/commands/surfaces';
@@ -978,6 +979,107 @@ it('closes the sheet synchronously before starting the existing void flow', asyn
 	expect(before).toHaveBeenCalledTimes(1);
 	// The delete follows the order's queue slot and the gate, so it lands a tick later.
 	await waitFor(() => expect(mockEngine.write).toHaveBeenCalled());
+});
+
+// The log pipeline holds a refusal the void is watching; the void's verdict writes it (live
+// check 2026-12-10: a void the store refused wrote an AUTH201 error row and lit the Health badge
+// although the order was cancelled instead, as designed).
+describe('the void answers its own delete refusal in the log', () => {
+	const writeHeldRow = jest.fn();
+	let held: boolean[] = [];
+	let restoreEvents: () => void = () => {};
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		held = [];
+		mockOutcomes = [];
+		mockAwaitCalls = [];
+		mockConnectivity = 'online';
+		mockShownOrderUuid = 'order-1';
+		mockPatchAndEnqueueEngineResident.mockResolvedValue(undefined);
+		// The drain's dead letter reaches the log observer before the write outcome does.
+		const original = mockEngine.events.getMockImplementation()!;
+		mockEngine.events.mockImplementation((listener, options) =>
+			original((event) => {
+				if (event.type === 'write-rejected')
+					held.push(holdWatchedRefusal('orders:order-1', writeHeldRow));
+				listener(event);
+			}, options)
+		);
+		restoreEvents = () => mockEngine.events.mockImplementation(original);
+	});
+	afterEach(() => {
+		restoreEvents();
+		delete mockOrderJson.meta_data;
+	});
+
+	it('a refused void of an order with a voided payment ends kept-cancelled, its refusal quiet', async () => {
+		mockOrderJson.meta_data = [
+			{
+				key: '_wcpos_payments',
+				value: {
+					schema: 1,
+					payments: [{ id: 'leg-1', status: 'voided', amount: '9.00', method: 'pos_cash' }],
+				},
+			},
+		];
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.success).toHaveBeenCalledWith(
+				'pos_cart.order_voided_cancelled',
+				expect.any(Object)
+			)
+		);
+		expect(held).toEqual([true]);
+		expect(writeHeldRow.mock.calls).toEqual([[true]]);
+		expect(mockCartLogger.error).not.toHaveBeenCalled();
+	});
+
+	it('a refused void whose cancel fails has its refusal written as the error it was', async () => {
+		mockOutcomes = ['rejected'];
+		mockPatchAndEnqueueEngineResident.mockRejectedValue(new Error('enqueue failed'));
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.error).toHaveBeenCalledWith('Failed to void order', expect.any(Object))
+		);
+		expect(held).toEqual([true]);
+		expect(writeHeldRow.mock.calls).toEqual([[false]]);
+	});
+
+	it('a late refusal the void converts is answered too', async () => {
+		mockOutcomes = ['timeout', 'rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.success).toHaveBeenCalledWith(
+				'pos_cart.order_voided_cancelled',
+				expect.any(Object)
+			)
+		);
+		expect(held).toEqual([true]);
+		expect(writeHeldRow.mock.calls).toEqual([[true]]);
+	});
+
+	it('a void the store accepted stops watching: a later refusal is not held', async () => {
+		mockOutcomes = ['acknowledged'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.success).toHaveBeenCalledWith(
+				'pos_cart.order_removed',
+				expect.any(Object)
+			)
+		);
+		expect(holdWatchedRefusal('orders:order-1', writeHeldRow)).toBe(false);
+		expect(writeHeldRow).not.toHaveBeenCalled();
+	});
 });
 
 it('registers no void surface: the cart column owns it (roadmap#428, PR 1b)', async () => {

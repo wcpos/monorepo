@@ -1,5 +1,6 @@
 import { WOO_REST_CANNOT_DELETE } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+import { watchRefusal } from '@wcpos/utils/logger/refusal-watch';
 
 import { requestServerDelete } from './request-server-delete';
 import {
@@ -81,6 +82,9 @@ export async function voidOrder(
 	// The refused delete leaves the order resident (removal only happens at delete-ACK), so the
 	// fallback is an atomic patch-and-enqueue to status 'cancelled' — the shared rollback path
 	// unwinds the resident if the enqueue fails, and the failure surfaces instead of a success.
+	// While the void watches, the log holds the store's delete refusal: answered by the cancel
+	// below it is a quiet row, not an AUTH201 error; any other ending writes it as before.
+	const answerRefusal = watchRefusal(`orders:${recordId}`);
 	const cancelOnStore = async (deleteMutationId: string) => {
 		await patchAndEnqueueEngineResident({
 			manager,
@@ -89,47 +93,56 @@ export async function voidOrder(
 			changes: { status: 'cancelled' },
 			registerId,
 		});
+		answerRefusal(true);
 		settleRefusedDelete(deleteMutationId);
 	};
 
-	const receipt = await requestServerDelete(manager.engine, { collection: 'orders', recordId });
-
-	// Only a truly offline engine skips the outcome watch (the accepted gap): the write drain
-	// still pushes while 'degraded', so a degraded refusal must convert exactly like an online one.
-	if (receipt.annihilated || manager.engine.status().connectivity === 'offline') {
-		return { kind: 'removed', confirmed: receipt.annihilated === true, late: null };
-	}
-
+	let late: Promise<'kept-cancelled' | null> | null = null;
 	try {
-		await awaitWriteOutcome(manager.engine, receipt.mutationId);
-		return { kind: 'removed', confirmed: true, late: null };
-	} catch (error) {
-		if (isCannotDelete(error)) {
-			await cancelOnStore(receipt.mutationId);
-			return { kind: 'kept-cancelled' };
+		const receipt = await requestServerDelete(manager.engine, { collection: 'orders', recordId });
+
+		// Only a truly offline engine skips the outcome watch (the accepted gap): the write drain
+		// still pushes while 'degraded', so a degraded refusal must convert exactly like an online one.
+		if (receipt.annihilated || manager.engine.status().connectivity === 'offline') {
+			return { kind: 'removed', confirmed: receipt.annihilated === true, late: null };
 		}
-		// A terminal-but-different outcome (conflict, other rejection) is owned by the engine's
-		// conflict/dead-letter surfaces — the void stands and nothing more is watched.
-		if (error instanceof WriteOutcomeError)
-			return { kind: 'removed', confirmed: false, late: null };
-		// Non-terminal rejection (helper timeout / drain kick failure): the push may still land.
-		// One bounded second watch so a late refusal still converts — unless the cashier undid it.
-		const late = awaitWriteOutcome(manager.engine, receipt.mutationId, {
-			timeoutMs: LATE_OUTCOME_TIMEOUT_MS,
-		}).then(
-			() => null,
-			async (lateError) => {
-				if (!isCannotDelete(lateError)) return null;
-				// Undone already: the order is restored, so only the dead letter needs settling.
-				if (input.undone()) {
-					settleRefusedDelete(receipt.mutationId);
-					return null;
-				}
+
+		try {
+			await awaitWriteOutcome(manager.engine, receipt.mutationId);
+			return { kind: 'removed', confirmed: true, late: null };
+		} catch (error) {
+			if (isCannotDelete(error)) {
 				await cancelOnStore(receipt.mutationId);
-				return 'kept-cancelled' as const;
+				return { kind: 'kept-cancelled' };
 			}
-		);
-		return { kind: 'removed', confirmed: false, late };
+			// A terminal-but-different outcome (conflict, other rejection) is owned by the engine's
+			// conflict/dead-letter surfaces — the void stands and nothing more is watched.
+			if (error instanceof WriteOutcomeError)
+				return { kind: 'removed', confirmed: false, late: null };
+			// Non-terminal rejection (helper timeout / drain kick failure): the push may still land.
+			// One bounded second watch so a late refusal still converts — unless the cashier undid it.
+			late = awaitWriteOutcome(manager.engine, receipt.mutationId, {
+				timeoutMs: LATE_OUTCOME_TIMEOUT_MS,
+			})
+				.then(
+					() => null,
+					async (lateError) => {
+						if (!isCannotDelete(lateError)) return null;
+						// Undone already: the order is restored, so only the dead letter needs settling.
+						if (input.undone()) {
+							settleRefusedDelete(receipt.mutationId);
+							return null;
+						}
+						await cancelOnStore(receipt.mutationId);
+						return 'kept-cancelled' as const;
+					}
+				)
+				.finally(() => answerRefusal(false));
+			return { kind: 'removed', confirmed: false, late };
+		}
+	} finally {
+		// Only the first verdict counts, so after an answered refusal this is a no-op.
+		if (late === null) answerRefusal(false);
 	}
 }
 
