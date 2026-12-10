@@ -12,8 +12,6 @@ import {
 	type GatewayAttempt,
 	isLivePaymentStatus,
 	isOfflineDeviceAuthorization,
-	mintDevicePayment,
-	mintServerPayment,
 	partitionVoidableRows,
 	type PaymentMethodDescriptor,
 	type PaymentRow,
@@ -115,6 +113,7 @@ import { driverReady, useDriverChanges, useDriverStatus } from './use-driver-sta
 import { rowsSince, splitView, useSplitStore } from './split-view';
 import { restoredPlan, splitCommands } from './split-module';
 import { type RememberedReader, useRememberedReader } from './remembered-readers';
+import { startTerminalLeg } from './start-terminal-leg';
 import { disabledReasonText, failureReasonLabel, providerErrorMessage } from './labels';
 import {
 	activePlan,
@@ -991,108 +990,34 @@ export function useTenderFlow(
 			}
 			await recordSaleAttempt(ctx, attempt);
 
-			if (method.capture.mode === 'device') {
-				const liveDriver = getDriver(method.capture.provider);
-				const status = liveDriver?.status$.get();
-				if (
-					!deviceTransport ||
-					!liveDriver?.availability().available ||
-					status?.connection !== 'connected' ||
-					status.reader?.transport !== deviceTransport
-				) {
-					logger.info(
-						status?.connection === 'connecting'
-							? t('pos_checkout.reader_connecting')
-							: t('pos_checkout.reader_disconnected'),
-						{ showToast: true, context: { ...orderContext, method: method.id } }
-					);
-					return;
-				}
-				if (!service) throw new Error('terminal_service_unavailable');
-				const offline = sale.lane !== 'online';
-				const minted = mintDevicePayment({
-					readerId: status.reader.id,
-					registerId,
-					sessionId,
+			if (method.capture.mode === 'device' || method.capture.mode === 'server') {
+				const started = await startTerminalLeg({
 					method,
-					transport: deviceTransport,
-					recordedOffline: offline,
+					sale,
 					orderId: sale.orderId,
-					amount: fromMinor(amountMinor, dp),
+					orderUuid: order.uuid,
+					orderNumber: payload.number,
+					service,
+					deviceTransport,
+					readerId: state.readerId,
+					approval,
 					currency,
+					dp,
 					cashierId: wpCredentials.id ?? 0,
 					storeId: store.id || null,
-					dp,
-					now: () => new Date().toISOString(),
-					uuid: uuidv4,
+					saveProvenance,
+					legPressed: leg.legPressed,
+					intentRow,
+					t,
 				});
-				if (!minted.ok) throw new Error(minted.reason);
-				await saveProvenance(minted.row.id);
-				// A terminal leg clears the entry long before it settles: its picks freeze here.
-				leg.legPressed(minted.row.id);
-				intentRow.current = minted.row.id;
-				service.begin({
-					dp,
-					orderUuid: order.uuid,
-					orderId: sale.orderId,
-					orderNumber: payload.number ?? '',
-					row: minted.row,
-					reader: status.reader.id,
-					method,
-					transport: deviceTransport,
-					offline,
-					approval,
-					tipEligibleMinor:
-						method.capabilities.tips === 'on_reader' &&
-						deviceTransports(method).find((item) => item.transport === deviceTransport)?.tips ===
-							'on_reader'
-							? amountMinor
-							: null,
-				});
-				splitting.legStarted();
-				return;
-			}
-			if (method.capture.mode === 'server') {
-				const reader = selectableReaders(method, service?.readersInUse(), order.uuid).readers.find(
-					(reader) => reader.id === state.readerId
-				);
-				if (!reader || reader.inUseBy !== null) {
-					logger.info(
-						reader?.inUseBy
-							? t('pos_checkout.reader_in_use', { number: reader.inUseBy })
-							: t('pos_checkout.choose_a_terminal'),
-						{ showToast: true, context: { ...orderContext, method: method.id } }
-					);
+				if (started.kind === 'refused') {
+					logger.info(started.sentence, {
+						showToast: true,
+						context: { ...orderContext, method: method.id },
+					});
 					return;
 				}
-				if (!service) throw new Error('terminal_service_unavailable');
-				const minted = mintServerPayment({
-					registerId,
-					sessionId,
-					method,
-					orderId: sale.orderId,
-					amount: fromMinor(amountMinor, dp),
-					currency,
-					cashierId: wpCredentials.id ?? 0,
-					storeId: store.id || null,
-					dp,
-					now: () => new Date().toISOString(),
-					uuid: uuidv4,
-				});
-				if (!minted.ok) throw new Error(minted.reason);
-				await saveProvenance(minted.row.id);
-				leg.legPressed(minted.row.id);
-				intentRow.current = minted.row.id;
-				service.begin({
-					dp,
-					orderUuid: order.uuid,
-					orderId: sale.orderId,
-					orderNumber: payload.number ?? String(sale.orderId),
-					row: minted.row,
-					reader: reader.id,
-					approval,
-				});
-				void remember(reader);
+				if (started.reader) void remember(started.reader);
 				splitting.legStarted();
 				return;
 			}
