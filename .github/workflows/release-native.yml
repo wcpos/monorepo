@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.gate.outputs.version }}
       dry_run: ${{ steps.gate.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {fetch-depth: 0, persist-credentials: false}
       - name: 📝 How this run starts
         run: |
@@ -75,7 +75,7 @@ jobs:
       ota_platform: ${{ steps.route.outputs.ota_platform }}
       store_platform: ${{ steps.route.outputs.store_platform }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {ref: '${{ needs.preflight.outputs.sha }}', fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/setup-monorepo
         with: {expo-token: '${{ secrets.EXPO_TOKEN }}', rxdb-license-key: '${{ secrets.RXDB_LICENSE_KEY }}'}
@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with: {app-id: '${{ secrets.WCPOS_BOT_APP_ID }}', private-key: '${{ secrets.WCPOS_BOT_PRIVATE_KEY }}', owner: wcpos, repositories: electron}
       - name: 🖥️ Tell wcpos/electron the app was released
         env: {GH_TOKEN: '${{ steps.token.outputs.token }}', TAG: '${{ needs.preflight.outputs.tag }}', SHA: '${{ needs.preflight.outputs.sha }}'}
