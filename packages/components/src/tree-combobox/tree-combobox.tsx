@@ -421,7 +421,7 @@ function TreeComboboxList<T>({
 }: {
 	data: FlatTreeItem<T>[];
 	estimatedItemSize: number;
-	renderItem: (info: { item: FlatTreeItem<T> }) => React.ReactNode;
+	renderItem: VirtualizedListPrimitive.ListProps<FlatTreeItem<T>>['renderItem'];
 }) {
 	const frame = useOverlayListFrame(data.length, estimatedItemSize);
 	const list = (
@@ -429,7 +429,7 @@ function TreeComboboxList<T>({
 			<VirtualizedListPrimitive.List
 				data={data}
 				estimatedItemSize={estimatedItemSize}
-				renderItem={renderItem as any}
+				renderItem={renderItem}
 				parentProps={{
 					style: frame ? { height: '100%' } : { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
 				}}
