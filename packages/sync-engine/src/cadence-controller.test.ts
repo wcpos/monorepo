@@ -12,6 +12,7 @@ function harness(
 	visibility?: {
 		hostVisible?: () => boolean;
 		onHostVisibilityChange?: (listener: (visible: boolean) => void) => () => void;
+		now?: () => number;
 	}
 ) {
 	const timeouts: { callback: () => void; delayMs: number }[] = [];
@@ -33,7 +34,7 @@ function harness(
 		mode: 'auto',
 		intervals,
 		pressure: createServerPressureMonitor(),
-		now: () => 0,
+		now: visibility?.now ?? (() => 0),
 		random,
 		diagnostics,
 		timers,
@@ -152,6 +153,40 @@ describe('createCadenceController', () => {
 		visibilityListener?.(true);
 
 		expect(controller.nextDueAtMs('order-window-seed')).toBe(intervals.orderWindowSeedMs);
+	});
+
+	it('runs an overdue hidden-paused lane at once when the host becomes visible', () => {
+		// A till shared with wp-admin in one browser is hidden and shown again every minute or
+		// two. Re-arming from a full interval alone starved order-window-seed for ever, so a
+		// cart the store had completed stayed open on the till.
+		let nowMs = 0;
+		let visibilityListener: ((visible: boolean) => void) | undefined;
+		const { controller, gate, intervals } = harness(() => 0.5, {
+			hostVisible: () => true,
+			now: () => nowMs,
+			onHostVisibilityChange: (listener) => {
+				visibilityListener = listener;
+				return vi.fn();
+			},
+		});
+		controller.start();
+		const seedRuns = () =>
+			vi.mocked(gate.runLane).mock.calls.filter(([lane]) => lane === 'order-window-seed').length;
+
+		nowMs = intervals.orderWindowSeedMs - 60_000;
+		visibilityListener?.(false);
+		visibilityListener?.(true);
+		expect(seedRuns()).toBe(0);
+
+		nowMs = intervals.orderWindowSeedMs;
+		visibilityListener?.(false);
+		visibilityListener?.(true);
+		expect(seedRuns()).toBe(1);
+
+		nowMs += 60_000;
+		visibilityListener?.(false);
+		visibilityListener?.(true);
+		expect(seedRuns()).toBe(1);
 	});
 
 	it('starts hidden with only runs-while-hidden intervals armed', () => {
