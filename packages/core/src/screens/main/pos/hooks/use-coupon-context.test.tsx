@@ -8,7 +8,11 @@ import { useQueryRuntime } from '@wcpos/query';
 import { settleCart } from '@wcpos/order-math';
 
 import { config } from '../../../../../jest/cart-write';
-import { readCouponContext, useCouponContext, withCatalogTaxStatus } from './use-coupon-context';
+import {
+	latestWithCatalogTaxStatus,
+	readCouponContext,
+	useCouponContext,
+} from './use-coupon-context';
 
 const engine = { active: jest.fn() };
 const catalogAnswer = () =>
@@ -220,15 +224,18 @@ describe('#4136 withCatalogTaxStatus', () => {
 	};
 
 	it('returns the same config and reads nothing when every line has pos_data', async () => {
-		expect(await withCatalogTaxStatus(engine as never, config, [posLine, posLine])).toBe(config);
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [posLine, posLine] } }),
+		});
+		expect(withStatus(config)).toBe(config);
 		expect(mockObserveCatalog).not.toHaveBeenCalled();
 	});
 
 	it('reads only the lines with no pos_data and resolves them from the catalog', async () => {
-		const result = await withCatalogTaxStatus(engine as never, config, [
-			posLine,
-			{ product_id: 82, meta_data: [] },
-		]);
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [posLine, { product_id: 82, meta_data: [] }] } }),
+		});
+		const result = withStatus(config);
 		expect(result).not.toBe(config);
 		expect({ ...result, taxStatusFor: undefined }).toEqual({ ...config, taxStatusFor: undefined });
 		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
@@ -253,7 +260,10 @@ describe('#4136 withCatalogTaxStatus', () => {
 		);
 		const inherits = { product_id: 82, variation_id: 91, meta_data: [] };
 		const own = { product_id: 82, variation_id: 92, meta_data: [] };
-		const result = await withCatalogTaxStatus(engine as never, config, [inherits, own]);
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [inherits, own] } }),
+		});
+		const result = withStatus(config);
 		expect(result.taxStatusFor?.(inherits)).toBe('none');
 		expect(result.taxStatusFor?.(own)).toBe('taxable');
 	});

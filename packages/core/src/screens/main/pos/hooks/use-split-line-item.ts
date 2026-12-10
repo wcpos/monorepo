@@ -11,7 +11,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { reportStaleCartLine } from './cart-failure';
 import { reducedStockQuantity } from './stock-guard';
 import { useCartConfigReader } from './use-cart-config';
-import { withCatalogTaxStatus } from './use-coupon-context';
+import { latestWithCatalogTaxStatus } from './use-coupon-context';
 import { useCartCommand } from '../commands/use-cart-command';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
 
@@ -85,7 +85,10 @@ export const useSplitLineItem = () => {
 		(uuid: string) =>
 			command(
 				async ({ target, ctx, dispatch }) => {
-					const order = target.getLatest();
+					const { latest: order, withStatus } = await latestWithCatalogTaxStatus(
+						runtime.engine,
+						target
+					);
 					const lineItems = order.toMutableJSON().payload.line_items ?? [];
 					const index = lineItems.findIndex((item) => wooMetaCarrier.lineUuid(item) === uuid);
 					const line = index === -1 ? undefined : lineItems[index];
@@ -97,10 +100,7 @@ export const useSplitLineItem = () => {
 						return;
 					}
 					if ((line.quantity ?? 0) <= 1) return;
-					const config = await withCatalogTaxStatus(runtime.engine, configForOrder(order.payload), [
-						line,
-					]);
-					const { lines, warnings } = splitLine(line, config);
+					const { lines, warnings } = splitLine(line, withStatus(configForOrder(order.payload)));
 					return dispatch({ lineUuid: uuid, line, lines, lineItems }, (e, write) => {
 						// `index` was found in this same snapshot of `order`, so it still points at the line.
 						const currentLines = order.payload.line_items ?? [];

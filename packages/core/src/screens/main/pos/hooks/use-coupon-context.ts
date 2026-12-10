@@ -54,15 +54,24 @@ export async function readCatalogTaxStatuses(
 	return (line) => statuses.get(key(line));
 }
 
-/** #4136: `config` plus the catalog tax status of lines with no pos_data; no read if none. */
-export async function withCatalogTaxStatus(
+/** Reading statuses for other bare lines is local and only happens on a reopened web order. */
+export async function latestWithCatalogTaxStatus<
+	R extends { getLatest(): { payload: { line_items?: readonly LineItemInput[] } } },
+>(
 	engine: QueryRuntime['engine'],
-	config: CartConfig,
-	lines: readonly LineItemInput[]
-): Promise<CartConfig> {
-	const bare = lines.filter((line) => parsePosData(line) == null);
-	if (bare.length === 0) return config;
-	return createCartConfig({ ...config, taxStatusFor: await readCatalogTaxStatuses(engine, bare) });
+	record: R,
+	enabled = true
+): Promise<{ latest: ReturnType<R['getLatest']>; withStatus: (config: CartConfig) => CartConfig }> {
+	const first = record.getLatest() as ReturnType<R['getLatest']>;
+	const bare = enabled
+		? first.payload.line_items?.filter((line) => parsePosData(line) == null)
+		: undefined;
+	if (!bare?.length) return { latest: first, withStatus: (config) => config };
+	const taxStatusFor = await readCatalogTaxStatuses(engine, bare);
+	return {
+		latest: record.getLatest() as ReturnType<R['getLatest']>,
+		withStatus: (config) => createCartConfig({ ...config, taxStatusFor }),
+	};
 }
 
 function isDiscountType(value: unknown): value is CouponInput['discount_type'] {

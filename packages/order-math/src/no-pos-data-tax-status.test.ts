@@ -104,6 +104,29 @@ function expectStampedOverBase(line: LineItemInput, base: LineItemInput, status:
 const INCL = { pricesIncludeTax: true } as const;
 const EXCL = { pricesIncludeTax: false } as const;
 
+test('row A: a taxed bare line keeps its unit net when the catalog says none', () => {
+	// WooCommerce's recalculation keeps the stored net.
+	const stored = { ...bare(1, 1.596639), subtotal: '8.403361', total: '8.403361' };
+	const { line } = qtyEdit(stored, 2, configFor({ ...INCL, taxStatusFor: () => 'none' }));
+	expect(line).toMatchObject({
+		subtotal: '16.806722',
+		total: '16.806722',
+		subtotal_tax: '0',
+		total_tax: '0',
+	});
+	expect(stamp(line)).toBe('none');
+});
+
+test('row B: an untaxed bare line stays at net 20 and tax 0 when the catalog says none', () => {
+	const { line } = qtyEdit(
+		bare(1, 0, false),
+		2,
+		configFor({ ...INCL, taxStatusFor: () => 'none' })
+	);
+	expect(line).toMatchObject({ subtotal: '20', total: '20', subtotal_tax: '0', total_tax: '0' });
+	expect(stamp(line)).toBe('none');
+});
+
 describe('row 1: catalog none, prices include tax, qty edit 1 → 2', () => {
 	test('net 20 / tax 0, stamped none', () => {
 		const { line } = qtyEdit(bare(1, 0), 2, configFor({ ...INCL, taxStatusFor: () => 'none' }));
@@ -123,7 +146,7 @@ describe('row 2: catalog none, prices exclude tax, qty edit 1 → 2', () => {
 describe.each([
 	['incl.', INCL],
 	['excl.', EXCL],
-] as const)('row 3: catalog shipping, %s', (_name, setup) => {
+] as const)('row 3: catalog shipping, %s (known gap, #4141)', (_name, setup) => {
 	const stored = bare(1, 1.9);
 	const base = () => qtyEdit(stored, 2, configFor(setup));
 	const run = () => qtyEdit(stored, 2, configFor({ ...setup, taxStatusFor: () => 'shipping' }));

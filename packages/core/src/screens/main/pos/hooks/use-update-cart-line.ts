@@ -9,7 +9,7 @@ import { reportStaleCartLine } from './cart-failure';
 import { type IncrementFold, incrementFolds } from './increment-folds';
 import { allowedLineQuantity } from './stock-guard-hook';
 import { useCartConfigReader } from './use-cart-config';
-import { withCatalogTaxStatus } from './use-coupon-context';
+import { latestWithCatalogTaxStatus } from './use-coupon-context';
 import { extractLineItemData, lineMetaForWrite } from './utils';
 import {
 	type ActionContext,
@@ -120,14 +120,16 @@ export const useUpdateCartLine = () => {
 			changes: Record<string, unknown>,
 			settledWrite: SlotWrite
 		) => {
-			const order = record.getLatest();
+			const { latest: order, withStatus } = await latestWithCatalogTaxStatus(
+				runtime.engine,
+				record,
+				type === 'line_items'
+			);
 			const json = order.toMutableJSON().payload;
-			let cartConfig = configForOrder(json);
+			const cartConfig = withStatus(configForOrder(json));
 			let updated = false;
 			let warnings: readonly EngineWarning[] = [];
 			const previous = json[type]?.find((line) => wooMetaCarrier.lineUuid(line) === uuid);
-			if (type === 'line_items' && previous)
-				cartConfig = await withCatalogTaxStatus(runtime.engine, cartConfig, [previous as LineItem]);
 			const updatedLines = json[type]?.map((line) => {
 				if (updated || wooMetaCarrier.lineUuid(line) !== uuid) return line;
 				// A supplied meta_data is reconciled with the line AS IT STANDS here, inside the

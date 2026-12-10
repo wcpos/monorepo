@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { Subject } from 'rxjs';
 
 import { calculateCartLine } from '@wcpos/order-math';
 import { parsePosData } from '@wcpos/order-math/internal';
@@ -47,12 +48,11 @@ const mockObserveCatalog = jest.fn();
 jest.mock('@wcpos/query', () => ({
 	...jest.requireActual('@wcpos/query'),
 	useQueryRuntime: () => ({ engine: {} }),
-	observeCatalogByWooIds: (...args: unknown[]) => {
-		mockObserveCatalog(...args);
-		return jest
+	observeCatalogByWooIds: (...args: unknown[]) =>
+		mockObserveCatalog(...args) ??
+		jest
 			.requireActual('rxjs')
-			.of({ available: true, products: mockCatalogProducts, variations: [] });
-	},
+			.of({ available: true, products: mockCatalogProducts, variations: [] }),
 }));
 // #4136: a passthrough spy, so the config the writer hands order-math is observable.
 jest.mock('@wcpos/order-math', () => {
@@ -380,6 +380,39 @@ describe('#4136: the catalog tax status of a line with no pos_data', () => {
 		expect(written).toMatchObject({ quantity: 2, total: '20', total_tax: '0' });
 		expect(parsePosData(written ?? {})?.tax_status).toBe('none');
 	});
+
+	it.each(['updateCartLine', 'incrementLineItem'] as const)(
+		'#4136 race: %s preserves a pulled line',
+		async (action) => {
+			const catalog = new Subject();
+			mockObserveCatalog.mockReturnValueOnce(catalog);
+			mockOrder.payload.line_items = [bare()];
+			const pulled = { product_id: 2, name: 'Pulled line' };
+			const { result } = renderHook(useWriter);
+			await act(async () => {
+				const pending =
+					action === 'updateCartLine'
+						? result.current.updateCartLine('line_items', 'line', { quantity: 2 })
+						: result.current.incrementLineItem('line', 1);
+				await waitFor(() => expect(mockObserveCatalog).toHaveBeenCalledTimes(1));
+				const revision = record(mockOrder.uuid, {
+					...mockOrder.payload,
+					line_items: [bare(), pulled],
+				});
+				mockOrder.getLatest = jest.fn().mockReturnValue(revision);
+				catalog.next({
+					available: true,
+					products: [{ remoteId: '1', payload: { tax_status: 'none' } }],
+					variations: [],
+				});
+				await pending;
+			});
+			const [edited, other] = mockPatch.mock.calls[0][0].data.line_items;
+			expect(other).toEqual(pulled);
+			expect(edited).toMatchObject({ quantity: 2, total: '20', total_tax: '0' });
+			expect(parsePosData(edited)?.tax_status).toBe('none');
+		}
+	);
 
 	it.each([
 		['fee_lines', 'fee', { amount: 4 }],
