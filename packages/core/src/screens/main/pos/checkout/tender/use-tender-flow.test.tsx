@@ -6497,6 +6497,32 @@ describe('cash rounding (#66, #84)', () => {
 		expect(mockPayload).toMatchObject({ total: '10.03' });
 	});
 
+	// Greptile on #4159: the next payment is planned over the total the sweep left, not the rounded one.
+	it('a void Try again recovers re-plans the entry over 10.03 once its fee is off, so a card is not blocked', async () => {
+		mockPayload = sale('10.03');
+		let rowId = '';
+		mockRecordManualPayment.mockImplementationOnce(async (_o, _m, input: { paymentId: string }) => {
+			rowId = input.paymentId;
+			return { ...recorded, row: payment({ id: rowId, amount: '10.05' }) };
+		});
+		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		await act(async () => result.current.commands.takeTender());
+		mockResend.mockImplementationOnce(async () => {
+			const voided = payment({ id: rowId, amount: '10.05', status: 'voided' });
+			mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+			return [{ kind: 'void', data: { payment: voided, order: { status: 'pos-open' } } }];
+		});
+		await act(async () => result.current.commands.retryCommand());
+		rerender();
+		expect(mockPayload).toMatchObject({ total: '10.03' });
+		expect(result.current.balanceMinor).toBe(1003);
+		// A no-change method takes the balance, not the voided leg's rounded amount.
+		act(() => result.current.commands.pickMethod('pos_card'));
+		expect(result.current.state.entryMinor).toBe(1003);
+		expect(result.current.figures.noChange).toBe(false);
+	});
+
 	it('a replay refused by a thrown payment conflict takes its fee back off: 10.05 returns to 10.03', async () => {
 		const { RecordManualPaymentError } = jest.requireActual('../payments/record-manual-payment');
 		mockPayload = sale('10.03');

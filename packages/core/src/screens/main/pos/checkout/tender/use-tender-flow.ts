@@ -763,6 +763,7 @@ export function useTenderFlow(
 	 * capture is left to the terminal service, which owns that leg's completion.
 	 */
 	const runRetry = React.useCallback(async () => {
+		const voided: string[] = [];
 		try {
 			const answers = await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
 				post: (url, body) => http.post(url, body),
@@ -781,7 +782,7 @@ export function useTenderFlow(
 					const row = resent.data.payment as PaymentRow | undefined;
 					if (row?.status !== 'voided') continue;
 					paymentVoided(row);
-					await paymentCancelled(row.id);
+					voided.push(row.id);
 				}
 			}
 		} catch (error) {
@@ -817,6 +818,8 @@ export function useTenderFlow(
 			await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes)).catch(
 				() => undefined
 			);
+			// Re-planned over the total without the voided legs' rounding, as the press's void is.
+			for (const paymentId of voided) await paymentCancelled(paymentId);
 		}
 		/** The press's judge (`judgeRecordRefusal`) on Try again's re-sent record. */
 		function judgeResentRecord(row: PaymentRow, error: unknown) {
