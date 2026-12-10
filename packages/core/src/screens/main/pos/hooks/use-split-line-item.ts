@@ -79,7 +79,7 @@ function splitLine(lineItemToSplit: LineItem, cartConfig: CartConfig) {
 export const useSplitLineItem = () => {
 	const command = useCartCommand('cart.line.split');
 	const configForOrder = useCartConfigReader();
-	const { engine } = useQueryRuntime();
+	const runtime = useQueryRuntime();
 	const reportEngineWarnings = useReportEngineWarnings();
 	const splitLineItem = React.useCallback(
 		(uuid: string) =>
@@ -97,7 +97,9 @@ export const useSplitLineItem = () => {
 						return;
 					}
 					if ((line.quantity ?? 0) <= 1) return;
-					const config = await withCatalogTaxStatus(engine, configForOrder(order.payload), [line]);
+					const config = await withCatalogTaxStatus(runtime.engine, configForOrder(order.payload), [
+						line,
+					]);
 					const { lines, warnings } = splitLine(line, config);
 					return dispatch({ lineUuid: uuid, line, lines, lineItems }, (e, write) => {
 						// `index` was found in this same snapshot of `order`, so it still points at the line.
@@ -114,7 +116,7 @@ export const useSplitLineItem = () => {
 				},
 				(record) => ({ orderId: record.uuid, uuid })
 			),
-		[command, configForOrder, engine, reportEngineWarnings]
+		[command, configForOrder, runtime, reportEngineWarnings]
 	);
 	return { splitLineItem };
 };

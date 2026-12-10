@@ -110,7 +110,7 @@ export const useUpdateCartLine = () => {
 	const command = useCartCommand('cart.line.update');
 	const { getCurrentOrderRecord } = useCurrentOrderActions();
 	const configForOrder = useCartConfigReader();
-	const { engine } = useQueryRuntime();
+	const runtime = useQueryRuntime();
 	const reportEngineWarnings = useReportEngineWarnings();
 	const write = React.useCallback(
 		async (
@@ -127,7 +127,7 @@ export const useUpdateCartLine = () => {
 			let warnings: readonly EngineWarning[] = [];
 			const previous = json[type]?.find((line) => wooMetaCarrier.lineUuid(line) === uuid);
 			if (type === 'line_items' && previous)
-				cartConfig = await withCatalogTaxStatus(engine, cartConfig, [previous as LineItem]);
+				cartConfig = await withCatalogTaxStatus(runtime.engine, cartConfig, [previous as LineItem]);
 			const updatedLines = json[type]?.map((line) => {
 				if (updated || wooMetaCarrier.lineUuid(line) !== uuid) return line;
 				// A supplied meta_data is reconciled with the line AS IT STANDS here, inside the
@@ -192,7 +192,7 @@ export const useUpdateCartLine = () => {
 			}
 			return result;
 		},
-		[configForOrder, engine, reportEngineWarnings]
+		[configForOrder, runtime, reportEngineWarnings]
 	);
 	const apply = React.useCallback(
 		(
