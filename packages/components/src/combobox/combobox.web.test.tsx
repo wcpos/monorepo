@@ -27,17 +27,30 @@ jest.mock('react-native-safe-area-context', () => ({
 	useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
+type Children = React.PropsWithChildren;
+type MockOption = { value: string; label: string };
+type MockInputProps = {
+	value?: string;
+	onChangeText?: (text: string) => void;
+	placeholder?: string;
+};
+type MockListProps = {
+	data: MockOption[];
+	renderItem: (info: { item: MockOption; index: number }) => React.ReactNode;
+	ListEmptyComponent?: React.ComponentType | React.ReactElement | null;
+};
+
 jest.mock('@rn-primitives/popover', () => ({
-	Root: ({ children }: any) => <>{children}</>,
-	Trigger: ({ children, ...props }: any) => <button {...props}>{children}</button>,
-	Portal: ({ children }: any) => <>{children}</>,
-	Overlay: ({ children, ...props }: any) => <div {...props}>{children}</div>,
-	Content: ({ children }: any) => <div data-testid="combobox-content">{children}</div>,
+	Root: ({ children }: Children) => <>{children}</>,
+	Trigger: ({ children }: Children) => <button>{children}</button>,
+	Portal: ({ children }: Children) => <>{children}</>,
+	Overlay: ({ children }: Children) => <div>{children}</div>,
+	Content: ({ children }: Children) => <div data-testid="combobox-content">{children}</div>,
 	useRootContext: () => ({ open: true, onOpenChange: () => undefined }),
 }));
 
 jest.mock('../input', () => ({
-	Input: ({ value, onChangeText, placeholder }: any) => (
+	Input: ({ value, onChangeText, placeholder }: MockInputProps) => (
 		<input
 			aria-label={placeholder}
 			value={value ?? ''}
@@ -48,8 +61,8 @@ jest.mock('../input', () => ({
 
 // Renders the empty component exactly when the real web list does: no rows and one was given.
 jest.mock('../virtualized-list', () => ({
-	Root: ({ children }: any) => <div>{children}</div>,
-	List: ({ data, renderItem, ListEmptyComponent: Empty }: any) => (
+	Root: ({ children }: Children) => <div>{children}</div>,
+	List: ({ data, renderItem, ListEmptyComponent: Empty }: MockListProps) => (
 		<div>
 			{data.length === 0 && Empty ? (
 				React.isValidElement(Empty) ? (
@@ -58,19 +71,17 @@ jest.mock('../virtualized-list', () => ({
 					<Empty />
 				)
 			) : (
-				data.map((item: any, index: number) => (
-					<div key={item.value}>{renderItem({ item, index })}</div>
-				))
+				data.map((item, index) => <div key={item.value}>{renderItem({ item, index })}</div>)
 			)}
 		</div>
 	),
-	Item: ({ children }: any) => <>{children}</>,
+	Item: ({ children }: Children) => <>{children}</>,
 	useItemContext: jest.fn(),
 }));
 
 jest.mock('../lib/use-arrow-key-navigation', () => ({ useArrowKeyNavigation: jest.fn() }));
 
-jest.mock('../icon', () => ({ Icon: ({ name }: any) => <span>{name}</span> }));
+jest.mock('../icon', () => ({ Icon: ({ name }: { name: string }) => <span>{name}</span> }));
 
 function renderList() {
 	render(
