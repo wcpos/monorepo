@@ -152,8 +152,15 @@ export interface PaymentMethodsEnvelope {
 	default_method?: string | null;
 }
 
-export type PaymentStatus = 'pending' | 'authorized' | 'captured' | 'failed' | 'voided';
-export type PaymentSource = 'app' | 'webview';
+export const KNOWN_PAYMENT_STATUSES = [
+	'pending',
+	'authorized',
+	'captured',
+	'failed',
+	'voided',
+] as const;
+export type PaymentStatus = (typeof KNOWN_PAYMENT_STATUSES)[number];
+export type PaymentSource = 'app' | 'webview' | 'woocommerce';
 export interface PaymentRefundEntry {
 	id: number;
 	amount: string;

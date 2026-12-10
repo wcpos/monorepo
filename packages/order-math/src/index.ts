@@ -120,6 +120,7 @@ export {
 	captureEntry,
 	serverHardware,
 	KNOWN_KINDS,
+	KNOWN_PAYMENT_STATUSES,
 	KNOWN_PREFILLS,
 	FIELDS_SCHEMA,
 	activeAwaitingCustomer,

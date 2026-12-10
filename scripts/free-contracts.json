@@ -1,6 +1,6 @@
 {
 	"repo": "wcpos/woocommerce-pos",
-	"commit": "a490fbc524b5a6f66db9ed925ae8514fec1b558b",
+	"commit": "cc000ead0cd2dd3e8b56568dcf3fbbea75e436e1",
 	"entries": [
 		{
 			"free": "tests/includes/Sync/write-contract",
@@ -12,6 +12,13 @@
 				"fixtures/responses.json": "sha256:3d8038f9a3ceb1c18e010e7cb4663996ab939294c7cac166332522d01c5eed3a",
 				"fixtures/valid-envelopes.json": "sha256:314921b2cb10a264c280f84e195ae8b866b0359130bd6384d7d5c93232bc3211",
 				"schema.json": "sha256:c1c51ffa4596593643a5ef42a483c25a440db478fb8de2e6141bc673877ea0f3"
+			}
+		},
+		{
+			"free": "tests/includes/Payments/vocabulary",
+			"app": "packages/sync-core/contracts/payments-vocabulary",
+			"files": {
+				"payments-vocabulary.json": "sha256:b49be1c1326c53395f29c2fecaa73817981e851f56434e8f941463a020c9ced2"
 			}
 		}
 	]
