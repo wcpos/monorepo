@@ -1,4 +1,4 @@
-import { SERVER_SENTENCE_MAX_CHARS, WOO_REST_CANNOT_DELETE } from '@wcpos/sync-core';
+import { SERVER_SENTENCE_MAX_CHARS } from '@wcpos/sync-core';
 import type {
 	SyncEvent,
 	SyncEventFields,
@@ -8,7 +8,6 @@ import type {
 } from '@wcpos/sync-core';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { holdWatchedRefusal } from '@wcpos/utils/logger/refusal-watch';
 import { rejectedWriteCode } from '@wcpos/utils/logger/rejected-write-code';
 import { isReportedRequestStatus } from '@wcpos/sync-engine';
 import { isVerboseDiagnostics, type LogTerminalFields, promoteRecorder } from '@wcpos/utils/logger';
@@ -571,15 +570,14 @@ export const CONFORMANCE_TABLE = {
 	// that the push.error before it is an info attempt. A catalogue edit's dead
 	// letter is stamped `revertPending` by the engine: an uncoded attempt, because
 	// the revert decides the verdict — queue.write.auto-reverted when it lands, a
-	// second push.rejected (`revertFailed`) at error when it does not. A void's delete
-	// refusal answered by cancelling the order is `refusalAnswered` (see `observe`).
+	// second push.rejected (`revertFailed`) at error when it does not.
 	'push.rejected': {
 		operationType: 'sync.record',
 		outcome: 'rejected',
 		// Sentry POS-338: a closed order's reopen_required (SYNC204) warns too; its context
 		// carries the drain's `orderClosed` and any `roundingFeeAmount` as emitted.
 		level: (_event, fields) =>
-			fields.revertPending === true || fields.refusalAnswered === true
+			fields.revertPending === true
 				? 'info'
 				: WARN_REJECTED_CODES.has(pushRejectedCode(fields))
 					? 'warn'
@@ -1010,21 +1008,6 @@ export function createSyncLogObserver(options: { persist: PersistLogRow; nowMs?:
 
 	const observe: SyncObserver = (event: SyncEvent) => {
 		const fields = (event.fields ?? {}) as Record<string, unknown>;
-		// A delete refusal the void is watching for: it answers by cancelling the order, so its
-		// verdict writes the row — quiet and `recovered` when answered, unchanged when not.
-		if (
-			event.type === 'push.rejected' &&
-			fields.op === 'delete' &&
-			fields.reason === WOO_REST_CANNOT_DELETE &&
-			holdWatchedRefusal(`${event.collection}:${String(fields.recordId)}`, (answered) =>
-				observe(
-					answered
-						? { ...event, fields: { ...fields, refusalAnswered: true, outcome: 'recovered' } }
-						: event
-				)
-			)
-		)
-			return;
 		const mapped = CONFORMANCE.get(event.type);
 		const isInvisible = mapped?.visible === false;
 		const level = rowLevel(mapped, event, fields);

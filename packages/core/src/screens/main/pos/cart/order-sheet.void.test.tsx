@@ -6,7 +6,6 @@ import * as React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { holdWatchedRefusal } from '@wcpos/utils/logger/refusal-watch';
 
 import { OrderSheet } from './order-sheet';
 import { invokeSurface, SurfaceNotMountedError } from '../../../../extensions/commands/surfaces';
@@ -981,39 +980,46 @@ it('closes the sheet synchronously before starting the existing void flow', asyn
 	await waitFor(() => expect(mockEngine.write).toHaveBeenCalled());
 });
 
-// The log pipeline holds a refusal the void is watching; the void's verdict writes it (live
-// check 2026-12-10: a void the store refused wrote an AUTH201 error row and lit the Health badge
-// although the order was cancelled instead, as designed).
-describe('the void answers its own delete refusal in the log', () => {
-	const writeHeldRow = jest.fn();
-	let held: boolean[] = [];
-	let restoreEvents: () => void = () => {};
+// A cashier holds neither order-delete capability, so the store refuses every delete of an order
+// it holds (live check 2026-12-10: 403 woocommerce_rest_cannot_delete, an AUTH201 error row and a
+// Health badge for a void that ended kept-cancelled as designed). The void skips that request.
+describe('a void by a user the store will not let delete orders', () => {
+	const actionContext = jest.requireMock('../hooks/use-action-context');
+	const contextWithoutCapabilities = actionContext.useActionContext;
+	const signedInWith = (capabilities: string[] | undefined) => {
+		actionContext.useActionContext = () => ({
+			...contextWithoutCapabilities(),
+			readCapabilities: () => capabilities,
+		});
+	};
+	const CASHIER = ['read', 'access_woocommerce_pos', 'edit_shop_orders', 'edit_others_shop_orders'];
 
 	beforeEach(() => {
 		jest.clearAllMocks();
-		held = [];
 		mockOutcomes = [];
 		mockAwaitCalls = [];
 		mockConnectivity = 'online';
 		mockShownOrderUuid = 'order-1';
 		mockPatchAndEnqueueEngineResident.mockResolvedValue(undefined);
-		// The drain's dead letter reaches the log observer before the write outcome does.
-		const original = mockEngine.events.getMockImplementation()!;
-		mockEngine.events.mockImplementation((listener, options) =>
-			original((event) => {
-				if (event.type === 'write-rejected')
-					held.push(holdWatchedRefusal('orders:order-1', writeHeldRow));
-				listener(event);
-			}, options)
-		);
-		restoreEvents = () => mockEngine.events.mockImplementation(original);
 	});
 	afterEach(() => {
-		restoreEvents();
+		actionContext.useActionContext = contextWithoutCapabilities;
 		delete mockOrderJson.meta_data;
+		mockOrderJson.id = 42;
 	});
 
-	it('a refused void of an order with a voided payment ends kept-cancelled, its refusal quiet', async () => {
+	const voided = async (toast: string) => {
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+		await waitFor(() =>
+			expect(mockCartLogger.success).toHaveBeenCalledWith(toast, expect.any(Object))
+		);
+	};
+	const deleteSent = () =>
+		mockEngine.write.mock.calls.some(([write]) => write.operation === 'delete');
+
+	it('cancels an order the store holds without sending the delete it would refuse', async () => {
+		signedInWith(CASHIER);
 		mockOrderJson.meta_data = [
 			{
 				key: '_wcpos_payments',
@@ -1023,62 +1029,61 @@ describe('the void answers its own delete refusal in the log', () => {
 				},
 			},
 		];
-		mockOutcomes = ['rejected'];
-		render(<Sheet />);
-		fireEvent.click(screen.getByTestId('void-button'));
+		await voided('pos_cart.order_voided_cancelled');
 
-		await waitFor(() =>
-			expect(mockCartLogger.success).toHaveBeenCalledWith(
-				'pos_cart.order_voided_cancelled',
-				expect.any(Object)
-			)
+		expect(deleteSent()).toBe(false);
+		expect(mockAwaitCalls).toHaveLength(0);
+		expect(mockPatchAndEnqueueEngineResident).toHaveBeenCalledWith(
+			expect.objectContaining({ recordId: 'order-1', changes: { status: 'cancelled' } })
 		);
-		expect(held).toEqual([true]);
-		expect(writeHeldRow.mock.calls).toEqual([[true]]);
+		expect(mockEngine.resolveConflict).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+		expect(mockActionLog).toHaveBeenCalledWith(
+			'info',
+			'Order order-1 voided',
+			expect.objectContaining({
+				context: expect.objectContaining({ type: 'order.voided', outcome: 'kept-cancelled' }),
+			})
+		);
 		expect(mockCartLogger.error).not.toHaveBeenCalled();
 	});
 
-	it('a refused void whose cancel fails has its refusal written as the error it was', async () => {
+	it.each([[['delete_shop_orders']], [['delete_others_shop_orders']], [undefined]])(
+		'sends the delete as before for capabilities %j',
+		async (capabilities) => {
+			signedInWith(capabilities);
+			mockOutcomes = ['acknowledged'];
+			await voided('pos_cart.order_removed');
+
+			expect(mockEngine.write).toHaveBeenCalledWith({
+				collection: 'orders',
+				operation: 'delete',
+				recordId: 'order-1',
+			});
+			expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		}
+	);
+
+	it('removes an order the store never had as before', async () => {
+		signedInWith(CASHIER);
+		mockOrderJson.id = 0;
+		mockEngine.write.mockResolvedValueOnce({ mutationId: 'delete-1', annihilated: true });
+		await voided('pos_cart.order_removed');
+
+		expect(deleteSent()).toBe(true);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+	});
+
+	it('a refused delete the hint let through falls back exactly as before', async () => {
+		signedInWith(['delete_shop_orders']);
 		mockOutcomes = ['rejected'];
-		mockPatchAndEnqueueEngineResident.mockRejectedValue(new Error('enqueue failed'));
-		render(<Sheet />);
-		fireEvent.click(screen.getByTestId('void-button'));
+		await voided('pos_cart.order_voided_cancelled');
 
-		await waitFor(() =>
-			expect(mockCartLogger.error).toHaveBeenCalledWith('Failed to void order', expect.any(Object))
+		expect(deleteSent()).toBe(true);
+		expect(mockPatchAndEnqueueEngineResident).toHaveBeenCalledWith(
+			expect.objectContaining({ changes: { status: 'cancelled' } })
 		);
-		expect(held).toEqual([true]);
-		expect(writeHeldRow.mock.calls).toEqual([[false]]);
-	});
-
-	it('a late refusal the void converts is answered too', async () => {
-		mockOutcomes = ['timeout', 'rejected'];
-		render(<Sheet />);
-		fireEvent.click(screen.getByTestId('void-button'));
-
-		await waitFor(() =>
-			expect(mockCartLogger.success).toHaveBeenCalledWith(
-				'pos_cart.order_voided_cancelled',
-				expect.any(Object)
-			)
-		);
-		expect(held).toEqual([true]);
-		expect(writeHeldRow.mock.calls).toEqual([[true]]);
-	});
-
-	it('a void the store accepted stops watching: a later refusal is not held', async () => {
-		mockOutcomes = ['acknowledged'];
-		render(<Sheet />);
-		fireEvent.click(screen.getByTestId('void-button'));
-
-		await waitFor(() =>
-			expect(mockCartLogger.success).toHaveBeenCalledWith(
-				'pos_cart.order_removed',
-				expect.any(Object)
-			)
-		);
-		expect(holdWatchedRefusal('orders:order-1', writeHeldRow)).toBe(false);
-		expect(writeHeldRow).not.toHaveBeenCalled();
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
 	});
 });
 
