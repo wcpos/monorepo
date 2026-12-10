@@ -87,7 +87,7 @@ const increment = (line: LineItemInput, config: CartConfig) =>
 	qtyEdit(line, (line.quantity ?? 0) + 1, config);
 const merge = (line: LineItemInput, config: CartConfig) =>
 	requantifyLineItem(line, (line.quantity ?? 0) + 1, config);
-/** The split hook's two calls: one unit, then the remainder. */
+/** One unit and the remainder, each requantified from the stored line (the hook copies the unit line instead; same numbers for whole quantities). */
 const split = (line: LineItemInput, config: CartConfig) => [
 	requantifyLineItem(line, 1, config),
 	requantifyLineItem(line, (line.quantity ?? 0) - 1, config),
@@ -107,7 +107,8 @@ const EXCL = { pricesIncludeTax: false } as const;
 test('row A: a taxed bare line keeps its unit net when the catalog says none', () => {
 	// WooCommerce's recalculation keeps the stored net.
 	const stored = { ...bare(1, 1.596639), subtotal: '8.403361', total: '8.403361' };
-	const { line } = qtyEdit(stored, 2, configFor({ ...INCL, taxStatusFor: () => 'none' }));
+	const taxStatusFor = jest.fn<TaxStatus | undefined, [LineItemInput]>(() => 'none');
+	const { line } = qtyEdit(stored, 2, configFor({ ...INCL, taxStatusFor }));
 	expect(line).toMatchObject({
 		subtotal: '16.806722',
 		total: '16.806722',
@@ -115,6 +116,7 @@ test('row A: a taxed bare line keeps its unit net when the catalog says none', (
 		total_tax: '0',
 	});
 	expect(stamp(line)).toBe('none');
+	expect(taxStatusFor).toHaveBeenCalledTimes(1);
 });
 
 test('row B: an untaxed bare line stays at net 20 and tax 0 when the catalog says none', () => {
@@ -124,6 +126,34 @@ test('row B: an untaxed bare line stays at net 20 and tax 0 when the catalog say
 		configFor({ ...INCL, taxStatusFor: () => 'none' })
 	);
 	expect(line).toMatchObject({ subtotal: '20', total: '20', subtotal_tax: '0', total_tax: '0' });
+	expect(stamp(line)).toBe('none');
+});
+
+test('row S: an untaxed bare line with catalog shipping goes to net 20 / tax 0 on qty 1 → 2 (WooCommerce stores the same)', () => {
+	// Probe 2026-12-10, WC 10.4.3, PUT wc/v3 qty 2: subtotal 20 / total 20 / tax 0.
+	const { line } = qtyEdit(
+		bare(1, 0, false),
+		2,
+		configFor({ ...INCL, taxStatusFor: () => 'shipping' })
+	);
+	expect(line).toMatchObject({ subtotal: '20', total: '20', subtotal_tax: '0', total_tax: '0' });
+	expect(stamp(line)).toBe('shipping');
+});
+
+test('row N: a name-only edit of a taxed bare line with catalog none drops the tax to 0, net kept (WooCommerce stores the same)', () => {
+	const stored = { ...bare(1, 1.596639), subtotal: '8.403361', total: '8.403361' };
+	// Probe 2026-12-10, WC 10.4.3, PUT wc/v3 name only: subtotal 8.403361 / total 8.403361 / tax 0.
+	const { line } = calculateCartLine(
+		{ kind: 'line_item', line: stored, changes: { name: 'x' } },
+		configFor({ ...INCL, taxStatusFor: () => 'none' })
+	);
+	expect(line).toMatchObject({
+		name: 'x',
+		subtotal: '8.403361',
+		total: '8.403361',
+		subtotal_tax: '0',
+		total_tax: '0',
+	});
 	expect(stamp(line)).toBe('none');
 });
 

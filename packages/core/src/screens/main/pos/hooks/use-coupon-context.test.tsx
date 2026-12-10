@@ -217,7 +217,7 @@ it('puts a record with an empty or missing discount_type in neither map', async 
 	expect(context.unsupportedTypes).toEqual(new Map());
 });
 
-describe('#4136 withCatalogTaxStatus', () => {
+describe('#4136 latestWithCatalogTaxStatus', () => {
 	const posLine = {
 		product_id: 82,
 		meta_data: [{ key: '_woocommerce_pos_data', value: '{"price":"10","tax_status":"taxable"}' }],

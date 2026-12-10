@@ -457,7 +457,7 @@ describe('useAddItemToOrder', () => {
 			secondAppend = result.current.addItemToOrder('line_items', second as never);
 		});
 
-		// #4136: building the lines is async now, so wait for the first patch, then give a second,
+		// #4136: the write awaits the catalog read now, so wait for the first patch, then give a second,
 		// unserialised patch ample ticks to show up before asserting it did not.
 		for (let tick = 0; tick < 20 && mockLocalPatch.mock.calls.length === 0; tick += 1)
 			await Promise.resolve();
