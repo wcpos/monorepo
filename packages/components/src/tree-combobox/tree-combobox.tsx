@@ -414,14 +414,14 @@ function TreeComboboxContent<T>({
 }
 
 /** The rows, rendered inside the overlay so their native frame is the sheet's or the panel's. */
-function TreeComboboxList({
+function TreeComboboxList<T>({
 	data,
 	estimatedItemSize,
 	renderItem,
 }: {
-	data: FlatTreeItem<any>[];
+	data: FlatTreeItem<T>[];
 	estimatedItemSize: number;
-	renderItem: (info: { item: FlatTreeItem<any> }) => React.ReactElement;
+	renderItem: (info: { item: FlatTreeItem<T> }) => React.ReactNode;
 }) {
 	const frame = useOverlayListFrame(data.length, estimatedItemSize);
 	const list = (
