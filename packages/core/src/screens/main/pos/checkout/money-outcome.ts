@@ -14,8 +14,10 @@ import {
 import { invalidParamContext } from './tender/invalid-param-names';
 import { vetoSentence } from './veto-sentence';
 
+import type { VoidPaymentsFailure, VoidPaymentsOutcome } from './payments/void-payments';
 import type { useT } from '../../../../contexts/translations';
 import type { CloseOutcome } from '../commands/close-sale';
+import type { StoreAnswer } from '../commands/land-answer';
 
 type T = ReturnType<typeof useT>;
 /** A refusal the store answered for a gateway route: `provider` marks the gateway's own. */
@@ -27,7 +29,9 @@ export interface MoneyReport {
 	/** The log message; the cashier's sentence where there is one. */
 	message: string;
 	code?: ErrorCode;
-	toast?: { title?: string; text2?: string };
+	toast?: { title?: string; text2?: string; showErrorCode?: false };
+	/** The payment the row is about, on the terminal timeline. */
+	terminal?: { operationId: string };
 	/** `false`: a log row only, for a refusal another owner already tells the cashier. */
 	showToast?: false;
 	/** The site's extras, after the caller's base context. */
@@ -55,6 +59,7 @@ export function sayMoneyReport(
 		...(report.code ? { code: report.code } : {}),
 		showToast: report.showToast ?? true,
 		...(report.toast ? { toast: report.toast } : {}),
+		...(report.terminal ? { terminal: report.terminal } : {}),
 		context: { ...base, ...report.context },
 	} as Parameters<CategoryLogger['error']>[1]);
 }
@@ -293,6 +298,130 @@ export function clearFailure(failure: GatewayRefused | { thrown: unknown }, t: T
 	const invalid = failure.code === 'wcpos_invalid_transition';
 	const message = invalid ? t('pos_checkout.attempt_not_cleared') : failure.message;
 	return { level: 'warn', message, context: { refusal: failure.code } };
+}
+
+/**
+ * What a cancel's void says beyond each voided row, in order: one report per kind of unvoided
+ * payment the run holds (a failed void, then a leg kept for a refund), or none.
+ */
+export function voidReport(
+	outcome: VoidPaymentsOutcome | { thrown: unknown },
+	t: T
+): MoneyReport[] {
+	// `voidPayments` reports every send failure itself; what escapes it is a store answer
+	// this till could not mirror or settle. The void may well be applied: never "refund these".
+	if ('thrown' in outcome)
+		return [
+			{
+				level: 'error',
+				message: t('pos_checkout.void_failed'),
+				code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
+				context: { type: 'payment.void-unknown', error: errorText(outcome.thrown) },
+			},
+		];
+	// Nothing reached the store: no leg was voided and none was refused, so the cashier is
+	// told the cancel needs a connection, never to refund by hand (the legs are still held).
+	if (outcome.kind === 'offline')
+		return [
+			{
+				level: 'info',
+				message: t('pos_checkout.void_needs_connection'),
+				context: { paymentId: outcome.paymentIds.join(', ') },
+			},
+		];
+	const names = (failures: VoidPaymentsFailure[]) =>
+		failures.map((failure) => failure.paymentId).join(', ');
+	const reports: MoneyReport[] = [];
+	// A leg the store keeps by its own rule (a captured card leg, a captured row a completion
+	// counted) was announced as a refund on the confirm and is never sent a void, so it is
+	// not a failed void and "Try again" is wrong advice: it is reported once, as information.
+	// The sale stays in checkout, because money is still held (the stage is derived from the
+	// live ledger rows, #2861); the leg leaves through a refund from the order (tender flows
+	// §6 rule 6: a settled leg leaves through `refund`).
+	const retained = outcome.failed.filter(({ message }) => message === 'captured_refund_required');
+	const failed = outcome.failed.filter(({ message }) => message !== 'captured_refund_required');
+	if (failed.length > 0) {
+		// Each of these is money still held on the customer's card. The row has to
+		// name them, or the merchant cannot tell which payment to refund by hand.
+		//
+		// Only a refusal the store actually answered earns the definitive "refund
+		// these" instruction. A void whose answer was lost may already have been
+		// applied, and refunding it by hand would return the money twice.
+		const everyoneRefused = failed.every((failure) => failure.refused);
+		reports.push({
+			level: 'error',
+			message: t('pos_checkout.void_failed'),
+			code: everyoneRefused
+				? ERROR_CODES.PAYMENT_VOID_REFUSED
+				: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
+			context: {
+				// The type is the row's title on every till; it must not promise a
+				// refusal the store never gave.
+				type: everyoneRefused ? 'payment.void-refused' : 'payment.void-unknown',
+				paymentId: names(failed),
+				reason: failed.map((failure) => `${failure.paymentId}: ${failure.message}`).join('; '),
+				voided: outcome.rows.length,
+			},
+		});
+	}
+	// Each kind of unvoided payment has its own report, whichever others the run holds.
+	if (retained.length > 0)
+		reports.push({
+			level: 'info',
+			message: t('pos_checkout.cancel_refund_required'),
+			context: {
+				type: 'payment.void-refused',
+				paymentId: names(retained),
+				voided: outcome.rows.length,
+			},
+		});
+	return reports;
+}
+
+/**
+ * A store answer this till could not mirror: the store has it, only this till's copy is behind.
+ * PAYMENT111 names a payment; an invoice (sent, or cancelled) is PAYMENT113.
+ */
+export function notMirrored(
+	answer: Exclude<StoreAnswer, { kind: 'reopened' }> | { kind: 'cancel' },
+	cause: unknown,
+	t: T
+): MoneyReport {
+	const invoice = answer.kind === 'sent' || answer.kind === 'cancel';
+	const row = answer.kind === 'recorded' ? answer.row : null;
+	const message =
+		answer.kind === 'sent'
+			? t('pos_checkout.invoice_sent_not_synced')
+			: answer.kind === 'cancel'
+				? t('pos_checkout.invoice_cancelled_not_synced')
+				: answer.kind === 'close'
+					? t('pos_checkout.sale_closed_not_synced')
+					: t('pos_checkout.payment_recorded_not_synced');
+	// The code's own summary would replace an invoice's sentence on the toast: it is named. A
+	// zero-balance close took no payment: its sentences name the sale, and the toast carries them
+	// itself (the code's own summary and Help page describe a payment).
+	const toast = invoice
+		? { title: message }
+		: answer.kind === 'close'
+			? {
+					title: message,
+					text2: t('pos_checkout.sale_closed_not_synced_description'),
+					showErrorCode: false as const,
+				}
+			: null;
+	return {
+		level: 'warn',
+		message,
+		code: invoice
+			? ERROR_CODES.PAYMENT_INVOICE_NOT_MIRRORED
+			: ERROR_CODES.PAYMENT_RECORDED_NOT_MIRRORED,
+		...(toast ? { toast } : {}),
+		...(row ? { terminal: { operationId: row.id } } : {}),
+		context: {
+			...(row ? { paymentId: row.id, amount: row.amount, status: row.status } : {}),
+			error: getErrorMessage(cause),
+		},
+	};
 }
 
 /** A manual record that failed before the send, or was never answered. Its context has no order base. */
