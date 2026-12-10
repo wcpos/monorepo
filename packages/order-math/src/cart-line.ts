@@ -449,16 +449,15 @@ function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConf
 
 /**
  * #4127: the line at a new quantity (cart merge, split), keeping the stored unit net as
- * WooCommerce does. Tombstones pass through unchanged.
+ * WooCommerce does. Tombstones pass through unchanged. #4131: it goes through the changes
+ * path, so the unit price is read at the stored quantity, as a quantity edit does.
  */
 export function requantifyLineItem(
 	line: LineItemInput,
 	quantity: number,
 	config: CartConfig
 ): CalcLineResult<LineItemInput> {
-	if (!isActiveLineItem(line)) return { line, warnings: [] };
-	const base = calculateCartLine({ kind: 'line_item', line: { ...line, quantity } }, config);
-	return { line: anchorTo(line, base.line, config), warnings: base.warnings };
+	return calculateCartLine({ kind: 'line_item', line, changes: { quantity } }, config);
 }
 
 /**
