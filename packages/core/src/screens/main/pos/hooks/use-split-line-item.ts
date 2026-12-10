@@ -4,12 +4,14 @@ import unset from 'lodash/unset';
 import { v4 as uuidv4 } from 'uuid';
 
 import { type CartConfig, requantifyLineItem } from '@wcpos/order-math';
+import { useQueryRuntime } from '@wcpos/query';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { reportStaleCartLine } from './cart-failure';
 import { reducedStockQuantity } from './stock-guard';
 import { useCartConfigReader } from './use-cart-config';
+import { latestWithCatalogTaxStatus } from './use-coupon-context';
 import { useCartCommand } from '../commands/use-cart-command';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
 
@@ -77,12 +79,16 @@ function splitLine(lineItemToSplit: LineItem, cartConfig: CartConfig) {
 export const useSplitLineItem = () => {
 	const command = useCartCommand('cart.line.split');
 	const configForOrder = useCartConfigReader();
+	const runtime = useQueryRuntime();
 	const reportEngineWarnings = useReportEngineWarnings();
 	const splitLineItem = React.useCallback(
 		(uuid: string) =>
 			command(
 				async ({ target, ctx, dispatch }) => {
-					const order = target.getLatest();
+					const { latest: order, withStatus } = await latestWithCatalogTaxStatus(
+						runtime.engine,
+						target
+					);
 					const lineItems = order.toMutableJSON().payload.line_items ?? [];
 					const index = lineItems.findIndex((item) => wooMetaCarrier.lineUuid(item) === uuid);
 					const line = index === -1 ? undefined : lineItems[index];
@@ -94,7 +100,7 @@ export const useSplitLineItem = () => {
 						return;
 					}
 					if ((line.quantity ?? 0) <= 1) return;
-					const { lines, warnings } = splitLine(line, configForOrder(order.payload));
+					const { lines, warnings } = splitLine(line, withStatus(configForOrder(order.payload)));
 					return dispatch({ lineUuid: uuid, line, lines, lineItems }, (e, write) => {
 						// `index` was found in this same snapshot of `order`, so it still points at the line.
 						const currentLines = order.payload.line_items ?? [];
@@ -110,7 +116,7 @@ export const useSplitLineItem = () => {
 				},
 				(record) => ({ orderId: record.uuid, uuid })
 			),
-		[command, configForOrder, reportEngineWarnings]
+		[command, configForOrder, runtime, reportEngineWarnings]
 	);
 	return { splitLineItem };
 };

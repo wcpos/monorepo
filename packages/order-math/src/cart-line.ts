@@ -206,7 +206,11 @@ function applyLineItemChanges(
 	return updatePosDataMeta(updatedItem, {
 		price: price ?? prevData.price,
 		regular_price: regular_price ?? prevData.regular_price,
-		tax_status: tax_status ?? prevData.tax_status,
+		// #4136: a line with no pos_data takes the catalog's status, as WC_Order_Item_Product does.
+		tax_status:
+			tax_status ??
+			(parsePosData(line) == null ? config.taxStatusFor?.(line) : undefined) ??
+			prevData.tax_status,
 		...(virtual !== undefined && { virtual }),
 		...(downloadable !== undefined && { downloadable }),
 		...(categories !== undefined && { categories }),
@@ -414,11 +418,17 @@ const PRICE_BASIS_CHANGE_KEYS = [
  * recomputed from those nets. Otherwise `computed` is returned as is.
  */
 function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConfig): LineItemInput {
-	const { price } = extractLineItemData(prev, config.pricesIncludeTax, config.orderHasCoupons);
+	const stored = extractLineItemData(prev, config.pricesIncludeTax, config.orderHasCoupons);
 	// pos_data only: a regular price derived from the stored line nets back to its stored subtotal.
-	const regular_price = parseFloat(String(parsePosData(prev)?.regular_price));
-	const netsFromPrices = [Number(computeLineItem(prev, config).subtotal)];
-	if (Number.isFinite(regular_price) && regular_price !== price) {
+	const posData = parsePosData(prev);
+	const regular_price = parseFloat(String(posData?.regular_price));
+	const status = posData == null ? parsePosData(computed)?.tax_status : undefined;
+	const basis =
+		(status === 'taxable' || status === 'none') && status !== stored.tax_status
+			? applyLineItemChanges(prev, { tax_status: status }, config)
+			: prev;
+	const netsFromPrices = [Number(computeLineItem(basis, config).subtotal)];
+	if (Number.isFinite(regular_price) && regular_price !== stored.price) {
 		const atRegular = applyLineItemChanges(prev, { price: regular_price }, config);
 		netsFromPrices.push(Number(computeLineItem(atRegular, config).subtotal));
 	}

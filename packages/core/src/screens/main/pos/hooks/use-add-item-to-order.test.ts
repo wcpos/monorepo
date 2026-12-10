@@ -3,9 +3,11 @@
  */
 import { serialize } from 'node:v8';
 
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { Subject } from 'rxjs';
 
 import { requantifyLineItem } from '@wcpos/order-math';
+import { parsePosData } from '@wcpos/order-math/internal';
 
 import { expectSettledWrites } from '../../../../../jest/cart-write';
 import { resetOrderMutationQueues } from './order-mutation-queue';
@@ -18,6 +20,11 @@ const mockBirthOrder = jest.fn();
 const mockFindBirthState = jest.fn();
 const mockReadCatalog = jest.fn();
 let mockStockGuardEnabled = false;
+// #4136: the catalog read is observable, and a test puts the products it answers with in it.
+let mockCatalogProducts: { remoteId: string; payload: { tax_status: string } }[] = [];
+const mockObserveCatalog = jest.fn();
+// #4136: every config the reader hands out, so a test can tell whether the merge got the same one.
+const mockReadConfigs: unknown[] = [];
 let mockTaxRates: { id: number; rate: string; compound: boolean; order: number; class: string }[] =
 	[];
 
@@ -101,14 +108,17 @@ jest.mock('./use-cart-config', () => {
 	});
 	return {
 		useCartConfig: () => createCartConfig({ ...config, rates: mockTaxRates }),
-		useCartConfigReader: () => (payload: { meta_data?: { key?: string; value?: unknown }[] }) =>
-			createCartConfig({
+		useCartConfigReader: () => (payload: { meta_data?: { key?: string; value?: unknown }[] }) => {
+			const read = createCartConfig({
 				...config,
 				rates: mockTaxRates,
 				vatExempt: jest
 					.requireActual('@wcpos/sync-core')
 					.wooMetaCarrier.vatExempt(payload.meta_data),
-			}),
+			});
+			mockReadConfigs.push(read);
+			return read;
+		},
 	};
 });
 
@@ -131,7 +141,13 @@ jest.mock('@wcpos/query', () => ({
 	inOpenOrdersScope: jest.requireActual('../../../../../../query/src/open-orders-scope')
 		.inOpenOrdersScope,
 	useDocField: jest.requireActual('@wcpos/core-test/mock-use-doc-field').mockUseDocField,
-	useQueryRuntime: () => ({}),
+	useQueryRuntime: () => ({ engine: {} }),
+	// #4136: the merge reads the catalog tax status of a resident line with no pos_data.
+	observeCatalogByWooIds: (...args: unknown[]) =>
+		mockObserveCatalog(...args) ??
+		jest
+			.requireActual('rxjs')
+			.of({ available: true, products: mockCatalogProducts, variations: [] }),
 }));
 
 jest.mock('@wcpos/query/register-session', () => ({
@@ -193,6 +209,8 @@ describe('useAddItemToOrder', () => {
 		jest.clearAllMocks();
 		mockStockGuardEnabled = false;
 		mockTaxRates = [];
+		mockCatalogProducts = [];
+		mockReadConfigs.length = 0;
 		mockFindBirthState.mockResolvedValue('none');
 		mockReadCatalog.mockResolvedValue({
 			manage_stock: true,
@@ -439,7 +457,11 @@ describe('useAddItemToOrder', () => {
 			secondAppend = result.current.addItemToOrder('line_items', second as never);
 		});
 
-		await Promise.resolve();
+		// #4136: the write awaits the catalog read now, so wait for the first patch, then give a second,
+		// unserialised patch ample ticks to show up before asserting it did not.
+		for (let tick = 0; tick < 20 && mockLocalPatch.mock.calls.length === 0; tick += 1)
+			await Promise.resolve();
+		for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
 		expect(mockLocalPatch).toHaveBeenCalledTimes(1);
 		releaseFirst();
 		await act(async () => Promise.all([firstAppend, secondAppend]));
@@ -680,6 +702,99 @@ describe('useAddItemToOrder', () => {
 		expect(mockLocalPatch.mock.calls[0][0].data.line_items).toEqual([
 			expect.objectContaining({ quantity: 5, total: '25' }),
 		]);
+	});
+
+	it('#4136: a merge into a line with pos_data uses the config as read, and no catalog query', async () => {
+		order.payload.line_items = [
+			{
+				product_id: 1,
+				quantity: 1,
+				total: '5',
+				subtotal: '5',
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: 'line-1' }, posPrice(5)],
+			},
+		];
+		const { result } = renderHook(() => useAddItemToOrder());
+		await act(async () => {
+			await result.current.addItemToOrder('line_items', {
+				product_id: 1,
+				quantity: 1,
+				total: '5',
+				subtotal: '5',
+				meta_data: [posPrice(5)],
+			} as never);
+		});
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+		expect(requantifyLineItem).toHaveBeenCalledTimes(1);
+		expect(mockReadConfigs).toContain((requantifyLineItem as jest.Mock).mock.calls[0][2]);
+	});
+
+	it('#4136: a merge into a line with no pos_data takes the catalog tax status', async () => {
+		mockTaxRates = [{ id: 1, rate: '10', compound: false, order: 1, class: 'standard' }];
+		mockCatalogProducts = [{ remoteId: '1', payload: { tax_status: 'none' } }];
+		order.payload.line_items = [
+			{
+				product_id: 1,
+				quantity: 1,
+				total: '5',
+				subtotal: '5',
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: 'line-1' }],
+			},
+		];
+		const { result } = renderHook(() => useAddItemToOrder());
+		await act(async () => {
+			await result.current.addItemToOrder('line_items', {
+				product_id: 1,
+				quantity: 1,
+				total: '5',
+				subtotal: '5',
+				meta_data: [posPrice(5)],
+			} as never);
+		});
+		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
+		const config = (requantifyLineItem as jest.Mock).mock.calls[0][2];
+		expect(config.taxStatusFor({ product_id: 1 })).toBe('none');
+		const [merged] = mockLocalPatch.mock.calls[0][0].data.line_items;
+		expect(merged).toMatchObject({ quantity: 2, total: '10', total_tax: '0' });
+		expect(parsePosData(merged)?.tax_status).toBe('none');
+	});
+
+	it('#4136 race: merge on add preserves a pulled line', async () => {
+		const resident = {
+			product_id: 1,
+			quantity: 1,
+			total: '5',
+			subtotal: '5',
+			meta_data: [{ key: '_woocommerce_pos_uuid', value: 'line-1' }],
+		};
+		order.payload.line_items = [resident];
+		const pulled = { product_id: 2, name: 'Pulled line' };
+		const catalog = new Subject();
+		mockObserveCatalog.mockReturnValueOnce(catalog);
+		const { result } = renderHook(useAddItemToOrder);
+		await act(async () => {
+			const pending = result.current.addItemToOrder('line_items', {
+				...resident,
+				meta_data: [posPrice(5)],
+			} as never);
+			await waitFor(() => expect(mockObserveCatalog).toHaveBeenCalledTimes(1));
+			const revision = { ...order, payload: { ...order.payload, line_items: [resident, pulled] } };
+			const latest = jest.spyOn(order, 'getLatest').mockReturnValue(revision);
+			try {
+				catalog.next({
+					available: true,
+					products: [{ remoteId: '1', payload: { tax_status: 'none' } }],
+					variations: [],
+				});
+				await pending;
+			} finally {
+				latest.mockRestore();
+			}
+		});
+		const [merged, other] = mockLocalPatch.mock.calls[0][0].data.line_items;
+		expect(other).toEqual(pulled);
+		expect(merged).toMatchObject({ quantity: 2, total: '10', total_tax: '0' });
+		expect(parsePosData(merged)?.tax_status).toBe('none');
 	});
 
 	it('merges two overlapping scans of one product on a persisted order', async () => {

@@ -1,4 +1,5 @@
-import type { TaxRateInput } from './types';
+import type { TaxStatus } from './retax-line';
+import type { LineItemInput, TaxRateInput } from './types';
 
 declare const CART_CONFIG: unique symbol;
 
@@ -21,6 +22,8 @@ export interface CartConfigInput {
 	 */
 	taxClassSlugs: readonly string[];
 	calcDiscountsSequentially: boolean;
+	/** #4136: the catalog's tax status for a line with no pos_data; undefined = unknown (default taxable). */
+	taxStatusFor?: (line: LineItemInput) => TaxStatus | undefined;
 }
 export interface CartConfig extends Readonly<CartConfigInput> {
 	readonly [CART_CONFIG]: true;
@@ -56,6 +59,8 @@ export function createCartConfig(input: CartConfigInput): CartConfig {
 		throw new TypeError('createCartConfig: shippingTaxClass must be a string');
 	if (!Array.isArray(input.taxClassSlugs))
 		throw new TypeError('createCartConfig: taxClassSlugs must be an array');
+	if (input.taxStatusFor !== undefined && typeof input.taxStatusFor !== 'function')
+		throw new TypeError('createCartConfig: taxStatusFor must be a function');
 	return Object.freeze({
 		...input,
 		vatExempt: input.vatExempt === true,
