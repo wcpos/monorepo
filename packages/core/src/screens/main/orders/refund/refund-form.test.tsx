@@ -531,6 +531,38 @@ describe('RefundOrderForm', () => {
 		expect(processLabel()).toHaveAttribute('data-loading', 'true');
 	});
 
+	// Each mutation call mints its own idempotency key, so a second call is a second refund
+	// (two 201s on dev-pro order 371524, 2026-12-10).
+	it('two confirm presses before a re-render send one refund', async () => {
+		mockEnableRefundActions = true;
+		const refund = jest.fn(() => new Promise<void>(() => {}));
+		mockUseRefundMutation.mockReturnValue(refund);
+		mockGet.mockImplementation((url: string) => {
+			if (url === 'payment-gateways') return Promise.resolve({ data: [] });
+			return Promise.resolve({ data: [], headers: { 'x-wp-totalpages': '1' } });
+		});
+
+		render(<RefundOrderForm order={order} />);
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId('process-refund-button')).getByText(/^orders\./)
+			).toBeTruthy()
+		);
+		fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '5' } });
+		fireEvent.click(screen.getByTestId('process-refund-button'));
+		const confirm = screen.getByTestId('confirm-process-refund-button');
+		act(() => {
+			fireEvent.click(confirm);
+			fireEvent.click(confirm);
+		});
+
+		await waitFor(() => expect(refund).toHaveBeenCalled());
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		expect(refund).toHaveBeenCalledTimes(1);
+	});
+
 	it('gives the number columns a floor and lets the product name wrap to two lines', async () => {
 		const orderWithLine = {
 			...order,
@@ -1616,7 +1648,7 @@ describe('RefundOrderForm', () => {
 
 			await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
 			expect(success).toHaveBeenCalledWith(
-				'orders.refund_processed:5.00',
+				'orders.refund_processed:€5.00',
 				expect.objectContaining({ showToast: true })
 			);
 			expect(warn).not.toHaveBeenCalledWith('Refund failed', expect.anything());

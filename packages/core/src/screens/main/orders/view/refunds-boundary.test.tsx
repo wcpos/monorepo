@@ -74,6 +74,26 @@ jest.mock('../../hooks/use-currency-format', () => ({
 	useCurrencyFormat: () => ({ format: String }),
 }));
 jest.mock('../../hooks/use-date-format', () => ({ useDateFormat: () => '' }));
+jest.mock('../../hooks/use-cashier-label', () => ({
+	useCashierLabel: (id: unknown) => ({ label: id === 2 ? 'Jane Cashier' : '' }),
+}));
+
+it('names the cashier who refunded, not their user id', () => {
+	mockRefundsHandle = fakeQueryHandle({
+		result: {
+			hits: [{ id: 'refund', record: { payload: { id: 7, total: '-5.00', refunded_by: 2 } } }],
+		},
+	});
+	try {
+		render(
+			<RefundsBoundary order={mockOrder.payload} orderUuid={mockOrder.uuid} orderId={23858} />
+		);
+		expect(screen.getByText(/refunded_by Jane Cashier/)).toBeInTheDocument();
+		expect(screen.queryByText(/refunded_by 2/)).toBeNull();
+	} finally {
+		mockRefundsHandle = {};
+	}
+});
 
 it.each([12, undefined])('opens the receipt for refund %s only when it has an id', (id) => {
 	mockRefundsHandle = fakeQueryHandle({
