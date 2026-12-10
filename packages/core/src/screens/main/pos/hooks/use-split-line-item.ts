@@ -3,7 +3,7 @@ import * as React from 'react';
 import unset from 'lodash/unset';
 import { v4 as uuidv4 } from 'uuid';
 
-import { calculateCartLine, type CartConfig } from '@wcpos/order-math';
+import { type CartConfig, requantifyLineItem } from '@wcpos/order-math';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -18,10 +18,7 @@ type LineItem = NonNullable<OrderDocument['line_items']>[number];
 const cartLogger = getLogger(['wcpos', 'pos', 'cart', 'line-item']);
 
 function splitLine(lineItemToSplit: LineItem, cartConfig: CartConfig) {
-	const split = calculateCartLine(
-		{ kind: 'line_item', line: { ...lineItemToSplit, quantity: 1 } },
-		cartConfig
-	);
+	const split = requantifyLineItem(lineItemToSplit, 1, cartConfig);
 	const lineItemToCopy = split.line as LineItem;
 	const quantity = Math.floor(lineItemToSplit?.quantity ?? 0);
 	const rawRemainder = (lineItemToSplit?.quantity ?? 0) - quantity;
@@ -40,10 +37,8 @@ function splitLine(lineItemToSplit: LineItem, cartConfig: CartConfig) {
 	}
 
 	if (remainder > 0) {
-		const remainderLineItem = calculateCartLine(
-			{ kind: 'line_item', line: { ...lineItemToCopy, quantity: remainder } },
-			cartConfig
-		).line as LineItem;
+		const remainderLineItem = requantifyLineItem(lineItemToCopy, remainder, cartConfig)
+			.line as LineItem;
 		// Same input as the split above, already reported: the engine is pure,
 		// so this call can only repeat what that one said.
 		const newItem = {
