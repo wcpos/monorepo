@@ -470,7 +470,7 @@
 	{
 		"type": "payment.cancelled",
 		"domain": "CHECKOUT",
-		"label": "Cashier cancelled a card payment",
+		"label": "Cashier cancelled a payment",
 		"introducedIn": "2.0.0"
 	},
 	{
