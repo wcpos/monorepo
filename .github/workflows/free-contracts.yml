@@ -1,0 +1,35 @@
+# Not required: reports that Free moved a contract the app copies (scripts/free-contracts.json).
+# Lint's offline `check` already fails a hand-edited copy.
+name: Free contracts
+
+on:
+  pull_request:
+    paths:
+      - packages/sync-core/contracts/**
+      - packages/sync-core/src/writeContractFixtures.test.ts
+      - packages/sync-core/src/fakeWriteServer.ts
+      - packages/sync-core/src/orderMoneyOracle.ts
+      - scripts/free-contracts.*
+      - .github/workflows/free-contracts.yml
+  schedule:
+    # Off the hour: GitHub delays or drops schedules that fire at minute zero.
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  online:
+    name: Free contracts are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: scripts
+          submodules: false
+      - name: Compare the pinned copies with Free main
+        run: node scripts/free-contracts.mjs check --online
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
