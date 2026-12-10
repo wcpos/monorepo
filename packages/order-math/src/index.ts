@@ -27,7 +27,7 @@ export type {
 	TaxLineOutput,
 } from './settle';
 
-export { calculateCartLine } from './cart-line';
+export { calculateCartLine, requantifyLineItem } from './cart-line';
 export { retaxCartLines } from './retax-cart-lines';
 export { retaxLine, type TaxStatus } from './retax-line';
 export type { RetaxLineInput } from './retax-line';

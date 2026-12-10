@@ -67,6 +67,8 @@ test('public value surface is exactly the spec', () => {
 		// rows and the deduction were computed differently and could disagree on
 		// screen. One exported function is the smallest fix; see net-payment.test.ts.
 		'refundValue',
+		// #4127: a line's new quantity keeps its stored net (cart merge, split), as WooCommerce does.
+		'requantifyLineItem',
 		// #3093: retaxing encodes line ownership: settlement owns percent fees and shipping.
 		'retaxCartLines',
 		// #3092: re-tax stored money without rebuilding a discounted line's price basis.
