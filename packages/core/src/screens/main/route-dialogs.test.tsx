@@ -162,13 +162,6 @@ jest.mock('./customers/edit/form', () => ({ EditCustomerForm: mockForm }));
 jest.mock('./hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Customer' }),
 }));
-// The withheld-details hook's app-state chain loads ESM uuid: pre-registry grants every gate.
-jest.mock('./hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () =>
-		jest
-			.requireActual('./hooks/user-capabilities')
-			.deriveUserCapabilities(undefined, { registry: false }),
-}));
 
 jest.mock('./coupons/edit/form', () => ({ EditCouponForm: mockForm }));
 

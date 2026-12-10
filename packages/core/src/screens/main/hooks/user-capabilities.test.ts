@@ -278,7 +278,12 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 		expect(result).toEqual({
 			known: true,
 			registry: false,
-			caps: { ...ALL_FALSE, ...UNGATED_BEFORE_REGISTRY, canViewCosts: true },
+			caps: {
+				...ALL_FALSE,
+				...UNGATED_BEFORE_REGISTRY,
+				canViewCosts: true,
+				canViewCustomerDetails: true,
+			},
 		});
 	});
 
