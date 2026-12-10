@@ -61,9 +61,10 @@ async function github(repo, apiPath, accept) {
 /** Every `.json` file under a Free directory at `ref`, as `{ relativePath: Buffer }`. */
 async function freeJsonFiles(repo, ref, dir, prefix = '') {
 	const files = {};
-	const listing = await github(repo, `contents/${dir}?ref=${ref}`, 'application/vnd.github+json');
+	const contents = (p) => `contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`;
+	const listing = await github(repo, contents(dir), 'application/vnd.github+json');
 	for (const { type, name, path: freePath } of listing) {
-		const raw = `contents/${freePath}?ref=${ref}`;
+		const raw = contents(freePath);
 		if (type === 'dir')
 			Object.assign(files, await freeJsonFiles(repo, ref, freePath, `${prefix}${name}/`));
 		else if (type === 'file' && name.endsWith('.json'))
