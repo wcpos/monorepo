@@ -426,7 +426,7 @@ const PRICE_BASIS_CHANGE_KEYS = [
  * recomputed from those nets. Otherwise `computed` is returned as is.
  */
 function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConfig): LineItemInput {
-	const { price } = extractLineItemData(prev, config.pricesIncludeTax);
+	const { price } = extractLineItemData(prev as DbLineItem, config.pricesIncludeTax);
 	// pos_data only: a regular price derived from the stored line nets back to its stored subtotal.
 	const regular_price = parseFloat(String(parsePosData(prev)?.regular_price));
 	const netsFromPrices = [Number(computeLineItem(prev, config).subtotal)];
