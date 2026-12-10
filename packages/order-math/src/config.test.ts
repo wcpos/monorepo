@@ -60,3 +60,12 @@ test('#4136: taxStatusFor is optional and must be a function', () => {
 		new TypeError('createCartConfig: taxStatusFor must be a function')
 	);
 });
+
+test('row 14 (#4137): orderHasCoupons accepts only booleans and is absent unless given', () => {
+	expect(() => createCartConfig({ ...valid, orderHasCoupons: 'yes' } as never)).toThrow(
+		new TypeError('createCartConfig: orderHasCoupons must be boolean')
+	);
+	expect('orderHasCoupons' in createCartConfig(valid)).toBe(false);
+	expect(createCartConfig({ ...valid, orderHasCoupons: true }).orderHasCoupons).toBe(true);
+	expect(createCartConfig({ ...valid, orderHasCoupons: false }).orderHasCoupons).toBe(false);
+});

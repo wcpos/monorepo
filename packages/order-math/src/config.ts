@@ -8,6 +8,8 @@ export interface CartConfigInput {
 	allRates: readonly TaxRateInput[];
 	calcTaxes: boolean;
 	vatExempt?: boolean;
+	/** The order carries an active coupon line (#4137); set per order, like `vatExempt`. */
+	orderHasCoupons?: boolean;
 	pricesIncludeTax: boolean;
 	taxRoundAtSubtotal: boolean;
 	dp: number;
@@ -49,6 +51,8 @@ export function createCartConfig(input: CartConfigInput): CartConfig {
 	}
 	if (input.vatExempt !== undefined && typeof input.vatExempt !== 'boolean')
 		throw new TypeError('createCartConfig: vatExempt must be boolean');
+	if (input.orderHasCoupons !== undefined && typeof input.orderHasCoupons !== 'boolean')
+		throw new TypeError('createCartConfig: orderHasCoupons must be boolean');
 	if (!Number.isInteger(input.dp) || input.dp < 0)
 		throw new TypeError('createCartConfig: dp must be a non-negative integer');
 	if (typeof input.shippingTaxClass !== 'string')

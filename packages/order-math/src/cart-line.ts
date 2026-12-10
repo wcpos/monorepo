@@ -195,7 +195,7 @@ function applyLineItemChanges(
 	config: CartConfig
 ): LineItemInput {
 	// get previous line data from meta_data
-	const prevData = extractLineItemData(line, config.pricesIncludeTax);
+	const prevData = extractLineItemData(line, config.pricesIncludeTax, config.orderHasCoupons);
 
 	// extract the meta_data from the changes
 	const { price, regular_price, tax_status, virtual, downloadable, categories, ...rest } = changes;
@@ -295,8 +295,8 @@ function vatExemptTaxFields(config: CartConfig, product = false) {
  * in `packages/core`.
  */
 function computeLineItem(lineItem: LineItemInput, config: CartConfig): LineItemInput {
-	const { pricesIncludeTax, taxRoundAtSubtotal } = config;
-	const { price, tax_status } = extractLineItemData(lineItem, pricesIncludeTax);
+	const { pricesIncludeTax, taxRoundAtSubtotal, orderHasCoupons } = config;
+	const { price, tax_status } = extractLineItemData(lineItem, pricesIncludeTax, orderHasCoupons);
 	const quantity = lineItem.quantity ?? 0;
 	const dp = config.dp;
 	const roundingPrecision = getRoundingPrecision(dp);
@@ -418,7 +418,7 @@ const PRICE_BASIS_CHANGE_KEYS = [
  * recomputed from those nets. Otherwise `computed` is returned as is.
  */
 function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConfig): LineItemInput {
-	const { price } = extractLineItemData(prev, config.pricesIncludeTax);
+	const { price } = extractLineItemData(prev, config.pricesIncludeTax, config.orderHasCoupons);
 	// pos_data only: a regular price derived from the stored line nets back to its stored subtotal.
 	const regular_price = parseFloat(String(parsePosData(prev)?.regular_price));
 	const netsFromPrices = [Number(computeLineItem(prev, config).subtotal)];
