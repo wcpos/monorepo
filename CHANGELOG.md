@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Typed product and variation search requires every typed word to match, in any order and in any of name, SKU, or barcode, short words included; pairs with the companion WCPOS plugin release.
 
+## [2.0.7] - unreleased
+
+### Fixed
+- On a store with prices entered with tax, a line moved to another tax rate keeps its price when you change its quantity, merge or split it, or coupons are applied again (#4130).
+- Merging or splitting a line from an order made outside the POS charges the right amount: a merged line no longer stays at one item's price, and a split no longer bills the whole line for each part (#4135).
+- On an order made outside the POS that has a coupon, changing a line no longer takes the coupon off twice, and the cart shows the line's price before the coupon, so a quick discount starts from the right price (#4140, #4143).
+- A product that is not taxed, on an order made outside the POS, no longer gains tax when you change its quantity, merge or split it (#4142).
+
 ## [2.0.6] - unreleased
 
 ### Fixed
