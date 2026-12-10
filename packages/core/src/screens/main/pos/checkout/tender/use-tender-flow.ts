@@ -678,6 +678,34 @@ export function useTenderFlow(
 		},
 		[actor, orderContext, splitting]
 	);
+	/** A payment the store voided, its answer first time or through Try again: its row. */
+	const paymentVoided = React.useCallback(
+		(row: PaymentRow) =>
+			logger.info('Payment voided', {
+				actor,
+				terminal: { operationId: row.id },
+				context: {
+					...orderContext,
+					type: 'payment.voided',
+					paymentId: row.id,
+					amount: row.amount,
+					method: row.method_id,
+				},
+			}),
+		[actor, orderContext]
+	);
+	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */
+	const paymentCancelled = React.useCallback(
+		async (paymentId: string) => {
+			await splitting.legVoided(paymentId);
+			logger.info(t('pos_checkout.payment_cancelled'), {
+				actor,
+				showToast: true,
+				context: { ...orderContext, type: 'payment.cancelled', paymentId },
+			});
+		},
+		[splitting, t, actor, orderContext]
+	);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(
@@ -748,6 +776,13 @@ export function useTenderFlow(
 				// A recovered send the store already settled or cancelled finishes nothing; a later
 				// paid attempt can auto-print again.
 				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
+				// A void the store applied says what a void answered first time says.
+				else if (resent.kind === 'void') {
+					const row = resent.data.payment as PaymentRow | undefined;
+					if (row?.status !== 'voided') continue;
+					paymentVoided(row);
+					await paymentCancelled(row.id);
+				}
 			}
 		} catch (error) {
 			const command = refusedCommand(error);
@@ -800,7 +835,21 @@ export function useTenderFlow(
 					}),
 			});
 		}
-	}, [recordLedger, ctx, storeDB, order, http, t, land, dp, balanceMinor, orderContext, titleOf]);
+	}, [
+		recordLedger,
+		ctx,
+		storeDB,
+		order,
+		http,
+		t,
+		land,
+		dp,
+		balanceMinor,
+		orderContext,
+		titleOf,
+		paymentVoided,
+		paymentCancelled,
+	]);
 	const retryCommand = React.useCallback(
 		() => exclusive('retryCommand', runRetry),
 		[exclusive, runRetry]
@@ -1408,19 +1457,7 @@ export function useTenderFlow(
 				return false;
 			}
 			outcome = await voidPayments(order, paymentIds);
-			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) {
-				logger.info('Payment voided', {
-					actor,
-					terminal: { operationId: row.id },
-					context: {
-						...orderContext,
-						type: 'payment.voided',
-						paymentId: row.id,
-						amount: row.amount,
-						method: row.method_id,
-					},
-				});
-			}
+			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
 		}
@@ -1465,13 +1502,7 @@ export function useTenderFlow(
 			testID: 'checkout-cancel-one',
 		}).catch(() => false);
 		if (!confirmed || (await voidAndReport([paymentId])) === false) return;
-		// Its units are unpaid again, and the next payment is re-planned over what is left.
-		await splitting.legVoided(paymentId);
-		logger.info(t('pos_checkout.payment_cancelled'), {
-			actor,
-			showToast: true,
-			context: { ...orderContext, type: 'payment.cancelled', paymentId },
-		});
+		await paymentCancelled(paymentId);
 	}
 	const cancelOnePayment = (paymentId: string) =>
 		exclusive('cancelPayment', () => cancelOne(paymentId));
