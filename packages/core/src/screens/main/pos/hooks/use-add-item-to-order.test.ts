@@ -5,6 +5,8 @@ import { serialize } from 'node:v8';
 
 import { act, renderHook } from '@testing-library/react';
 
+import { requantifyLineItem } from '@wcpos/order-math';
+
 import { expectSettledWrites } from '../../../../../jest/cart-write';
 import { resetOrderMutationQueues } from './order-mutation-queue';
 import { registerActionHook, resetActionHookStrikes } from '../../../../extensions/actions';
@@ -75,6 +77,15 @@ jest.mock('./use-action-context', () => ({
 // DERIVED from the line's totals (or from its pos_data), never read off a top-level
 // `price` field — the stub this replaced read `lineItem.price`, which the shipped code
 // has never done.
+// #4127: a passthrough spy, so the merge's wiring to requantifyLineItem is observable.
+jest.mock('@wcpos/order-math', () => {
+	const actual = jest.requireActual('@wcpos/order-math');
+	return {
+		...actual,
+		requantifyLineItem: jest.fn((...args: unknown[]) => actual.requantifyLineItem(...args)),
+	};
+});
+
 jest.mock('./use-cart-config', () => {
 	const { createCartConfig } = jest.requireActual('@wcpos/order-math');
 	const config = createCartConfig({
@@ -639,6 +650,36 @@ describe('useAddItemToOrder', () => {
 		expect(patched[0].meta_data).toEqual([
 			{ key: '_woocommerce_pos_uuid', value: 'line-1' },
 			posPrice(5),
+		]);
+	});
+
+	it('merges through requantifyLineItem with the resident line and the summed quantity (#4127)', async () => {
+		const residentLine = {
+			product_id: 1,
+			quantity: 2,
+			total: '10',
+			subtotal: '10',
+			meta_data: [{ key: '_woocommerce_pos_uuid', value: 'line-1' }, posPrice(5)],
+		};
+		order.payload.line_items = [residentLine];
+		const { result } = renderHook(() => useAddItemToOrder());
+		await act(async () => {
+			await result.current.addItemToOrder('line_items', {
+				product_id: 1,
+				quantity: 3,
+				total: '15',
+				subtotal: '15',
+				meta_data: [posPrice(5)],
+			} as never);
+		});
+		expect(requantifyLineItem).toHaveBeenCalledTimes(1);
+		expect(requantifyLineItem).toHaveBeenCalledWith(
+			expect.objectContaining({ product_id: 1, quantity: 2, subtotal: '10' }),
+			5,
+			expect.anything()
+		);
+		expect(mockLocalPatch.mock.calls[0][0].data.line_items).toEqual([
+			expect.objectContaining({ quantity: 5, total: '25' }),
 		]);
 	});
 
