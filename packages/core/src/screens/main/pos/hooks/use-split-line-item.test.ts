@@ -3,6 +3,7 @@
  */
 import { act, renderHook } from '@testing-library/react';
 
+import { requantifyLineItem } from '@wcpos/order-math';
 import { wooMetaCarrier } from '@wcpos/sync-core';
 
 import { expectSettledWrites } from '../../../../../jest/cart-write';
@@ -185,6 +186,15 @@ jest.mock('../../hooks/mutations/use-local-mutation', () => ({
 // Only the store settings are stubbed; the changes-merge and the tax maths run for real
 // against a single 10% rate, so this suite fails if the engine port stops behaving like
 // the hook it replaced.
+// #4127: a passthrough spy, so the split's wiring to requantifyLineItem is observable.
+jest.mock('@wcpos/order-math', () => {
+	const actual = jest.requireActual('@wcpos/order-math');
+	return {
+		...actual,
+		requantifyLineItem: jest.fn((...args: unknown[]) => actual.requantifyLineItem(...args)),
+	};
+});
+
 jest.mock('./use-cart-config', () => {
 	const { createCartConfig } = jest.requireActual('@wcpos/order-math');
 	const config = createCartConfig({
@@ -375,6 +385,30 @@ describe('useSplitLineItem', () => {
 		expect(mockLoggerWarn).not.toHaveBeenCalled();
 		expect(mockLocalPatch).not.toHaveBeenCalled();
 		expect(seen).not.toHaveBeenCalled();
+	});
+
+	it('splits through requantifyLineItem: one unit, then the fractional remainder (#4127)', async () => {
+		mockLineItemQuantity = 2.5;
+		const { result } = renderHook(() => useSplitLineItem());
+		await act(async () => {
+			await result.current.splitLineItem('23e108ca-63a7-469a-ad12-ed72e0d04be3');
+		});
+		expect(requantifyLineItem).toHaveBeenCalledTimes(2);
+		expect(requantifyLineItem).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ id: 42, quantity: 2.5 }),
+			1,
+			expect.anything()
+		);
+		const remainderCall = (requantifyLineItem as jest.Mock).mock.calls[1];
+		expect(remainderCall[0]).toMatchObject({ quantity: 1 });
+		expect(remainderCall[0]).not.toHaveProperty('id');
+		expect(remainderCall[1]).toBe(0.5);
+		expect(mockLocalPatch.mock.calls[0][0].data.line_items.slice(1, -1)).toEqual([
+			expect.objectContaining({ quantity: 1 }),
+			expect.objectContaining({ quantity: 1 }),
+			expect.objectContaining({ quantity: 0.5 }),
+		]);
 	});
 
 	it('dispatches cart.line.split with the exploded lines', async () => {

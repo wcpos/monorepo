@@ -10,6 +10,7 @@ import { AmountField } from '../../../components/amount-field';
 import { useFeeLineData } from '../../hooks/use-fee-line-data';
 import { useUpdateCartLine } from '../../hooks/use-update-cart-line';
 import { useCurrentOrderCurrencyFormat } from '../../../hooks/use-current-order-currency-format';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { PERCENT_FORMAT, useNumberFormat } from '../../../hooks/use-number-format';
 import { useCartTableReadOnly } from './read-only';
 
@@ -46,6 +47,7 @@ function EditableFeePrice({ row }: CellContext<Props, 'price'>) {
 	const { updateCartLine } = useUpdateCartLine();
 	const { getFeeLineData } = useFeeLineData();
 	const { percent, amount } = getFeeLineData(item);
+	const { caps } = useUserCapabilities();
 
 	/**
 	 * The till no longer accepts a NEW negative fee, but historical orders still carry
@@ -66,6 +68,8 @@ function EditableFeePrice({ row }: CellContext<Props, 'price'>) {
 					kind={percent ? 'percent' : 'money'}
 					look="quiet"
 					testID="cart-fee-price"
+					// A fee's amount follows edit_woocommerce_pos_prices (§3).
+					disabled={!caps.canEditPrices}
 					value={amount}
 					textClassName="text-muted-foreground text-right"
 					onCommit={onAmount}

@@ -12,6 +12,8 @@ import {
 
 import { useAppState } from '../../../contexts/app-state';
 import { useT } from '../../../contexts/translations';
+import { readLoginPinVerifier } from '../../../services/offline-pin/login-pin-verifier';
+import { storePinVerifierForSite } from '../../../services/offline-pin/store';
 
 const authLogger = getLogger(['wcpos', 'auth', 'login']);
 
@@ -24,6 +26,8 @@ interface LoginResponse {
 		display_name: string;
 		expires_at: number;
 		token_type?: string;
+		/** Never logged. The redirect's encoding waits on roadmap#634; see readLoginPinVerifier. */
+		pin_verifier?: unknown;
 	};
 }
 
@@ -79,6 +83,10 @@ export const useLoginHandler = (
 					site.uuid,
 					params
 				);
+				const pinVerifier = readLoginPinVerifier(params);
+				if (pinVerifier !== undefined) {
+					await storePinVerifierForSite(site.uuid, Number(params.id), pinVerifier);
+				}
 				const credentialsData = { ...params, id: parseInt(params.id, 10), stores: [] };
 				if (!created) {
 					authLogger.debug(`[stores] Updated credentials for ${credentialsData.display_name}`, {

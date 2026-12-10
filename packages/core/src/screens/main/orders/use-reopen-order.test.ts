@@ -433,6 +433,31 @@ it("a refused reopen re-adopts the store's copy of the order", async () => {
 	expect(reportedToast()).toMatchObject({ action: { label: 'pos_checkout.cancel_payment' } });
 });
 
+it('a permission-refused reopen titles the toast with the permission message and still undoes', async () => {
+	jest
+		.mocked(applyLocalPatch)
+		.mockResolvedValueOnce({ document: reopenedPaidOrder, mutationId: 'm-reopen' } as never);
+	mockOnDrain = () =>
+		emit({
+			type: 'write-rejected',
+			collection: 'orders',
+			recordId: 'order-1',
+			mutationId: 'm-reopen',
+			status: 403,
+			reason: 'wcpos_reopen_not_permitted',
+			serverMessage: 'You are not allowed to reopen orders.',
+		});
+	const { result } = renderHook(() => useReopenOrder(reopenedPaidOrder));
+	await act(async () => result.current.reopen());
+	expect(reportedToast()).toEqual({ title: 'permissions.refused_reopen', type: 'error' });
+	expect(mockPush).not.toHaveBeenCalled();
+	expect(mockNavigate).not.toHaveBeenCalled();
+	// The optimistic pos-open is undone exactly as for any other refusal.
+	expect(mockEngine.require).toHaveBeenCalledWith(
+		expect.objectContaining({ collection: 'orders', remoteIds: ['42'], readopt: true })
+	);
+});
+
 it('a refused reopen whose store copy cannot be fetched puts the order back as it was before the reopen', async () => {
 	const payments = paidOrder.payload.meta_data![0];
 	// Taken by cashier 3 at till A; the reopen stamps cashier 7 and store 1 over that.

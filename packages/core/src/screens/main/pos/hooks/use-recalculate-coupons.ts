@@ -57,6 +57,7 @@ export const useRecalculateCoupons = () => {
 					taxRates: [...config.rates] as RecalculateInput['taxRates'],
 					taxRoundAtSubtotal: config.taxRoundAtSubtotal,
 					dp: config.dp,
+					calcTaxes: config.calcTaxes,
 				}),
 				context,
 			};

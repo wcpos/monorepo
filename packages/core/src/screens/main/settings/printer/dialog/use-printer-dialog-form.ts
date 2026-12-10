@@ -19,6 +19,7 @@ import { savePrinterProfile } from '@wcpos/query';
 
 import { useRecordAutosave } from '../../../components/use-record-autosave';
 import { logTestPrintFailure } from '../../../hooks/use-print/print-failure';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { buildPrinterProfileFields, type PrinterDialogPrefill } from '../profile-config';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useT } from '../../../../../contexts/translations';
@@ -98,6 +99,9 @@ export function usePrinterDialogForm({
 }: UsePrinterDialogFormArgs) {
 	const t = useT();
 	const { storeDB } = useStoreSession();
+	// A test print opens no drawer for a registry cashier without open_woocommerce_pos_drawer (#4094).
+	const { caps, registry } = useUserCapabilities();
+	const drawerDenied = registry && !caps.canOpenDrawer;
 	const printerService = React.useMemo(() => new PrinterService(), []);
 
 	const [testLoading, setTestLoading] = React.useState(false);
@@ -370,7 +374,7 @@ export function usePrinterDialogForm({
 		setTestError(null);
 		try {
 			const profile = buildProfile(data);
-			await printerService.testPrint(profile);
+			await printerService.testPrint(profile, drawerDenied ? { openDrawer: false } : undefined);
 			// Only an acknowledging lane may claim "printed"; a raw lane only knows it sent.
 			Toast.show({
 				title: (laneAcknowledgesPrint(profile)
@@ -385,7 +389,7 @@ export function usePrinterDialogForm({
 		} finally {
 			setTestLoading(false);
 		}
-	}, [form, buildProfile, printerService, t]);
+	}, [form, buildProfile, printerService, t, drawerDenied]);
 
 	const canOpenDrawer = React.useMemo(() => {
 		const profile = buildProfile({

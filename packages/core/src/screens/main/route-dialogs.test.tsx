@@ -17,6 +17,16 @@ import { EditCoupon } from './coupons/edit/edit-coupon';
 import { TaxRates } from './tax-rates/tax-rates';
 
 let mockPhone = false;
+const ALL_HELD = new Proxy({}, { get: () => true });
+let mockCaps: object = ALL_HELD;
+// Stands in for each record form: its fields and its save or create button.
+function mockForm({ footer }: { footer?: { intent: { testID: string } } }) {
+	return (
+		<form data-testid="record-form">
+			<button data-testid={footer?.intent.testID ?? 'record-form-save'} />
+		</form>
+	);
+}
 let mockRecord: { uuid: string; payload: { id: number; name: string; code: string } } | null;
 function mockView({ children, className, testID }: ViewProps) {
 	return (
@@ -132,6 +142,10 @@ jest.mock('@wcpos/query', () => ({
 	) => (record ? select(record) : undefined),
 }));
 jest.mock('../../contexts/translations', () => ({ useT: () => (key: string) => key }));
+// Every capability is on unless a test says otherwise; the hook never loads app-state.
+jest.mock('./hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, registry: true, caps: mockCaps }),
+}));
 jest.mock('./orders/edit/form', () => ({ EditOrderForm: () => null }));
 jest.mock('./orders/edit/view', () => ({ OrderView: () => null }));
 // The order modal reads the licence (it mounts outside the list page's Pro guard); the real
@@ -139,11 +153,11 @@ jest.mock('./orders/edit/view', () => ({ OrderView: () => null }));
 jest.mock('../../hooks/use-app-info', () => ({ useAppInfo: () => ({ license: { isPro: true } }) }));
 jest.mock('./orders/refund/form', () => ({ RefundOrderForm: () => null }));
 
-jest.mock('./products/edit/product/form', () => ({ EditProductForm: () => null }));
+jest.mock('./products/edit/product/form', () => ({ EditProductForm: mockForm }));
 
-jest.mock('./products/edit/variation/form', () => ({ EditVariationForm: () => null }));
+jest.mock('./products/edit/variation/form', () => ({ EditVariationForm: mockForm }));
 
-jest.mock('./customers/edit/form', () => ({ EditCustomerForm: () => null }));
+jest.mock('./customers/edit/form', () => ({ EditCustomerForm: mockForm }));
 
 jest.mock('./hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Customer' }),
@@ -156,7 +170,7 @@ jest.mock('./hooks/use-user-capabilities', () => ({
 			.deriveUserCapabilities(undefined, { registry: false }),
 }));
 
-jest.mock('./coupons/edit/form', () => ({ EditCouponForm: () => null }));
+jest.mock('./coupons/edit/form', () => ({ EditCouponForm: mockForm }));
 
 jest.mock('@hookform/resolvers/zod', () => ({ zodResolver: () => undefined }));
 jest.mock('./hooks/mutations/use-mutation', () => ({ useMutation: () => ({ create: jest.fn() }) }));
@@ -164,11 +178,11 @@ jest.mock('./hooks/mutations/use-local-mutation', () => ({
 	useLocalMutation: () => ({ localPatch: jest.fn() }),
 }));
 jest.mock('./components/customer/customer-form', () => ({
-	CustomerForm: () => null,
+	CustomerForm: mockForm,
 	customerFormSchema: {},
 }));
 jest.mock('./components/coupon/coupon-form', () => ({
-	CouponForm: () => null,
+	CouponForm: mockForm,
 	couponFormSchema: {},
 }));
 
@@ -184,7 +198,10 @@ jest.mock('./contexts/extra-data', () => ({ useExtraData: () => ({ extraData: {}
 jest.mock('./tax-rates/footer', () => ({ TaxRatesFooter: () => null }));
 jest.mock('./tax-rates/rate-table', () => ({ TaxRateTable: () => null }));
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+	jest.clearAllMocks();
+	mockCaps = ALL_HELD;
+});
 
 // The add screens take no resource; these adapters let them share the rows below.
 function AddCustomerRoute(_props: { resource: unknown }) {
@@ -222,6 +239,47 @@ describe.each([
 			jest.clearAllMocks();
 			view.unmount();
 		}
+	});
+});
+
+// A deep link reaches each form past the list's gate; without the capability the dialog has no
+// form (roadmap#627, as the refund modal).
+const derive = (capabilities: string[] | undefined, registry: boolean) =>
+	jest.requireActual('./hooks/user-capabilities').deriveUserCapabilities(capabilities, { registry })
+		.caps;
+
+const GATED = [
+	['product edit', EditProductModal, 'canEditProducts', 'record-form-save'],
+	['variation edit', EditVariationModal, 'canEditVariations', 'record-form-save'],
+	['customer edit', EditCustomer, 'canEditCustomers', 'record-form-save'],
+	['customer add', AddCustomerRoute, 'canCreateCustomers', 'customer-form-add'],
+	['coupon edit', EditCoupon, 'canEditCoupons', 'record-form-save'],
+	['coupon add', AddCouponRoute, 'canCreateCoupons', 'coupon-form-add'],
+] as const;
+
+describe.each(GATED)('%s deep link', (_name, Screen, cap, submitID) => {
+	beforeEach(() => {
+		mockPhone = false;
+		mockRecord = { uuid: 'record', payload: { id: 42, name: 'Record', code: 'CODE' } };
+	});
+
+	it(`without ${cap} shows the dialog with no form and no submit`, () => {
+		mockCaps = new Proxy({}, { get: (_target, key) => key !== cap });
+		render(<Screen resource={{} as never} />);
+		expect(screen.getByRole('dialog')).toBeTruthy();
+		expect(screen.queryByTestId('record-form')).toBeNull();
+		expect(screen.queryByTestId(submitID)).toBeNull();
+	});
+
+	it.each([
+		[`with ${cap}`, () => ALL_HELD],
+		// A 2.0.x plugin without the registry derives the WP gates as main does; its unknown list grants.
+		['on a pre-registry plugin (flag off)', () => derive(undefined, false)],
+	])('%s the form renders', (_label, caps) => {
+		mockCaps = caps();
+		render(<Screen resource={{} as never} />);
+		expect(screen.getByTestId('record-form')).toBeTruthy();
+		expect(screen.getByTestId(submitID)).toBeTruthy();
 	});
 });
 

@@ -123,6 +123,25 @@ describe('classifyRefundFailure', () => {
 		});
 	});
 
+	it('a permission refusal names the permission message', () => {
+		const error = {
+			wpCode: 'SYNC211',
+			response: {
+				status: 403,
+				data: {
+					code: 'wcpos_refund_not_permitted',
+					message: 'You are not allowed to refund orders.',
+					data: { status: 403 },
+				},
+			},
+		};
+		expect(classifyRefundFailure(error, t)).toEqual({
+			level: 'warn',
+			code: 'AUTH201',
+			title: 'permissions.refused_refund',
+		});
+	});
+
 	it('keeps the same code with another reason an unknown outcome', () => {
 		const error = {
 			response: {

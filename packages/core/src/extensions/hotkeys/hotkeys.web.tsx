@@ -4,6 +4,7 @@ import { useIsFocused } from 'expo-router/react-navigation';
 
 import { useHotkeys } from '@wcpos/hooks/use-hotkeys';
 
+import { useTillLock } from '../../services/till-lock/till-lock-store';
 import { runCommand, useCommandContext, useRegisterSurface } from '../commands';
 import { DEFAULT_BINDINGS } from './bindings';
 import { HelpSheet } from './help-sheet';
@@ -36,6 +37,8 @@ export function Hotkeys() {
 	// Drawer screens stay mounted behind one another (`display: none`): the chords are live only
 	// while the POS screen is the focused one, and the sheet closes when it stops being.
 	const focused = useIsFocused();
+	// A locked till runs no chord behind its sheet (roadmap#635).
+	const locked = useTillLock().locked;
 	// A key lands between renders; it raises the command against the latest context.
 	const latest = React.useRef(ctx);
 	React.useLayoutEffect(() => {
@@ -70,7 +73,7 @@ export function Hotkeys() {
 					keys={keys}
 					command={command}
 					ctx={latest}
-					enabled={focused}
+					enabled={focused && !locked}
 					closeHelpFor={closeHelpFor}
 				/>
 			))}

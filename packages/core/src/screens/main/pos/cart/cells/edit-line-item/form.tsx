@@ -34,6 +34,7 @@ import { FormErrors } from '../../../../components/form-errors';
 import { metaDataSchema } from '../../../../components/meta-data-form';
 import { useFieldPresence } from '../../../../components/use-field-presence';
 import { taxClassFromWire } from '../../../../hooks/tax-class';
+import { useUserCapabilities } from '../../../../hooks/use-user-capabilities';
 import { useLineItemData } from '../../../hooks/use-line-item-data';
 import { parsePosData } from '../../../hooks/utils';
 import { CustomFieldRows, TaxRow } from '../cart-line-rows';
@@ -84,6 +85,7 @@ function EditLineItemFormFields({ uuid, item }: Props) {
 	const { getLineItemData } = useLineItemData();
 	const { price, regular_price, tax_status } = getLineItemData(item);
 	const posData = parsePosData(item);
+	const { caps } = useUserCapabilities();
 	const [categoryOptions, setCategoryOptions] = React.useState<HierarchicalOption[]>([]);
 
 	/**
@@ -190,7 +192,8 @@ function EditLineItemFormFields({ uuid, item }: Props) {
 						id="price"
 						label={t('common.price')}
 						name={['price', 'regular_price']}
-						verb={onSale ? removeVerb('regular_price') : undefined}
+						// Without edit_woocommerce_pos_prices both prices are read-only and Regular price has no verb (§3).
+						verb={onSale && caps.canEditPrices ? removeVerb('regular_price') : undefined}
 					>
 						<HStack className="items-center gap-2">
 							<View className="flex-1">
@@ -198,7 +201,12 @@ function EditLineItemFormFields({ uuid, item }: Props) {
 									control={form.control}
 									name="price"
 									render={({ field }) => (
-										<FormAmountField kind="money" testID="edit-line-item-price-input" {...field} />
+										<FormAmountField
+											kind="money"
+											testID="edit-line-item-price-input"
+											{...field}
+											disabled={!caps.canEditPrices}
+										/>
 									)}
 								/>
 							</View>
@@ -222,6 +230,7 @@ function EditLineItemFormFields({ uuid, item }: Props) {
 														kind="money"
 														testID="edit-line-item-regular_price-input"
 														{...field}
+														disabled={!caps.canEditPrices}
 													/>
 												)}
 											/>
@@ -271,14 +280,16 @@ function EditLineItemFormFields({ uuid, item }: Props) {
 							</PropertyRow>
 						))}
 					<CustomFieldRows prefix="line-item">
-						{presence.offered.map((name) => (
-							<PropertyAdd
-								key={name}
-								testID={`edit-line-item-add-${name}`}
-								label={labels[name]}
-								onPress={() => add(name)}
-							/>
-						))}
+						{presence.offered
+							.filter((name) => name !== 'regular_price' || caps.canEditPrices)
+							.map((name) => (
+								<PropertyAdd
+									key={name}
+									testID={`edit-line-item-add-${name}`}
+									label={labels[name]}
+									onPress={() => add(name)}
+								/>
+							))}
 					</CustomFieldRows>
 				</PropertyList>
 			</DialogBody>

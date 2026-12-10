@@ -7,6 +7,13 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import { OpenOrders } from './index';
 import { consumeRegisterPanelRequest } from './register-panel-request';
+import { hasSurface } from '../../../../extensions/commands/surfaces';
+
+const allCaps = (value: boolean) => ({ canVoidSales: value, canManageCash: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 
 let mockTear = false;
 jest.mock('@wcpos/components/lib/theme-traits', () => ({
@@ -333,4 +340,18 @@ it('#2016: a refusal after the till let the close go asks for the count again', 
 		mockSession = previous;
 		consumeRegisterPanelRequest();
 	}
+});
+
+it('without void_woocommerce_pos_sales the void surface is not registered', () => {
+	mockCaps = { ...allCaps(true), canVoidSales: false };
+	try {
+		render(<OpenOrders isColumn />);
+		expect(hasSurface('void')).toBe(false);
+	} finally {
+		mockCaps = allCaps(true);
+	}
+});
+it('with void_woocommerce_pos_sales the void surface is registered', () => {
+	render(<OpenOrders isColumn />);
+	expect(hasSurface('void')).toBe(true);
 });

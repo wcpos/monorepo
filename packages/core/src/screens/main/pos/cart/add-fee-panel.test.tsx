@@ -19,6 +19,10 @@ function mockView({ children, className, testID }: ViewProps) {
 	);
 }
 // This suite drives the real dialog; core's Jest maps the bare path to the fake.
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('@wcpos/components/dialog', () => jest.requireActual('@wcpos/components/dialog/index'));
 jest.mock('react-native', () => ({
 	...jest.requireActual('react-native'),

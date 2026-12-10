@@ -12,6 +12,7 @@ import { useT } from '../../../../../contexts/translations';
 import { AmountUnitToggle } from '../../../components/amount-unit-toggle';
 import { META_DATA_DEFAULT_ROW, MetaDataForm } from '../../../components/meta-data-form';
 import { TaxSelect } from '../../../components/tax-select';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 
 type Prefix = 'line-item' | 'fee-line' | 'shipping-line';
 
@@ -28,9 +29,12 @@ export function TaxRow({ prefix }: { prefix: Prefix }) {
 	const t = useT();
 	const form = useFormContext();
 	const [status, taxClass] = useWatch({ control: form.control, name: ['tax_status', 'tax_class'] });
+	const { caps } = useUserCapabilities();
 	return (
 		<PropertyRow prefix={prefix} id="tax" label={t('common.tax')} name={TAX_MARK}>
 			<TaxSelect
+				// Without edit_woocommerce_pos_taxes the tax is read-only (§3).
+				disabled={!caps.canEditTaxes}
 				status={status}
 				taxClass={taxClass ?? 'standard'}
 				onChange={(next) => {
@@ -50,9 +54,11 @@ export function AmountRow(props: {
 	percent?: boolean;
 	onPercent?: (next: boolean) => void;
 	mark: string | string[];
+	/** Read-only unit: the toggle shows the unit and ignores a press. */
+	disabled?: boolean;
 	children: React.ReactNode;
 }) {
-	const { prefix, onPercent } = props;
+	const { prefix, onPercent, disabled } = props;
 	const t = useT();
 	return (
 		<PropertyRow prefix={prefix} id="amount" label={t('pos_cart.amount')} name={props.mark}>
@@ -61,9 +67,11 @@ export function AmountRow(props: {
 				{onPercent && (
 					<AmountUnitToggle
 						percent={!!props.percent}
-						onChange={onPercent}
+						onChange={disabled ? () => undefined : onPercent}
 						testID={`${prefix}-percent-switch`}
 						aria-labelledby={`${prefix}-amount-form-item`}
+						// AmountUnitToggle has no `disabled`; it forwards the rest to its SegmentedControl.
+						{...(disabled ? { 'aria-disabled': true } : {})}
 					/>
 				)}
 			</HStack>

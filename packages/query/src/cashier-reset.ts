@@ -1,0 +1,45 @@
+import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+
+import { runResetRefill } from './requirement-bridge';
+
+export type CashierResetCollection = 'products' | 'variations' | 'orders' | 'refunds' | 'customers';
+
+export async function resetCashierCollections(
+	engine: RxdbSyncEngine,
+	collections: readonly CashierResetCollection[],
+	options: { scopeId: string; withheld: ReadonlySet<string> }
+): Promise<void> {
+	if (collections.length === 0) return;
+	await engine.sync('write-drain');
+	const wanted = new Set(collections);
+	if (wanted.has('products')) wanted.add('variations');
+	const ordered = (['variations', 'products', 'orders', 'refunds', 'customers'] as const).filter(
+		(name) => wanted.has(name)
+	);
+	for (const name of ordered) {
+		const outcome = await engine.scope.resetCollection(name, {
+			expectScopeId: options.scopeId,
+			keepLocalWork: { withheld: options.withheld },
+		});
+		if (outcome === 'needs-confirmation')
+			throw new Error(`Unexpected reset confirmation for ${name}`);
+	}
+	if (wanted.has('orders')) await engine.sync('order-window-seed');
+	await runResetRefill(engine, ordered);
+}
+
+/** Whether any resident of `collection` in the active scope still carries `payload.<field>`. Throws `Error('scopeHoldsField: active scope changed')` when the active scope is not `scopeId`. */
+export async function scopeHoldsField(
+	engine: RxdbSyncEngine,
+	collection: CashierResetCollection,
+	field: string,
+	scopeId: string
+): Promise<boolean> {
+	const active = await engine.whenActive();
+	if (active.scopeId !== scopeId) throw new Error('scopeHoldsField: active scope changed');
+	return (
+		(await active.database.collections[collection]
+			.findOne({ selector: { [`payload.${field}`]: { $exists: true } } })
+			.exec()) !== null
+	);
+}
