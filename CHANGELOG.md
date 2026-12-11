@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "In the drawer" no longer counts a refund as cash when it was made against a card payment taken outside the session, for example through the Store checkout tab or on an earlier day (#4160).
 - A cashier who voids an order the store already has no longer gets a permission error in the Logs or a Health warning; the order is cancelled on the store as before (#4158).
 - When the store did not answer a void and Try again then voids the payment, the till now confirms it, logs Payment voided, and plans the next payment over what is left (#4159).
+- When Try again re-sends several payment changes and a later one fails, the ones the store already answered still take effect: a voided payment is confirmed and logged, and the next payment is planned over what is left (#4163).
 - A cancelled cash payment, or a cash payment the store did not answer, no longer reads as a card or terminal payment in the Logs (#4154).
 - A message from the store, for example that a coupon has expired, shows quotation marks instead of `&quot;` (#4156).
 - On the web, searching a drop-down list with no matches shows its "No results" row instead of an empty box (#4157).
