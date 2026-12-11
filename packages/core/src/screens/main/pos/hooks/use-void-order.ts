@@ -26,6 +26,21 @@ import { useCurrentOrderActions, useCurrentOrderRecord } from '../contexts/curre
 const cartLogger = getLogger(['wcpos', 'pos', 'cart', 'void']);
 
 /**
+ * True when the user holds neither order-delete capability, read at void time. The store asks
+ * for `delete_shop_orders` on an order the user owns and `delete_others_shop_orders` otherwise,
+ * so without either it refuses every delete of an order it holds; the cashier role has neither.
+ * Holding either, or capabilities not known, sends the delete as before: this hint never skips
+ * a delete the store could allow.
+ */
+function cannotDeleteOrders(capabilities: readonly string[] | undefined): boolean {
+	return (
+		Array.isArray(capabilities) &&
+		!capabilities.includes('delete_shop_orders') &&
+		!capabilities.includes('delete_others_shop_orders')
+	);
+}
+
+/**
  * The void path for the current order: the Undo snapshot, `cart.order.void` through its gate,
  * the refusal presentation and the failure toasts. The order sheet's Void button presses it; the
  * cart column registers it as the `void` surface so `pos.cart.void` runs it while the cart is
@@ -40,7 +55,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	const manager = useQueryRuntime();
 	const t = useT();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
-	const { ctx, actor, cashier } = useActionContext();
+	const { ctx, actor, cashier, readCapabilities } = useActionContext();
 	const readRegisterId = useBoundRegisterReader();
 
 	/**
@@ -174,7 +189,13 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 							paymentLegs,
 						},
 					},
-					bottom: () => voidOrder(manager, { recordId, registerId, undone: () => undone }),
+					bottom: () =>
+						voidOrder(manager, {
+							recordId,
+							registerId,
+							undone: () => undone,
+							deleteRefused: Number(latest.id) > 0 && cannotDeleteOrders(readCapabilities?.()),
+						}),
 				});
 			});
 			if (isActionRefusal(dispatched)) {
@@ -237,6 +258,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 		getCurrentOrderRecord,
 		setCurrentOrderID,
 		readRegisterId,
+		readCapabilities,
 	]);
 
 	return { voidOrder: handleRemove, storageDegraded };
