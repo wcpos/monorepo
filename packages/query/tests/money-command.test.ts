@@ -1568,7 +1568,10 @@ describe('defer: a record journaled offline (ADR 0040 Decided 1)', () => {
 		expect(await recover()).toEqual([
 			{
 				orderUuid: 'order',
-				answers: [],
+				// The record answered before the refusal is settled: its answer is returned with it.
+				answers: [
+					{ kind: 'record', data: expect.objectContaining({ payment: expect.anything() }) },
+				],
 				refused: { code: 'wcpos_invalid_transition', row: null, summary: null },
 			},
 		]);
@@ -1649,6 +1652,27 @@ describe('Try again: resendOpenCommands', () => {
 			{
 				kind: 'void',
 				data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+			},
+		]);
+	});
+
+	// Greptile on #4164: the store-session recovery returns them too, refused or not.
+	it('the recovery returns the answers re-sent before a re-send that threw', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post.mockImplementationOnce(answer).mockRejectedValueOnce(new Error('Network Error'));
+		expect(await recover()).toEqual([
+			{
+				orderUuid: 'order',
+				answers: [
+					{
+						kind: 'void',
+						data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+					},
+				],
 			},
 		]);
 	});

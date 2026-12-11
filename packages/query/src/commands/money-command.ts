@@ -625,7 +625,10 @@ export async function recoverMoneyCommands(
 							summary: (failure.data?.order as OrderPaymentSummary | undefined) ?? null,
 						}
 					: undefined;
-			if (refused) recovered.push({ orderUuid, answers: [], refused });
+			// The re-sends answered before the throw are settled and never re-sent: their answers stay.
+			const answers = answeredBefore(error);
+			if (refused || answers.length > 0)
+				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
