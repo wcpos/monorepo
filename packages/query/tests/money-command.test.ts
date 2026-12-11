@@ -12,6 +12,7 @@ import type { StoreDatabase } from '@wcpos/database';
 import * as moneyAnswer from '../src/mutations/money-answer';
 import {
 	answerAdopted,
+	answeredBefore,
 	MoneyCommandError,
 	moneyCommandPoster,
 	recoverMoneyCommands,
@@ -1605,6 +1606,30 @@ describe('Try again: resendOpenCommands', () => {
 	it('an error no re-send answered reads no command', () => {
 		expect(refusedCommand(new Error('x'))).toBeNull();
 		expect(refusedCommand({ response: { status: 409 } })).toBeNull();
+		expect(answeredBefore(new Error('x'))).toEqual([]);
+	});
+
+	// Greptile on #4159: a void answered before a later re-send threw is mirrored and settled, so a
+	// later Try again never re-sends it; its answer rides the error for the caller to land.
+	it('a re-send that throws carries the answers re-sent before it', async () => {
+		store.modes = ['lose'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post
+			.mockImplementationOnce(answer)
+			.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition'));
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(refusedCommand(error)).toMatchObject({ kind: 'void', target: 'leg-2' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({
+					payment: expect.objectContaining({ id: 'leg-1', status: 'voided' }),
+				}),
+			},
+		]);
 	});
 
 	it('a retired route is never re-sent', async () => {

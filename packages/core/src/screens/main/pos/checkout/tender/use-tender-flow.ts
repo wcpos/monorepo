@@ -22,9 +22,11 @@ import {
 	toMinor,
 } from '@wcpos/order-math';
 import {
+	answeredBefore,
 	type EngineRecord,
 	refusedCommand,
 	resendOpenCommands,
+	type ResentCommand,
 	useDocField,
 	useRecordField,
 } from '@wcpos/query';
@@ -765,27 +767,17 @@ export function useTenderFlow(
 	const runRetry = React.useCallback(async () => {
 		const voided: string[] = [];
 		try {
-			const answers = await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
-				post: (url, body) => http.post(url, body),
-			});
-			for (const resent of answers) {
-				const answer = answerOf(resent, order.getLatest().payload);
-				if (answer) {
-					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
-					await land(answer, {}, balanceMinor - legMinor);
-				}
-				// A recovered send the store already settled or cancelled finishes nothing; a later
-				// paid attempt can auto-print again.
-				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
-				// A void the store applied says what a void answered first time says.
-				else if (resent.kind === 'void') {
-					const row = resent.data.payment as PaymentRow | undefined;
-					if (row?.status !== 'voided') continue;
-					paymentVoided(row);
-					voided.push(row.id);
-				}
-			}
+			await landAll(
+				await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
+					post: (url, body) => http.post(url, body),
+				})
+			);
 		} catch (error) {
+			// What the store answered before the re-send that threw lands as it would have; a throw
+			// there is reported as the success path's is.
+			await landAll(answeredBefore(error)).catch((thrown: unknown) =>
+				sayMoneyReport(logger, retryFailure(thrown, t), orderContext)
+			);
 			const command = refusedCommand(error);
 			let failure = error;
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
@@ -820,6 +812,25 @@ export function useTenderFlow(
 			);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
+		}
+		async function landAll(answers: ResentCommand[]) {
+			for (const resent of answers) {
+				const answer = answerOf(resent, order.getLatest().payload);
+				if (answer) {
+					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
+					await land(answer, {}, balanceMinor - legMinor);
+				}
+				// A recovered send the store already settled or cancelled finishes nothing; a later
+				// paid attempt can auto-print again.
+				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
+				// A void the store applied says what a void answered first time says.
+				else if (resent.kind === 'void') {
+					const row = resent.data.payment as PaymentRow | undefined;
+					if (row?.status !== 'voided') continue;
+					paymentVoided(row);
+					voided.push(row.id);
+				}
+			}
 		}
 		/** The press's judge (`judgeRecordRefusal`) on Try again's re-sent record. */
 		function judgeResentRecord(row: PaymentRow, error: unknown) {

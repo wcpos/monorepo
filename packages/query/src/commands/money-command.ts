@@ -117,6 +117,11 @@ export function refusedCommand(
 	const entry = error instanceof Error ? refusedEntries.get(error) : undefined;
 	return entry ? { kind: entry.kind, target: entry.target, body: entry.body } : null;
 }
+/** The answers a Try again re-sent and settled before the re-send that threw. */
+const answersBefore = new WeakMap<object, ResentCommand[]>();
+export function answeredBefore(error: unknown): ResentCommand[] {
+	return (error instanceof Error && answersBefore.get(error)) || [];
+}
 
 /** The cashier's approval is re-checked for the commands that move money on a total. */
 const APPROVED_KINDS = new Set<MoneyCommandKind>(['intent', 'submit', 'close']);
@@ -520,7 +525,11 @@ export async function resendOpenCommands(
 		if (phaseOf(entry) === 'unsent') continue;
 		const sent = await poster(entry.path, entry.body).catch(async (error: Error) => {
 			if (error.message === 'money_command_unclaimed') return null;
-			if (error instanceof Error) refusedEntries.set(error, entry);
+			if (error instanceof Error) {
+				refusedEntries.set(error, entry);
+				// Settled already: no later Try again re-sends them, so they ride the error.
+				answersBefore.set(error, answers);
+			}
 			// A definitive refusal settled its entry and says the resident's money is stale: the
 			// poster's settle runs the corrective refresh before the refusal propagates (Codex
 			// 4342609024 on #2831). The refusal is what the caller acts on, so a refresh that fails
@@ -542,7 +551,9 @@ export async function resendOpenCommands(
 			!(await refreshAdopts(runtime, storeDB, orderUuid))
 		) {
 			await poster.abandon();
-			throw new Error('money_command_unconfirmed');
+			const unconfirmed = new Error('money_command_unconfirmed');
+			answersBefore.set(unconfirmed, answers);
+			throw unconfirmed;
 		}
 		// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
 		// the summary is mirrored and the refresh brings the pair together (#3647).
