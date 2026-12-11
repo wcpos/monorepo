@@ -155,6 +155,9 @@ export function RefundOrderForm({ order }: Props) {
 		storeDp,
 	});
 	const [loading, setLoading] = React.useState(false);
+	// `loading` is state: two presses before a re-render both read false, and each refund mints its
+	// own idempotency key, so both would refund. Set before the first await, released in `finally`.
+	const submitting = React.useRef(false);
 	const [confirmOpen, setConfirmOpen] = React.useState(false);
 	const [providerRefusal, setProviderRefusal] = React.useState<{
 		title: string;
@@ -503,8 +506,16 @@ export function RefundOrderForm({ order }: Props) {
 			setConfirmOpen(false);
 			return;
 		}
-		const valid = await form.trigger();
-		if (!valid) return;
+		if (submitting.current) return;
+		submitting.current = true;
+		const valid = await form.trigger().catch((error: unknown) => {
+			submitting.current = false;
+			throw error;
+		});
+		if (!valid) {
+			submitting.current = false;
+			return;
+		}
 		setConfirmOpen(false);
 		setLoading(true);
 		const values = form.getValues();
@@ -553,7 +564,8 @@ export function RefundOrderForm({ order }: Props) {
 				refundDestination: values.refund_destination,
 			});
 
-			refundLogger.success(t('orders.refund_processed', { amount: freshRefundTotal }), {
+			const shownTotal = format(parseFloat(freshRefundTotal));
+			refundLogger.success(t('orders.refund_processed', { amount: shownTotal }), {
 				showToast: true,
 				context: {
 					orderId: orderData.id,
@@ -597,6 +609,7 @@ export function RefundOrderForm({ order }: Props) {
 			}
 			if (report.refunded) router.back();
 		} finally {
+			submitting.current = false;
 			setLoading(false);
 		}
 	}, [
@@ -613,6 +626,7 @@ export function RefundOrderForm({ order }: Props) {
 		router,
 		t,
 		dp,
+		format,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),
