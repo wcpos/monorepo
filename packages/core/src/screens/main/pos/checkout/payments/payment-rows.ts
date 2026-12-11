@@ -30,8 +30,16 @@ function sayRow(message: string, type: string, row: PaymentRow, { actor, orderCo
  * #4164). An offline record's row is its own, said when the till journaled it.
  */
 const said = new Set<string>();
-const once = (type: string, row: PaymentRow) =>
-	!said.has(`${type} ${row.id}`) && !!said.add(`${type} ${row.id}`);
+/** The race spans one claim lease (30 s): far more payments than a till takes in that time. */
+export const SAID_ROWS_KEPT = 500;
+const once = (type: string, row: PaymentRow) => {
+	const key = `${type} ${row.id}`;
+	if (said.has(key)) return false;
+	said.add(key);
+	// A Set iterates in insertion order: the oldest goes first (Greptile on #4164).
+	if (said.size > SAID_ROWS_KEPT) said.delete(said.values().next().value as string);
+	return true;
+};
 
 /** A new run, for tests: rows are said once per payment for the life of the app. */
 export function resetSaidRows(): void {

@@ -1,6 +1,6 @@
 import type { PaymentRow } from '@wcpos/order-math';
 
-import { sayPaymentRecorded, sayPaymentVoided } from './payment-rows';
+import { SAID_ROWS_KEPT, sayPaymentRecorded, sayPaymentVoided } from './payment-rows';
 
 const mockInfo = jest.fn();
 jest.mock('@wcpos/utils/logger', () => ({
@@ -42,4 +42,13 @@ it('an offline record keeps its own row beside the answer that later lands it', 
 		['payment.recorded-offline', 'p3'],
 		['payment.recorded', 'p3'],
 	]);
+});
+
+// Greptile on #4164: the race spans one claim lease (30 s), so only the newest rows are kept.
+it('keeps only the newest SAID_ROWS_KEPT rows: the oldest can be said again', () => {
+	for (let n = 0; n <= SAID_ROWS_KEPT; n++) sayPaymentVoided(row(`old-${n}`), facts);
+	mockInfo.mockClear();
+	sayPaymentVoided(row('old-0'), facts);
+	sayPaymentVoided(row(`old-${SAID_ROWS_KEPT}`), facts);
+	expect(types()).toEqual([['payment.voided', 'old-0']]);
 });
