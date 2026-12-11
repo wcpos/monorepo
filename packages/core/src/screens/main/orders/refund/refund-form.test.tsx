@@ -22,6 +22,7 @@ function mockWebProps({ testID, ...props }: any) {
 }
 
 let mockEnableRefundActions = false;
+let mockDecimalQty = false;
 let mockOnlineStatus = 'online-website-available';
 let mockSpacingUnit = 4;
 // The refund form's heads grow with their text (TableHead's own h-9 does not).
@@ -92,17 +93,19 @@ jest.mock('@wcpos/components/form', () => ({
 }));
 
 // FormInput is mocked; its keypad fields never render. The custom amount renders a plain input, and
-// the count fields render too, addressed by their field name.
+// the count and quantity fields render too, addressed by their field name.
 jest.mock('../../components/amount-field', () => ({
 	AmountField: () => null,
 	FormAmountField: ({ testID, name, kind, onChange, disabled, ...props }: any) => {
-		const id = testID ?? (kind === 'count' ? name : undefined);
+		const numeric = kind === 'count' || kind === 'quantity';
+		const id = testID ?? (numeric ? name : undefined);
 		return id ? (
 			<input
 				data-testid={id}
+				data-kind={kind}
 				disabled={disabled}
 				aria-labelledby={props['aria-labelledby']}
-				onChange={(e) => onChange(kind === 'count' ? Number(e.target.value) : e.target.value)}
+				onChange={(e) => onChange(numeric ? Number(e.target.value) : e.target.value)}
 			/>
 		) : null;
 	},
@@ -280,6 +283,10 @@ jest.mock('../../../../contexts/translations', () => ({
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({
 		store: {
+			decimal_qty$: {
+				getValue: () => mockDecimalQty,
+				subscribe: () => ({ unsubscribe() {} }),
+			},
 			wc_price_decimals$: {
 				getValue: () => 2,
 				subscribe: () => ({ unsubscribe() {} }),
@@ -317,6 +324,7 @@ describe('RefundOrderForm', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		mockEnableRefundActions = false;
+		mockDecimalQty = false;
 		mockOnlineStatus = 'online-website-available';
 		mockSpacingUnit = 4;
 	});
@@ -945,6 +953,72 @@ describe('RefundOrderForm', () => {
 					expect.objectContaining({ refundDestination: 'cash' })
 				)
 			);
+		});
+
+		describe('decimal quantities', () => {
+			const lineOrder = {
+				...order,
+				payment_method: 'pos_cash',
+				refunds: [],
+				line_items: [
+					{ id: 81, name: 'Rope', quantity: 1.5, total: '4.95', total_tax: '0.00', taxes: [] },
+				],
+			};
+			beforeEach(() => {
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data: [], headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			});
+
+			it('posts a fractional refund quantity when the store sells decimal quantities', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '1.65',
+							lineItems: [expect.objectContaining({ id: 81, quantity: 0.5 })],
+						})
+					)
+				);
+			});
+
+			it('refuses a fractional refund quantity when the store does not sell decimal quantities', async () => {
+				mockDecimalQty = false;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				const confirm = screen.queryByTestId('confirm-process-refund-button');
+				if (confirm)
+					await act(async () => {
+						fireEvent.click(confirm);
+					});
+				await waitFor(() => expect(mockRefundCall).not.toHaveBeenCalled());
+			});
+
+			it('shows a fractional line with the decimal quantity field', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const row = (await screen.findByText('Rope')).closest('tr') as HTMLElement;
+				expect(await within(row).findByText('1.5')).toBeInTheDocument();
+				expect(screen.getByTestId('line_items.0.refund_qty')).toHaveAttribute(
+					'data-kind',
+					'quantity'
+				);
+			});
 		});
 
 		describe('record only', () => {

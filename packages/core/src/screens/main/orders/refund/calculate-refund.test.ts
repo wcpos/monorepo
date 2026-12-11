@@ -10,6 +10,26 @@ import {
 } from './calculate-refund';
 
 describe('calculateLineItemRefund', () => {
+	it('refunds one unit of a fractional line in proportion', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.95',
+			taxes: [],
+			refundQty: 1,
+		});
+		expect(result.refund_total).toBe('3.30');
+	});
+
+	it('refunds a fractional quantity in proportion', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.95',
+			taxes: [],
+			refundQty: 0.5,
+		});
+		expect(result.refund_total).toBe('1.65');
+	});
+
 	it('a returned line (quantity −1) refunds nothing: its money went back inside the sale', () => {
 		expect(
 			calculateLineItemRefund({
