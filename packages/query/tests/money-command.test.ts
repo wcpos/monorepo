@@ -12,6 +12,7 @@ import type { StoreDatabase } from '@wcpos/database';
 import * as moneyAnswer from '../src/mutations/money-answer';
 import {
 	answerAdopted,
+	answeredBefore,
 	MoneyCommandError,
 	moneyCommandPoster,
 	recoverMoneyCommands,
@@ -1567,7 +1568,10 @@ describe('defer: a record journaled offline (ADR 0040 Decided 1)', () => {
 		expect(await recover()).toEqual([
 			{
 				orderUuid: 'order',
-				answers: [],
+				// The record answered before the refusal is settled: its answer is returned with it.
+				answers: [
+					{ kind: 'record', data: expect.objectContaining({ payment: expect.anything() }) },
+				],
 				refused: { code: 'wcpos_invalid_transition', row: null, summary: null },
 			},
 		]);
@@ -1605,6 +1609,72 @@ describe('Try again: resendOpenCommands', () => {
 	it('an error no re-send answered reads no command', () => {
 		expect(refusedCommand(new Error('x'))).toBeNull();
 		expect(refusedCommand({ response: { status: 409 } })).toBeNull();
+		expect(answeredBefore(new Error('x'))).toEqual([]);
+	});
+
+	// Greptile on #4159: a void answered before a later re-send threw is mirrored and settled, so a
+	// later Try again never re-sends it; its answer rides the error for the caller to land.
+	it('a re-send that throws carries the answers re-sent before it', async () => {
+		store.modes = ['lose'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post
+			.mockImplementationOnce(answer)
+			.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition'));
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(refusedCommand(error)).toMatchObject({ kind: 'void', target: 'leg-2' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({
+					payment: expect.objectContaining({ id: 'leg-1', status: 'voided' }),
+				}),
+			},
+		]);
+	});
+
+	// Greptile on #4163: a later failure that is not the store's (its mirror threw) carries them too.
+	it('a re-send whose mirror throws carries the answers re-sent before it', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const original = moneyAnswer.mirrorMoneyAnswer;
+		jest.spyOn(moneyAnswer, 'mirrorMoneyAnswer').mockImplementation(async (...args) => {
+			if (args[2].payment?.id === 'leg-2') throw new Error('mirror failed');
+			return original(...args);
+		});
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(error).toMatchObject({ message: 'mirror failed' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+			},
+		]);
+	});
+
+	// Greptile on #4164: the store-session recovery returns them too, refused or not.
+	it('the recovery returns the answers re-sent before a re-send that threw', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post.mockImplementationOnce(answer).mockRejectedValueOnce(new Error('Network Error'));
+		expect(await recover()).toEqual([
+			{
+				orderUuid: 'order',
+				answers: [
+					{
+						kind: 'void',
+						data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+					},
+				],
+			},
+		]);
 	});
 
 	it('a retired route is never re-sent', async () => {
