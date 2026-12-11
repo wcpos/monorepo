@@ -633,6 +633,44 @@ describe('useTenderFlow', () => {
 		});
 	});
 
+	// The poster journals a void as sent before it posts: the cashier's own cancel in flight is not
+	// an unanswered command (live, 2026-12-11: the Try again notice flashed on every cancel).
+	it.each(['cancelPayment', 'cancelOnePayment'] as const)(
+		'%s in flight is not unanswered while its void is sent',
+		async (command) => {
+			mockPayload.meta_data = withLedger([], [payment({ id: 'b' })]);
+			let answer!: (value: { rows: never[]; failed: never[] }) => void;
+			mockVoidPayments.mockImplementationOnce(() => {
+				mockGate$.next(true);
+				return new Promise((resolve) => (answer = resolve));
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			let pending!: Promise<void>;
+			act(() => {
+				pending = result.current.commands[command]('b');
+			});
+			await waitFor(() => expect(mockVoidPayments).toHaveBeenCalledTimes(1));
+			expect(result.current.unansweredCommand).toBe(false);
+			await act(async () => {
+				mockGate$.next(false);
+				answer({ rows: [], failed: [] });
+				await pending;
+			});
+			expect(result.current.unansweredCommand).toBe(false);
+		}
+	);
+
+	it('a void whose answer never came still reads unanswered once the press ends', async () => {
+		mockVoidPayments.mockImplementationOnce(async () => {
+			mockGate$.next(true);
+			return { rows: [], failed: [{ paymentId: 'payment-1', message: 'timeout', refused: false }] };
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelPayment());
+		expect(result.current.unansweredCommand).toBe(true);
+		expect(result.current.tiles).toEqual([]);
+	});
+
 	// R11: the tender's commands share one busy gate, held while the command is in flight.
 	it.each([
 		['retryCommand', mockResend, []],
