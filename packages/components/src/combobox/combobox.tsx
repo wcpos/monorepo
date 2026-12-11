@@ -285,6 +285,7 @@ function ComboboxList({
 				data={filteredData}
 				estimatedItemSize={estimatedItemSize}
 				parentProps={{ style: { flexGrow: 1, flexShrink: 1, flexBasis: 0 } }}
+				ListEmptyComponent={ListEmptyComponent}
 				{...restVirtualizedListProps}
 			/>
 		</VirtualizedListPrimitive.Root>
