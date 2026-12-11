@@ -424,7 +424,7 @@ export function RefundOrderForm({ order }: Props) {
 			name={`line_items.${index}.refund_qty`}
 			render={({ field: qtyField }) => (
 				<FormAmountField
-					kind="quantity"
+					kind={decimalQty ? 'quantity' : 'count'}
 					live
 					{...qtyField}
 					disabled={linesLocked}

@@ -10,6 +10,28 @@ import {
 } from './calculate-refund';
 
 describe('calculateLineItemRefund', () => {
+	it('refunds tax in proportion on a fractional line', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.09',
+			taxes: [{ id: 1, total: '0.86' }],
+			refundQty: 0.5,
+		});
+		expect(result.refund_total).toBe('1.36');
+		expect(result.refund_tax).toEqual([{ id: 1, refund_total: '0.29' }]);
+	});
+
+	it('refunds one unit with tax on a fractional line', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.09',
+			taxes: [{ id: 1, total: '0.86' }],
+			refundQty: 1,
+		});
+		expect(result.refund_total).toBe('2.73');
+		expect(result.refund_tax).toEqual([{ id: 1, refund_total: '0.57' }]);
+	});
+
 	it('refunds one unit of a fractional line in proportion', () => {
 		const result = calculateLineItemRefund({
 			quantity: 1.5,
@@ -384,6 +406,46 @@ describe('formatRefundUnitPrice', () => {
 });
 
 describe('computeRemainingRefundQuantity', () => {
+	it('rounds away float drift: 0.3 after 0.1 and 0.1 leaves 0.1', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 82,
+				quantity: 0.3,
+				refunds: [0.1, 0.1].map((quantity) => ({ line_items: [{ id: 82, quantity }] })),
+			})
+		).toBe(0.1);
+	});
+
+	it('rounds away float drift: 0.7 after 0.1 and 0.2 leaves 0.4', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 82,
+				quantity: 0.7,
+				refunds: [0.1, 0.2].map((quantity) => ({ line_items: [{ id: 82, quantity }] })),
+			})
+		).toBe(0.4);
+	});
+
+	it('rounds away float drift: 1.2 after three 0.3 refunds leaves 0.3', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 83,
+				quantity: 1.2,
+				refunds: [0.3, 0.3, 0.3].map((quantity) => ({ line_items: [{ id: 83, quantity }] })),
+			})
+		).toBe(0.3);
+	});
+
+	it('leaves whole quantities unchanged: 3 after 1 leaves 2', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 83,
+				quantity: 3,
+				refunds: [{ line_items: [{ id: 83, quantity: 1 }] }],
+			})
+		).toBe(2);
+	});
+
 	it('subtracts previously refunded quantities for the same line item', () => {
 		expect(
 			computeRemainingRefundQuantity({
