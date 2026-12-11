@@ -752,7 +752,13 @@ export function useTenderFlow(
 				notMirrored,
 			};
 			const result = await landAnswer(answer, deps, remainingMinor).finally(
-				() => answer.kind === 'recorded' && tenderRecorded(answer.row, answer.via)
+				// A row made offline wrote its row when journaled: its later answer is the same payment.
+				() =>
+					answer.kind === 'recorded' &&
+					tenderRecorded(
+						answer.row,
+						answer.via === 'online' && answer.row.recorded_offline ? undefined : answer.via
+					)
 			);
 			presentLanded(result);
 		},
