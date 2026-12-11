@@ -661,8 +661,11 @@ export function useTenderFlow(
 		]
 	);
 
+	// The payments this tender landed itself: its own paths re-plan them (`seenLive` skips them).
+	const landedHere = React.useRef(new Set<string>());
 	const tenderRecorded = React.useCallback(
 		(row: PaymentRow, via?: 'online' | 'offline') => {
+			landedHere.current.add(row.id);
 			if (via) {
 				logger.info('Manual payment recorded', {
 					actor,
@@ -682,7 +685,8 @@ export function useTenderFlow(
 	);
 	/** A payment the store voided, its answer first time or through Try again: its row. */
 	const paymentVoided = React.useCallback(
-		(row: PaymentRow) =>
+		(row: PaymentRow) => {
+			landedHere.current.add(row.id);
 			logger.info('Payment voided', {
 				actor,
 				terminal: { operationId: row.id },
@@ -693,7 +697,8 @@ export function useTenderFlow(
 					amount: row.amount,
 					method: row.method_id,
 				},
-			}),
+			});
+		},
 		[actor, orderContext]
 	);
 	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */
@@ -708,6 +713,36 @@ export function useTenderFlow(
 		},
 		[splitting, t, actor, orderContext]
 	);
+	/**
+	 * The ledger can change under an open tender: the session's recovery lands a void or a record
+	 * this tender did not send, or another till does. Its split follows, as after its own (no
+	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
+	 * change made while one runs is not this; a terminal leg's capture is its service's.
+	 */
+	const seenLive = React.useRef(liveRows);
+	React.useEffect(() => {
+		const before = seenLive.current;
+		seenLive.current = liveRows;
+		if (before === liveRows || busyNow()) return;
+		const elsewhere = ({ id }: PaymentRow) => !landedHere.current.has(id);
+		const voided = before.filter(
+			(leg) => elsewhere(leg) && rows.some((row) => row.id === leg.id && row.status === 'voided')
+		);
+		const added = liveRows.filter(
+			(row) =>
+				elsewhere(row) && row.capture_mode === 'manual' && !before.some(({ id }) => id === row.id)
+		);
+		if (voided.length === 0 && added.length === 0) return;
+		void (async () => {
+			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
+			if (voided.length > 0)
+				await sweepDeadRounding(storeDB, order, dp, (changes) =>
+					recordLedger(order, changes)
+				).catch(() => undefined);
+			for (const { id } of voided) await splitting.legVoided(id);
+			for (const row of added) splitting.legRecorded(row);
+		})();
+	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(

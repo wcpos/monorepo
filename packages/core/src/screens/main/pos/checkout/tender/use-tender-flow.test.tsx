@@ -2410,6 +2410,37 @@ describe('useTenderFlow', () => {
 		expect(result.current.state.entryMinor).toBe(2398);
 	});
 
+	// Live pass on main (orders 374606/374607): the session's recovery voided a leg while this
+	// checkout was open; the pane kept "Take $14.00 · $4.00 left" over a ledger owing $18.00.
+	describe('a ledger change this tender did not make', () => {
+		const leg = payment({ id: 'a', amount: '9.00', tendered: null });
+		it('a leg voided elsewhere re-plans the open checkout over what is left, with no toast', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			expect(result.current.state.entryMinor).toBe(900);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+			expect(mockInfo.mock.calls.filter(([, options]) => options?.showToast)).toEqual([]);
+		});
+
+		it('a record landed elsewhere re-plans the open checkout over what is left', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			expect(result.current.state.entryMinor).toBe(1800);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(900);
+		});
+	});
+
 	it('cancelOnePayment leaves a typed amount alone (CodeRabbit on #3405)', async () => {
 		const first = payment({ id: 'a', amount: '10.00', tendered: null });
 		mockPayload.meta_data = withLedger([], [first]);
