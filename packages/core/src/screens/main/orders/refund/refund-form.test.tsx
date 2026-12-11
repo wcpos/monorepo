@@ -1049,7 +1049,9 @@ describe('RefundOrderForm', () => {
 					const row = screen.getByText('Twine').closest('tr') as HTMLElement;
 					expect(within(row).getByText('0.1')).toBeInTheDocument();
 				});
-				fireEvent.change(qty, { target: { value: '0.1' } });
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.1' },
+				});
 				await labelReads('orders.submit_refund_cash:€1.00');
 				fireEvent.click(processButton());
 				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
@@ -1091,7 +1093,9 @@ describe('RefundOrderForm', () => {
 					const row = screen.getByText('Cord').closest('tr') as HTMLElement;
 					expect(within(row).getByText('0.3')).toBeInTheDocument();
 				});
-				fireEvent.change(qty, { target: { value: '0.300001' } });
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.300001' },
+				});
 				fireEvent.click(processButton());
 				const confirm = screen.queryByTestId('confirm-process-refund-button');
 				if (confirm)
@@ -1100,7 +1104,9 @@ describe('RefundOrderForm', () => {
 					});
 				expect(mockRefundCall).not.toHaveBeenCalled();
 				expect(screen.getByTestId('refund-confirm-dialog')).toHaveAttribute('data-open', 'false');
-				fireEvent.change(qty, { target: { value: '0.3' } });
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.3' },
+				});
 				await labelReads('orders.submit_refund_cash:€3.00');
 				fireEvent.click(processButton());
 				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
