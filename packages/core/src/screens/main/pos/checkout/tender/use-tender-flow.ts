@@ -97,6 +97,7 @@ import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { roundingFee } from '../payments/rounding-fee';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
+import { sayPaymentRecorded, sayPaymentVoided } from '../payments/payment-rows';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
 import { useGatewayPayment } from '../payments/use-gateway-payment';
 import {
@@ -661,37 +662,14 @@ export function useTenderFlow(
 
 	const tenderRecorded = React.useCallback(
 		(row: PaymentRow, via?: 'online' | 'offline') => {
-			if (via) {
-				logger.info('Manual payment recorded', {
-					actor,
-					terminal: { operationId: row.id },
-					context: {
-						...orderContext,
-						type: via === 'offline' ? 'payment.recorded-offline' : 'payment.recorded',
-						paymentId: row.id,
-						amount: row.amount,
-						method: row.method_id,
-					},
-				});
-			}
+			if (via) sayPaymentRecorded(row, via, { actor, orderContext });
 			splitting.legRecorded(row);
 		},
 		[actor, orderContext, splitting]
 	);
 	/** A payment the store voided, its answer first time or through Try again: its row. */
 	const paymentVoided = React.useCallback(
-		(row: PaymentRow) =>
-			logger.info('Payment voided', {
-				actor,
-				terminal: { operationId: row.id },
-				context: {
-					...orderContext,
-					type: 'payment.voided',
-					paymentId: row.id,
-					amount: row.amount,
-					method: row.method_id,
-				},
-			}),
+		(row: PaymentRow) => sayPaymentVoided(row, { actor, orderContext }),
 		[actor, orderContext]
 	);
 	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */

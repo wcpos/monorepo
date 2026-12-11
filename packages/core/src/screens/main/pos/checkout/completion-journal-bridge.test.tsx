@@ -317,6 +317,60 @@ it('re-sends unanswered money commands at start, before replaying, and finishes 
 	expect(mockCatchUp).not.toHaveBeenCalled();
 });
 
+// A record or void the store-session recovery re-sent and the store answered writes the row the
+// press writes for it, and no toast: no cashier asked. An offline record wrote its row at the till.
+it('a record and a void the recovery answered write the rows the press writes, with no toast', async () => {
+	mockContext = { ...mockContext, actor: { id: '7', name: 'Pat' } };
+	const row = (id: string, status: string, recorded_offline = false) => ({
+		id,
+		status,
+		amount: '9.00',
+		method_id: 'pos_cash',
+		order_id: 42,
+		recorded_offline,
+	});
+	const order = { status: 'pos-partial' };
+	mockRecover.mockResolvedValue([
+		{
+			orderUuid: 'order',
+			answers: [
+				{ kind: 'record', data: { payment: row('r1', 'captured'), order } },
+				{ kind: 'record', data: { payment: row('r2', 'captured', true), order } },
+				{ kind: 'void', data: { payment: row('v1', 'voided'), order } },
+				{ kind: 'void', data: { payment: row('v2', 'captured'), order } },
+			],
+		},
+	]);
+	const rows = () =>
+		mockInfo.mock.calls.filter(([, options]) =>
+			['payment.recorded', 'payment.recorded-offline', 'payment.voided'].includes(
+				options?.context?.type
+			)
+		);
+	render(<SaleCompletionBridge />);
+	await waitFor(() => expect(rows()).toHaveLength(2));
+	await drain();
+	const said = (message: string, id: string, type: string) => [
+		message,
+		{
+			actor: { id: '7', name: 'Pat' },
+			terminal: { operationId: id },
+			context: {
+				orderId: 42,
+				orderUUID: 'order',
+				type,
+				paymentId: id,
+				amount: '9.00',
+				method: 'pos_cash',
+			},
+		},
+	];
+	expect(rows()).toEqual([
+		said('Manual payment recorded', 'r1', 'payment.recorded'),
+		said('Payment voided', 'v1', 'payment.voided'),
+	]);
+});
+
 it('a reconnect re-sends what the outage left unanswered and finishes only the orders it answered', async () => {
 	mockOnline = 'offline';
 	await record('order');
