@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pressing Confirm twice quickly on a refund no longer makes two refunds (#4155).
 - On a store without Pro, a refund link opens the Orders screen's upgrade page instead of a refund form the store cannot use (#4155).
 - A refund on an order shows the cashier's name instead of a user number, and the refund message shows the amount with its currency (#4155).
+- On a store that allows decimal quantities, a refund accepts a decimal quantity, for example 0.5, and a line with a decimal quantity no longer shows its quantity rounded down (#4169).
 - "In the drawer" no longer counts a refund as cash when it was made against a card payment taken outside the session, for example through the Store checkout tab or on an earlier day (#4160).
 - A cashier who voids an order the store already has no longer gets a permission error in the Logs or a Health warning; the order is cancelled on the store as before (#4158).
 - When the store did not answer a void and Try again then voids the payment, the till now confirms it, logs Payment voided, and plans the next payment over what is left (#4159).
