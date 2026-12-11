@@ -110,6 +110,14 @@ describe('event registry', () => {
 		expect(label('payment.recorded-offline')).toBe('Took a payment while offline');
 	});
 
+	// The tender flow writes payment.cancelled for whichever leg the cashier
+	// cancels — cash, card or terminal — so the row title names no method.
+	it('titles a cancelled payment without naming a payment method', () => {
+		const label = registry.find(({ type }) => type === 'payment.cancelled')?.label;
+		expect(label).toBeTruthy();
+		expect(label).not.toMatch(/\b(card|cash|terminal|reader)\b/i);
+	});
+
 	it('describes existence reconciliation as a deletion audit', () => {
 		expect(registry.find(({ type }) => type === 'coverage.existence-reconcile')?.label).toBe(
 			'Checked this device for records deleted on your store'

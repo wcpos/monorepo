@@ -763,7 +763,7 @@ export const EVENT_LABELS: Record<SyncEventType, EventLabelEntry> = {
 		type: 'payment.cancelled',
 		domain: 'CHECKOUT',
 		key: 'health.logs.event.payment_cancelled',
-		label: 'Cashier cancelled a card payment',
+		label: 'Cashier cancelled a payment',
 		introducedIn: '2.0.0',
 	},
 	'payment.captured': {
