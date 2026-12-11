@@ -721,6 +721,8 @@ export function useTenderFlow(
 	 * share or pick the cashier entered is theirs: only an untouched entry is re-planned.
 	 */
 	const seenLive = React.useRef(liveRows);
+	// Read after the sweep's await: the cashier may have typed meanwhile (Codex on #4166).
+	const untouchedNow = React.useRef(true);
 	React.useEffect(() => {
 		const before = seenLive.current;
 		seenLive.current = liveRows;
@@ -749,11 +751,14 @@ export function useTenderFlow(
 				await sweepDeadRounding(storeDB, order, dp, (changes) =>
 					recordLedger(order, changes)
 				).catch(() => undefined);
-			if (!untouched) return;
+			if (!untouched || !untouchedNow.current) return;
 			for (const { id } of voided) await splitting.legVoided(id);
 			for (const row of added) splitting.legRecorded(row);
 		})();
 	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, state, picked]);
+	React.useEffect(() => {
+		untouchedNow.current = !state.entryDirty && Object.keys(picked).length === 0;
+	}, [state.entryDirty, picked]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(

@@ -2460,6 +2460,25 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.entryMinor).toBe(1800);
 		});
 
+		// Codex on #4166: the cashier can type while the outside void's rounding sweep runs.
+		it('an amount typed while an outside void is swept is kept', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 500 }));
+			await act(async () => release(new Set()));
+			expect(result.current.state.entryMinor).toBe(500);
+		});
+
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
 		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
 			mockPayload = { id: 42, total: '18.00', meta_data: [] };
