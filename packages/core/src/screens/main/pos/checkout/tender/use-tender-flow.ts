@@ -661,8 +661,11 @@ export function useTenderFlow(
 		]
 	);
 
+	// The payments this tender landed itself: its own paths re-plan them (`seenLive` skips them).
+	const landedHere = React.useRef(new Set<string>()); // `${'recorded' | 'voided'} ${row id}`
 	const tenderRecorded = React.useCallback(
 		(row: PaymentRow, via?: 'online' | 'offline') => {
+			landedHere.current.add(`recorded ${row.id}`);
 			if (via) {
 				logger.info('Manual payment recorded', {
 					actor,
@@ -682,7 +685,8 @@ export function useTenderFlow(
 	);
 	/** A payment the store voided, its answer first time or through Try again: its row. */
 	const paymentVoided = React.useCallback(
-		(row: PaymentRow) =>
+		(row: PaymentRow) => {
+			landedHere.current.add(`voided ${row.id}`);
 			logger.info('Payment voided', {
 				actor,
 				terminal: { operationId: row.id },
@@ -693,7 +697,8 @@ export function useTenderFlow(
 					amount: row.amount,
 					method: row.method_id,
 				},
-			}),
+			});
+		},
 		[actor, orderContext]
 	);
 	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */
@@ -708,6 +713,57 @@ export function useTenderFlow(
 		},
 		[splitting, t, actor, orderContext]
 	);
+	/**
+	 * The ledger can change under an open tender: the session's recovery lands a void or a record
+	 * this tender did not send, or another till does. Its split follows, as after its own (no
+	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
+	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
+	 * share or pick the cashier entered is theirs: only an untouched entry is re-planned.
+	 */
+	const seenLive = React.useRef(liveRows);
+	// Read after the sweep's await: the cashier may have typed meanwhile (Codex on #4166).
+	const untouchedNow = React.useRef(true);
+	React.useEffect(() => {
+		const before = seenLive.current;
+		seenLive.current = liveRows;
+		if (before === liveRows || busyNow()) return;
+		const elsewhere = (change: string, { id }: PaymentRow) =>
+			!landedHere.current.has(`${change} ${id}`);
+		const voided = before.filter(
+			(leg) =>
+				elsewhere('voided', leg) && rows.some((row) => row.id === leg.id && row.status === 'voided')
+		);
+		const added = liveRows.filter(
+			(row) =>
+				elsewhere('recorded', row) &&
+				row.capture_mode === 'manual' &&
+				!before.some(({ id }) => id === row.id)
+		);
+		const untouched =
+			!state.entryDirty &&
+			state.extraMinor === null &&
+			state.entryMode === 'money' &&
+			Object.keys(picked).length === 0;
+		if (voided.length === 0 && added.length === 0) return;
+		void (async () => {
+			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
+			if (voided.length > 0)
+				await sweepDeadRounding(storeDB, order, dp, (changes) =>
+					recordLedger(order, changes)
+				).catch(() => undefined);
+			if (!untouched || !untouchedNow.current) return;
+			for (const { id } of voided) await splitting.legVoided(id);
+			// Each as it stands now: one voided while the sweep ran is not counted (Codex on #4166).
+			const now = readLedger(order.getLatest().payload.meta_data);
+			for (const { id } of added) {
+				const row = now.find((candidate) => candidate.id === id);
+				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
+			}
+		})();
+	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, state, picked]);
+	React.useEffect(() => {
+		untouchedNow.current = !state.entryDirty && Object.keys(picked).length === 0;
+	}, [state.entryDirty, picked]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(

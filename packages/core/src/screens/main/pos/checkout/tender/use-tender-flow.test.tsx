@@ -2410,6 +2410,141 @@ describe('useTenderFlow', () => {
 		expect(result.current.state.entryMinor).toBe(2398);
 	});
 
+	// Live pass on main (orders 374606/374607): the session's recovery voided a leg while this
+	// checkout was open; the pane kept "Take $14.00 · $4.00 left" over a ledger owing $18.00.
+	describe('a ledger change this tender did not make', () => {
+		const leg = payment({ id: 'a', amount: '9.00', tendered: null });
+		it('a leg voided elsewhere re-plans the open checkout over what is left, with no toast', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			expect(result.current.state.entryMinor).toBe(900);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+			expect(mockInfo.mock.calls.filter(([, options]) => options?.showToast)).toEqual([]);
+		});
+
+		it('a record landed elsewhere re-plans the open checkout over what is left', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			expect(result.current.state.entryMinor).toBe(1800);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(900);
+		});
+
+		// Greptile on #4166: a payment this tender recorded can still be voided elsewhere.
+		it('a leg this tender recorded, then voided elsewhere, re-plans the open checkout', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			mockRecordManualPayment.mockImplementationOnce(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				return { ...recorded, row: leg };
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 900 }));
+			await act(async () => result.current.commands.takeTender());
+			rerender();
+			expect(result.current.state.entryMinor).toBe(900);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		// Codex on #4166: the cashier can type while the outside void's rounding sweep runs.
+		it('an amount typed while an outside void is swept is kept', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 500 }));
+			await act(async () => release(new Set()));
+			expect(result.current.state.entryMinor).toBe(500);
+		});
+
+		// Codex on #4166: a record landing while the void's paid-units stamp is written is not undone.
+		it('a void re-plans over the ledger as it is once its stamp is written', async () => {
+			let release!: () => void;
+			mockLocalPatch.mockImplementationOnce(
+				() => new Promise((resolve) => (release = () => resolve({ document: order })))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			const voided = { ...leg, status: 'voided' as const };
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+				rerender();
+			});
+			const four = payment({ id: 'b', amount: '4.00', tendered: null });
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, four]) };
+				rerender();
+			});
+			await act(async () => release());
+			expect(result.current.balanceMinor).toBe(1400);
+			expect(result.current.state.entryMinor).toBe(1400);
+		});
+
+		// Codex on #4166: a payment that lands with a void and is voided before the sweep finishes.
+		it('a record voided again before the outside void is swept is not counted', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			const four = payment({ id: 'b', amount: '4.00', tendered: null });
+			const voided = { ...leg, status: 'voided' as const };
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, four]) };
+				rerender();
+			});
+			await act(async () => {
+				mockPayload = {
+					...mockPayload,
+					meta_data: withLedger([], [voided, { ...four, status: 'voided' as const }]),
+				};
+				rerender();
+			});
+			await act(async () => release(new Set()));
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
+		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 500 }));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(500);
+		});
+	});
+
 	it('cancelOnePayment leaves a typed amount alone (CodeRabbit on #3405)', async () => {
 		const first = payment({ id: 'a', amount: '10.00', tendered: null });
 		mockPayload.meta_data = withLedger([], [first]);
