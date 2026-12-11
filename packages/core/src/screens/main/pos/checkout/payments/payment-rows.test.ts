@@ -28,15 +28,18 @@ it('a record the store took is one payment.recorded row, whichever sender says i
 	]);
 });
 
-it('an offline record keeps its own row beside the answer that later lands it, and voids are not deduplicated', () => {
+// Codex on #4164: a void the recovery replayed after the tender's claim lapsed is landed by both.
+it('a void the store applied is one payment.voided row, whichever sender says it first', () => {
+	sayPaymentVoided(row('v1'), facts);
+	sayPaymentVoided(row('v1'), facts);
+	expect(types()).toEqual([['payment.voided', 'v1']]);
+});
+
+it('an offline record keeps its own row beside the answer that later lands it', () => {
 	sayPaymentRecorded(row('p3'), 'offline', facts);
 	sayPaymentRecorded(row('p3'), 'online', facts);
-	sayPaymentVoided(row('p3'), facts);
-	sayPaymentVoided(row('p3'), facts);
 	expect(types()).toEqual([
 		['payment.recorded-offline', 'p3'],
 		['payment.recorded', 'p3'],
-		['payment.voided', 'p3'],
-		['payment.voided', 'p3'],
 	]);
 });

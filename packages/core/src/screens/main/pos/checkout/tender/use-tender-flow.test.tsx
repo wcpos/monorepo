@@ -37,6 +37,7 @@ import {
 	TENDER_COMMIT_EVENT,
 } from '../../../../../extensions/actions';
 import { cashRounding } from '../cash-rounding-hook';
+import { resetSaidRows } from '../payments/payment-rows';
 import { useTerminalPaymentsService } from '../payments/server/use-terminal-payments-service';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
@@ -126,6 +127,8 @@ const mockStoreDB = {
 	addState: jest.fn(async () => mockReaderState),
 };
 beforeEach(() => {
+	// Each test is a new run: a payment id a test reuses is said again (`payment-rows`).
+	resetSaidRows();
 	mockGate$.next(false);
 	for (const key of Object.keys(mockReaderPreferences)) delete mockReaderPreferences[key];
 	mockReadersInUse.clear();
@@ -2481,6 +2484,8 @@ describe('useTenderFlow', () => {
 			]);
 			first.unmount();
 
+			// The same payment again, as its own run.
+			resetSaidRows();
 			mockInfo.mockClear();
 			mockPayload.meta_data = withLedger([], [leg]);
 			voidAnswered([voided]);

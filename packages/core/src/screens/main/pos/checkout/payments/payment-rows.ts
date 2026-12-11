@@ -24,24 +24,29 @@ function sayRow(message: string, type: string, row: PaymentRow, { actor, orderCo
 }
 
 /**
- * The records the store took that this run has said. The reconnect recovery can settle a record
- * the press still holds (between its retries, or before a late 2xx), and both land it: the first
- * says it, so one payment is one row (Codex, CodeRabbit on #4164).
+ * The rows this run has said, by type and payment. The reconnect recovery can settle a record or
+ * a void the tender still holds (between its retries, or before a late 2xx after its claim
+ * lapsed), and both land it: the first says it, so one payment is one row (Codex, CodeRabbit on
+ * #4164). An offline record's row is its own, said when the till journaled it.
  */
-const recordedSaid = new Set<string>();
+const said = new Set<string>();
+const once = (type: string, row: PaymentRow) =>
+	!said.has(`${type} ${row.id}`) && !!said.add(`${type} ${row.id}`);
+
+/** A new run, for tests: rows are said once per payment for the life of the app. */
+export function resetSaidRows(): void {
+	said.clear();
+}
 
 /** A manual payment the store took (or the till journaled offline): its one Logs row. */
 export const sayPaymentRecorded = (row: PaymentRow, via: 'online' | 'offline', facts: RowFacts) => {
-	if (via === 'online' && recordedSaid.has(row.id)) return;
-	if (via === 'online') recordedSaid.add(row.id);
-	sayRow(
-		'Manual payment recorded',
-		via === 'offline' ? 'payment.recorded-offline' : 'payment.recorded',
-		row,
-		facts
-	);
+	if (via === 'offline')
+		return sayRow('Manual payment recorded', 'payment.recorded-offline', row, facts);
+	if (once('payment.recorded', row))
+		sayRow('Manual payment recorded', 'payment.recorded', row, facts);
 };
 
 /** A payment the store voided: its one Logs row. */
-export const sayPaymentVoided = (row: PaymentRow, facts: RowFacts) =>
-	sayRow('Payment voided', 'payment.voided', row, facts);
+export const sayPaymentVoided = (row: PaymentRow, facts: RowFacts) => {
+	if (once('payment.voided', row)) sayRow('Payment voided', 'payment.voided', row, facts);
+};

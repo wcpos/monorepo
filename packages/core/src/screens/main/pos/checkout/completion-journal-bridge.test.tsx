@@ -23,6 +23,7 @@ import * as moneyJournal from '@wcpos/query/testing';
 
 import { createActionContext } from '../../../../extensions/actions';
 import { SaleCompletionBridge } from './completion-journal-bridge';
+import { resetSaidRows } from './payments/payment-rows';
 import * as owner from './sale-completion';
 
 import type { SaleContext } from './sale-completion';
@@ -148,6 +149,7 @@ const notCounted = async (times: number, uuid = 'order') => {
 };
 addRxPlugin(RxDBLocalDocumentsPlugin);
 beforeEach(async () => {
+	resetSaidRows();
 	mockTabOpen = true;
 	jest.resetAllMocks();
 	mockRecover.mockResolvedValue([]);
