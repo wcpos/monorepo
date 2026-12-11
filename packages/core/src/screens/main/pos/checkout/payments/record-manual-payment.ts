@@ -106,7 +106,13 @@ type InvalidReason =
 type RefusalReason = PaymentRowRefusal | OrderClosedRefusal;
 type Answered = { row: PaymentRow; order: OrderPaymentSummary | null };
 export type RecordManualPaymentOutcome =
-	| ({ kind: 'recorded'; via: 'online' | 'offline'; notMirrored: NotMirrored } & Answered)
+	| ({
+			kind: 'recorded';
+			via: 'online' | 'offline';
+			notMirrored: NotMirrored;
+			/** Another sender (the reconnect recovery) answered it, and wrote its Logs row. */
+			settledElsewhere?: true;
+	  } & Answered)
 	| ({ kind: 'refused'; reason: RefusalReason } & Answered)
 	| { kind: 'failed'; reason: 'provenance_save_failed' | 'offline_unavailable' }
 	/** Never dispatched (pre-flight failed, no revision, order changed): nothing reached the store. */
@@ -282,7 +288,14 @@ export async function recordManualPayment(
 					{ accepted: true }
 				);
 				const summary = settled.order ?? null;
-				return { kind: 'recorded', via: 'online', row: settled.row, order: summary, notMirrored };
+				return {
+					kind: 'recorded',
+					via: 'online',
+					row: settled.row,
+					order: summary,
+					notMirrored,
+					settledElsewhere: true,
+				};
 			}
 			// Refused before it left the till (the pre-flight failed, no revision, the order
 			// changed): nothing was sent, so it is terminal, never the unknown re-send path.

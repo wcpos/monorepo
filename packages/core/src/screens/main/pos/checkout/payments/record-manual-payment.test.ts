@@ -666,6 +666,13 @@ describe('recordManualPayment', () => {
 		expect(deps.raiseAttention).not.toHaveBeenCalled();
 	});
 
+	// Codex on #4164: the sender that settled it (the reconnect recovery) wrote its Logs row.
+	it('a retry whose record another sender settled says so, so the tender writes no second row', async () => {
+		const deps = createDeps();
+		const result = await settledElsewhere(deps, { ...mintedCard, status: 'captured' as const });
+		expect(result).toMatchObject({ kind: 'recorded', settledElsewhere: true });
+	});
+
 	// The judge reads a real balance, as for an ordinary 200: the resident's status and its
 	// ledger-derived figures, never the press's prediction (Codex r4543471493 on #3513).
 	it('a retry whose record another sender settled returns the resident summary as its order (POS-31A)', async () => {

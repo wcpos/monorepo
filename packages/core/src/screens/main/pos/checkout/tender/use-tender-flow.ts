@@ -727,8 +727,11 @@ export function useTenderFlow(
 				dp,
 				notMirrored,
 			};
+			// A record another sender settled was said by that sender: its leg lands, with no second row.
 			const result = await landAnswer(answer, deps, remainingMinor).finally(
-				() => answer.kind === 'recorded' && tenderRecorded(answer.row, answer.via)
+				() =>
+					answer.kind === 'recorded' &&
+					tenderRecorded(answer.row, answer.settledElsewhere ? undefined : answer.via)
 			);
 			presentLanded(result);
 		},

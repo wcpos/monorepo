@@ -566,6 +566,21 @@ describe('useTenderFlow', () => {
 	});
 
 	// A record answered on a sale another till reopened says so at the press, as Try again does.
+	// Codex on #4164: a record the reconnect recovery settled while the press retried was said by
+	// the recovery; the press lands it without a second row.
+	it('a record another sender settled lands with no second payment.recorded row', async () => {
+		mockRecordManualPayment.mockResolvedValue({ ...recorded, settledElsewhere: true });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockCompleteOrderFlow).toHaveBeenCalledWith(
+			expect.objectContaining({ source: 'manual', row: recorded.row }),
+			expect.anything()
+		);
+		expect(
+			mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+		).toEqual([]);
+	});
+
 	it('a record answered on a reopened sale says the sale was reopened elsewhere', async () => {
 		mockPayload.id = 42;
 		const reopened = { status: 'pos-open', balance: '0.00' };
