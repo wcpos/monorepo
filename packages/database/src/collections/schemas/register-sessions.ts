@@ -53,7 +53,8 @@ export const registerSessionsLiteral = {
 			default: null,
 		},
 		server_movement_ids: { type: 'array', items: { type: 'string' }, default: [] },
-		// Null means an older server omitted membership; an empty array is an empty snapshot.
+		// The orders the server's sales count counted (its leg orders from an older plugin). Null
+		// means an older server omitted membership; an empty array is an empty snapshot.
 		server_order_ids: { type: ['array', 'null'], items: { type: 'number' }, default: null },
 		server_ledger_row_ids: { type: ['array', 'null'], items: { type: 'string' }, default: null },
 		server_refund_ids: { type: ['array', 'null'], items: { type: 'number' }, default: null },
