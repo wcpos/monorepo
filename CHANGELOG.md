@@ -13,6 +13,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Typed product and variation search requires every typed word to match, in any order and in any of name, SKU, or barcode, short words included; pairs with the companion WCPOS plugin release.
 
+## [2.0.7] - unreleased
+
+### Fixed
+- On a store with prices entered with tax, a line moved to another tax rate keeps its price when you change its quantity, merge or split it, or coupons are applied again (#4130).
+- Merging or splitting a line from an order made outside the POS charges the right amount: a merged line no longer stays at one item's price, and a split no longer bills the whole line for each part (#4135).
+- On an order made outside the POS that has a coupon, changing a line no longer takes the coupon off twice, and the cart shows the line's price before the coupon, so a quick discount starts from the right price (#4140, #4143).
+- A product that is not taxed, on an order made outside the POS, no longer gains tax when you change its quantity, merge or split it (#4142).
+- Pressing Confirm twice quickly on a refund no longer makes two refunds (#4155).
+- On a store without Pro, a refund link opens the Orders screen's upgrade page instead of a refund form the store cannot use (#4155).
+- A refund on an order shows the cashier's name instead of a user number, and the refund message shows the amount with its currency (#4155).
+- On a store that allows decimal quantities, a refund accepts a decimal quantity, for example 0.5, and a line with a decimal quantity no longer shows its quantity rounded down (#4169).
+- "In the drawer" no longer counts a refund as cash when it was made against a card payment taken outside the session, for example through the Store checkout tab or on an earlier day (#4160).
+- A cashier who voids an order the store already has no longer gets a permission error in the Logs or a Health warning; the order is cancelled on the store as before (#4158).
+- When the store did not answer a void and Try again then voids the payment, the till now confirms it, logs Payment voided, and plans the next payment over what is left (#4159).
+- When Try again re-sends several payment changes and a later one fails, the ones the store already answered still take effect: a voided payment is confirmed and logged, and the next payment is planned over what is left (#4163).
+- A cancelled cash payment, or a cash payment the store did not answer, no longer reads as a card or terminal payment in the Logs (#4154).
+- A message from the store, for example that a coupon has expired, shows quotation marks instead of `&quot;` (#4156).
+- On the web, searching a drop-down list with no matches shows its "No results" row instead of an empty box (#4157).
+- A till in a browser tab that was hidden, for example next to wp-admin, checks its held carts as soon as the tab is shown again, so a held cart completed or cancelled on the store leaves the till straight away (#4151).
+- The cart quantity keypad's opening animation on the web starts from the size of the box it grows from (#4153).
+
 ## [2.0.6] - unreleased
 
 ### Fixed
