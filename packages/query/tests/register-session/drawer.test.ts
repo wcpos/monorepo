@@ -314,6 +314,72 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
+// Live, 2026-12-11: three cash sales beside voided and cancelled orders and a checkout draft read
+// "7 sales" where the store's session said 3. The store's rule (Session_Figures::facts): each
+// completion naming the session, or one sale for an order with a captured leg in it and no history.
+describe('counts sales by the store’s rule', () => {
+	const leg = (id: number, status: string) => ({
+		id: `leg-${id}`,
+		created_at_gmt: '2026-10-28T14:00:00',
+		updated_at_gmt: '2026-10-28T14:00:00',
+		session_id: 's1',
+		kind: 'cash',
+		method_id: 'cash',
+		status,
+		amount: '18',
+		refunded_amount: '0',
+		refunds: [],
+	});
+	const order = (id: number, status: string, meta: { key: string; value: unknown }[]) =>
+		engineOrder({
+			uuid: `order-${id}`,
+			id,
+			status,
+			date_modified_gmt: '2026-10-28T14:00:00',
+			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
+		});
+	const payments = (...rows: unknown[]) => ({
+		key: '_wcpos_payments',
+		value: { schema: 1, payments: rows },
+	});
+	const completions = (...sessions: string[]) => ({
+		key: '_wcpos_completions',
+		value: sessions.map((session, n) => ({ id: `c${n}`, n: n + 1, session })),
+	});
+	const session = async () => {
+		await engineDB.collections.orders.bulkInsert([
+			order(1, 'completed', [payments(leg(1, 'captured')), completions('s1')]),
+			order(2, 'completed', [payments(leg(2, 'captured')), completions('s1')]),
+			// Offline, before the store stamped its completion: one sale by its captured leg.
+			order(3, 'completed', [payments(leg(3, 'captured'))]),
+			order(4, 'cancelled', [payments(leg(4, 'voided'))]),
+			order(5, 'pos-open', [payments(leg(5, 'voided'))]),
+			order(6, 'cancelled', [payments(leg(6, 'voided'))]),
+			order(7, 'checkout-draft', []),
+			// Reopened and completed again in this session: the store counts it twice.
+			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
+		]);
+	};
+
+	it('with no store baseline: captured or completed here, never a void or a draft', async () => {
+		await insert();
+		await session();
+		const snapshot = await drawer();
+		expect(snapshot.salesCount).toBe(5);
+	});
+
+	it('beside the store baseline: what it counted plus the sales it has not seen', async () => {
+		await insert({
+			server_expected_at: '2026-10-28T15:00:00.000Z',
+			server_sales_count: 3,
+			server_order_ids: [1, 2, 3],
+		});
+		await session();
+		const snapshot = await drawer();
+		expect(snapshot.salesCount).toBe(5);
+	});
+});
+
 describe('unsynced, by the closure row’s rule', () => {
 	it.each([
 		['synced', 0],
