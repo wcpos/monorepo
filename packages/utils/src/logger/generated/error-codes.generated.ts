@@ -424,9 +424,9 @@ export const ERROR_CATALOGUE: Record<ErrorCode, CatalogueEntry> = {
 		symbol: 'PAYMENT_OUTCOME_UNKNOWN',
 		domain: 'PAYMENT',
 		severity: 'error',
-		actionHint: 'Check the terminal and provider dashboard before re-charging.',
+		actionHint: 'Do not take the payment again until you know whether it went through.',
 		dataSafety: 'outcome-unknown',
-		summary: 'WCPOS could not confirm whether the terminal charged the payment.',
+		summary: 'WCPOS could not confirm whether the payment went through.',
 	},
 	PAYMENT211: {
 		code: 'PAYMENT211',

@@ -121,6 +121,8 @@ const mockResend = jest.fn(
 );
 // The command a Try again refusal answered (query `refusedCommand`): none unless a test names one.
 const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
+// What a Try again answered before the re-send that threw (query `answeredBefore`): none by default.
+const mockAnsweredBefore = jest.fn((_error: unknown): unknown[] => []);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
 const mockStoreDB = {
@@ -435,6 +437,7 @@ jest.mock('@wcpos/query', () => ({
 	resendOpenCommands: (...args: Parameters<typeof import('@wcpos/query').resendOpenCommands>) =>
 		mockResend(...args),
 	refusedCommand: (error: unknown) => mockRefusedCommand(error),
+	answeredBefore: (error: unknown) => mockAnsweredBefore(error),
 }));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
@@ -2564,6 +2567,78 @@ describe('useTenderFlow', () => {
 			expect(result.current.balanceMinor).toBe(1800);
 			expect(result.current.state.entryMinor).toBe(1800);
 			expect(result.current.figures.entryAppliedMinor).toBe(result.current.figures.dueMinor);
+		});
+
+		// Greptile on #4159: void 1 answered, then void 2's re-send threw. Void 1 is settled, so no
+		// later Try again re-sends it: it lands now, and void 2's failure reads as it does alone.
+		it('a void answered before a later re-send threw still lands, and the failure reads as before', async () => {
+			const other = payment({ id: 'b', amount: '5.00', tendered: null });
+			const refusal = () =>
+				Object.assign(new Error('refused'), {
+					response: { status: 409, data: { code: 'wcpos_invalid_transition', message: 'No.' } },
+				});
+			const failing = async () => {
+				mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [leg, other]) };
+				mockResend.mockImplementationOnce(async () => {
+					mockPayload.meta_data = withLedger([], [voided, other]);
+					throw refusal();
+				});
+				mockRefusedCommand.mockReturnValueOnce({ kind: 'void', target: 'b', body: {} });
+				const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+				await act(async () => result.current.commands.retryCommand());
+				rerender();
+				return result;
+			};
+			await failing();
+			const alone = [...mockError.mock.calls, ...mockWarn.mock.calls];
+			expect(said()).toEqual([]);
+
+			jest.clearAllMocks();
+			mockAnsweredBefore.mockReturnValueOnce([
+				{ kind: 'void', data: { payment: voided, order: null } },
+			]);
+			const result = await failing();
+			expect(
+				said().map(([, options]) => [options.context.type, options.context.paymentId])
+			).toEqual([
+				['payment.voided', 'a'],
+				['payment.cancelled', 'a'],
+			]);
+			expect(result.current.state.entryMinor).toBe(result.current.balanceMinor);
+			expect([...mockError.mock.calls, ...mockWarn.mock.calls]).toEqual(alone);
+			expect(alone).toEqual([['No.', expect.objectContaining({ code: 'PAYMENT221' })]]);
+			// CodeRabbit on #4163: the failure is the last toast, never hidden behind "Payment cancelled".
+			const cancelled = mockInfo.mock.calls.findIndex(
+				([message]) => message === 'pos_checkout.payment_cancelled'
+			);
+			expect(mockInfo.mock.invocationCallOrder[cancelled]).toBeLessThan(
+				mockError.mock.invocationCallOrder[0]
+			);
+		});
+
+		it('a record answered before a later re-send threw is landed, and the failure is still said', async () => {
+			const row = payment({ id: 'r', amount: '50.00' });
+			const summary = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+			mockResend.mockImplementationOnce(async () => {
+				mockPayload.meta_data = withLedger([], [row]);
+				throw new Error('Network Error');
+			});
+			mockAnsweredBefore.mockReturnValueOnce([
+				{ kind: 'record', data: { payment: row, order: summary } },
+			]);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockCompleteOrderFlow).toHaveBeenCalledWith(
+				expect.objectContaining({ source: 'manual', via: 'online', row, order: summary }),
+				undefined
+			);
+			expect(
+				mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+			).toHaveLength(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.payment_unanswered',
+				expect.objectContaining({ code: 'PAYMENT201' })
+			);
 		});
 	});
 

@@ -211,7 +211,7 @@ async function acknowledge(
 		const outstanding =
 			local.pending_status && (sentAt === undefined || local.status_at !== sentAt);
 		const incoming = {
-			...server,
+			...pruneToSchemaProperties(doc.collection, server),
 			opened_at_gmt: isoGmt(server.opened_at_gmt ?? local.opened_at_gmt),
 		};
 		if (local.counted_float != null && incoming.counted_float === null)
@@ -226,7 +226,7 @@ async function acknowledge(
 			status_at: local.status_at,
 			approver_token: outstanding ? local.approver_token : null,
 			closure_id: local.closure_id ?? server.closure_id,
-			counted: outstanding || noCount(server.counted) ? local.counted : server.counted,
+			counted: (outstanding || noCount(server.counted) ? local.counted : server.counted) ?? null,
 			counting_by: server.counting_by,
 			counting_started_at_gmt: outstanding
 				? local.counting_started_at_gmt

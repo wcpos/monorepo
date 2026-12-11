@@ -117,6 +117,11 @@ export function refusedCommand(
 	const entry = error instanceof Error ? refusedEntries.get(error) : undefined;
 	return entry ? { kind: entry.kind, target: entry.target, body: entry.body } : null;
 }
+/** The answers a Try again re-sent and settled before the re-send that threw. */
+const answersBefore = new WeakMap<object, ResentCommand[]>();
+export function answeredBefore(error: unknown): ResentCommand[] {
+	return (error instanceof Error && answersBefore.get(error)) || [];
+}
 
 /** The cashier's approval is re-checked for the commands that move money on a total. */
 const APPROVED_KINDS = new Set<MoneyCommandKind>(['intent', 'submit', 'close']);
@@ -516,41 +521,47 @@ export async function resendOpenCommands(
 	// A crash leftover put nothing on the server. One a live poster holds is its pre-flight's,
 	// and stays (CodeRabbit 4332935302 on #2798).
 	await dropLeftovers(storeDB, orderUuid, scope, entries);
-	for (const entry of entries) {
-		if (phaseOf(entry) === 'unsent') continue;
-		const sent = await poster(entry.path, entry.body).catch(async (error: Error) => {
-			if (error.message === 'money_command_unclaimed') return null;
-			if (error instanceof Error) refusedEntries.set(error, entry);
-			// A definitive refusal settled its entry and says the resident's money is stale: the
-			// poster's settle runs the corrective refresh before the refusal propagates (Codex
-			// 4342609024 on #2831). The refusal is what the caller acts on, so a refresh that fails
-			// leaves the resident to the next adoption instead of replacing it.
-			await poster.settle().catch(() => undefined);
-			throw error;
-		});
-		// Settled since the snapshot by its own sender: nothing to replay (adversarial 2 on #2798).
-		if (!sent) continue;
-		const { data } = sent as { data: Record<string, unknown> };
-		// A replayed submit or cancel cannot carry the awaiting-customer stamp its first answer wrote
-		// or cleared (the stamp needs the press's destination and cashier); only the store's document
-		// does (Codex 4333124084 on #2798). So it settles only once the refresh run after the answer
-		// has adopted that document: a pull adopted while the re-send was in flight, or in the
-		// answer's own millisecond, does not count. A resident with a gateway's `pending` status and
-		// no stamp would read as a settled sale.
-		if (
-			(entry.kind === 'submit' || entry.kind === 'cancel') &&
-			!(await refreshAdopts(runtime, storeDB, orderUuid))
-		) {
-			await poster.abandon();
-			throw new Error('money_command_unconfirmed');
+	try {
+		for (const entry of entries) {
+			if (phaseOf(entry) === 'unsent') continue;
+			const sent = await poster(entry.path, entry.body).catch(async (error: Error) => {
+				if (error.message === 'money_command_unclaimed') return null;
+				if (error instanceof Error) refusedEntries.set(error, entry);
+				// A definitive refusal settled its entry and says the resident's money is stale: the
+				// poster's settle runs the corrective refresh before the refusal propagates (Codex
+				// 4342609024 on #2831). The refusal is what the caller acts on, so a refresh that fails
+				// leaves the resident to the next adoption instead of replacing it.
+				await poster.settle().catch(() => undefined);
+				throw error;
+			});
+			// Settled since the snapshot by its own sender: nothing to replay (adversarial 2 on #2798).
+			if (!sent) continue;
+			const { data } = sent as { data: Record<string, unknown> };
+			// A replayed submit or cancel cannot carry the awaiting-customer stamp its first answer wrote
+			// or cleared (the stamp needs the press's destination and cashier); only the store's document
+			// does (Codex 4333124084 on #2798). So it settles only once the refresh run after the answer
+			// has adopted that document: a pull adopted while the re-send was in flight, or in the
+			// answer's own millisecond, does not count. A resident with a gateway's `pending` status and
+			// no stamp would read as a settled sale.
+			if (
+				(entry.kind === 'submit' || entry.kind === 'cancel') &&
+				!(await refreshAdopts(runtime, storeDB, orderUuid))
+			) {
+				await poster.abandon();
+				throw new Error('money_command_unconfirmed');
+			}
+			// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
+			// the summary is mirrored and the refresh brings the pair together (#3647).
+			await poster.mirror({
+				payment: entry.kind === 'correct' ? undefined : (data.payment as PaymentRow | undefined),
+				order: data.order as OrderPaymentSummary | undefined,
+			});
+			answers.push({ kind: entry.kind, data });
 		}
-		// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
-		// the summary is mirrored and the refresh brings the pair together (#3647).
-		await poster.mirror({
-			payment: entry.kind === 'correct' ? undefined : (data.payment as PaymentRow | undefined),
-			order: data.order as OrderPaymentSummary | undefined,
-		});
-		answers.push({ kind: entry.kind, data });
+	} catch (error) {
+		// The answers before it are settled: no later Try again re-sends them, so they ride the error.
+		if (error instanceof Error) answersBefore.set(error, answers);
+		throw error;
 	}
 	return answers;
 }
@@ -614,7 +625,10 @@ export async function recoverMoneyCommands(
 							summary: (failure.data?.order as OrderPaymentSummary | undefined) ?? null,
 						}
 					: undefined;
-			if (refused) recovered.push({ orderUuid, answers: [], refused });
+			// The re-sends answered before the throw are settled and never re-sent: their answers stay.
+			const answers = answeredBefore(error);
+			if (refused || answers.length > 0)
+				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
