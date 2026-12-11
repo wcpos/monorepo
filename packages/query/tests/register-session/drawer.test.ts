@@ -27,6 +27,7 @@ import {
 	SESSION_SET_ASIDE,
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
+import { refreshSessions } from '../../src/register-session/refresh';
 import { setAsideSession } from '../../src/register-session/session-store';
 import {
 	markSeededIn,
@@ -409,4 +410,73 @@ it.each([
 	const snapshot = await drawer((value) => value.lastClosure !== null);
 	expect(snapshot.session).toBeNull();
 	expect(snapshot.closedElsewhere).toEqual(want);
+});
+
+// The store's sales count counts a $0 sale and a sale paid in an earlier session by their
+// completion, but its `order_ids` lists only orders with a captured leg in this session: merged
+// by those, the till counted both again. The detail's `sale_order_ids` names what it counted.
+describe('merges the store’s sales count by the orders it counted', () => {
+	const order = (id: number, meta: { key: string; value: unknown }[]) =>
+		engineOrder({
+			uuid: `order-${id}`,
+			id,
+			date_modified_gmt: '2026-10-28T14:00:00',
+			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
+		});
+	const leg = (id: number, session: string) => ({
+		key: '_wcpos_payments',
+		value: {
+			schema: 1,
+			payments: [
+				{
+					id: `leg-${id}`,
+					created_at_gmt: '2026-10-28T14:00:00',
+					updated_at_gmt: '2026-10-28T14:00:00',
+					session_id: session,
+					kind: 'cash',
+					method_id: 'cash',
+					status: 'captured',
+					amount: '18',
+					refunded_amount: '0',
+					refunds: [],
+				},
+			],
+		},
+	});
+	const completed = { key: '_wcpos_completions', value: [{ id: 'c1', n: 1, session: 's1' }] };
+	const refreshWith = (ids: Record<string, number[]>) =>
+		refreshSessions({
+			registerId: 'A',
+			storeDB,
+			http: {
+				post: jest.fn(),
+				get: async (url: string) => {
+					const session = { ...row, business_day: '2026-10-28', store_id: null };
+					if (url === 'sessions') return { data: [session] };
+					const detail = { ...session, movements: [], sales_count: 3, ...ids };
+					return { data: { ...detail, as_of_gmt: '2026-10-28 15:00:00' } };
+				},
+			},
+		});
+
+	it('a $0 sale and a sale paid in an earlier session count once; a sale after the snapshot adds', async () => {
+		await engineDB.collections.orders.bulkInsert([
+			order(1, [leg(1, 's1'), completed]),
+			// $0: no payment at all.
+			order(2, [completed]),
+			// Paid in the session before, completed in this one.
+			order(3, [leg(3, 's0'), completed]),
+			// Taken after the store's snapshot.
+			order(4, [leg(4, 's1')]),
+		]);
+		await refreshWith({ order_ids: [1], sale_order_ids: [1, 2, 3] });
+		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
+		expect(snapshot.salesCount).toBe(4);
+	});
+
+	it('an older plugin without the list: the leg orders decide, as before', async () => {
+		await refreshWith({ order_ids: [1] });
+		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
+		expect(snapshot.session?.server_order_ids).toEqual([1]);
+	});
 });
