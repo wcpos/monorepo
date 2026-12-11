@@ -376,7 +376,7 @@ it('a record and a void the recovery answered write the rows the press writes, w
 it('a recovered record writes its row when the resident order cannot be read', async () => {
 	mockFind.mockRejectedValue(new Error('engine closed'));
 	const payment = {
-		id: 'r1',
+		id: 'unread-1',
 		status: 'captured',
 		amount: '9.00',
 		method_id: 'pos_cash',
@@ -393,7 +393,11 @@ it('a recovered record writes its row when the resident order cannot be read', a
 			[
 				'Manual payment recorded',
 				expect.objectContaining({
-					context: expect.objectContaining({ orderId: 42, orderUUID: 'order', paymentId: 'r1' }),
+					context: expect.objectContaining({
+						orderId: 42,
+						orderUUID: 'order',
+						paymentId: 'unread-1',
+					}),
 				}),
 			],
 		])

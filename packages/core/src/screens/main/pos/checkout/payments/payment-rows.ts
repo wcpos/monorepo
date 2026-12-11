@@ -23,14 +23,24 @@ function sayRow(message: string, type: string, row: PaymentRow, { actor, orderCo
 	});
 }
 
+/**
+ * The records the store took that this run has said. The reconnect recovery can settle a record
+ * the press still holds (between its retries, or before a late 2xx), and both land it: the first
+ * says it, so one payment is one row (Codex, CodeRabbit on #4164).
+ */
+const recordedSaid = new Set<string>();
+
 /** A manual payment the store took (or the till journaled offline): its one Logs row. */
-export const sayPaymentRecorded = (row: PaymentRow, via: 'online' | 'offline', facts: RowFacts) =>
+export const sayPaymentRecorded = (row: PaymentRow, via: 'online' | 'offline', facts: RowFacts) => {
+	if (via === 'online' && recordedSaid.has(row.id)) return;
+	if (via === 'online') recordedSaid.add(row.id);
 	sayRow(
 		'Manual payment recorded',
 		via === 'offline' ? 'payment.recorded-offline' : 'payment.recorded',
 		row,
 		facts
 	);
+};
 
 /** A payment the store voided: its one Logs row. */
 export const sayPaymentVoided = (row: PaymentRow, facts: RowFacts) =>

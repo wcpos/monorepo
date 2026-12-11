@@ -71,8 +71,6 @@ export type StoreAnswer =
 			via: 'online' | 'offline';
 			row: PaymentRow;
 			order: OrderPaymentSummary | null;
-			/** Another sender answered it and wrote its Logs row (`recordManualPayment`). */
-			settledElsewhere?: true;
 	  }
 	| { kind: 'sent'; order: OrderPaymentSummary; stamp: AwaitingCustomerStamp }
 	| { kind: 'settled'; order: OrderPaymentSummary }
