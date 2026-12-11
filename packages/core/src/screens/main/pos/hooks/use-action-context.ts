@@ -32,6 +32,8 @@ export function useActionContext(): {
 	readCounting: () => Promise<boolean>;
 	/** Why an add is refused, sessions on: `'unbound'` (no register on this device) or `'closed'` (the products column's "Price check only"); `false` lets it through. An event-time read, never a subscription. */
 	readPriceCheck: () => Promise<false | 'closed' | 'unbound'>;
+	/** The signed-in user's WordPress capabilities as last synced; `undefined` when not known. */
+	readCapabilities: () => readonly string[] | undefined;
 } {
 	const runtime = useQueryRuntime();
 	const t = useT();
@@ -40,6 +42,7 @@ export function useActionContext(): {
 	const preventOverselling = useDocField(store, (value) => value.prevent_overselling) === true;
 	const priceDecimals = useDocField(store, (value) => value.price_num_decimals) ?? 2;
 	const userId = wpCredentials.id ?? null;
+	const capabilities = useDocField(wpCredentials, (value) => value.capabilities);
 	const registerId = useRegister()?.id ?? null;
 	const { byId: paymentMethods } = usePaymentMethods();
 	return React.useMemo(
@@ -97,6 +100,7 @@ export function useActionContext(): {
 				// `undefined` (unreadable) never refuses an add.
 				return (await readCurrentSession(storeDB, registerId)) === null ? 'closed' : false;
 			},
+			readCapabilities: () => capabilities,
 		}),
 		[
 			runtime,
@@ -105,6 +109,7 @@ export function useActionContext(): {
 			preventOverselling,
 			priceDecimals,
 			userId,
+			capabilities,
 			wpCredentials.display_name,
 			wpCredentials.username,
 			registerId,

@@ -665,6 +665,24 @@ describe('pushRecordMutation — the server’s own sentence (#2439)', () => {
 		expect(events[0]).toMatchObject({ fields: { serverMessage: plain } });
 	});
 
+	it('shows and logs a refused coupon’s sentence decoded, not as HTML entities', async () => {
+		const events: SyncEvent[] = [];
+		await expect(
+			pushRecordMutation({
+				mutation: mut(),
+				resolveEndpoint,
+				fetcher: async () =>
+					jsonResponse(400, {
+						code: 'woocommerce_rest_invalid_coupon',
+						message: 'Coupon &quot;x&quot; has expired.',
+						data: { status: 400 },
+					}),
+				observe: (event) => events.push(event),
+			})
+		).rejects.toMatchObject({ serverMessage: 'Coupon "x" has expired.' });
+		expect(events[0]).toMatchObject({ fields: { serverMessage: 'Coupon "x" has expired.' } });
+	});
+
 	it('leaves a 4xx body’s own `data.error` object alone — the top-level message was written for the cashier', async () => {
 		await expect(
 			pushRecordMutation({

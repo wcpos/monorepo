@@ -13,13 +13,11 @@ import { Input } from '../input';
 import { useArrowKeyNavigation } from '../lib/use-arrow-key-navigation';
 import { applyCascadeToggle, useHierarchy } from './use-hierarchy';
 import {
-	getNativeListHeight,
-	NATIVE_LIST_MAX_HEIGHT,
-	NATIVE_POPOVER_MAX_HEIGHT,
-	usePhoneSheetMetrics,
-} from '../lib/native-popover-sizing';
-import { useIsPhone } from '../lib/device';
-import { AnchoredOverlay, TriggerWidthScope, useTriggerLayout } from '../lib/overlay';
+	AnchoredOverlay,
+	TriggerWidthScope,
+	useOverlayListFrame,
+	useTriggerLayout,
+} from '../lib/overlay';
 import { MinTargetBand } from '../lib/min-target';
 import { cn } from '../lib/utils';
 import { MenuRow } from '../menu-row';
@@ -307,18 +305,8 @@ function TreeComboboxContent<T>({
 }: TreeComboboxContentProps<T> & { inline?: boolean }) {
 	const ctx = useTreeComboboxContext();
 	const { open, onOpenChange } = PopoverPrimitive.useRootContext();
-	const phone = useIsPhone();
-	const sheet = usePhoneSheetMetrics();
-	const isNative = Platform.OS !== 'web';
-	const isAndroid = Platform.OS === 'android';
 
 	useArrowKeyNavigation();
-
-	// `matchWidth`'s trigger width is the overlay's (`fit`); it comes before this cap.
-	const contentStyle = React.useMemo(
-		() => (isNative ? { maxHeight: NATIVE_POPOVER_MAX_HEIGHT } : undefined),
-		[isNative]
-	);
 
 	const renderTreeItem = React.useCallback(
 		({ item: flatItem }: { item: FlatTreeItem<T> }) => {
@@ -398,39 +386,11 @@ function TreeComboboxContent<T>({
 				placeholder={searchPlaceholder}
 			/>
 			{ctx.displayItems.length > 0 ? (
-				isNative ? (
-					<View
-						style={{
-							height: getNativeListHeight(
-								ctx.displayItems.length,
-								estimatedItemSize,
-								phone ? sheet.listMaxHeight : NATIVE_LIST_MAX_HEIGHT
-							),
-							maxHeight: phone ? sheet.listMaxHeight : NATIVE_LIST_MAX_HEIGHT,
-						}}
-					>
-						<VirtualizedListPrimitive.Root className="flex-1">
-							<VirtualizedListPrimitive.List
-								data={ctx.displayItems}
-								estimatedItemSize={estimatedItemSize}
-								renderItem={renderTreeItem as any}
-								parentProps={{ style: { height: '100%' } }}
-								renderScrollComponent={isAndroid ? GestureHandlerScrollView : undefined}
-							/>
-						</VirtualizedListPrimitive.Root>
-					</View>
-				) : (
-					<VirtualizedListPrimitive.Root className="flex-1">
-						<VirtualizedListPrimitive.List
-							data={ctx.displayItems}
-							estimatedItemSize={estimatedItemSize}
-							renderItem={renderTreeItem as any}
-							parentProps={{
-								style: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
-							}}
-						/>
-					</VirtualizedListPrimitive.Root>
-				)
+				<TreeComboboxList
+					data={ctx.displayItems}
+					estimatedItemSize={estimatedItemSize}
+					renderItem={renderTreeItem}
+				/>
 			) : (
 				ctx.isSearching && (
 					<View className="px-2 py-1.5">
@@ -447,11 +407,39 @@ function TreeComboboxContent<T>({
 			onOpenChange={onOpenChange}
 			size="web:cursor-auto web:outline-none max-h-75 w-80"
 			fit={matchWidth ? 'trigger' : undefined}
-			content={{ style: contentStyle, className, inline, portalHost, children: content }}
-			// The shell pads the safe area; the sheet adds only its own inset.
-			sheetStyle={{ maxHeight: sheet.maxHeight }}
+			searched
+			content={{ className, inline, portalHost, children: content }}
 		/>
 	);
+}
+
+/** The rows, rendered inside the overlay so their native frame is the sheet's or the panel's. */
+function TreeComboboxList<T>({
+	data,
+	estimatedItemSize,
+	renderItem,
+}: {
+	data: FlatTreeItem<T>[];
+	estimatedItemSize: number;
+	renderItem: VirtualizedListPrimitive.ListProps<FlatTreeItem<T>>['renderItem'];
+}) {
+	const frame = useOverlayListFrame(data.length, estimatedItemSize);
+	const list = (
+		<VirtualizedListPrimitive.Root className="flex-1">
+			<VirtualizedListPrimitive.List
+				data={data}
+				estimatedItemSize={estimatedItemSize}
+				renderItem={renderItem}
+				parentProps={{
+					style: frame ? { height: '100%' } : { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
+				}}
+				renderScrollComponent={
+					frame && Platform.OS === 'android' ? GestureHandlerScrollView : undefined
+				}
+			/>
+		</VirtualizedListPrimitive.Root>
+	);
+	return frame ? <View style={frame}>{list}</View> : list;
 }
 
 export {
