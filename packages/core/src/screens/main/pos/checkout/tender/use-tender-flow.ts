@@ -766,6 +766,8 @@ export function useTenderFlow(
 	 */
 	const runRetry = React.useCallback(async () => {
 		const voided: string[] = [];
+		// Said last: a later "Payment cancelled" toast would stack over it (CodeRabbit on #4163).
+		let failed: ReturnType<typeof retryFailure> | null = null;
 		try {
 			await landAll(
 				await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
@@ -802,8 +804,7 @@ export function useTenderFlow(
 					[leg.intentId, leg.row.id].some((own) => samePaymentId(own, id))
 				);
 			};
-			const report = retryFailure(failure, t, command, held, legPresents);
-			sayMoneyReport(logger, report, orderContext);
+			failed = retryFailure(failure, t, command, held, legPresents);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
@@ -812,6 +813,7 @@ export function useTenderFlow(
 			);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
+			if (failed) sayMoneyReport(logger, failed, orderContext);
 		}
 		async function landAll(answers: ResentCommand[]) {
 			for (const resent of answers) {

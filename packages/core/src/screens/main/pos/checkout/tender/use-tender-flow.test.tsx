@@ -2583,6 +2583,13 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.entryMinor).toBe(result.current.balanceMinor);
 			expect([...mockError.mock.calls, ...mockWarn.mock.calls]).toEqual(alone);
 			expect(alone).toEqual([['No.', expect.objectContaining({ code: 'PAYMENT221' })]]);
+			// CodeRabbit on #4163: the failure is the last toast, never hidden behind "Payment cancelled".
+			const cancelled = mockInfo.mock.calls.findIndex(
+				([message]) => message === 'pos_checkout.payment_cancelled'
+			);
+			expect(mockInfo.mock.invocationCallOrder[cancelled]).toBeLessThan(
+				mockError.mock.invocationCallOrder[0]
+			);
 		});
 
 		it('a record answered before a later re-send threw is landed, and the failure is still said', async () => {
