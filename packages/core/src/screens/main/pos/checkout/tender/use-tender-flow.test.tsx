@@ -982,6 +982,27 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	// A record the till journaled offline already wrote its row (`payment.recorded-offline`); Try
+	// again re-sends it with the other journaled commands, and its answer lands with no second row.
+	it('an offline record that Try again lands is still one row', async () => {
+		const row = payment({ id: 'offline-1', recorded_offline: true });
+		mockRecordManualPayment.mockResolvedValueOnce({ ...recorded, via: 'offline', row });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.takeTender());
+		const summary = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+		mockResend.mockResolvedValueOnce([{ kind: 'record', data: { payment: row, order: summary } }]);
+		await act(async () => result.current.commands.retryCommand());
+		expect(mockCompleteOrderFlow).toHaveBeenLastCalledWith(
+			expect.objectContaining({ source: 'manual', row, order: summary }),
+			undefined
+		);
+		expect(
+			mockInfo.mock.calls
+				.filter(([, options]) => options?.context?.paymentId === 'offline-1')
+				.map(([, options]) => options.context.type)
+		).toEqual(['payment.recorded-offline']);
+	});
+
 	it('a Try again the store answers finishes the sale like a first answer', async () => {
 		const row = payment({ amount: '92.95', tendered: '100.00' });
 		const summary = { status: 'completed', total: '92.95', paid: '92.95', balance: '0.00' };
