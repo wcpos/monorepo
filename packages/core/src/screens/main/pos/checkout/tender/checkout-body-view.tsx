@@ -7,7 +7,7 @@ import { Text } from '@wcpos/components/text';
 import { type EngineRecord } from '@wcpos/query';
 
 import { CancelPaymentView } from './cancel-payment-view';
-import { checkoutBodyFor, offersCancelPayment } from './checkout-body';
+import { cancelOutlived, checkoutBodyFor, offersCancelPayment } from './checkout-body';
 import { LegacyTab } from './legacy-tab';
 import { UnansweredGate } from './tender-pane';
 import { useT } from '../../../../../contexts/translations';
@@ -27,6 +27,12 @@ interface BodyProps {
 /** The rung `checkoutBodyFor` picks, drawn the same in both hosts; only the pane is theirs. */
 export function CheckoutBodyView({ flow, order, format, receiptHost, pane }: BodyProps) {
 	const t = useT();
+	// The cancel view does not outlive the payments it asked about (a void the recovery landed).
+	const outlived = cancelOutlived(flow);
+	const { busy, commands } = flow;
+	React.useEffect(() => {
+		if (outlived && !busy) commands.dispatch({ type: 'back' });
+	}, [outlived, busy, commands]);
 	switch (checkoutBodyFor(flow)) {
 		case 'gate':
 			return <UnansweredGate flow={flow} />;
