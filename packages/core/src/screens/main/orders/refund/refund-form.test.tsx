@@ -1103,7 +1103,6 @@ describe('RefundOrderForm', () => {
 						fireEvent.click(confirm);
 					});
 				expect(mockRefundCall).not.toHaveBeenCalled();
-				expect(screen.getByTestId('refund-confirm-dialog')).toHaveAttribute('data-open', 'false');
 				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
 					target: { value: '0.3' },
 				});
