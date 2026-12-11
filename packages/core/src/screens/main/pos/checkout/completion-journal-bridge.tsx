@@ -269,7 +269,8 @@ export function SaleCompletionBridge(): null {
 		 * cashier asked. An offline record wrote its row (`payment.recorded-offline`) at the till.
 		 */
 		const sayRecoveredRows = async (uuid: string, answers: ResentCommand[]) => {
-			const payload = (await findOrder(uuid))?.getLatest().payload;
+			// The row names the order from the answer when the resident cannot be read.
+			const payload = (await findOrder(uuid).catch(() => null))?.getLatest().payload;
 			for (const { kind, data } of answers) {
 				const row = data.payment as PaymentRow | undefined;
 				if (!row) continue;

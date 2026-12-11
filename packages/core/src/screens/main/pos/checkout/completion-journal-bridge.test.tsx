@@ -371,6 +371,35 @@ it('a record and a void the recovery answered write the rows the press writes, w
 	]);
 });
 
+// The press writes no row for a record the recovery settled (`settledElsewhere`): the recovery's
+// row must not depend on reading the resident order.
+it('a recovered record writes its row when the resident order cannot be read', async () => {
+	mockFind.mockRejectedValue(new Error('engine closed'));
+	const payment = {
+		id: 'r1',
+		status: 'captured',
+		amount: '9.00',
+		method_id: 'pos_cash',
+		order_id: 42,
+	};
+	mockRecover.mockResolvedValue([
+		{ orderUuid: 'order', answers: [{ kind: 'record', data: { payment, order: null } }] },
+	]);
+	render(<SaleCompletionBridge />);
+	await waitFor(() =>
+		expect(
+			mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+		).toEqual([
+			[
+				'Manual payment recorded',
+				expect.objectContaining({
+					context: expect.objectContaining({ orderId: 42, orderUUID: 'order', paymentId: 'r1' }),
+				}),
+			],
+		])
+	);
+});
+
 it('a reconnect re-sends what the outage left unanswered and finishes only the orders it answered', async () => {
 	mockOnline = 'offline';
 	await record('order');
