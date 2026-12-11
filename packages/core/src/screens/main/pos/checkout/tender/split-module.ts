@@ -268,10 +268,13 @@ export function splitCommands(deps: SplitDeps) {
 			const { [paymentId]: _dropped, ...kept } =
 				getCheckoutModeSnapshot().allocations.get(uuid) ?? {};
 			setAllocations(uuid, kept);
-			const latest = readLedger(order.getLatest().payload.meta_data).map((candidate) =>
-				candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
-			);
-			await stamp(latest);
+			const ledger = () =>
+				readLedger(order.getLatest().payload.meta_data).map((candidate) =>
+					candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
+				);
+			await stamp(ledger());
+			// Read again: a payment can land while the stamp is written (Codex on #4166).
+			const latest = ledger();
 			if (!state.entryDirty) replan(latest, balanceOf(latest));
 		},
 	};

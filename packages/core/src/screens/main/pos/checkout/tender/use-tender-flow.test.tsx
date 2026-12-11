@@ -2479,6 +2479,30 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.entryMinor).toBe(500);
 		});
 
+		// Codex on #4166: a record landing while the void's paid-units stamp is written is not undone.
+		it('a void re-plans over the ledger as it is once its stamp is written', async () => {
+			let release!: () => void;
+			mockLocalPatch.mockImplementationOnce(
+				() => new Promise((resolve) => (release = () => resolve({ document: order })))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			const voided = { ...leg, status: 'voided' as const };
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+				rerender();
+			});
+			const four = payment({ id: 'b', amount: '4.00', tendered: null });
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, four]) };
+				rerender();
+			});
+			await act(async () => release());
+			expect(result.current.balanceMinor).toBe(1400);
+			expect(result.current.state.entryMinor).toBe(1400);
+		});
+
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
 		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
 			mockPayload = { id: 42, total: '18.00', meta_data: [] };
