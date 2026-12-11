@@ -13,6 +13,13 @@ describe('readServerSentence', () => {
 		expect(readServerSentence(body, 400)).toBe('email: Invalid email address.');
 	});
 
+	it('returns undefined for a non-string message, as before', () => {
+		expect(readServerSentence({ code: 'x', message: 42 }, 400)).toBeUndefined();
+		expect(
+			readServerSentence({ code: 'x', message: { text: 'Coupon &quot;x&quot;' } }, 400)
+		).toBeUndefined();
+	});
+
 	it('returns undefined for a null, string or array body', () => {
 		for (const body of [
 			null,
@@ -75,6 +82,49 @@ describe('readServerSentence', () => {
 		expect(
 			readServerSentence({ code: 'x', message: 'Expected x<a and z>2 in <b>wpdb</b>' }, 500)
 		).toBe('Expected x<a and z>2 in wpdb');
+	});
+
+	it('decodes the HTML entities WooCommerce escapes its REST messages with', () => {
+		const coupon = {
+			code: 'woocommerce_rest_invalid_coupon',
+			message: 'Coupon &quot;x&quot; has expired.',
+		};
+		expect(readServerSentence(coupon, 400)).toBe('Coupon "x" has expired.');
+		expect(
+			readServerSentence(
+				{ code: 'x', message: 'Fish &amp; Chips isn&#8217;t &#x201C;in stock&#x201D;' },
+				400
+			)
+		).toBe('Fish & Chips isn’t “in stock”');
+		expect(readServerSentence({ code: 'x', message: 'It&#039;s &#39;gone&#39;' }, 400)).toBe(
+			"It's 'gone'"
+		);
+	});
+
+	it('keeps an escaped tag as text and decodes once', () => {
+		expect(readServerSentence({ code: 'x', message: 'Use &lt;b&gt; for bold' }, 400)).toBe(
+			'Use <b> for bold'
+		);
+		expect(readServerSentence({ code: 'x', message: 'Literal &amp;quot; stays' }, 400)).toBe(
+			'Literal &quot; stays'
+		);
+		expect(readServerSentence({ code: 'x', message: 'Bad &#99999999; &nbsp; kept' }, 400)).toBe(
+			'Bad &#99999999; &nbsp; kept'
+		);
+	});
+
+	it('decodes the invalid-param reasons and the fatal line', () => {
+		expect(
+			readServerSentence(
+				{
+					code: 'rest_invalid_param',
+					message: 'Invalid parameter(s): email',
+					data: { params: { email: '&quot;a@b&quot; is not valid.' } },
+				},
+				400
+			)
+		).toBe('email: "a@b" is not valid.');
+		expect(readWpFatalDetail({ error: { message: 'Can&#039;t connect' } })).toBe("Can't connect");
 	});
 
 	it('keeps the location within the ledger’s 200-character cap: first line only, budgeted, host path dropped', () => {
