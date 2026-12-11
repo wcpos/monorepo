@@ -1632,6 +1632,27 @@ describe('Try again: resendOpenCommands', () => {
 		]);
 	});
 
+	// Greptile on #4163: a later failure that is not the store's (its mirror threw) carries them too.
+	it('a re-send whose mirror throws carries the answers re-sent before it', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const original = moneyAnswer.mirrorMoneyAnswer;
+		jest.spyOn(moneyAnswer, 'mirrorMoneyAnswer').mockImplementation(async (...args) => {
+			if (args[2].payment?.id === 'leg-2') throw new Error('mirror failed');
+			return original(...args);
+		});
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(error).toMatchObject({ message: 'mirror failed' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+			},
+		]);
+	});
+
 	it('a retired route is never re-sent', async () => {
 		store.modes = ['lose'];
 		const post = poster();
