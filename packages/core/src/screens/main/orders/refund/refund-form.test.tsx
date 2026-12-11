@@ -1012,12 +1012,13 @@ describe('RefundOrderForm', () => {
 			it('shows a fractional line with the decimal quantity field', async () => {
 				mockDecimalQty = true;
 				render(<RefundOrderForm order={lineOrder} />);
-				const row = (await screen.findByText('Rope')).closest('tr') as HTMLElement;
-				expect(await within(row).findByText('1.5')).toBeInTheDocument();
-				expect(screen.getByTestId('line_items.0.refund_qty')).toHaveAttribute(
-					'data-kind',
-					'quantity'
-				);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Rope').closest('tr') as HTMLElement;
+					expect(within(row).getByText('1.5')).toBeInTheDocument();
+				});
+				expect(qty).toHaveAttribute('data-kind', 'quantity');
 			});
 		});
 
