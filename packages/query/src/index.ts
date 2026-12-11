@@ -88,6 +88,7 @@ export {
 export { setTemplatePrinterOverride } from './commands/template-printer-overrides';
 export {
 	answerAdopted,
+	answeredBefore,
 	MoneyCommandError,
 	moneyCommandPoster,
 	refusedCommand,
