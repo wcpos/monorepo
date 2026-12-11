@@ -115,10 +115,10 @@
 		"victory-native": "^42.0.1"
 	},
 	"devDependencies": {
-		"@babel/core": "^7.29.7",
-		"@playwright/test": "^1.65.1",
+		"@babel/core": "^8.1.5",
+		"@playwright/test": "^1.65.2",
 		"@react-native/jest-preset": "0.88.1",
-		"@testing-library/react-native": "14.1.0",
+		"@testing-library/react-native": "14.1.1",
 		"@types/react": "^19.3.0",
 		"babel-plugin-transform-remove-console": "^6.9.4",
 		"dotenv": "^18.0.10",
