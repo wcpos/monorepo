@@ -2439,6 +2439,39 @@ describe('useTenderFlow', () => {
 			});
 			expect(result.current.state.entryMinor).toBe(900);
 		});
+
+		// Greptile on #4166: a payment this tender recorded can still be voided elsewhere.
+		it('a leg this tender recorded, then voided elsewhere, re-plans the open checkout', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			mockRecordManualPayment.mockImplementationOnce(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				return { ...recorded, row: leg };
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 900 }));
+			await act(async () => result.current.commands.takeTender());
+			rerender();
+			expect(result.current.state.entryMinor).toBe(900);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
+		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 500 }));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [leg]) };
+				rerender();
+			});
+			expect(result.current.state.entryMinor).toBe(500);
+		});
 	});
 
 	it('cancelOnePayment leaves a typed amount alone (CodeRabbit on #3405)', async () => {
