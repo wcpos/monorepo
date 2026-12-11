@@ -51,7 +51,7 @@ function scenario({
 	orders,
 	refunded = true,
 	inSnapshot,
-	serverCash,
+	serverExpected,
 	serverCashRefunds = { amount: '0.0000', count: 0 },
 }: {
 	/** Each order's ledger rows, by order id. */
@@ -60,7 +60,8 @@ function scenario({
 	refunded?: boolean;
 	/** Whether the store's snapshot already counts the refund. */
 	inSnapshot: boolean;
-	serverCash: string;
+	/** The store's expected totals by tender, as its snapshot serves them. */
+	serverExpected: Record<string, string>;
 	serverCashRefunds?: { amount: string; count: number };
 }) {
 	const records = Object.entries(orders).map(([id, legs]) => ({
@@ -90,7 +91,7 @@ function scenario({
 		id: SESSION,
 		counted_float: '100.0000',
 		server_expected_at: '2026-12-10T23:05:00',
-		server_expected: { cash: serverCash },
+		server_expected: serverExpected,
 		server_terms: {
 			float: '100.0000',
 			cash_sales: { amount: '36.0000', count: 3 },
@@ -125,7 +126,7 @@ function scenario({
 		toMinor(terms.cashRefunds.amount, 4) +
 		toMinor(terms.cashCorrections, 4);
 	expect(sum).toBe(toMinor(terms.expected, 4));
-	return { expected: deriveExpected(input, baselineHas).cash, terms };
+	return { expected: deriveExpected(input, baselineHas), terms };
 }
 
 const cashOrders = (card: Leg): Record<number, Leg[]> => ({
@@ -137,43 +138,41 @@ const cashOrders = (card: Leg): Record<number, Leg[]> => ({
 	371549: [cash('476b0472', '9.00', 'voided')],
 });
 
+// The store's closure for the dev-pro session: cash 136, the card refund on the card tender.
+const STORE = { cash: '136.0000', pos_card: '-1.0000' };
+
 describe('a refund allocated to a leg outside the session', () => {
-	it('the dev-pro rows: a card refund on a Store-checkout leg leaves the drawer at 136', () => {
-		const { expected, terms } = scenario({
-			orders: cashOrders(allocated(card(null))),
-			inSnapshot: true,
-			serverCash: '136.0000',
-		});
-		expect(expected).toBe('136.0000');
-		expect(terms.cashRefunds).toEqual({ amount: '0.0000', count: 0 });
-	});
+	it.each([true, false])(
+		'the dev-pro rows: a card refund on a Store-checkout leg is a card refund (in snapshot: %s)',
+		(inSnapshot) => {
+			const { expected, terms } = scenario({
+				orders: cashOrders(allocated(card(null))),
+				inSnapshot,
+				// Before the refund reaches the snapshot, the store has no card figure yet.
+				serverExpected: inSnapshot ? STORE : { cash: '136.0000' },
+			});
+			expect(expected).toEqual(STORE);
+			expect(terms.cashRefunds).toEqual({ amount: '0.0000', count: 0 });
+		}
+	);
 
-	it('the same refund, not yet in the snapshot, has no cash effect either', () => {
-		const { expected, terms } = scenario({
-			orders: cashOrders(allocated(card(null))),
-			inSnapshot: false,
-			serverCash: '136.0000',
-		});
-		expect(expected).toBe('136.0000');
-		expect(terms.cashRefunds).toEqual({ amount: '0.0000', count: 0 });
-	});
-
-	it("a card refund on another session's leg has no cash effect", () => {
+	it("a card refund on another session's leg is a card refund", () => {
 		const { expected } = scenario({
 			orders: cashOrders(allocated(card('yesterday'))),
 			inSnapshot: true,
-			serverCash: '136.0000',
+			serverExpected: STORE,
 		});
-		expect(expected).toBe('136.0000');
+		expect(expected).toEqual(STORE);
 	});
 
-	it('a card refund on a leg that carries the session has no cash effect', () => {
+	it('a card refund on a leg that carries the session nets off its card sale', () => {
+		const withSale = { cash: '136.0000', pos_card: '54.0000' };
 		const { expected } = scenario({
 			orders: cashOrders(allocated(card(SESSION))),
 			inSnapshot: true,
-			serverCash: '136.0000',
+			serverExpected: withSale,
 		});
-		expect(expected).toBe('136.0000');
+		expect(expected).toEqual(withSale);
 	});
 
 	it.each([true, false])(
@@ -184,12 +183,12 @@ describe('a refund allocated to a leg outside the session', () => {
 			const { expected, terms } = scenario({
 				orders,
 				inSnapshot,
-				serverCash: inSnapshot ? '135.0000' : '136.0000',
+				serverExpected: { cash: inSnapshot ? '135.0000' : '136.0000' },
 				serverCashRefunds: inSnapshot
 					? { amount: '1.0000', count: 1 }
 					: { amount: '0.0000', count: 0 },
 			});
-			expect(expected).toBe('135.0000');
+			expect(expected).toEqual({ cash: '135.0000' });
 			expect(terms.cashRefunds).toEqual({ amount: '1.0000', count: 1 });
 		}
 	);
@@ -200,24 +199,24 @@ describe('a refund allocated to a leg outside the session', () => {
 			const { expected, terms } = scenario({
 				orders: cashOrders(card(null)),
 				inSnapshot,
-				serverCash: inSnapshot ? '135.0000' : '136.0000',
+				serverExpected: { cash: inSnapshot ? '135.0000' : '136.0000' },
 				serverCashRefunds: inSnapshot
 					? { amount: '1.0000', count: 1 }
 					: { amount: '0.0000', count: 0 },
 			});
-			expect(expected).toBe('135.0000');
+			expect(expected).toEqual({ cash: '135.0000' });
 			expect(terms.cashRefunds).toEqual({ amount: '1.0000', count: 1 });
 		}
 	);
 
-	it('a Store-checkout card leg with no refund has no cash effect', () => {
+	it('a Store-checkout card leg with no refund has no effect', () => {
 		const { expected, terms } = scenario({
 			orders: cashOrders(card(null)),
 			refunded: false,
 			inSnapshot: false,
-			serverCash: '136.0000',
+			serverExpected: { cash: '136.0000' },
 		});
-		expect(expected).toBe('136.0000');
+		expect(expected).toEqual({ cash: '136.0000' });
 		expect(terms.cashRefunds).toEqual({ amount: '0.0000', count: 0 });
 	});
 });
