@@ -753,7 +753,12 @@ export function useTenderFlow(
 				).catch(() => undefined);
 			if (!untouched || !untouchedNow.current) return;
 			for (const { id } of voided) await splitting.legVoided(id);
-			for (const row of added) splitting.legRecorded(row);
+			// Each as it stands now: one voided while the sweep ran is not counted (Codex on #4166).
+			const now = readLedger(order.getLatest().payload.meta_data);
+			for (const { id } of added) {
+				const row = now.find((candidate) => candidate.id === id);
+				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
+			}
 		})();
 	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, state, picked]);
 	React.useEffect(() => {

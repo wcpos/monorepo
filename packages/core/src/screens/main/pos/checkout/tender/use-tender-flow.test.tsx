@@ -2503,6 +2503,34 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.entryMinor).toBe(1400);
 		});
 
+		// Codex on #4166: a payment that lands with a void and is voided before the sweep finishes.
+		it('a record voided again before the outside void is swept is not counted', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			const four = payment({ id: 'b', amount: '4.00', tendered: null });
+			const voided = { ...leg, status: 'voided' as const };
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, four]) };
+				rerender();
+			});
+			await act(async () => {
+				mockPayload = {
+					...mockPayload,
+					meta_data: withLedger([], [voided, { ...four, status: 'voided' as const }]),
+				};
+				rerender();
+			});
+			await act(async () => release(new Set()));
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
 		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
 			mockPayload = { id: 42, total: '18.00', meta_data: [] };
