@@ -30,6 +30,7 @@ import { useT } from '../../../contexts/translations';
 import { FormErrors } from '../components/form-errors';
 import { useOptionLists } from '../components/option-lists';
 import { useExtraData } from '../contexts/extra-data';
+import { lockedByStore } from '../contexts/ui-settings/till-settings';
 import { INHERIT_TAX_CLASS, taxClassFromWire } from '../hooks/tax-class';
 
 const formSchema = z.object({
@@ -81,6 +82,17 @@ function TaxSettingsForm() {
 	const siteUrl = typeof site.url === 'string' ? site.url.replace(/\/+$/, '') : '';
 	const wooTaxSettingsUrl = siteUrl ? `${siteUrl}/wp-admin/admin.php?page=wc-settings&tab=tax` : '';
 	const woo = { where: t('settings.set_in_woocommerce'), href: wooTaxSettingsUrl || undefined };
+	// Locked by the store in WP Admin (roadmap#630): the four display rows read-only, in place.
+	const lockTaxDisplay = lockedByStore(
+		useDocField(store, (latest) => latest.till_locks?.tax_display),
+		t('settings.set_by_your_store'),
+		'settings-tax-locked-',
+		(name, value) => {
+			if (name === 'price_display_suffix') return value;
+			const choices = name === 'tax_total_display' ? lists.taxDisplay : lists.inclExcl;
+			return choices.find((choice) => choice.value === value)?.label;
+		}
+	);
 
 	/**
 	 *
@@ -186,41 +198,41 @@ function TaxSettingsForm() {
 					<FormField
 						control={form.control}
 						name="tax_total_display"
-						render={({ field }) => (
+						render={lockTaxDisplay(({ field }) => (
 							<PropertyRow name="tax_total_display" label={t('settings.display_tax_totals')}>
 								<FormSegmentedControl {...field} segments={lists.taxDisplay} testID={field.name} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="tax_display_shop"
-						render={({ field }) => (
+						render={lockTaxDisplay(({ field }) => (
 							<PropertyRow name="tax_display_shop" label={t('settings.display_prices_in_the_shop')}>
 								<FormSegmentedControl {...field} segments={lists.inclExcl} testID={field.name} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="tax_display_cart"
-						render={({ field }) => (
+						render={lockTaxDisplay(({ field }) => (
 							<PropertyRow
 								name="tax_display_cart"
 								label={t('settings.display_prices_during_cart_and_checkout')}
 							>
 								<FormSegmentedControl {...field} segments={lists.inclExcl} testID={field.name} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="price_display_suffix"
-						render={({ field }) => (
+						render={lockTaxDisplay(({ field }) => (
 							<PropertyRow name="price_display_suffix" label={t('settings.price_display_suffix')}>
 								<FormInput {...field} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 				</SettingsSection>
 

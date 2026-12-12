@@ -84,3 +84,28 @@ describe('stores schema — display', () => {
 		expect(() => validateStore({ localID: 'a' })).not.toThrow();
 	});
 });
+
+describe('stores schema — till settings and locks (roadmap#630)', () => {
+	it('accepts a store with till settings, locks and a stash; rejects a fourth quick discount', () => {
+		const store = {
+			localID: 'a',
+			auto_show_receipt: false,
+			auto_print_receipt: true,
+			quick_discounts: [5, 10, 20],
+			till_locks: {
+				auto_show_receipt: true,
+				auto_print_receipt: false,
+				quick_discounts: false,
+				default_customer: false,
+				currency_format: true,
+				tax_display: false,
+			},
+			till_setting_stash: { currency: 'EUR', price_num_decimals: 3 },
+		};
+		expect(() => validateStore(store)).not.toThrow();
+		expect(() => validateStore({ ...store, quick_discounts: [5, 10, 15, 20] })).toThrow();
+		expect(() =>
+			validateStore({ ...store, till_locks: { ...store.till_locks, unknown_group: true } })
+		).toThrow();
+	});
+});

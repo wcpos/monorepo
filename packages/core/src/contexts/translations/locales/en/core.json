@@ -3162,6 +3162,7 @@
 	"reports.no_register_row": "No register",
 	"reports.no_store_row": "No store",
 	"settings.saved": "Saved",
+	"settings.set_by_your_store": "Set by your store",
 	"settings.set_in_woocommerce": "Set in WooCommerce",
 	"settings.restored": "Restored",
 	"settings.restore_confirm_title": "Restore server settings?",

@@ -29,6 +29,8 @@ import { VStack } from '@wcpos/components/vstack';
 import { getLogger } from '@wcpos/utils/logger';
 import {
 	getServerOwnedStorePatch,
+	getTillSettingLockPatch,
+	normalizeStorePayload,
 	patchStoreSettings,
 	SERVER_OWNED_STORE_FIELDS,
 } from '@wcpos/query/user-db';
@@ -40,6 +42,7 @@ import { ClearLocalData } from '../pos/cart/clear-local-data';
 import { SettingsSection } from './components/settings-section';
 import { useStoreSession } from '../../../contexts/app-state';
 import { useT } from '../../../contexts/translations';
+import { lockedByStore } from '../contexts/ui-settings/till-settings';
 import { CurrencySelect } from '../components/currency-select';
 import { CustomerSelect } from '../components/customer-select';
 import { FormAmountField } from '../components/amount-field';
@@ -52,6 +55,7 @@ import { useRestHttpClient } from '../hooks/use-rest-http-client';
 import { reportRestoreFailure } from './restore-failure';
 
 const uiLogger = getLogger(['wcpos', 'ui', 'settings']);
+const LOCKED_ID = 'settings-general-locked-';
 
 /**
  *
@@ -153,6 +157,17 @@ function GeneralSettingsForm({
 	// Set in WooCommerce (property rows rule 6): the base address's rows link to its settings.
 	const wooUrl = site.url && `${site.url.replace(/\/+$/, '')}/wp-admin/admin.php?page=wc-settings`;
 	const woo = { where: t('settings.set_in_woocommerce'), href: wooUrl || undefined };
+	// Locked by the store in WP Admin (roadmap#630): the store's value, read-only, in place.
+	const locks = useDocField(store, (latest) => latest.till_locks);
+	const byStore = t('settings.set_by_your_store');
+	const shown = (name: string, value: unknown) => {
+		if (name === 'default_customer') return format(defaultCustomerData);
+		if (name === 'currency_pos') return currencyPositions.find((pos) => pos.value === value)?.label;
+		// A string: a locked 0 decimals is a value, not the empty dash.
+		return name === 'price_num_decimals' && value != null ? String(value) : value;
+	};
+	const lockCustomer = lockedByStore(locks?.default_customer, byStore, LOCKED_ID, shown);
+	const lockCurrency = lockedByStore(locks?.currency_format, byStore, LOCKED_ID, shown);
 
 	/**
 	 * Use `values` instead of `defaultValues` + useEffect reset pattern.
@@ -207,11 +222,16 @@ function GeneralSettingsForm({
 		try {
 			const response = await http.get(`stores/${store.id}`);
 			const data = response.data;
-			const patch = getServerOwnedStorePatch(
-				store.getLatest() as unknown as Record<string, unknown>,
-				data,
-				SERVER_OWNED_STORE_FIELDS
-			);
+			const latest = store.getLatest() as unknown as Record<string, unknown>;
+			const patch = {
+				...getServerOwnedStorePatch(latest, data, SERVER_OWNED_STORE_FIELDS),
+				...getTillSettingLockPatch(latest, normalizeStorePayload(data), { discardStash: true }),
+			};
+			// Restore is the cashier's own request to drop their values: the stash goes with them.
+			const stash = (latest.till_setting_stash ?? {}) as Record<string, unknown>;
+			if ('till_setting_stash' in patch || Object.keys(stash).length > 0) {
+				patch.till_setting_stash = {};
+			}
 			if (Object.keys(patch).length > 0) {
 				const result = await patchStoreSettings(store, patch, t);
 				if (!result) throw new Error('Restore: the local patch did not apply');
@@ -298,7 +318,7 @@ function GeneralSettingsForm({
 					<FormField
 						control={form.control}
 						name="default_customer"
-						render={({ field: { value, onChange, ...rest } }) => (
+						render={lockCustomer(({ field: { value, onChange, ...rest } }) => (
 							<PropertyRow
 								name="default_customer"
 								label={t('settings.default_customer')}
@@ -315,18 +335,18 @@ function GeneralSettingsForm({
 									disabled={toggleCustomerSelect}
 								/>
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="default_customer_is_cashier"
-						render={({ field }) => (
+						render={lockCustomer(({ field }) => (
 							<PropertyRow
 								name="default_customer_is_cashier"
 								label={t('settings.default_customer_is_cashier')}
 								control={<FormSwitch {...field} />}
 							/>
-						)}
+						))}
 					/>
 				</SettingsSection>
 
@@ -334,7 +354,7 @@ function GeneralSettingsForm({
 					<FormField
 						control={form.control}
 						name="currency"
-						render={({ field: { value, onChange, ...rest } }) => (
+						render={lockCurrency(({ field: { value, onChange, ...rest } }) => (
 							<PropertyRow name="currency" label={t('common.currency')}>
 								<FormSelect
 									customComponent={CurrencySelect}
@@ -343,12 +363,12 @@ function GeneralSettingsForm({
 									{...rest}
 								/>
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="currency_pos"
-						render={({ field: { value, onChange, ...rest } }) => (
+						render={lockCurrency(({ field: { value, onChange, ...rest } }) => (
 							<PropertyRow name="currency_pos" label={t('settings.currency_position')}>
 								<FormSelect
 									options={currencyPositions}
@@ -358,34 +378,34 @@ function GeneralSettingsForm({
 									{...rest}
 								/>
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="price_decimal_sep"
-						render={({ field }) => (
+						render={lockCurrency(({ field }) => (
 							<PropertyRow name="price_decimal_sep" label={t('settings.decimal_separator')}>
 								<FormInput {...field} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="price_num_decimals"
-						render={({ field }) => (
+						render={lockCurrency(({ field }) => (
 							<PropertyRow name="price_num_decimals" label={t('settings.number_of_decimals')}>
 								<FormAmountField kind="count" testID="settings-general-decimals" {...field} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="price_thousand_sep"
-						render={({ field }) => (
+						render={lockCurrency(({ field }) => (
 							<PropertyRow name="price_thousand_sep" label={t('settings.thousand_separator')}>
 								<FormInput {...field} />
 							</PropertyRow>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
