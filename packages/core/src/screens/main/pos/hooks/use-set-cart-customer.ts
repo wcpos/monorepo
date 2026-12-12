@@ -11,6 +11,7 @@ import { useWhenRatesReady } from '../commands/rates-ready-provider';
 import { retaxForCustomerWrite } from '../commands/retax-for-customer-write';
 import { refusesTaxLocationMove } from '../commands/tax-location-lock';
 import { useBaseTaxLocation } from '../../hooks/use-base-tax-location';
+import { useWithholdContactBlanks } from '../../hooks/use-withheld-contact-details';
 import { useAppState } from '../../../../contexts/app-state';
 import { useCartCommand } from '../commands/use-cart-command';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
@@ -54,6 +55,7 @@ export const useSetCartCustomer = () => {
 	const reportEngineWarnings = useReportEngineWarnings();
 	const runtime = useQueryRuntime();
 	const whenRatesReady = useWhenRatesReady();
+	const withhold = useWithholdContactBlanks();
 
 	return React.useCallback(
 		async (order: CurrentOrderRecord, fields: CartCustomerFields) => {
@@ -84,12 +86,13 @@ export const useSetCartCustomer = () => {
 						taxIds: fields.taxIds,
 					};
 					return dispatch(input, async (e, write) => {
-						const intent = {
+						// After the hooks: a blank one of them filled in is dropped too.
+						const intent = withhold({
 							...(setsCustomer ? { customer_id: e.payload.customerId } : {}),
 							billing: e.payload.billing ?? undefined,
 							shipping: e.payload.shipping ?? undefined,
 							...(e.payload.taxIds ? { tax_ids: e.payload.taxIds } : {}),
-						};
+						});
 						let warnings: readonly EngineWarning[] = [];
 						const data = (currentPayload: OrderPayload) => {
 							warnings = [];
@@ -122,6 +125,7 @@ export const useSetCartCustomer = () => {
 			base,
 			basis,
 			taxes,
+			withhold,
 		]
 	);
 };

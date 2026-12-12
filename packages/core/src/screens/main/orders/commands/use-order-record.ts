@@ -9,6 +9,7 @@ import { getLogger } from '@wcpos/utils/logger';
 
 import { useLocalMutation } from '../../hooks/mutations/use-local-mutation';
 import { useBaseTaxLocation } from '../../hooks/use-base-tax-location';
+import { useWithholdContactBlanks } from '../../hooks/use-withheld-contact-details';
 import { useAppState } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { refusesTaxLocationMove } from '../../pos/commands/tax-location-lock';
@@ -34,6 +35,7 @@ export function useOrderRecord() {
 	const basis = useDocField(useAppState().store, (value) => value.tax_based_on);
 	const taxes = useDocField(useAppState().store, (value) => value.calc_taxes);
 	const t = useT();
+	const withhold = useWithholdContactBlanks();
 	// The Edit tab manages an order; it is not the till ringing it up, so none of its writes add
 	// this device's register or till rows to an order without them. A reopen does (`reopenOrder`).
 	// A resolver is applied to the payload the write lands on; one that finds nothing to change
@@ -46,7 +48,7 @@ export function useOrderRecord() {
 			if (typeof data === 'function') {
 				let refused = false;
 				const changes = (payload: Record<string, unknown>) => {
-					const patch = data(payload as OrderPayload);
+					const patch = withhold(data(payload as OrderPayload));
 					refused = taxes === 'yes' && refusesTaxLocationMove(payload, patch, base, basis);
 					return refused ? {} : patch;
 				};
@@ -54,15 +56,16 @@ export function useOrderRecord() {
 				if (!refused) return !!result?.document && Object.keys(result.changes).length > 0;
 			} else if (
 				taxes !== 'yes' ||
-				!refusesTaxLocationMove((order.getLatest?.() ?? order).payload, data, base, basis)
+				!refusesTaxLocationMove((order.getLatest?.() ?? order).payload, withhold(data), base, basis)
 			) {
-				return !!(await localPatch({ document: order, data }, { stampTill: false }))?.document;
+				return !!(await localPatch({ document: order, data: withhold(data) }, { stampTill: false }))
+					?.document;
 			}
 			const context = { orderId: order.uuid };
 			logger.warn(t('pos_cart.tax_location_locked'), { showToast: true, context });
 			return false;
 		},
-		[localPatch, base, basis, taxes, t]
+		[localPatch, base, basis, taxes, t, withhold]
 	);
 	/**
 	 * Null when the local write failed; otherwise the queued row to follow, if one was queued,

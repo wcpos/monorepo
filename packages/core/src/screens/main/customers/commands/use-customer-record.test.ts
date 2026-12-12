@@ -19,6 +19,10 @@ jest.mock('../../hooks/mutations/use-mutation', () => ({
 jest.mock('../../hooks/mutations/use-local-mutation', () => ({
 	useLocalMutation: () => ({ localPatch: mockLocalPatch }),
 }));
+let mockCanViewCustomerDetails = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
 
 const customer = {
 	uuid: 'customer-1',
@@ -72,5 +76,55 @@ describe('useCustomerRecord', () => {
 		await expect(
 			result.current.saveCustomerFields(customer, { first_name: 'Updated' })
 		).rejects.toBe(error);
+	});
+});
+
+describe('useCustomerRecord without contact details (roadmap#633)', () => {
+	afterEach(() => {
+		mockCanViewCustomerDetails = true;
+	});
+
+	it('without contact details, a create sends no blank withheld key and keeps the typed email', async () => {
+		mockCanViewCustomerDetails = false;
+		mockCreate.mockResolvedValue(customer);
+		const { result } = renderHook(() => useCustomerRecord());
+		await result.current.createCustomer({
+			first_name: 'Ada',
+			email: 'ada@example.com',
+			billing: { first_name: 'Ada', email: 'ada@example.com', phone: '', company: '', city: '' },
+			shipping: { first_name: 'Ada', address_1: '', city: '' },
+		});
+		expect(mockCreate).toHaveBeenCalledWith({
+			data: {
+				first_name: 'Ada',
+				email: 'ada@example.com',
+				billing: { first_name: 'Ada', email: 'ada@example.com', city: '' },
+				shipping: { first_name: 'Ada', city: '' },
+			},
+		});
+	});
+
+	it('without contact details, clearing the company and street writes no blank withheld key', async () => {
+		mockCanViewCustomerDetails = false;
+		mockLocalPatch.mockResolvedValue({ document: customer });
+		const { result } = renderHook(() => useCustomerRecord());
+		await result.current.saveCustomerFields(customer, {
+			billing: { first_name: 'Ada', company: '', address_1: '', city: 'Perth' },
+		} as never);
+		expect(mockLocalPatch).toHaveBeenCalledWith({
+			document: customer,
+			data: { billing: { first_name: 'Ada', city: 'Perth' } },
+		});
+	});
+
+	it('a cashier with every permission sees no change: blanks are written as before', async () => {
+		mockLocalPatch.mockResolvedValue({ document: customer });
+		mockCreate.mockResolvedValue(customer);
+		const { result } = renderHook(() => useCustomerRecord());
+		const data = { email: '', billing: { company: '', address_1: '', phone: '' } };
+		await result.current.createCustomer(data);
+		await result.current.saveCustomerFields(customer, data as never);
+		expect(mockCreate).toHaveBeenCalledWith({ data });
+		expect(mockLocalPatch).toHaveBeenCalledWith({ document: customer, data });
 	});
 });
