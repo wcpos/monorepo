@@ -14,6 +14,11 @@ import { compareOrderMoney } from '../../../../../../sync-engine/src/write-path/
 import { cartConfigForOrder, type OrderPayload } from './cart-config-for-order';
 import { retaxForCustomerWrite } from './retax-for-customer-write';
 import { type BoundaryCommit, type CartWriteCoupons, settleCartWrite } from './settle-cart-write';
+import {
+	markStoredValuePaying,
+	STORED_VALUE_CHECKING,
+	STORED_VALUE_LOCKED,
+} from '../checkout/payments/stored-value/order-stored-value';
 
 import type { CurrentOrderRecord } from '../contexts/current-order';
 import type { OrderMutationContext } from '../hooks/order-mutation-queue';
@@ -534,6 +539,87 @@ it('a pos-partial order re-taxes its lines on a customer write (#1875)', async (
 			total: '115',
 		}),
 	]);
+});
+
+describe('stored-value lock', () => {
+	const entry = {
+		extension: 'pw',
+		order_shape: 'reduces_total',
+		kind: 'gift_card',
+		line_id: '1',
+		code: 'PW1',
+		display: 'Gift card',
+		amount: '30.00',
+	};
+	const cases: [string, Record<string, unknown>][] = [
+		['quantity change', { line_items: [{ ...line, quantity: 2 }] }],
+		['fee change', { fee_lines: [{ name: 'Fee', total: '2' }] }],
+		['shipping change', { shipping_lines: [{ method_title: 'Post', total: '3' }] }],
+		['coupon change', { coupon_lines: [{ code: 'ten' }] }],
+		['customer and billing change', { billing: { country: 'NZ' }, customer_id: 7 }],
+		['VAT exemption change', { meta_data: [{ key: 'is_vat_exempt', value: 'yes' }] }],
+		['name-only line edit', { line_items: [{ ...line, name: 'New name' }] }],
+	];
+	const coupons: CartWriteCoupons = {
+		context: {
+			coupons: new Map([['ten', { code: 'ten', discount_type: 'percent', amount: '10' }]]),
+			productCategories: new Map(),
+		},
+		missing: { deny: { reasonKey: 'missing' } },
+	};
+	async function write(data: Record<string, unknown>, held: boolean, status = 'pos-open') {
+		const document = record({ ...payload, status });
+		const resident = { ...document.payload, ...(held && { stored_value: [entry] }) };
+		const before = JSON.parse(JSON.stringify(resident));
+		const commitAtBoundary = jest.fn();
+		const result = await settleCartWrite(
+			{ document, data, queue: {} as OrderMutationContext, coupons },
+			{
+				localPatch: ({ changes }) => Object.assign(resident, changes(resident)),
+				configForOrder: () => config,
+				serverOwnsMoney: () => false,
+				commitAtBoundary,
+			}
+		);
+		return { resident, before, commitAtBoundary, result };
+	}
+	it('a paying order refuses an existing-cart write with the still-checking refusal', async () => {
+		const release = markStoredValuePaying('target');
+		try {
+			const { resident, before, commitAtBoundary, result } = await write(cases[0][1], false);
+			expect(result).toEqual(STORED_VALUE_CHECKING);
+			expect(resident).toEqual(before);
+			expect(commitAtBoundary).not.toHaveBeenCalled();
+		} finally {
+			release();
+		}
+	});
+	it('a closed order carrying stored value still answers order_changed_retry, not the stored-value lock', async () => {
+		const { resident, before, commitAtBoundary, result } = await write(
+			cases[0][1],
+			true,
+			'completed'
+		);
+		expect(result).toEqual({ deny: { reasonKey: 'pos_checkout.order_changed_retry' } });
+		expect(resident).toEqual(before);
+		expect(commitAtBoundary).not.toHaveBeenCalled();
+	});
+	it.each(cases)(
+		'refuses %s while the order carries a confirmed stored-value entry',
+		async (_, data) => {
+			const { resident, before, commitAtBoundary, result } = await write(data, true);
+			expect(result).toEqual(STORED_VALUE_LOCKED);
+			expect(resident).toEqual(before);
+			expect(commitAtBoundary).not.toHaveBeenCalled();
+		}
+	);
+	it('the same writes go through once the stored-value entry is removed', async () => {
+		for (const [, data] of cases) {
+			const { resident, result } = await write(data, false);
+			expect(result).toBe(resident);
+			expect(resident).toMatchObject(data);
+		}
+	});
 });
 
 describe('an order queued for deletion', () => {

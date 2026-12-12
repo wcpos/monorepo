@@ -51,6 +51,7 @@ type RenderedHtmlSource = HTMLIFrameElement & {
 
 export function useReceiptDocument({
 	order,
+	storedValueBalances,
 	autoPrintAllowed,
 	getLocalClosure,
 	isReprint,
@@ -74,6 +75,7 @@ export function useReceiptDocument({
 	storeId?: number;
 	previewEnabled?: boolean;
 	order?: EngineRecord<'orders'>;
+	storedValueBalances?: Readonly<Record<string, string>>;
 	autoPrintAllowed: boolean;
 	document?: string;
 	documentReady?: boolean;
@@ -149,6 +151,7 @@ export function useReceiptDocument({
 		localReport,
 		formatReport,
 		order: orderData,
+		storedValueBalances,
 		localOnly,
 		awaitingStoreLine: awaitingStoreLine ?? null,
 		nextLocalClosureCount: async () => {

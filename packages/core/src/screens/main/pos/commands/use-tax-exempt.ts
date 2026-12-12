@@ -10,6 +10,8 @@ import { waitForCouponReferences } from './coupon-continuation';
 import { useBoundaryCommit } from './use-boundary-commit';
 import { useBoundaryCommitter } from './use-boundary-committer';
 import { useOrderLockReaders } from './use-order-lock-readers';
+import { useUnsettledSale } from './use-unsettled-stored-value';
+import { STORED_VALUE_CHECKING } from '../checkout/payments/stored-value/order-stored-value';
 import { orderLocked } from './paid-balance-boundary';
 import { writeOrderChanges } from './write-order-changes';
 import { useLocalMutation } from '../../hooks/mutations/use-local-mutation';
@@ -106,46 +108,58 @@ export function useTaxExemptDeps(): TaxExemptDeps {
 
 export function useSetTaxExempt() {
 	const deps = useTaxExemptDeps();
+	const unsettled = useUnsettledSale();
 	return React.useCallback(
 		async (order: CurrentOrderRecord, exempt: boolean) => {
-			const outcome = await setTaxExempt(deps, order, { exempt, source: 'user' });
+			const pending = unsettled(order);
+			const outcome =
+				pending && (await pending)
+					? STORED_VALUE_CHECKING
+					: await setTaxExempt(deps, order, { exempt, source: 'user' });
 			if (isActionRefusal(outcome))
 				presentActionRefusal(deps.ctx, outcome, { orderId: order.uuid });
 			return outcome;
 		},
-		[deps]
+		[deps, unsettled]
 	);
 }
 
 /** A repair runs with nobody at the till: the system boundary commit, never the cashier's. */
 export function useRepairTaxExempt() {
 	const deps = useTaxExemptDeps();
+	const unsettled = useUnsettledSale();
 	const commit = useBoundaryCommitter('system');
 	const runtime = useQueryRuntime();
 	return React.useCallback(
-		(record: CurrentOrderRecord, exempt: boolean, valid: () => boolean = () => true) =>
-			setTaxExempt(
-				{
-					...deps,
-					commitAtBoundary: (order, queue, coupons) =>
-						commit({
-							order: order as EngineRecord<'orders'>,
-							queue,
-							write: (changes) => writeOrderChanges(runtime, { document: order, changes }),
-							coupons: coupons && {
-								...coupons.context,
-								taxStatusFor: coupons.taxStatusFor ?? coupons.context.taxStatusFor,
-							},
-							allowed: (payload, ignoreCheckout) =>
-								valid() &&
-								!orderLocked(payload, order, deps, deps.configForOrder(payload).dp, {
-									ignoreCheckout,
-								}),
-						}),
-				},
-				record,
-				{ exempt, source: 'repair', valid }
-			),
-		[deps, commit, runtime]
+		(record: CurrentOrderRecord, exempt: boolean, valid: () => boolean = () => true) => {
+			const repair = () =>
+				setTaxExempt(
+					{
+						...deps,
+						commitAtBoundary: (order, queue, coupons) =>
+							commit({
+								order: order as EngineRecord<'orders'>,
+								queue,
+								write: (changes) => writeOrderChanges(runtime, { document: order, changes }),
+								coupons: coupons && {
+									...coupons.context,
+									taxStatusFor: coupons.taxStatusFor ?? coupons.context.taxStatusFor,
+								},
+								allowed: (payload, ignoreCheckout) =>
+									valid() &&
+									!orderLocked(payload, order, deps, deps.configForOrder(payload).dp, {
+										ignoreCheckout,
+									}),
+							}),
+					},
+					record,
+					{ exempt, source: 'repair', valid }
+				);
+			const pending = unsettled(record);
+			return pending
+				? pending.then((locked) => (locked ? STORED_VALUE_CHECKING : repair()))
+				: repair();
+		},
+		[deps, commit, runtime, unsettled]
 	);
 }

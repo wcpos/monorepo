@@ -823,3 +823,23 @@ export function moneyCommandPoster(input: {
 		},
 	});
 }
+
+/** The current revision for a stored-value confirm, after pushing edits and re-adopting the order. */
+export async function storedValueRevision(
+	runtime: QueryRuntime,
+	storeDB: StoreLocalDatabase,
+	orderUuid: string,
+	orderId: number
+) {
+	const { resident, order: current } = await readOrder(runtime, orderUuid);
+	let order = current;
+	if (order.local?.dirty || order.local?.pendingMutationIds?.length) {
+		await pushRecord(runtime, resident as never);
+		({ order } = await readOrder(runtime, orderUuid));
+	}
+	const { chain } = await readOrderCommands(storeDB, orderUuid);
+	if (!holdsAuthority(order, chain))
+		({ order } = await readopt(runtime, storeDB, orderUuid, orderId));
+	const { revision } = residentRevision(order);
+	return revision ? { revision, total: String(order.payload.total) } : null;
+}

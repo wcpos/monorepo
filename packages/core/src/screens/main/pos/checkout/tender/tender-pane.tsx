@@ -33,6 +33,7 @@ import { countedLegs, fromMinor, toMinor } from '@wcpos/order-math';
 
 import { firstMissingRequired, readerScopedFields } from './declared-fields';
 import { DeclaredFieldsView } from './declared-fields-view';
+import { StoredValueEntry } from './stored-value-entry';
 import { ReaderConnection } from './reader-connection';
 import { TerminalLegView } from './terminal-leg-view';
 import { selectableReaders } from './tiles';
@@ -40,6 +41,7 @@ import { disabledReasonText } from './labels';
 import { evenSplitShareMinor, type PlanLeg, type TenderKey, unitsMinor } from './tender-state';
 import { UnitStepper } from './unit-stepper';
 import { useDriverStatus } from './use-driver-status';
+import { orderRefusalText } from '../order-refusal-text';
 import { getDriver } from '../../../../../services/payment-drivers/registry';
 import { CARD_READER_DOCS_URL } from '../../../settings/card-readers/docs';
 import { useT } from '../../../../../contexts/translations';
@@ -145,9 +147,7 @@ function RefusedPane({ rejection }: { rejection: Extract<OrderSaveState, { kind:
 			testID="checkout-refused"
 			tone="bad"
 			title={t('pos_checkout.order_refused')}
-			description={
-				rejection.message ?? rejection.reason ?? t('pos_checkout.order_refused_no_reason')
-			}
+			description={orderRefusalText(rejection, t)}
 			actions={[
 				{
 					label: t('pos_checkout.open_store_health'),
@@ -369,7 +369,7 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 	const onKeyDown = (event: KeyDownEvent) => {
 		const { key, metaKey, ctrlKey, altKey } = event.nativeEvent;
 		if (showDone || pickList || busy || fixedAmount || metaKey || ctrlKey || altKey) return;
-		if (editable(event.target)) return;
+		if (flow.storedValue || editable(event.target)) return;
 		const name = keypadKeyName(key, PHYSICAL_KEYS);
 		if (!name) return;
 		event.preventDefault();
@@ -774,7 +774,13 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 				/>
 			) : null}
 
-			{showDone ? null : (
+			{flow.storedValue ? (
+				<StoredValueEntry
+					entry={flow.storedValue}
+					format={(amount) => format(toMinor(amount, flow.dp))}
+				/>
+			) : null}
+			{showDone || flow.storedValue ? null : (
 				<View testID="checkout-helpers" className="w-full flex-row flex-wrap justify-center gap-2">
 					{splitOn && phone ? (
 						<Chip
@@ -1045,7 +1051,7 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 				</View>
 			) : null}
 			{/* The opened payments and the phone's pick list take the keypad's place: gone, not shrunk. */}
-			{showDone || pickList ? null : (
+			{showDone || pickList || flow.storedValue ? null : (
 				<Keypad
 					rows={KEYPAD_ROWS.map((row) =>
 						row.map((key) => ({ ...key, disabled: busy || fixedAmount }))
@@ -1072,14 +1078,16 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 					testID="checkout-commit"
 					loading={saving || flow.running === 'takeTender'}
 					disabled={
-						!method ||
-						busy ||
-						// A cash due rounded to nothing still settles the sale.
-						(figures.entryAppliedMinor <= 0 && figures.roundingMinor === 0) ||
-						needsReader ||
-						Boolean(reason) ||
-						noChange ||
-						missing !== null
+						flow.storedValue
+							? !method || busy || !flow.storedValuePay?.canPay
+							: !method ||
+								busy ||
+								// A cash due rounded to nothing still settles the sale.
+								(figures.entryAppliedMinor <= 0 && figures.roundingMinor === 0) ||
+								needsReader ||
+								Boolean(reason) ||
+								noChange ||
+								missing !== null
 					}
 					onPress={() => void flow.commands.takeTender()}
 				>

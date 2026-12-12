@@ -68,6 +68,11 @@ export function buildReceiptMarkupJob(
 	const nameColWidth = columns - priceColWidth;
 	const customerTaxId = data.customer?.tax_ids?.[0]?.value || '';
 	const discountTotalIncl = data.totals.discount_total_incl ?? data.totals.discount_total ?? 0;
+	const storedRows = data.discounts.filter((row) => row.stored_value);
+	// Stored value is printed separately; never format a negative remaining discount.
+	const discount = storedRows.length
+		? Math.max(0, discountTotalIncl - storedRows.reduce((sum, row) => sum + row.total_incl, 0))
+		: discountTotalIncl;
 	// Strictly the inclusive value: total_saved (display basis) may be exclusive,
 	// and null means the inclusive figure is unknowable — omit the row, never guess.
 	const totalSavedIncl =
@@ -115,8 +120,14 @@ export function buildReceiptMarkupJob(
 			priceColWidth,
 		})),
 		subtotal_fmt: fmt(data.totals.subtotal_incl, dp),
-		has_discount: discountTotalIncl > 0,
-		discount_fmt: `-${fmt(discountTotalIncl, dp)}`,
+		has_discount: discount > 0 && (!storedRows.length || fmt(discount, dp) !== fmt(0, dp)),
+		discount_fmt: `-${fmt(discount, dp)}`,
+		stored_value: storedRows.map((row) => ({
+			label: row.label,
+			amount_fmt: `-${fmt(row.total_incl, dp)}`,
+			has_balance_after: row.balance_after != null,
+			balance_after_fmt: row.balance_after != null ? fmt(row.balance_after, dp) : '',
+		})),
 		show_tax: data.presentation_hints.display_tax !== 'hidden' && data.totals.tax_total > 0,
 		tax_lines: data.tax_summary.map((tax) => ({
 			label: tax.rate ? `${tax.label} (${tax.rate}%)` : tax.label,

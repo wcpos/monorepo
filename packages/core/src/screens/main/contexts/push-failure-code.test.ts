@@ -33,6 +33,33 @@ describe('pushFailureCode', () => {
 describe('reportPushFailure', () => {
 	beforeEach(() => jest.clearAllMocks());
 
+	it("a tender_taken refusal shows the caller's stored-value lock title, not the store's sentence", () => {
+		const error = new WriteOutcomeError(
+			'write-rejected',
+			'm-1',
+			422,
+			'tender_taken',
+			'Raw store sentence'
+		);
+		reportPushFailure(logger as never, 'Failed to save order', error, {
+			tenderTakenTitle: 'Remove the card first',
+		});
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({ toast: { type: 'error', title: 'Remove the card first' } })
+		);
+	});
+
+	it("without a tender_taken title the store's sentence stays", () => {
+		report(
+			new WriteOutcomeError('write-rejected', 'm-1', 422, 'tender_taken', 'Raw store sentence')
+		);
+		expect(logger.debug).toHaveBeenCalledWith(
+			'Failed to save order',
+			expect.objectContaining({ toast: { type: 'error', title: 'Raw store sentence' } })
+		);
+	});
+
 	it('only toasts a store refusal the engine already logged, with the store’s sentence', () => {
 		report(new WriteOutcomeError('write-rejected', 'm-1', 400, 'invalid', 'Email already in use.'));
 

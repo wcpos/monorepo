@@ -117,6 +117,10 @@ jest.mock('../cells/status', () => ({ OrderStatusBadge: () => null }));
 jest.mock('../invoice-actions', () => ({
 	useInvoiceActions: () => ({ destructive: [], secondary: [] }),
 }));
+jest.mock('../../pos/checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
 jest.mock('../view/refunds-boundary', () => ({ RefundsBoundary: () => null }));
 jest.mock('../view/sections/line-items', () => ({ LineItemsSection: () => null }));
 jest.mock('../view/sections/totals', () => ({ TotalsSection: () => null }));

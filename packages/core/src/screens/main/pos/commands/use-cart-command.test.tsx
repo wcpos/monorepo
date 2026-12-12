@@ -56,6 +56,7 @@ jest.mock('../../hooks/mutations/use-local-mutation', () => ({
 }));
 jest.mock('../hooks/use-cart-config', () => jest.requireActual('../../../../../jest/cart-write'));
 jest.mock('./use-boundary-commit', () => ({ useBoundaryCommit: () => jest.fn() }));
+jest.mock('./use-unsettled-stored-value', () => ({ useUnsettledSale: () => () => false }));
 
 const lines = [{ product_id: 1, quantity: 1, total: '10', subtotal: '10' }];
 const payload = { lineUuid: 'line', line: {}, lines: [], lineItems: [] };

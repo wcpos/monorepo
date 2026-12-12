@@ -1,4 +1,5 @@
 export { observeAwaitingStore } from './awaiting-store';
+export * from './stored-value-sales';
 export { clearVetoedHold, readVetoedHold, recordVetoedHold } from './vetoed-holds';
 export { clearCancelRequest, readCancelRequest, recordCancelRequest } from './cancel-requests';
 export {

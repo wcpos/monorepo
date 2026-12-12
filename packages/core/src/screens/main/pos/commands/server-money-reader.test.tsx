@@ -47,6 +47,7 @@ jest.mock('@wcpos/query', () => ({
 	...jest.requireActual('@wcpos/query'),
 	useQueryRuntime: () => ({ engine }),
 }));
+jest.mock('./use-unsettled-stored-value', () => ({ useUnsettledSale: () => () => false }));
 it('reads ownership immediately from an event, before another render, and clears on scope switch', () => {
 	const { result } = renderHook(() => useServerOwnsMoneyReader(), {
 		wrapper: OrderMoneyDivergenceProvider,

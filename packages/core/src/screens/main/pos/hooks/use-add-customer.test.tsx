@@ -213,3 +213,6 @@ jest.mock('./use-coupon-context', () => ({
 	...jest.requireActual('./use-coupon-context'),
 	readCatalogTaxStatuses: async () => () => undefined,
 }));
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));

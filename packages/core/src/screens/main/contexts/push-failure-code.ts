@@ -52,6 +52,8 @@ interface PushFailureReport {
 	fallback?: ErrorCode;
 	/** Already-translated "what failed" title, e.g. "Failed to save order". */
 	title?: string;
+	/** Already-translated title for a store refusal with reason `tender_taken` (a stored-value sale holds the order's coupons); replaces the store's sentence. */
+	tenderTakenTitle?: string;
 	/**
 	 * Already-translated title for a write that is still queued when the wait gave
 	 * up. The store may yet accept it, so it must never read as "failed, enter it
@@ -89,6 +91,7 @@ export function reportPushFailure(
 	{
 		fallback = ERROR_CODES.SYNC_UNEXPECTED,
 		title,
+		tenderTakenTitle,
 		stillSendingTitle,
 		stillSendingText2,
 		messageFor,
@@ -104,7 +107,11 @@ export function reportPushFailure(
 	if (isEngineReportedWriteFailure(error)) {
 		const serverMessage =
 			(permission && messageFor ? messageFor((error as WriteOutcomeError).reason ?? '') : null) ??
-			(error instanceof WriteOutcomeError ? error.serverMessage : undefined);
+			(error instanceof WriteOutcomeError
+				? error.reason === 'tender_taken' && tenderTakenTitle
+					? tenderTakenTitle
+					: error.serverMessage
+				: undefined);
 		const severity = ERROR_CATALOGUE[code].severity;
 		logger.debug(message, {
 			showToast: true,
