@@ -153,6 +153,7 @@
     "openOrdersPosition": "bottom",
     "sortBy": "id",
     "sortDirection": "asc",
+    "ownTillSettings": {},
     "autoShowReceipt": true,
     "autoPrintReceipt": false,
     "receiptOutputType": "html",

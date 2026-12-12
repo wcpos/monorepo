@@ -64,6 +64,8 @@ jest.mock('./closures', () => ({
 }));
 let mockPro = true;
 let mockCapabilities: string[] | undefined = ['view_woocommerce_pos_reports'];
+// Undefined keeps every test on a pre-registry plugin (`registry: false`).
+let mockWcposVersion: string | undefined;
 jest.mock('../../../hooks/use-app-info', () => ({
 	useAppInfo: () => ({ license: { isPro: mockPro } }),
 }));
@@ -188,6 +190,7 @@ beforeEach(() => {
 	mockAnswered = true;
 	mockProvided = null;
 	mockPro = true;
+	mockWcposVersion = undefined;
 	mockBinding = { registerId: 'r', registerName: 'Front' };
 	mockPhone = true;
 	mockRoute = {};
@@ -285,7 +288,7 @@ jest.mock('../../../contexts/app-state', () => ({
 			...(mockCapabilities === undefined ? {} : { capabilities: mockCapabilities }),
 			populate$: () => mockViewedStores,
 		},
-		site: { timezone_string: 'UTC', gmt_offset: '0' },
+		site: { timezone_string: 'UTC', gmt_offset: '0', wcpos_version: mockWcposVersion },
 		store:
 			mockStoreID === undefined
 				? undefined
@@ -695,6 +698,20 @@ it('shows Sales actual scope initially and after a legacy filter changes', () =>
 	expect(mockBarScope).toHaveBeenLastCalledWith(expect.objectContaining({ registerId: '' }));
 	fireEvent.click(screen.getByTestId('legacy-register'));
 	expect(mockBarScope).toHaveBeenLastCalledWith(expect.objectContaining({ registerId: 'other' }));
+});
+
+it('re-keys Sales onto its resting scope when the own-sales scope is lost', () => {
+	mockPro = true;
+	mockWcposVersion = '2.1.0';
+	mockCapabilities = ['view_woocommerce_pos_reports', 'view_others_woocommerce_pos_sales'];
+	const view = render(<ReportsScreen />);
+	fireEvent.click(screen.getByTestId('legacy-register'));
+	expect(latestState().filters.register).toBe('other');
+
+	mockCapabilities = ['view_woocommerce_pos_reports'];
+	view.rerender(<ReportsScreen />);
+
+	expect(latestState().filters.register).not.toBe('other');
 });
 
 // Revert: let an unanswered Sales handle suspend the page bar and trap the room switch.

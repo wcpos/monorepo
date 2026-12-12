@@ -1,6 +1,6 @@
 export const storesLiteral = {
 	title: 'WCPOS Store schema',
-	version: 1,
+	version: 2,
 	description: 'WooCommerce POS Store',
 	type: 'object',
 	primaryKey: 'localID',
@@ -676,6 +676,40 @@ export const storesLiteral = {
 				required: ['template_id'],
 			},
 		},
+		// Store-wide till settings and their locks (roadmap#630, contract §8), set in WP Admin.
+		// No defaults: absent means "never sent" (an older plugin), so every lock is open.
+		auto_show_receipt: {
+			description: "The store's value for showing the receipt after checkout.",
+			type: 'boolean',
+		},
+		auto_print_receipt: {
+			description: "The store's value for printing the receipt after checkout.",
+			type: 'boolean',
+		},
+		quick_discounts: {
+			description: "The store's quick discount keys, in percent.",
+			type: 'array',
+			items: { type: 'number' },
+			maxItems: 3,
+		},
+		till_locks: {
+			description: 'Till settings the store has locked: true means the store value wins.',
+			type: 'object',
+			properties: {
+				auto_show_receipt: { type: 'boolean' },
+				auto_print_receipt: { type: 'boolean' },
+				quick_discounts: { type: 'boolean' },
+				default_customer: { type: 'boolean' },
+				currency_format: { type: 'boolean' },
+				tax_display: { type: 'boolean' },
+			},
+			additionalProperties: false,
+		},
+		till_setting_stash: {
+			description:
+				"Local only: the till's own values of lockable store fields, kept while their group is locked.",
+			type: 'object',
+		},
 	},
 } as const;
 
@@ -737,6 +771,12 @@ export const SERVER_OWNED_STORE_FIELDS = [
 	'footer_imprint',
 	'tax_ids',
 	'active_templates',
+	// Store-wide till settings and locks (roadmap#630): set in WP Admin only, so auto-synced.
+	// `till_setting_stash` is in neither list: it is the till's own data, never the server's.
+	'auto_show_receipt',
+	'auto_print_receipt',
+	'quick_discounts',
+	'till_locks',
 ] as const satisfies readonly (keyof typeof storesLiteral.properties)[];
 
 /**
@@ -778,3 +818,21 @@ export const APP_EDITABLE_STORE_FIELDS = [
 export const AUTO_SYNCED_STORE_FIELDS = SERVER_OWNED_STORE_FIELDS.filter(
 	(field) => !(APP_EDITABLE_STORE_FIELDS as readonly string[]).includes(field)
 );
+
+/** Store fields each lock group covers (roadmap#630, contract §8). Readers keep reading these fields. */
+export const TILL_SETTING_LOCK_GROUP_FIELDS = {
+	default_customer: ['default_customer', 'default_customer_is_cashier'],
+	currency_format: [
+		'currency',
+		'currency_pos',
+		'price_thousand_sep',
+		'price_decimal_sep',
+		'price_num_decimals',
+	],
+	tax_display: [
+		'tax_display_shop',
+		'tax_display_cart',
+		'price_display_suffix',
+		'tax_total_display',
+	],
+} as const satisfies Record<string, readonly (typeof APP_EDITABLE_STORE_FIELDS)[number][]>;

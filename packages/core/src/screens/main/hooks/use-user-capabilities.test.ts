@@ -26,3 +26,13 @@ it.each([
 	// The same list holds no view_woocommerce_pos_customer_details either (roadmap#633).
 	expect(caps.canViewCustomerDetails).toBe(cost);
 });
+
+it.each([
+	['2.0.8', true],
+	['2.1.0', false],
+])('on plugin %s, an administrator sees other cashiers’ sales: %s', (version, others) => {
+	mockVersion = version;
+	expect(renderHook(() => useUserCapabilities()).result.current.caps.canViewOthersSales).toBe(
+		others
+	);
+});

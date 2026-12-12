@@ -13,10 +13,12 @@ import {
 	FormSwitch,
 	useFormChangeHandler,
 } from '@wcpos/components/form';
+import { PropertyRow } from '@wcpos/components/property-row';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import { useDocField } from '@wcpos/query';
 
+import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import {
 	columnsFormSchema,
@@ -24,6 +26,11 @@ import {
 	useDialogContext,
 } from '../../components/ui-settings';
 import { useUISettings } from '../../contexts/ui-settings';
+import {
+	CART_TILL_SETTING_KEYS,
+	type CartTillSettingKey,
+	withOwnTillSettings,
+} from '../../contexts/ui-settings/till-settings';
 import { QuickDiscountKeys } from './quick-discount-keys';
 
 export const schema = z.object({
@@ -50,6 +57,8 @@ export function UISettingsForm() {
 	const { uiSettings, getUILabel, getUIDisplayLabel, resetUI, patchUI } = useUISettings('pos-cart');
 	const formData = useDocField(uiSettings, (value) => value) as unknown as z.infer<typeof schema>;
 	const { setButtonPressHandler } = useDialogContext();
+	const { store } = useStoreSession();
+	const locks = useDocField(store, (value) => value.till_locks);
 
 	/**
 	 * The reset button lives in the dialog footer, outside this form's subtree, so the
@@ -73,7 +82,35 @@ export function UISettingsForm() {
 	/**
 	 *
 	 */
-	useFormChangeHandler({ form: form as never, onChange: (changes) => void patchUI(changes) });
+	useFormChangeHandler({
+		form: form as never,
+		// A cashier's change to a till setting is also recorded as their own (roadmap#630).
+		onChange: (changes) => void patchUI(withOwnTillSettings(changes) as never),
+	});
+
+	/**
+	 * A setting the store locks in WP Admin is the store's value, read-only, under the control's
+	 * own label, with its testID + `-locked` (roadmap#630). Unlocked, the control is unchanged.
+	 */
+	const lockable =
+		<P extends { field: { name: string; value?: unknown } }>(
+			render: (props: P) => React.ReactElement<{ label?: string; testID?: string }>
+		) =>
+		// eslint-disable-next-line react/display-name -- a FormField render prop, not a component
+		(props: P) => {
+			const control = render(props);
+			const { name, value } = props.field;
+			if (!locks?.[CART_TILL_SETTING_KEYS[name as CartTillSettingKey]]) return control;
+			return (
+				<PropertyRow
+					label={control.props.label}
+					locked={{ where: t('settings.set_by_your_store') }}
+					testID={`${control.props.testID}-locked`}
+				>
+					{Array.isArray(value) ? value.map((n) => `${n}%`).join(' · ') : !!value}
+				</PropertyRow>
+			);
+		};
 
 	/**
 	 *
@@ -133,30 +170,30 @@ export function UISettingsForm() {
 					<FormField
 						control={form.control}
 						name="quickDiscounts"
-						render={({ field }) => (
+						render={lockable(({ field }) => (
 							<QuickDiscountKeys
 								value={field.value}
 								onChange={field.onChange}
 								label={getUILabel('quickDiscounts')}
 								testID="cart-setting-quick-discount"
 							/>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="autoShowReceipt"
-						render={({ field }) => (
+						render={lockable(({ field }) => (
 							<FormSwitch
 								label={getUILabel('autoShowReceipt')}
 								testID="cart-setting-auto-show-receipt"
 								{...field}
 							/>
-						)}
+						))}
 					/>
 					<FormField
 						control={form.control}
 						name="autoPrintReceipt"
-						render={({ field }) => (
+						render={lockable(({ field }) => (
 							<FormSwitch
 								label={getUILabel('autoPrintReceipt')}
 								description={
@@ -167,7 +204,7 @@ export function UISettingsForm() {
 								testID="cart-setting-auto-print-receipt"
 								{...field}
 							/>
-						)}
+						))}
 					/>
 					<UISettingsColumnsForm getUILabel={getUILabel} getDisplayLabel={getUIDisplayLabel} />
 				</VStack>

@@ -17,6 +17,7 @@ const ALL_FALSE = {
 	canViewReports: false,
 	canViewCosts: false,
 	canViewCustomerDetails: false,
+	canViewOthersSales: false,
 	canManageCash: false,
 	canManageClosures: false,
 	canManagePos: false,
@@ -50,6 +51,7 @@ const ALL_TRUE = {
 	canViewReports: true,
 	canViewCosts: true,
 	canViewCustomerDetails: true,
+	canViewOthersSales: true,
 	canManageCash: true,
 	canManageClosures: true,
 	canManagePos: true,
@@ -88,6 +90,7 @@ describe('deriveUserCapabilities', () => {
 		['canViewReports', 'view_woocommerce_pos_reports'],
 		['canViewCosts', 'view_woocommerce_pos_costs'],
 		['canViewCustomerDetails', 'view_woocommerce_pos_customer_details'],
+		['canViewOthersSales', 'view_others_woocommerce_pos_sales'],
 		['canManageCash', 'manage_woocommerce_pos_cash'],
 		['canManageClosures', 'manage_woocommerce_pos_closures'],
 		['canManagePos', 'manage_woocommerce_pos'],
@@ -138,6 +141,7 @@ describe('deriveUserCapabilities', () => {
 					'view_woocommerce_pos_reports',
 					'view_woocommerce_pos_costs',
 					'view_woocommerce_pos_customer_details',
+					'view_others_woocommerce_pos_sales',
 					'manage_woocommerce_pos_cash',
 					'manage_woocommerce_pos_closures',
 					'manage_woocommerce_pos',
@@ -283,6 +287,7 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 				...UNGATED_BEFORE_REGISTRY,
 				canViewCosts: true,
 				canViewCustomerDetails: true,
+				canViewOthersSales: true,
 			},
 		});
 	});
@@ -306,6 +311,21 @@ describe('deriveUserCapabilities on a pre-registry (2.0.x) plugin', () => {
 				registry: true,
 			}).caps.canViewCustomerDetails
 		).toBe(true);
+	});
+
+	it('shows every cashier’s sales on a 2.0.x plugin, which has no scope', () => {
+		expect(deriveUserCapabilities(ADMIN_20X, { registry: false }).caps.canViewOthersSales).toBe(
+			true
+		);
+		expect(deriveUserCapabilities(CASHIER_20X, { registry: false }).caps.canViewOthersSales).toBe(
+			true
+		);
+	});
+
+	it('scopes a registry plugin list without view_others_woocommerce_pos_sales to own sales', () => {
+		expect(deriveUserCapabilities(CASHIER_20X, { registry: true }).caps.canViewOthersSales).toBe(
+			false
+		);
 	});
 
 	it('gives an unknown list main’s unknown behaviour', () => {

@@ -44,6 +44,7 @@ import { ReportsSyncProgress } from '../sync-progress';
 import { NoStoreNotice } from '../no-store';
 import { ScopeRow } from '../scope-row';
 import { MenuChip } from '../menu-chip';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 
 function CashierChip({ stretch }: { stretch?: boolean }) {
 	const t = useT();
@@ -356,13 +357,16 @@ export function SalesScopeChips({ settled }: { settled: boolean }) {
 	const t = useT();
 	const phone = useIsPhone();
 	const { statusMode, setStatusMode } = useReportsScope();
+	const { caps } = useUserCapabilities();
 	const shared = (
 		<>
-			<React.Suspense
-				fallback={<View testID="hero-cashier-loading" className="bg-muted h-12 w-28 rounded" />}
-			>
-				<CashierChip stretch={phone} />
-			</React.Suspense>
+			{caps.canViewOthersSales && (
+				<React.Suspense
+					fallback={<View testID="hero-cashier-loading" className="bg-muted h-12 w-28 rounded" />}
+				>
+					<CashierChip stretch={phone} />
+				</React.Suspense>
+			)}
 			<MenuChip
 				stretch={phone}
 				name="status"
