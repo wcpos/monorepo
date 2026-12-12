@@ -598,6 +598,20 @@ describe('useTenderFlow', () => {
 			expect(mockPay).toHaveBeenCalledTimes(1);
 			expect(mockRecordManualPayment).not.toHaveBeenCalled();
 		});
+		it('degraded storage refuses stored value before the debit', async () => {
+			const result = await checkCard();
+			mockBlockIfDegraded.mockReturnValue(true);
+			try {
+				await act(async () => result.current.commands.takeTender());
+				expect(mockBlockIfDegraded).toHaveBeenCalledWith('process-payment', {
+					orderId: order.uuid,
+				});
+				expect(mockPay).not.toHaveBeenCalled();
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			} finally {
+				mockBlockIfDegraded.mockReturnValue(false);
+			}
+		});
 		it.each([
 			[[1], 2],
 			[[0, 1], 2],

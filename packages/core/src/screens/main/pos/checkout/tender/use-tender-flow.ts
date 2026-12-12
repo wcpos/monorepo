@@ -1452,6 +1452,7 @@ export function useTenderFlow(
 			exclusive('takeTender', async () => {
 				if (!zeroBalance && storedValue) {
 					if (!(balanceMinor > 0 && storedValuePay?.canPay)) return;
+					if (blockIfDegraded('process-payment', { orderId: order.uuid })) return;
 					// The debit takes money: the commit's own guards refuse it first, with no write (#4067).
 					const sent = storedValuePay.sales.find(({ state }) => state === 'sent')?.body.redeem;
 					const amountMinor = toMinor(storedValue.quote?.applied ?? sent ?? '0', dp);
@@ -1497,6 +1498,7 @@ export function useTenderFlow(
 			t,
 			storedValue,
 			balanceMinor,
+			blockIfDegraded,
 			runPress,
 			dp,
 			ctx,
