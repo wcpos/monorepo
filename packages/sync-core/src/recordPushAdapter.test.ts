@@ -233,6 +233,74 @@ describe('pushRecordMutation', () => {
 		});
 	});
 
+	describe('the store’s refused list (roadmap#627 B)', () => {
+		const order = {
+			id: 9,
+			discount_total: '0.00',
+			meta_data: [{ key: RECORD_UUID_META_KEY, value: UUID }],
+		};
+		const refused = [
+			{ permission: 'discount', code: 'wcpos_discount_not_permitted', message: 'No.', kept: false },
+		];
+		const push = (body: unknown) =>
+			pushRecordMutation({
+				mutation: mut({ collectionName: 'orders', operation: 'update' }),
+				resolveEndpoint,
+				fetcher: async () => jsonResponse(200, body),
+			});
+
+		it('a refused discount comes back as the store saved it: the envelope’s list is read, never left on the document', async () => {
+			const result = await push({
+				document: { ...order, refused },
+				currentRevision: 'r2',
+				refused,
+			});
+			expect(result.document).toEqual(order);
+			expect(result.document).not.toHaveProperty('refused');
+			expect(result.currentRevision).toBe('r2');
+			expect(result.refused).toEqual(refused);
+		});
+
+		it('a bare record carrying refused is read the same way', async () => {
+			const result = await push({
+				...order,
+				refused: [{ code: 'wcpos_price_not_permitted', kept: true }],
+			});
+			expect(result.document).toEqual(order);
+			expect(result.refused).toEqual([{ code: 'wcpos_price_not_permitted', kept: true }]);
+		});
+
+		it('a body with no refused leaves the result and the document as they were', async () => {
+			const result = await push({ document: order, currentRevision: 'r2' });
+			expect(result.document).toEqual(order);
+			expect(result).not.toHaveProperty('refused');
+		});
+
+		it('drops malformed entries and coerces kept', async () => {
+			const result = await push({
+				document: order,
+				currentRevision: 'r2',
+				refused: [
+					null,
+					'wcpos_x',
+					{ kept: true },
+					{ code: 7 },
+					{ code: 'wcpos_tax_not_permitted', kept: 'yes', message: 3 },
+				],
+			});
+			expect(result.refused).toEqual([{ code: 'wcpos_tax_not_permitted', kept: false }]);
+		});
+
+		it('an all-malformed list is no list', async () => {
+			const result = await push({
+				document: order,
+				currentRevision: 'r2',
+				refused: [{ kept: false }],
+			});
+			expect(result).not.toHaveProperty('refused');
+		});
+	});
+
 	it('409: returns a conflict outcome with the server current state, emits push.conflict (warn), does NOT throw', async () => {
 		const events: SyncEvent[] = [];
 		const result = await pushRecordMutation({

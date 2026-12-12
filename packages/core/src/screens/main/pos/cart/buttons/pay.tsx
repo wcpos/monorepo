@@ -32,6 +32,7 @@ import { useCurrentOrder } from '../../contexts/current-order';
 import { type CheckoutRejection, useCheckoutSave } from '../../checkout/hooks/use-checkout-save';
 import { showOrderRefusedToast } from '../../checkout/refusal-toast';
 import { orderChangedSinceRefusal } from '../../checkout/refused-wire';
+import { permissionMessage } from '../../checkout/permission-message';
 import { returnToTill } from '../../checkout/till-route';
 
 const checkoutLogger = getLogger(['wcpos', 'pos', 'checkout']);
@@ -205,6 +206,7 @@ export function PayButton() {
 				stillSendingTitle: t('pos_cart.checkout_still_sending'),
 				// SYNC191's "nothing to do" would contradict the title's "press Checkout again".
 				stillSendingText2: t('pos_cart.checkout_still_sending_hint'),
+				messageFor: (code) => permissionMessage(t, code),
 			});
 		} finally {
 			if (!tenderFlow) clearOrderSaving(uuid);

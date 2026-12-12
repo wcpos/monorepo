@@ -1,6 +1,7 @@
 import { Toast } from '@wcpos/components/toast';
 
 import { orderRefusalText } from './order-refusal-text';
+import { permissionMessage } from './permission-message';
 
 import type { useRouter } from 'expo-router';
 import type { useT } from '../../../../contexts/translations';
@@ -15,10 +16,12 @@ export function showOrderRefusedToast({
 	router: Pick<ReturnType<typeof useRouter>, 'push'>;
 	rejection: CheckoutRejection;
 }) {
+	// A refusal for the cashier's permission (roadmap#627) reads as the app's own line for it.
+	const permission = permissionMessage(t, rejection.reason);
 	Toast.show({
 		type: 'error',
 		title: t('pos_checkout.order_refused'),
-		description: orderRefusalText(rejection, t),
+		description: permission ?? orderRefusalText(rejection, t),
 		action: {
 			label: t('pos_checkout.open_store_health'),
 			onClick: () => router.push('/health/database'),

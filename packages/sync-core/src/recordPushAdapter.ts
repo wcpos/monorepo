@@ -95,7 +95,50 @@ export type PushResult = {
 	 * the server accepted reads this, never `mutation.payload`.
 	 */
 	sentFields?: readonly string[];
+	/**
+	 * The store's `refused[]` from a 200 answer (roadmap#627 B, Free #2952): one entry per
+	 * guarded change the store did not save, or kept because the sale has money (`kept`).
+	 * Present only when non-empty. It is read off the body and never left on `document`,
+	 * so it never reaches the resident.
+	 */
+	refused?: readonly PermissionRefusedEntry[];
 };
+
+/** One entry of a 200 answer's `refused[]` (roadmap#627 B). */
+export type PermissionRefusedEntry = {
+	code: string;
+	kept: boolean;
+	message?: string;
+	permission?: string;
+};
+
+/** The well-formed entries of a body's top-level `refused`; malformed ones are dropped. */
+function readRefused(body: Record<string, unknown> | null): PermissionRefusedEntry[] {
+	const raw = body?.refused;
+	if (!Array.isArray(raw)) return [];
+	const entries: PermissionRefusedEntry[] = [];
+	for (const item of raw as unknown[]) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+		const { code, kept, message, permission } = item as Record<string, unknown>;
+		if (typeof code !== 'string') continue;
+		entries.push({
+			code,
+			kept: kept === true,
+			...(typeof message === 'string' ? { message } : {}),
+			...(typeof permission === 'string' ? { permission } : {}),
+		});
+	}
+	return entries;
+}
+
+/** A shallow copy of the document without its own `refused` key, so it is never persisted. */
+function withoutRefused(document: ServerDocument | null): ServerDocument | null {
+	if (!document || typeof document !== 'object' || !Object.hasOwn(document, 'refused')) {
+		return document;
+	}
+	const { refused: _refused, ...rest } = document;
+	return rest as ServerDocument;
+}
 
 export class RecordPushError extends Error {
 	public readonly mutation: RecordMutation;
@@ -408,6 +451,7 @@ export async function pushRecordMutation(input: {
 	const outcome = OUTCOME_BY_OP[mutation.operation];
 	let document: ServerDocument | null = null;
 	let currentRevision: string | null = null;
+	let refused: PermissionRefusedEntry[] = [];
 	if (mutation.operation !== 'delete') {
 		const body = await safeJson(response);
 		// Distinguish our { document, currentRevision } envelope from a BARE record by the
@@ -441,6 +485,8 @@ export async function pushRecordMutation(input: {
 			});
 			throw new RecordPushError(mutation, response.status, 'extract-failed');
 		}
+		refused = readRefused(body);
+		document = withoutRefused(document);
 		// A create/update that 2xx'd but returned no parseable record can't be
 		// reconciled (no server id, no uuid to verify) — fail fast so the drain leaves
 		// it queued to retry rather than acknowledging a write it can't follow up.
@@ -496,6 +542,7 @@ export async function pushRecordMutation(input: {
 		...(envelope.payload !== undefined
 			? { sentFields: Object.keys(envelope.payload as Record<string, unknown>) }
 			: {}),
+		...(refused.length > 0 ? { refused } : {}),
 	};
 }
 

@@ -1,13 +1,23 @@
 import * as React from 'react';
 
+import isEqual from 'lodash/isEqual';
+import pick from 'lodash/pick';
 import { ObservableResource } from 'observable-hooks';
-import { from } from 'rxjs';
-import { switchMap } from 'rxjs/operators';
+import { combineLatest, from } from 'rxjs';
+import { concatMap, distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
+import type { StoreTillSettings, TillSettingLocks } from '@wcpos/query/user-db';
 import { openStoreState } from '@wcpos/query/store-local';
 import { getLogger, markErrorReported } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
+import {
+	CART_TILL_SETTING_KEYS,
+	getCartTillSettingsPatch,
+	type OwnTillSettings,
+	resolveCartTillSettings,
+	seedOwnTillSettings,
+} from './till-settings';
 import { useUILabel } from './use-ui-label';
 import {
 	cartPositionFromProductsPosition,
@@ -57,7 +67,7 @@ export const UISettingsContext = React.createContext<UISettingsContextValue | nu
  *
  */
 export function UISettingsProvider({ children }: UISettingsProviderProps) {
-	const { storeDB } = useStoreSession();
+	const { storeDB, store } = useStoreSession();
 	const { getLabel, getDisplayLabel } = useUILabel();
 
 	/**
@@ -142,7 +152,7 @@ export function UISettingsProvider({ children }: UISettingsProviderProps) {
 					try {
 						// The panel side moved from the products doc to the cart doc (2026-10-30): a profile
 						// that chose a products side before the move keeps its layout.
-						let seed: { position: 'left' | 'right' | undefined } | undefined;
+						let seed: Record<string, unknown> | undefined;
 						if (
 							id === 'pos-cart' &&
 							(state.get() as { position?: unknown }).position === undefined
@@ -152,6 +162,11 @@ export function UISettingsProvider({ children }: UISettingsProviderProps) {
 								'pos-products_v2'
 							);
 							seed = { position: cartPositionFromProductsPosition(products.get().position) };
+						}
+						// roadmap#630: a choice saved before store-wide till settings is the cashier's own.
+						const current = state.get() as Record<string, unknown>;
+						if (id === 'pos-cart' && current.ownTillSettings === undefined) {
+							seed = { ...seed, ownTillSettings: seedOwnTillSettings(current) };
 						}
 						await mergeWithInitalValues(id, state as UISettingState<UISettingID>, seed);
 						return state as UISettingState<T>;
@@ -171,6 +186,58 @@ export function UISettingsProvider({ children }: UISettingsProviderProps) {
 		},
 		[storeDB]
 	);
+
+	/**
+	 * Store-wide till settings (roadmap#630): the cart's three till settings resolve from the
+	 * store's values and locks and the cashier's own choices, and the effective value is written
+	 * to the top-level key every reader already reads. The top-level keys are watched too, so a
+	 * Reset (which empties the own choices) resolves again.
+	 */
+	React.useEffect(() => {
+		if (!store) return;
+		const storeTill$ = store.$.pipe(
+			map((doc) => {
+				const data = doc.toJSON() as Record<string, unknown>;
+				return {
+					storeValues: pick(data, Object.values(CART_TILL_SETTING_KEYS)) as StoreTillSettings,
+					locks: data.till_locks as TillSettingLocks | undefined,
+				};
+			}),
+			distinctUntilChanged(isEqual)
+		);
+		const subscription = from(openStoreState<Record<string, unknown>>(storeDB, 'pos-cart_v2'))
+			.pipe(
+				switchMap((state) =>
+					combineLatest([
+						storeTill$,
+						state.get$('ownTillSettings'),
+						...Object.keys(CART_TILL_SETTING_KEYS).map((key) => state.get$(key)),
+					]).pipe(map(([till, own]) => ({ state, till, own: own as OwnTillSettings | undefined })))
+				),
+				concatMap(async ({ state, till, own }) => {
+					if (own === undefined) return; // not seeded yet: the resource merge writes it
+					const resolved = resolveCartTillSettings({ own, ...till });
+					const patch = getCartTillSettingsPatch(state.get() as Record<string, unknown>, resolved);
+					if (Object.keys(patch).length === 0) return;
+					try {
+						await patchState(state as unknown as UISettingState<'pos-cart'>, patch as never);
+					} catch (error) {
+						uiLogger.error('Failed to apply the store till settings', {
+							code: ERROR_CODES.LOCAL_DB_WRITE_FAILED,
+							context: { keys: Object.keys(patch), error: String(error) },
+						});
+					}
+				})
+			)
+			.subscribe({
+				error: (error) =>
+					uiLogger.error('Failed to apply the store till settings', {
+						code: ERROR_CODES.LOCAL_DB_WRITE_FAILED,
+						context: { error: String(error) },
+					}),
+			});
+		return () => subscription.unsubscribe();
+	}, [storeDB, store]);
 
 	/**
 	 * Create UI Resources

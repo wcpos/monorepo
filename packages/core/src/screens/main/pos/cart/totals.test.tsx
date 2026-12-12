@@ -119,6 +119,11 @@ jest.mock('../hooks/use-cart-lines', () => ({
 jest.mock('../hooks/use-remove-coupon', () => ({
 	useRemoveCoupon: () => ({ removeCoupon: mockRemoveCoupon }),
 }));
+const allCaps = (value: boolean) => ({ canApplyDiscounts: value, canApplyCoupons: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 jest.mock('../contexts/current-order', () => ({
 	useCurrentOrder: () => ({ currentOrderRecord: { payload: orderPayload } }),
 }));
@@ -201,6 +206,45 @@ it('read-only (the stilled cart) shows the coupon with no remove control', () =>
 	render(<Totals readOnly />);
 	fireEvent.click(screen.getByTestId('coupon-chip'));
 	expect(mockRemoveCoupon).not.toHaveBeenCalled();
+});
+
+describe('action permissions (roadmap#627)', () => {
+	const quickAndCoupon = () => [
+		{
+			code: 'pos-discount',
+			discount: '10',
+			meta_data: [
+				{ key: '_wcpos_quick_discount', value: { discount_type: 'fixed_cart', amount: '10.00' } },
+			],
+		},
+		{ code: 'SAVE10', discount: '1' },
+	];
+
+	beforeEach(() => {
+		mockRemoveCoupon.mockClear();
+		couponLines = quickAndCoupon();
+	});
+	afterEach(() => {
+		mockCaps = allCaps(true);
+	});
+
+	it('without apply_woocommerce_pos_coupons a coupon chip has no remove control, a quick discount chip keeps its own', () => {
+		mockCaps = { ...allCaps(true), canApplyCoupons: false };
+		render(<Totals />);
+		fireEvent.click(screen.getByLabelText('Remove coupon SAVE10'));
+		expect(mockRemoveCoupon).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByLabelText('Remove Discount'));
+		expect(mockRemoveCoupon).toHaveBeenCalledWith('pos-discount');
+	});
+
+	it('without apply_woocommerce_pos_discounts a quick discount chip has no remove control, a coupon chip keeps its own', () => {
+		mockCaps = { ...allCaps(true), canApplyDiscounts: false };
+		render(<Totals />);
+		fireEvent.click(screen.getByLabelText('Remove Discount'));
+		expect(mockRemoveCoupon).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByLabelText('Remove coupon SAVE10'));
+		expect(mockRemoveCoupon).toHaveBeenCalledWith('SAVE10');
+	});
 });
 
 it('prints every row as label then amount, the refunds and the net payment last', () => {

@@ -407,6 +407,7 @@ export function settleCart(
 			productCategories: replayContext.productCategories,
 			taxRoundAtSubtotal: config.taxRoundAtSubtotal,
 			dp: config.dp,
+			calcTaxes: config.calcTaxes,
 		});
 		postReplayLineItems = replay.lineItems;
 		postReplayCouponLines = replay.couponLines;

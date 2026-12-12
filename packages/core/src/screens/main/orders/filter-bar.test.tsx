@@ -31,7 +31,16 @@ jest.mock('../hooks/store-list-resource', () => ({ storeListResource: jest.fn() 
 jest.mock('./force-refresh-filter-customer', () => ({ forceRefreshFilterCustomer: jest.fn() }));
 jest.mock('../components/order/filter-bar/status-pill', () => ({ StatusPill: () => null }));
 jest.mock('../components/order/filter-bar/customer-pill', () => ({ CustomerPill: () => null }));
-jest.mock('../components/order/filter-bar/cashier-pill', () => ({ CashierPill: () => null }));
+jest.mock('../components/order/filter-bar/cashier-pill', () => ({
+	CashierPill: () => <span data-testid="cashier-pill-mounted" />,
+}));
+let mockCanViewOthers = true;
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewOthersSales: mockCanViewOthers } }),
+}));
+beforeEach(() => {
+	mockCanViewOthers = true;
+});
 jest.mock('../components/order/filter-bar/store-pill', () => ({ StorePill: () => null }));
 jest.mock('../components/order/filter-bar/register-pill', () => ({ RegisterPill: () => null }));
 jest.mock('../components/order/filter-bar/payment-method-pill', () => ({
@@ -54,6 +63,7 @@ function Setter() {
 			<button data-testid="set-status" onClick={() => actions.setFilter('status', 'completed')} />
 			<button data-testid="set-cashier" onClick={() => actions.setFilter('cashier', '7')} />
 			<button data-testid="clear-cashier" onClick={() => actions.clearFilter('cashier')} />
+			<button data-testid="set-store" onClick={() => actions.setFilter('store', '1')} />
 		</>
 	);
 }
@@ -99,4 +109,25 @@ it('counts only groups the cashier changed from the resting scope, and Clear all
 	fireEvent.click(screen.getByTestId('clear-cashier'));
 	fireEvent.click(screen.getByTestId('orders-filter-clear-all'));
 	expect(filters()).toEqual({ cashier: '7', store: '1' });
+});
+
+it('a cashier with every permission keeps the cashier pill', () => {
+	mount({ cashier: '7', store: '9' });
+	expect(screen.getByTestId('cashier-pill-mounted')).toBeTruthy();
+});
+
+it('a scoped cashier’s Orders bar has no cashier pill', () => {
+	mockCanViewOthers = false;
+	mount({ cashier: '7', store: '9' });
+	expect(screen.queryByTestId('cashier-pill-mounted')).toBeNull();
+});
+
+it('a scoped cashier’s Clear all still returns to the own-cashier scope', () => {
+	mockCanViewOthers = false;
+	mount({ cashier: '7', store: '9' });
+	fireEvent.click(screen.getByTestId('set-status'));
+	fireEvent.click(screen.getByTestId('set-store'));
+	expect(filters()).toEqual({ cashier: '7', store: '1', status: 'completed' });
+	fireEvent.click(screen.getByTestId('orders-filter-clear-all'));
+	expect(filters()).toEqual({ cashier: '7', store: '9' });
 });

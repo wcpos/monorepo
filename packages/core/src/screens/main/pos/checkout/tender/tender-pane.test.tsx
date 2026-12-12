@@ -2426,3 +2426,162 @@ describe('change due leads once tendered exceeds the amount due', () => {
 		);
 	});
 });
+
+describe('reader-scoped checkboxes on the reader tile (contract 1.4, #3992)', () => {
+	const moto = {
+		component: 'checkbox' as const,
+		id: 'moto',
+		label: 'Phone order (MOTO)',
+		default: false,
+		prefill: null,
+		scope: 'reader',
+	};
+	const readers = [
+		{ id: 'r1', label: 'Front', status: 'online', default: true, fields: ['moto'] },
+		{ id: 'r2', label: 'Back', status: 'online', default: false },
+	];
+	const terminal: PaymentMethodDescriptor = {
+		...method,
+		id: 'stripe_terminal',
+		title: 'Stripe Terminal',
+		kind: 'card',
+		capture: {
+			mode: 'server',
+			provider: 'stripe',
+			hardware: { discovery: 'server', readers, default_reader: 'r1', lock_to_default: false },
+			webview_available: false,
+		},
+		capabilities: { ...method.capabilities, change: false },
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [moto] },
+	};
+	const { scope: _scope, ...unscoped } = moto;
+	const older: PaymentMethodDescriptor = {
+		...terminal,
+		capture: {
+			...terminal.capture,
+			hardware: {
+				discovery: 'server',
+				readers: readers.map(({ fields: _fields, ...rest }) => rest),
+				default_reader: 'r1',
+				lock_to_default: false,
+			},
+		},
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [unscoped] },
+	};
+	function readerFlow(
+		readerId: string,
+		overrides: Partial<TenderFlow> = {},
+		methodUsed: PaymentMethodDescriptor = terminal
+	): TenderFlow {
+		const base = makeFlow();
+		return withFigures({
+			...base,
+			saveState: null,
+			method: methodUsed,
+			tiles: [
+				{
+					method: methodUsed,
+					disabled: false,
+					reason: null,
+					worksOffline: false,
+					settlesLater: false,
+				},
+			],
+			terminal: {
+				...base.terminal,
+				readers: [
+					{ id: 'r1', label: 'Front', isDefault: true, inUseBy: null },
+					{ id: 'r2', label: 'Back', isDefault: false, inUseBy: null },
+				],
+			},
+			state: {
+				...initialTenderState,
+				view: 'amount',
+				methodId: methodUsed.id,
+				readerId,
+				entryMinor: 9295,
+			},
+			...overrides,
+		});
+	}
+	const testIds = (container: HTMLElement) =>
+		Array.from(container.querySelectorAll('[data-testid]'))
+			.map((node) => node.getAttribute('data-testid'))
+			.sort();
+
+	it('the selected reader shows its checkbox, unticked', () => {
+		render(<TenderPane flow={readerFlow('r1')} format={String} />);
+		const box = screen.getByTestId('checkout-field-moto') as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect(screen.getByTestId('checkout-fields').textContent).toContain('Phone order (MOTO)');
+	});
+	it('ticking dispatches set-reader-fields', () => {
+		const flow = readerFlow('r1');
+		render(<TenderPane flow={flow} format={String} />);
+		fireEvent.click(screen.getByTestId('checkout-field-moto'));
+		expect(flow.commands.dispatch).toHaveBeenCalledWith({
+			type: 'set-reader-fields',
+			values: { moto: true },
+		});
+	});
+	it('another reader shows no checkbox', () => {
+		render(<TenderPane flow={readerFlow('r2')} format={String} />);
+		expect(screen.queryByTestId('checkout-fields')).toBeNull();
+		expect(screen.getByTestId('checkout-reader-selected').textContent).toBe('Terminal: Back');
+	});
+	it('an older store shows nothing new', () => {
+		const { container, unmount } = render(
+			<TenderPane flow={readerFlow('r1', {}, older)} format={String} />
+		);
+		expect(screen.queryByTestId('checkout-fields')).toBeNull();
+		expect(screen.getByTestId('checkout-reader-selected').textContent).toBe('Terminal: Front');
+		const olderIds = testIds(container);
+		unmount();
+		// The same tile with no declared fields at all: what a pre-1.2 store draws.
+		const { fields: _fields, ...bare } = older;
+		const { container: bareContainer } = render(
+			<TenderPane flow={readerFlow('r1', {}, bare)} format={String} />
+		);
+		expect(olderIds).toEqual(testIds(bareContainer));
+	});
+	it('a default: true box is not pre-selected', () => {
+		const preset: PaymentMethodDescriptor = {
+			...terminal,
+			fields: { ...terminal.fields!, components: [{ ...moto, default: true }] },
+		};
+		render(<TenderPane flow={readerFlow('r1', {}, preset)} format={String} />);
+		expect((screen.getByTestId('checkout-field-moto') as HTMLInputElement).checked).toBe(false);
+	});
+	it('a reader that does not list moto shows no MOTO box', () => {
+		const other = { ...moto, id: 'other', label: 'Other box' };
+		const listsOther: PaymentMethodDescriptor = {
+			...terminal,
+			capture: {
+				...terminal.capture,
+				hardware: {
+					discovery: 'server',
+					readers: [{ ...readers[0], fields: ['other'] }, readers[1]],
+					default_reader: 'r1',
+					lock_to_default: false,
+				},
+			},
+			fields: { ...terminal.fields!, components: [moto, other] },
+		};
+		render(<TenderPane flow={readerFlow('r1', {}, listsOther)} format={String} />);
+		expect(screen.getByTestId('checkout-field-other')).toBeTruthy();
+		expect(screen.queryByTestId('checkout-field-moto')).toBeNull();
+		expect(screen.queryByText('Phone order (MOTO)')).toBeNull();
+	});
+	it('the box is inert while busy', () => {
+		const flow = readerFlow('r1', { busy: true });
+		render(<TenderPane flow={flow} format={String} />);
+		const box = screen.getByTestId('checkout-field-moto') as HTMLInputElement;
+		expect(box.disabled).toBe(true);
+		const row = within(screen.getByTestId('checkout-fields')).getByLabelText('Phone order (MOTO)');
+		expect(row.getAttribute('aria-disabled')).toBe('true');
+		fireEvent.click(row);
+		expect(flow.commands.dispatch).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'set-reader-fields' })
+		);
+	});
+});

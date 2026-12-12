@@ -8,6 +8,7 @@ import type { CellContext } from '@wcpos/core/table-types';
 import { AmountField } from '../../../components/amount-field';
 import { useUISettings } from '../../../contexts/ui-settings';
 import { useCurrentOrderCurrencyFormat } from '../../../hooks/use-current-order-currency-format';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { useLineItemData } from '../../hooks/use-line-item-data';
 import { useUpdateCartLine } from '../../hooks/use-update-cart-line';
 import { ensureNumberArray } from './ensure-number-array';
@@ -19,7 +20,14 @@ interface Props {
 	type: 'line_items';
 }
 export function Price(props: CellContext<Props, 'price'>) {
-	return useCartTableReadOnly() ? <ReadOnlyPrice {...props} /> : <EditablePrice {...props} />;
+	const readOnly = useCartTableReadOnly();
+	const { caps } = useUserCapabilities();
+	// Without edit_woocommerce_pos_prices the price is read-only text (§3).
+	return readOnly || !caps.canEditPrices ? (
+		<ReadOnlyPrice {...props} />
+	) : (
+		<EditablePrice {...props} />
+	);
 }
 
 /** The unit price the input shows, as muted text in the order's currency. */
@@ -57,6 +65,7 @@ function EditablePrice({ row, column }: CellContext<Props, 'price'>) {
 	 */
 	const { uiSettings } = useUISettings('pos-cart');
 	const quickDiscounts = useDocField(uiSettings, (settings) => settings.quickDiscounts);
+	const { caps } = useUserCapabilities();
 	return (
 		// The cell's width, not its content's: the price's tint reaches past its text.
 		<VStack space="xs" className="self-stretch">
@@ -72,7 +81,7 @@ function EditablePrice({ row, column }: CellContext<Props, 'price'>) {
 				value={price}
 				textClassName="text-muted-foreground text-right"
 				onCommit={(price) => updateCartLine('line_items', uuid, { price })}
-				discounts={ensureNumberArray(quickDiscounts)}
+				discounts={caps.canApplyDiscounts ? ensureNumberArray(quickDiscounts) : []}
 			/>
 		</VStack>
 	);

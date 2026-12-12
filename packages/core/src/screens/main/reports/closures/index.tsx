@@ -75,7 +75,7 @@ export function Closures({
 	// The blind contract: capabilities still loading read as blind, so the strip never flashes
 	// figures before the capability arrives (CodeRabbit, #3048).
 	const { caps } = useUserCapabilities();
-	const blind = !caps.canViewReports;
+	const blind = !caps.canViewExpectedCash;
 	const sessionKey = `${scope.storeId}:${scope.registerId}`;
 	const [resolved, setResolved] = React.useState({
 		key: sessionKey,

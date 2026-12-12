@@ -12,6 +12,7 @@ import {
 	isReceiptAutoPrintClaimed,
 	resetCheckoutMode,
 } from '../pos/checkout/checkout-mode';
+import { resetSaleReceiptPrints } from './drawer-kick';
 import { useReceiptDocument } from './use-receipt-document';
 import { RemoteSessionCard, SessionCard } from '../reports/closures/session-card';
 import { ReportsDirectoriesProvider } from '../reports/scope';
@@ -1757,5 +1758,112 @@ describe('a headless auto-print (no receipt on screen)', () => {
 			printer.mockRestore();
 			jest.useRealTimers();
 		}
+	});
+});
+
+// #4094: without open_woocommerce_pos_drawer, only the sale's own first receipt opens the drawer.
+describe('the auto-open drawer on a print that is not the sale', () => {
+	const seen: unknown[] = [];
+	const asCashier = (version: string, capabilities: string[]) => {
+		mockSession.site.wcpos_version = version;
+		mockSession.wpCredentials.capabilities = capabilities as never[];
+	};
+	const printTwice = async (result: { current: ReturnType<typeof useReceiptDocument> }) => {
+		await act(async () => void (await result.current.print()));
+		await act(async () => void (await result.current.print()));
+	};
+	beforeEach(() => {
+		seen.length = 0;
+		mockAutoPrint = false;
+		mockPrinter = { resolvedPrinter: { name: 'Till printer', autoOpenDrawer: true } };
+		mockPrint.mockImplementation(async () => {
+			seen.push((mockPrintOptions.printerProfile as { autoOpenDrawer?: boolean })?.autoOpenDrawer);
+			return true;
+		});
+		asCashier('2.1.0', []);
+		resetSaleReceiptPrints();
+	});
+	afterEach(() => asCashier('plugin', []));
+	const printOnce = async (result: { current: ReturnType<typeof useReceiptDocument> }) => {
+		await act(async () => void (await result.current.print()));
+	};
+	const otherSale = { uuid: 'paid-other', payload: { id: 43, currency: 'USD' } } as never;
+
+	it("denied: the checkout's first Print opens it, the second does not", async () => {
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printTwice(result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	// The allowance belongs to the sale, not the mount (#4105).
+	it("denied: a remount of the same sale's receipt does not open it again", async () => {
+		const first = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(first.result);
+		first.unmount();
+		const second = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(second.result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	it('denied: a second receipt view of the same sale does not open it again', async () => {
+		const a = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		let bRenders = 0;
+		const b = renderHook(() => {
+			bRenders++;
+			return useReceiptDocument({ order, autoPrintAllowed: true });
+		});
+		const before = bRenders;
+		await printOnce(a.result);
+		// B hears the sale's mark by itself (#4105), and so renders last for the print mock.
+		expect(bRenders).toBeGreaterThan(before);
+		await printOnce(b.result);
+		expect(seen).toEqual([true, false]);
+	});
+
+	it("denied: another sale's first receipt still opens it", async () => {
+		const x = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(x.result);
+		x.unmount();
+		const y = renderHook(() => useReceiptDocument({ order: otherSale, autoPrintAllowed: true }));
+		await printOnce(y.result);
+		expect(seen).toEqual([true, true]);
+	});
+
+	it('allowed: a remount still opens it on every sale print', async () => {
+		asCashier('2.1.0', ['open_woocommerce_pos_drawer']);
+		const first = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(first.result);
+		first.unmount();
+		const second = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await printOnce(second.result);
+		expect(seen).toEqual([true, true]);
+	});
+
+	it('denied: the auto-print opens it, a manual print after it does not', async () => {
+		mockAutoPrint = true;
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: true }));
+		await act(async () => result.current.previewProps.handleLoad());
+		await waitFor(() => expect(seen).toEqual([true]));
+		await act(async () => void (await result.current.print()));
+		expect(seen).toEqual([true, false]);
+	});
+
+	it.each([
+		['denied: never opens it', '2.1.0', [], false],
+		['a registry holder: keeps auto-open', '2.1.0', ['open_woocommerce_pos_drawer'], true],
+		['pre-registry (flag off): keeps auto-open', '2.0.5', [], true],
+	])('a reprint, %s', async (_label, version, capabilities, opens) => {
+		asCashier(version, capabilities);
+		const { result } = renderHook(() => useReceiptDocument({ order, autoPrintAllowed: false }));
+		await printTwice(result);
+		expect(seen).toEqual([opens, opens]);
+	});
+
+	it('denied: a session report still never opens it, even first', async () => {
+		const { result } = renderHook(() =>
+			useReceiptDocument({ autoPrintAllowed: true, templateType: 'report', localReport: {} })
+		);
+		await act(async () => void (await result.current.print()));
+		expect(seen).toEqual([false]);
 	});
 });

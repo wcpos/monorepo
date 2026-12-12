@@ -373,7 +373,30 @@ describe('Order refund availability', () => {
 		expect(mockHandlers.has('order-modal-refund')).toBe(offered);
 		expect(mockDisabled.has('order-modal-refund')).toBe(offered);
 	});
+
+	it('without refund_woocommerce_pos_sales a refundable order cannot be refunded', () => {
+		mockCaps = { ...allCaps(true), canRefundSales: false };
+		try {
+			render(
+				<Footer
+					order={{
+						...mockOrder,
+						payload: { ...mockOrder.payload, status: 'completed', meta_data: [], total: '0' },
+					}}
+				/>
+			);
+			expect(mockHandlers.has('order-modal-refund')).toBe(false);
+		} finally {
+			mockCaps = allCaps(true);
+		}
+	});
 });
+
+const allCaps = (value: boolean) => ({ canRefundSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 
 jest.mock('../../../services/register/use-register', () => ({ useRegister: () => null }));
 describe('Order action reports', () => {

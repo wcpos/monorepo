@@ -212,22 +212,26 @@ export function EditOrderMetaForm({
 	);
 	const { label: cashierLabel } = useCashierLabel(cashierId);
 	const { label: cashierBefore } = useCashierLabel(base.cashier_id);
-	// The store takes a hand-over to another cashier only from a user who may reassign sales
-	// (Paul, 2026-11-20): anyone else gets no picker, so the order keeps its own cashier.
-	const { canReassignSales } = useUserCapabilities().caps;
-	// A cashier staged before the capability was lost is never shown, judged or sent.
+	// The store takes a hand-over to another cashier or store only from a user who may reassign
+	// sales (Paul, 2026-11-20; contract §6): anyone else sees both read-only, so the order keeps its own.
+	const { canReassignSales, canEditOrderStatus, canEditTaxes } = useUserCapabilities().caps;
+	// A cashier, store or status staged before the capability was lost is never shown, judged or sent.
 	const effectiveCashierId = canReassignSales ? cashierId : base.cashier_id;
+	const effectiveStoreId = canReassignSales ? storeId : base.store_id;
+	// A register picked for a store that is not sent goes with it: the order keeps its own.
+	const effectiveRegisterId = effectiveStoreId === storeId ? registerId : base.register_id;
+	const effectiveStatus = canEditOrderStatus ? status : base.status;
 	const { getLabel: statusLabel } = useOrderStatusLabel();
 	const stores = useObservableSuspense(storeListResource(wpCredentials));
 	const storeOptions = React.useMemo(
 		() => stores.map((row) => ({ value: String(row.id), label: row.name ?? '' })),
 		[stores]
 	);
-	const target = useRegisterDirectory(Number(storeId) || NO_STORE);
+	const target = useRegisterDirectory(Number(effectiveStoreId) || NO_STORE);
 	const { registers: registersBefore } = useRegisterDirectory(Number(base.store_id) || NO_STORE);
 	// An empty list means "no registers" only once the store has answered (as `switch-confirm`).
 	const targetLoaded = target.loaded || target.registers.length > 0;
-	const storeChanged = storeId !== base.store_id;
+	const storeChanged = effectiveStoreId !== base.store_id;
 	const storeName = (id: string) => stores.find((row) => String(row.id) === id)?.name || id;
 	const registerName = (id: string) =>
 		[...registersBefore, ...target.registers].find((row) => row.id === id)?.name || id;
@@ -236,9 +240,9 @@ export function EditOrderMetaForm({
 			field: 'status',
 			label: t('common.status'),
 			from: base.status,
-			to: status,
+			to: effectiveStatus,
 			before: statusLabel(base.status),
-			after: statusLabel(status),
+			after: statusLabel(effectiveStatus),
 		},
 		{
 			field: 'cashier',
@@ -252,17 +256,17 @@ export function EditOrderMetaForm({
 			field: 'store',
 			label: t('common.store'),
 			from: base.store_id,
-			to: storeId,
+			to: effectiveStoreId,
 			before: storeName(base.store_id),
-			after: storeName(storeId),
+			after: storeName(effectiveStoreId),
 		},
 		{
 			field: 'register',
 			label: t('register.register'),
 			from: base.register_id,
-			to: registerId,
+			to: effectiveRegisterId,
 			before: registerName(base.register_id),
-			after: registerName(registerId),
+			after: registerName(effectiveRegisterId),
 		},
 	];
 	const changes = staged.filter((change) => change.from !== change.to);
@@ -275,10 +279,10 @@ export function EditOrderMetaForm({
 	const changed = (field: HandOverField) => changes.some((change) => change.field === field);
 	const tone = (field: HandOverField) => (changed(field) ? ('attention' as const) : undefined);
 	const leaves = leavesCart({
-		status,
+		status: effectiveStatus,
 		cashier_id: effectiveCashierId,
-		store_id: storeId,
-		register_id: registerId,
+		store_id: effectiveStoreId,
+		register_id: effectiveRegisterId,
 	});
 	// The register_id the store's one register means, written once its directory answers.
 	const onlyRegister =
@@ -318,7 +322,8 @@ export function EditOrderMetaForm({
 	// Only the hand-over's own values are staged: the edit form's fields are already on the order
 	// (or refused by the gate), so the send never carries them.
 	const onSend = handOverForm.handleSubmit((data) => {
-		const statusEdit = data.status !== order.getLatest().payload.status;
+		// Without edit_woocommerce_pos_order_status no status goes out (contract §3).
+		const statusEdit = canEditOrderStatus && data.status !== order.getLatest().payload.status;
 		setPending({ ...data, statusEdit, leaves });
 	});
 
@@ -338,7 +343,11 @@ export function EditOrderMetaForm({
 		}
 		const previous = order.getLatest().payload;
 		const identity = wooMetaCarrier.readIdentity(previous.meta_data);
-		const { cashier_id, status, store_id, register_id, statusEdit: statusChanged } = pending;
+		const { cashier_id, status, statusEdit: statusChanged } = pending;
+		// Without reassign_woocommerce_pos_sales the order keeps its own store (contract §6), and
+		// a register picked for another store with it.
+		const store_id = canReassignSales ? pending.store_id : base.store_id;
+		const register_id = store_id === pending.store_id ? pending.register_id : base.register_id;
 		// A payment captured while confirmation was open makes cancellation unavailable.
 		if (
 			status === 'cancelled' &&
@@ -492,14 +501,22 @@ export function EditOrderMetaForm({
 											<FormSelect
 												customComponent={OrderStatusSelect}
 												allowed={allowedStatuses}
-												disabled={!statusPushable}
 												tone={tone('status')}
 												{...field}
+												// Shows what will be sent: a status staged before the capability went is not.
+												value={effectiveStatus}
+												disabled={!statusPushable || !canEditOrderStatus}
 											/>
 										</View>
 									)}
 								/>
 							</PropertyRow>
+							{/* Without the reassign capability the order's cashier is read-only text (§2 rule 3). */}
+							{!canReassignSales && base.cashier_id ? (
+								<PropertyRow id="cashier" label={t('common.cashier')}>
+									<Text testID="order-meta-cashier-value">{cashierBefore || '—'}</Text>
+								</PropertyRow>
+							) : null}
 							{canReassignSales && (
 								<PropertyRow id="cashier" label={t('common.cashier')}>
 									<FormField
@@ -536,6 +553,8 @@ export function EditOrderMetaForm({
 													triggerTestID="order-meta-store-select"
 													tone={tone('store')}
 													{...field}
+													value={effectiveStoreId}
+													disabled={!canReassignSales}
 													onChange={(next: string) => {
 														// The phone sheet reports a re-pick of the same store: keep the register.
 														if (next === field.value) return;
@@ -628,7 +647,7 @@ export function EditOrderMetaForm({
 							control={
 								<Switch
 									checked={exempt}
-									disabled={taxExempt.disabled}
+									disabled={taxExempt.disabled || !canEditTaxes}
 									onCheckedChange={(checked) => void setTaxExempt(order, checked)}
 									accessibilityLabel={t('pos_cart.tax_exempt')}
 									testID="order-meta-tax-exempt-switch"

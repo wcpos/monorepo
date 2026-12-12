@@ -8,6 +8,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { OrderSheet } from './order-sheet';
+import { resolveMerchantToastText } from '../../../../contexts/merchant-toast';
+import enCatalogue from '../../../../contexts/translations/locales/en/core.json';
 import { invokeSurface, SurfaceNotMountedError } from '../../../../extensions/commands/surfaces';
 
 /** Scripted engine event for one real outcome watch, consumed in order. */
@@ -27,7 +29,13 @@ let mockOutcomes: ScriptedOutcome[] = [];
 let mockConnectivity: 'online' | 'offline' | 'degraded' = 'online';
 let mockOutcomeTimeoutMs = 0;
 let mockAwaitCalls: { mutationId: string; timeoutMs?: number }[] = [];
-const mockRefusal = {
+const mockRefusal: {
+	type: string;
+	mutationId: string;
+	status: number;
+	reason: string;
+	serverMessage?: string;
+} = {
 	type: 'write-rejected',
 	mutationId: 'delete-1',
 	status: 403,
@@ -181,6 +189,8 @@ describe('OrderSheet void', () => {
 		mockAwaitCalls = [];
 		mockConnectivity = 'online';
 		mockShownOrderUuid = 'order-1';
+		mockRefusal.reason = 'woocommerce_rest_cannot_delete';
+		delete mockRefusal.serverMessage;
 		mockFindEngineResident.mockResolvedValue({});
 		mockPatchEngineResident.mockResolvedValue({
 			// RxDB returns a *Proxy* from `get()` for object-valued paths, and a Proxy
@@ -264,6 +274,114 @@ describe('OrderSheet void', () => {
 		// leaves the kept order for a blank one.
 		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
 		expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+	});
+
+	it('a permission-refused void keeps the sale and says why', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith('permissions.refused_void', {
+				showToast: true,
+				toast: { type: 'error', title: 'permissions.refused_void' },
+				context: { errorCode: ERROR_CODES.INSUFFICIENT_ROLE, orderId: 'order-1' },
+			})
+		);
+		// No "removed", no Undo, no conversion to cancelled, and the cart keeps the order.
+		expect(mockCartLogger.success).not.toHaveBeenCalled();
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+		// The refused delete's dead letter is settled, as for a kept-cancelled void.
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
+	});
+
+	it('a late permission refusal says why and never converts the sale', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['timeout', 'rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'permissions.refused_void',
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'permissions.refused_void' },
+				})
+			)
+		);
+		expect(mockCartLogger.success.mock.calls.map(([message]) => message)).toEqual([
+			'pos_cart.order_removed',
+		]);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
+	});
+
+	it('an unknown not_permitted code shows the store’s message', async () => {
+		mockRefusal.reason = 'wcpos_teleport_not_permitted';
+		mockRefusal.serverMessage = 'You are not allowed to teleport sales.';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'You are not allowed to teleport sales.',
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'You are not allowed to teleport sales.' },
+				})
+			)
+		);
+		// The sale stays: never "Order removed", never converted.
+		expect(mockCartLogger.success).not.toHaveBeenCalled();
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).not.toHaveBeenCalled();
+	});
+
+	it('the refused void’s toast reads the refusal, not the role summary', async () => {
+		mockRefusal.reason = 'wcpos_void_not_permitted';
+		mockOutcomes = ['rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() => expect(mockCartLogger.warn).toHaveBeenCalled());
+		const [message, options] = mockCartLogger.warn.mock.calls[0];
+		// The logger is mocked here, so build its MerchantToastCopy exactly as the real one does
+		// (packages/utils/src/logger/index.ts:849-853) and resolve it through the real precedence.
+		const t = (key: string) => (enCatalogue as Record<string, string>)[key] ?? key;
+		const text = resolveMerchantToastText(t, {
+			explicitTitle: options.toast?.title,
+			errorCode: options.context?.errorCode,
+			logMessage: message,
+		});
+		expect(text.title).toBe('permissions.refused_void');
+		expect(text.title).not.toBe(t(`health.logs.error_summary.${ERROR_CODES.INSUFFICIENT_ROLE}`));
+	});
+
+	it('a late refusal names its own code, not the void’s', async () => {
+		mockRefusal.reason = 'wcpos_order_status_not_permitted';
+		mockOutcomes = ['timeout', 'rejected'];
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+
+		await waitFor(() =>
+			expect(mockCartLogger.warn).toHaveBeenCalledWith(
+				'permissions.refused_status',
+				expect.objectContaining({
+					showToast: true,
+					toast: { type: 'error', title: 'permissions.refused_status' },
+				})
+			)
+		);
+		expect(mockCartLogger.warn).not.toHaveBeenCalledWith(
+			'permissions.refused_void',
+			expect.anything()
+		);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
 	});
 
 	it('Undo of a kept-cancelled void selects the order again', async () => {
@@ -986,6 +1104,24 @@ it('registers no void surface: the cart column owns it (roadmap#428, PR 1b)', as
 jest.mock('./buttons/edit-order-meta', () => ({ EditOrderMeta: () => null }));
 jest.mock('../contexts/overlay-side', () => ({ usePanelSide: () => 'left' }));
 jest.mock('../../hooks/use-sync-order', () => ({ useSyncOrder: () => ({ sync: jest.fn() }) }));
+const allCaps = (value: boolean) => ({ canVoidSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
+
+describe('action permissions (roadmap#627)', () => {
+	afterEach(() => {
+		mockCaps = allCaps(true);
+	});
+
+	it('without void_woocommerce_pos_sales the order sheet has no Void', () => {
+		mockCaps = { ...allCaps(true), canVoidSales: false };
+		render(<Sheet />);
+		expect(screen.queryByTestId('void-button')).toBeNull();
+	});
+});
+
 function Sheet({ onBeforeVoid = () => {} }: { onBeforeVoid?: () => void }) {
 	return (
 		<OrderSheet

@@ -306,6 +306,7 @@ function SalesScreen({ hasRoom, onRoomChange, onOpenClosure, page }: SalesScreen
 	const { wpCredentials, store } = useAppState();
 	const binding = useRegisterBinding();
 	const { license } = useAppInfo();
+	const { caps } = useUserCapabilities();
 	const { presets, rangeToFilter, timezone } = useStoreDay();
 	const cashierScopeID = String(wpCredentials?.id);
 	const storeScopeID = store?.id ? String(store.id) : 'woocommerce-pos';
@@ -330,8 +331,10 @@ function SalesScreen({ hasRoom, onRoomChange, onOpenClosure, page }: SalesScreen
 	return (
 		<QueryStateProvider
 			// The plan is part of the key: a licence that drops to Free remounts the query on
-			// today and the bound register instead of keeping a Pro-chosen scope alive.
-			key={`${cashierScopeID}:${storeScopeID}:${license?.isPro ? 'pro' : `free:${binding.registerId || 'unbound'}:${storeToday}:${timezone}`}`}
+			// today and the bound register instead of keeping a Pro-chosen scope alive. The own-sales
+			// scope is too: a filter chosen before the scope was lost must not survive behind a hidden
+			// chip, so the query remounts on the resting scope.
+			key={`${cashierScopeID}:${storeScopeID}:${license?.isPro ? 'pro' : `free:${binding.registerId || 'unbound'}:${storeToday}:${timezone}`}:${caps.canViewOthersSales ? 'all' : 'own'}`}
 			collection="orders"
 			initialPageSize={REPORTS_ALL_RESULTS_LIMIT}
 			initialSort={initialSort}

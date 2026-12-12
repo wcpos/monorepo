@@ -49,8 +49,9 @@ module.exports = {
 			['ts-jest', { tsconfig: '<rootDir>/tsconfig.jest.json' }],
 	},
 	// react-hotkeys-hook v5 ships ESM only; the hotkeys module's suite drives the real library.
+	// @noble/hashes v2 ships ESM only too; the offline PIN suites run its real PBKDF2.
 	transformIgnorePatterns: [
-		'node_modules/(?!@tanstack/(react-table|table-core|react-store|store)/|@rn-primitives/|react-hotkeys-hook/|@shopify/flash-list/)',
+		'node_modules/(?!@tanstack/(react-table|table-core|react-store|store)/|@rn-primitives/|react-hotkeys-hook/|@noble/hashes/|@shopify/flash-list/)',
 	],
 	testRegex: TEST_REGEX,
 	moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],

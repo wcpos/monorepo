@@ -22,12 +22,14 @@ import { PaymentMethodPill } from '../components/order/filter-bar/payment-method
 import { StatusPill } from '../components/order/filter-bar/status-pill';
 import { StorePill } from '../components/order/filter-bar/store-pill';
 import { useGuestCustomer } from '../hooks/use-guest-customer';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { storeListResource } from '../hooks/store-list-resource';
 
 export function FilterBar({ initialFilters }: { initialFilters: Partial<FiltersOf<'orders'>> }) {
 	const { filters } = useQueryState<'orders'>();
 	const actions = useQueryStateActions<'orders'>();
 	const t = useT();
+	const { caps } = useUserCapabilities();
 	// Clear all counts only what the cashier set: the provider's own cashier and store scope
 	// is the resting state, and Clear all returns to it.
 	const set = (value: unknown) => (value === undefined || value === '' ? null : value);
@@ -78,9 +80,11 @@ export function FilterBar({ initialFilters }: { initialFilters: Partial<FiltersO
 					onMissing={refreshCustomer}
 				/>
 			</Suspense>
-			<Suspense fallback={<Skeleton shape="chip" />}>
-				<CashierPill resource={cashierResource} onMissing={refreshCashier} />
-			</Suspense>
+			{caps.canViewOthersSales && (
+				<Suspense fallback={<Skeleton shape="chip" />}>
+					<CashierPill resource={cashierResource} onMissing={refreshCashier} />
+				</Suspense>
+			)}
 			<Suspense fallback={<Skeleton shape="chip" />}>
 				<StorePill resource={storesResource} />
 			</Suspense>

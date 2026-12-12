@@ -28,6 +28,11 @@ export { useSearchFields } from './use-search-fields';
 export { warmSearchBlobs } from './search-warmup';
 export { resetCollectionsAndRefill } from './requirement-bridge';
 export {
+	resetCashierCollections,
+	scopeHoldsField,
+	type CashierResetCollection,
+} from './cashier-reset';
+export {
 	OPEN_ORDER_STATUSES,
 	acquireOpenOrdersQueryHandle,
 	inOpenOrdersScope,

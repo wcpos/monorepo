@@ -31,7 +31,7 @@ import { TileGrid } from '@wcpos/components/tile-grid';
 import { VStack } from '@wcpos/components/vstack';
 import { countedLegs, fromMinor, toMinor } from '@wcpos/order-math';
 
-import { firstMissingRequired } from './declared-fields';
+import { firstMissingRequired, readerScopedFields } from './declared-fields';
 import { DeclaredFieldsView } from './declared-fields-view';
 import { StoredValueEntry } from './stored-value-entry';
 import { ReaderConnection } from './reader-connection';
@@ -238,6 +238,8 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 	// Contract 1.2: the gateway's declared components are the helpers; its verb is the commit.
 	// The entry is pre-typed to the balance and read-only for a method that takes no part payment.
 	const fields = method?.capture.mode === 'gateway' ? (method.fields ?? null) : null;
+	// Contract 1.4 (#3992): the selected reader's own checkboxes (MOTO), never pre-ticked.
+	const readerFields = server ? readerScopedFields(method, flow.state.readerId) : null;
 	const missing = fields ? firstMissingRequired(fields, flow.fieldValues) : null;
 	// The hook computed every number (`tenderFigures`); this view only formats them. The eyebrow and
 	// the Full balance chip repeat an amount only when it differs from the big figure (`shownMinor`).
@@ -748,6 +750,17 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 						</View>
 					)}
 					{needsReader ? <Text variant="key">{t('pos_checkout.choose_a_terminal')}</Text> : null}
+					{readerFields ? (
+						<DeclaredFieldsView
+							fields={readerFields}
+							values={flow.state.readerFieldValues}
+							errors={{}}
+							onChange={(next) =>
+								flow.commands.dispatch({ type: 'set-reader-fields', values: next })
+							}
+							disabled={busy}
+						/>
+					) : null}
 				</VStack>
 			) : null}
 

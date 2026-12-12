@@ -66,7 +66,7 @@ function toArr(value: unknown): unknown[] {
  * We look for fields that exist only in the canonical shape and never in the
  * offline rendering shape (a structured `order.id` and `totals.subtotal_incl`).
  */
-function isCanonicalShape(data: Record<string, any>): boolean {
+export function isCanonicalShape(data: Record<string, any>): boolean {
 	const order = data.order;
 	const totals = data.totals;
 
@@ -196,10 +196,20 @@ function mapCustomer(src: Record<string, any>): ReceiptCustomer {
 
 type DisplayTax = 'incl' | 'excl' | 'hidden' | 'itemized' | 'single';
 
-function resolveDisplayTax(src: Record<string, any>): DisplayTax {
+// Plugins 2.0.x never send `display_tax`; the store's setting reaches us only as `tax.display`.
+function resolveDisplayTax(src: Record<string, any>, taxDisplay?: unknown): DisplayTax {
 	const value = src.display_tax;
-	if (value === 'excl' || value === 'hidden' || value === 'itemized' || value === 'single') {
+	if (
+		value === 'incl' ||
+		value === 'excl' ||
+		value === 'hidden' ||
+		value === 'itemized' ||
+		value === 'single'
+	) {
 		return value;
+	}
+	if (taxDisplay === 'incl' || taxDisplay === 'excl') {
+		return taxDisplay;
 	}
 	return 'incl';
 }
@@ -805,11 +815,14 @@ function hasVisibleTaxSummary(
 	return taxSummary.length > 0 && !tax.breakdown_hidden;
 }
 
-function mapPresentationHints(src: Record<string, any>): ReceiptPresentationHints {
+function mapPresentationHints(
+	src: Record<string, any>,
+	taxDisplay?: unknown
+): ReceiptPresentationHints {
 	const locale = toStr(src.locale).replace(/_/g, '-');
 
 	return {
-		display_tax: resolveDisplayTax(src),
+		display_tax: resolveDisplayTax(src, taxDisplay),
 		prices_entered_with_tax:
 			'prices_entered_with_tax' in src ? !!src.prices_entered_with_tax : true,
 		rounding_mode: toStr(src.rounding_mode) || 'round',
@@ -861,7 +874,8 @@ function normalizeCanonicalReceiptData(data: Partial<ReceiptData>): ReceiptData 
 	const presentationHints = mapPresentationHints(
 		data.presentation_hints && typeof data.presentation_hints === 'object'
 			? (data.presentation_hints as Record<string, any>)
-			: {}
+			: {},
+		(data as Record<string, any>).tax?.display
 	);
 	const displayTax = resolveDisplayValueSide(presentationHints);
 	const order = data.order ?? base.order;
@@ -1021,7 +1035,7 @@ export function mapReceiptData(data: Record<string, any>): ReceiptData {
 		data.presentation_hints && typeof data.presentation_hints === 'object'
 			? data.presentation_hints
 			: {};
-	const normalizedHints = mapPresentationHints(presentationHints);
+	const normalizedHints = mapPresentationHints(presentationHints, data.tax?.display);
 	const displayTax = resolveDisplayValueSide(normalizedHints);
 
 	// Offline rendering shape carries `order_number`, `order_date`, `currency` at the top

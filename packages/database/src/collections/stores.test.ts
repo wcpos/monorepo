@@ -1,13 +1,15 @@
 import {
 	APP_EDITABLE_STORE_FIELDS,
 	AUTO_SYNCED_STORE_FIELDS,
+	SERVER_OWNED_STORE_FIELDS,
 	storesLiteral,
+	TILL_SETTING_LOCK_GROUP_FIELDS,
 } from './schemas/stores';
 
 describe('stores schema', () => {
 	it('defaults scale to auto', () => {
 		expect(storesLiteral.properties.scale.default).toBe('auto');
-		expect(storesLiteral.version).toBe(1);
+		expect(storesLiteral.version).toBe(2);
 	});
 
 	it('reads an unset icon family as auto', () => {
@@ -18,7 +20,7 @@ describe('stores schema', () => {
 			'phosphor',
 		]);
 		expect(storesLiteral.properties.icons.default).toBe('auto');
-		expect(storesLiteral.version).toBe(1);
+		expect(storesLiteral.version).toBe(2);
 	});
 
 	// The type set beside the icon family: version 1 added it with a pass-through migration (#3205).
@@ -32,7 +34,7 @@ describe('stores schema', () => {
 			'manrope',
 		]);
 		expect(storesLiteral.properties.fonts.default).toBe('auto');
-		expect(storesLiteral.version).toBe(1);
+		expect(storesLiteral.version).toBe(2);
 	});
 
 	it('defaults decimal quantities off and syncs the server setting', () => {
@@ -43,7 +45,7 @@ describe('stores schema', () => {
 			default: false,
 		});
 		expect(AUTO_SYNCED_STORE_FIELDS).toContain('decimal_qty');
-		expect(storesLiteral.version).toBe(1);
+		expect(storesLiteral.version).toBe(2);
 	});
 
 	// Settings > Tax lets the till pick how tax is based and how prices and tax
@@ -67,6 +69,37 @@ describe('stores schema', () => {
 			'tax_round_at_subtotal',
 		]) {
 			expect(AUTO_SYNCED_STORE_FIELDS).toContain(field);
+		}
+	});
+
+	// Store-wide till settings (roadmap#630): the store's values and locks are set in WP Admin
+	// and auto-sync; the stash is the till's own values and must never be overwritten by a sync.
+	it('till settings and till_locks auto-sync; till_setting_stash is not server-owned', () => {
+		for (const field of [
+			'auto_show_receipt',
+			'auto_print_receipt',
+			'quick_discounts',
+			'till_locks',
+		]) {
+			expect(AUTO_SYNCED_STORE_FIELDS).toContain(field);
+		}
+		expect(SERVER_OWNED_STORE_FIELDS as readonly string[]).not.toContain('till_setting_stash');
+		expect(APP_EDITABLE_STORE_FIELDS as readonly string[]).not.toContain('till_setting_stash');
+		for (const field of ['till_locks', 'till_setting_stash', 'quick_discounts']) {
+			expect(storesLiteral.properties[field as 'till_locks']).not.toHaveProperty('default');
+		}
+	});
+
+	it('every lock-group field is app-editable', () => {
+		const fields = Object.values(TILL_SETTING_LOCK_GROUP_FIELDS).flat();
+		expect(fields).toHaveLength(11);
+		for (const field of fields) {
+			expect(APP_EDITABLE_STORE_FIELDS).toContain(field);
+			expect(AUTO_SYNCED_STORE_FIELDS).not.toContain(field);
+		}
+		// The calculation inputs are never in a lock group (money stays out of #630).
+		for (const field of ['calc_taxes', 'prices_include_tax', 'tax_based_on', 'wc_price_decimals']) {
+			expect(fields).not.toContain(field);
 		}
 	});
 
