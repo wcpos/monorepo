@@ -96,6 +96,11 @@ jest.mock('../../hooks/mutations/use-mutation', () => ({
 	},
 }));
 
+let mockCanViewCustomerDetails = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
+
 jest.mock('../../hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: mockFormat }),
 }));
@@ -271,6 +276,57 @@ describe('customer creation', () => {
 		expect(mockLocalPatch).not.toHaveBeenCalled();
 		expect(mockRecordCustomerLink).not.toHaveBeenCalled();
 		expect(mockOnOpenChange).not.toHaveBeenCalled();
+	});
+
+	describe('the new-customer link without contact details (roadmap#633)', () => {
+		const payload = {
+			first_name: 'Ada',
+			billing: { first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' },
+			shipping: {},
+		};
+		beforeEach(() => {
+			mockCreate.mockResolvedValue({
+				uuid: 'customer-1',
+				payload,
+				getLatest: () => ({ uuid: 'customer-1', payload }),
+			});
+			mockLocalPatch.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+				Object.assign(currentOrderRecord.payload, data);
+				return { changes: data, document: currentOrderRecord };
+			});
+		});
+		afterEach(() => {
+			mockCanViewCustomerDetails = true;
+		});
+
+		it('without contact details the new-customer link records no email', async () => {
+			mockCanViewCustomerDetails = false;
+			render(renderComponent());
+			await act(async () => {
+				fireEvent.click(screen.getByTestId('customer-form-add'));
+			});
+			expect(mockRecordCustomerLink).toHaveBeenCalledWith(
+				mockStoreDB,
+				'order-1',
+				expect.objectContaining({
+					identity: { first_name: 'Ada', last_name: 'Lovelace', email: '' },
+				})
+			);
+		});
+
+		it('a cashier with every permission records the email as before', async () => {
+			render(renderComponent());
+			await act(async () => {
+				fireEvent.click(screen.getByTestId('customer-form-add'));
+			});
+			expect(mockRecordCustomerLink).toHaveBeenCalledWith(
+				mockStoreDB,
+				'order-1',
+				expect.objectContaining({
+					identity: { first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' },
+				})
+			);
+		});
 	});
 });
 

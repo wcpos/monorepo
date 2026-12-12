@@ -19,6 +19,10 @@ jest.mock('../../../../contexts/app-state', () => ({
 jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: () => ({}) }));
 jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
+let mockCanViewCustomerDetails = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
 
 /**
  * The real write chain (`localPatch` → `applyLocalPatch` → `patchAndEnqueueEngineResident`),
@@ -277,5 +281,74 @@ describe('the Orders command never stamps this device on an order (Edit tab writ
 			])
 		);
 		expect(mockWrite.mock.lastCall![0]).toEqual(expect.objectContaining({ explicit: true }));
+	});
+});
+
+describe('order customer fields without contact details (roadmap#633)', () => {
+	const blankBilling = {
+		first_name: 'Ada',
+		email: '',
+		phone: '',
+		company: '',
+		address_1: '',
+		address_2: '',
+		country: 'AU',
+	};
+	const blankShipping = { first_name: 'Ada', phone: '', company: ' ', address_1: '', city: '' };
+	function seedCustomer() {
+		mockStored = {
+			payload: {
+				id: 50,
+				status: 'completed',
+				meta_data: [...identity],
+				billing: { first_name: 'Old', country: 'AU' },
+				shipping: { first_name: 'Old' },
+			},
+		};
+	}
+	afterEach(() => {
+		mockCanViewCustomerDetails = true;
+	});
+
+	it('without contact details, saveOrderFields drops blank withheld billing and shipping keys (object form)', async () => {
+		mockCanViewCustomerDetails = false;
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			expect(
+				await result.current.saveOrderFields(order, {
+					billing: blankBilling,
+					shipping: blankShipping,
+				} as never)
+			).toBe(true);
+		});
+		expect(mockStored.payload.billing).toEqual({ first_name: 'Ada', country: 'AU' });
+		expect(mockStored.payload.shipping).toEqual({ first_name: 'Ada', city: '' });
+		expect(enqueued().billing).toEqual({ first_name: 'Ada', country: 'AU' });
+	});
+
+	it('without contact details, the resolver form is filtered too', async () => {
+		mockCanViewCustomerDetails = false;
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			expect(
+				await result.current.saveOrderFields(order, () => ({ billing: blankBilling }) as never)
+			).toBe(true);
+		});
+		expect(mockStored.payload.billing).toEqual({ first_name: 'Ada', country: 'AU' });
+	});
+
+	it('a cashier with every permission sees no change', async () => {
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			await result.current.saveOrderFields(order, {
+				billing: blankBilling,
+				shipping: blankShipping,
+			} as never);
+		});
+		expect(mockStored.payload.billing).toEqual(blankBilling);
+		expect(mockStored.payload.shipping).toEqual(blankShipping);
 	});
 });

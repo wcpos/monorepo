@@ -210,7 +210,10 @@ jest.mock('../../hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Ada' }),
 }));
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ caps: { canEditCustomers }, known: true }),
+	useUserCapabilities: () => ({
+		caps: { canEditCustomers, canViewCustomerDetails: true },
+		known: true,
+	}),
 }));
 const mockActionLog = jest.fn();
 jest.mock('../hooks/use-action-context', () => ({

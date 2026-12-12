@@ -206,6 +206,48 @@ describe('every exported schema is accepted by RxDB and round-trips a representa
 		});
 	});
 
+	// roadmap#633: a store that withholds contact details sends no email, phone, company or street keys.
+	it('customers: a document with every withheld contact key absent validates and round-trips without them', async () => {
+		await expectRoundTrip({
+			schema: customerSchema,
+			document: {
+				uuid: customerDocumentId(remoteId(43)),
+				remoteId: '43',
+				remoteKey: '43',
+				payload: {
+					id: 43,
+					first_name: 'Ada',
+					last_name: 'Lovelace',
+					date_modified_gmt: '2026-07-01T10:00:00',
+					billing: { first_name: 'Ada', city: 'London', postcode: 'N1', country: 'GB' },
+					shipping: { first_name: 'Ada', city: 'London', country: 'GB' },
+				},
+				sync: { revision: 'r1', partial: false, source: 'woo-rest' },
+				local: { dirty: false, pendingMutationIds: [] },
+			},
+		});
+	});
+
+	it('orders: a document with every withheld contact key absent validates and round-trips without them', async () => {
+		const payload = {
+			...ORDER_PAYLOAD,
+			billing: { first_name: 'Ada', last_name: 'Lovelace', city: 'London', country: 'GB' },
+			shipping: { first_name: 'Ada', city: 'London', country: 'GB' },
+		};
+		await expectRoundTrip({
+			schema: orderSchema,
+			document: {
+				uuid: 'order-uuid-43',
+				remoteId: '43',
+				remoteKey: '43',
+				...promotedOrderColumns(payload),
+				payload,
+				sync: { revision: 'r1', partial: false, source: 'woo-rest' },
+				local: { dirty: false, pendingMutationIds: [] },
+			},
+		});
+	});
+
 	it('refunds preserve details and can query their indexed parent and creation date', async () => {
 		const document = materializeRefund({
 			id: 17,

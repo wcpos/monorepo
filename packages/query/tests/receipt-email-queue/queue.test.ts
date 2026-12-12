@@ -837,6 +837,20 @@ describe('receiptEmailPostRequest', () => {
 		]);
 		expect(receiptEmailPostRequest(pendingRow({ saveTo: 'billing' }))[1].save_to).toBe('billing');
 	});
+
+	it('a row with an empty email posts an empty body', () => {
+		expect(receiptEmailPostRequest(pendingRow({ email: '', saveTo: '' }))).toEqual([
+			'/orders/42/email',
+			{},
+		]);
+	});
+
+	it('a row with an address posts email and save_to as before', () => {
+		expect(receiptEmailPostRequest(pendingRow({ saveTo: 'billing' }))).toEqual([
+			'/orders/42/email',
+			{ email: 'customer@example.com', save_to: 'billing' },
+		]);
+	});
 });
 
 // ADR 0040 Decided 1 rule 1: the store's copy would show a sale it has not heard as unpaid.

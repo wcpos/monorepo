@@ -171,6 +171,56 @@ describe('Utilities', () => {
 			});
 		});
 
+		it('transformCustomerJSONToOrderJSON with contactDetails false carries no blank withheld key and keeps names, city and country', () => {
+			const customer = {
+				id: 1,
+				first_name: 'John',
+				last_name: 'Doe',
+				billing: { country: 'US', city: 'Austin' },
+				shipping: {},
+			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
+			expect(transformCustomerJSONToOrderJSON(customer, 'CA', { contactDetails: false })).toEqual({
+				customer_id: 1,
+				billing: {
+					first_name: 'John',
+					last_name: 'Doe',
+					city: 'Austin',
+					state: '',
+					postcode: '',
+					country: 'US',
+				},
+				shipping: {
+					first_name: '',
+					last_name: '',
+					city: '',
+					state: '',
+					postcode: '',
+					country: '',
+				},
+				tax_ids: [],
+			});
+		});
+
+		it('transformCustomerJSONToOrderJSON without options returns today’s object', () => {
+			const customer = {
+				id: 1,
+				email: 'test@example.com',
+				first_name: 'John',
+				billing: { country: 'US' },
+				shipping: {},
+			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
+			expect(transformCustomerJSONToOrderJSON(customer, 'CA')).toEqual(
+				transformCustomerJSONToOrderJSON(customer, 'CA', { contactDetails: true })
+			);
+			expect(transformCustomerJSONToOrderJSON(customer, 'CA').billing).toMatchObject({
+				email: 'test@example.com',
+				phone: '',
+				company: '',
+				address_1: '',
+				address_2: '',
+			});
+		});
+
 		it('should snapshot customer tax_ids by value', () => {
 			const taxIds: TaxId[] = [
 				{

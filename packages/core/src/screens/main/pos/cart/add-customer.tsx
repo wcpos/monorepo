@@ -27,6 +27,7 @@ import {
 import { useSetCartCustomer } from '../hooks/use-set-cart-customer';
 import { useCartCustomerRecord } from '../commands/use-cart-customer-record';
 import { useCustomerNameFormat } from '../../hooks/use-customer-name-format';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useCurrentOrder } from '../contexts/current-order';
 import { usePanelSide } from '../contexts/overlay-side';
 import { snapshotCustomerTaxIds } from '../hooks/utils';
@@ -48,6 +49,7 @@ function AddCustomerFormBody({ onClose }: { onClose: () => void }) {
 	const setCartCustomer = useSetCartCustomer();
 	const { storeDB } = useStoreSession();
 	const runtime = useQueryRuntime();
+	const { caps } = useUserCapabilities();
 
 	const form = useForm<z.infer<typeof customerFormSchema>>({
 		resolver: zodResolver(customerFormSchema as never) as never,
@@ -106,12 +108,16 @@ function AddCustomerFormBody({ onClose }: { onClose: () => void }) {
 									// From the order the write landed on (a first add queued ahead may have
 									// replaced the temporary record), as it now stands: a hook may have
 									// completed or kept an address, and the bridge compares against that.
-									identity: customerLinkIdentity(
-										(
-											(attached as { document?: typeof currentOrderRecord }).document ??
-											currentOrderRecord
-										).getLatest().payload.billing as typeof saved.billing
-									),
+									identity: {
+										...customerLinkIdentity(
+											(
+												(attached as { document?: typeof currentOrderRecord }).document ??
+												currentOrderRecord
+											).getLatest().payload.billing as typeof saved.billing
+										),
+										// The store does not echo a withheld email, so the bridge must not wait for it.
+										...(caps.canViewCustomerDetails ? {} : { email: '' }),
+									},
 									at: new Date().toISOString(),
 								});
 							} catch (error) {
@@ -149,7 +155,17 @@ function AddCustomerFormBody({ onClose }: { onClose: () => void }) {
 				setLoading(false);
 			}
 		},
-		[createCustomer, currentOrderRecord, format, setCartCustomer, onClose, runtime, storeDB, t]
+		[
+			createCustomer,
+			currentOrderRecord,
+			format,
+			setCartCustomer,
+			onClose,
+			runtime,
+			storeDB,
+			t,
+			caps.canViewCustomerDetails,
+		]
 	);
 
 	const onSubmit = form.handleSubmit((data) => handleSave(fillBillingFromIdentity(data)));

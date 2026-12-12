@@ -21,7 +21,10 @@ it.each([
 	['2.1.0', false],
 ])('on plugin %s, an administrator without the cost capability sees cost: %s', (version, cost) => {
 	mockVersion = version;
-	expect(renderHook(() => useUserCapabilities()).result.current.caps.canViewCosts).toBe(cost);
+	const { caps } = renderHook(() => useUserCapabilities()).result.current;
+	expect(caps.canViewCosts).toBe(cost);
+	// The same list holds no view_woocommerce_pos_customer_details either (roadmap#633).
+	expect(caps.canViewCustomerDetails).toBe(cost);
 });
 
 it.each([
