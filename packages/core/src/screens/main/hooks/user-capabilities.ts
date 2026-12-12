@@ -23,6 +23,8 @@ export interface UserCapabilities {
 	canViewReports: boolean;
 	/** See cost, profit and margin with `view_woocommerce_pos_costs` (cashier-permissions spec §5). */
 	canViewCosts: boolean;
+	/** See other cashiers' sales with `view_others_woocommerce_pos_sales` (cashier-permissions spec §9). Without it the store narrows every order list to the cashier's own, and no control offers another cashier's sales. */
+	canViewOthersSales: boolean;
 	/** Manage cash with `manage_woocommerce_pos_cash`. */
 	canManageCash: boolean;
 	/** Manage closures with `manage_woocommerce_pos_closures`. */
@@ -109,6 +111,8 @@ export function deriveUserCapabilities(
 			canViewReports: hasKnown('view_woocommerce_pos_reports'),
 			// Ungated: the COGS cell is drawn for everyone (pos/products/cells-for-row.ts:29).
 			canViewCosts: !registry || has('view_woocommerce_pos_costs'),
+			// Pre-registry (2.0.x) has no scope, so every cashier sees every sale, as on main.
+			canViewOthersSales: !registry || has('view_others_woocommerce_pos_sales'),
 			// services/register-session/use-register-session.ts:165, unknown grants.
 			canManageCash: has('manage_woocommerce_pos_cash'),
 			// reports/closures/recount-sheet.tsx:70, unknown denies.

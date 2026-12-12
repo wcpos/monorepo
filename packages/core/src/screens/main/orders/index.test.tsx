@@ -129,6 +129,10 @@ jest.mock('../../../contexts/app-state', () => ({
 jest.mock('../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
+let mockCanViewOthers = true;
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewOthersSales: mockCanViewOthers } }),
+}));
 jest.mock('./filter-bar', () => ({
 	FilterBar: () => {
 		const { useQueryStateActions } = jest.requireActual('../../../query');
@@ -172,6 +176,7 @@ describe('OrdersScreen query-state wiring', () => {
 		mockSortBy = 'date_created_gmt';
 		mockSortDirection = 'desc';
 		mockStoreID = 9;
+		mockCanViewOthers = true;
 	});
 
 	afterEach(() => jest.useRealTimers());
@@ -209,6 +214,25 @@ describe('OrdersScreen query-state wiring', () => {
 		rerender(<OrdersScreen />);
 
 		expect(latestState().filters).toEqual({ cashier: '7', store: '12' });
+	});
+
+	it('keeps the own-cashier resting scope for a scoped cashier', () => {
+		mockCanViewOthers = false;
+
+		render(<OrdersScreen />);
+
+		expect(latestState().filters).toEqual({ cashier: '7', store: '9' });
+	});
+
+	it('re-initializes the provider when the own-sales scope changes', () => {
+		const { rerender } = render(<OrdersScreen />);
+		fireEvent.click(screen.getByTestId('search-probe'));
+		expect(latestState().search).toBe('smith');
+
+		mockCanViewOthers = false;
+		rerender(<OrdersScreen />);
+
+		expect(latestState().search).toBe('');
 	});
 
 	it('seeds valid persisted sort and rejects fields outside the orders sort surface', () => {
