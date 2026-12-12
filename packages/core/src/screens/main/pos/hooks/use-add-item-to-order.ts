@@ -14,6 +14,7 @@ import { useCartWrite } from '../commands/use-cart-write';
 import { useRegister } from '../../../../services/register/use-register';
 import { scopedRegisterId } from '../../../../services/register/use-register-binding';
 import { useCartConfigReader } from './use-cart-config';
+import { latestWithCatalogTaxStatus } from './use-coupon-context';
 import './stock-guard-hook';
 import { useActionContext } from './use-action-context';
 import { dispatchAction } from '../../../../extensions/actions';
@@ -156,6 +157,7 @@ export const useAddItemToOrder = () => {
 			type: CartLineType,
 			data: CartLine,
 			options: {
+				withStatus: (config: CartConfig) => CartConfig;
 				orphanedSkeleton: EngineRecord<'orders'> | null;
 				priorPayload: CurrentOrderRecord['payload'];
 			}
@@ -174,7 +176,7 @@ export const useAddItemToOrder = () => {
 						(priorPayload[type] as CartLine[] | undefined) ?? [],
 						type,
 						data,
-						configForOrder(priorPayload)
+						options.withStatus(configForOrder(priorPayload))
 					),
 					meta_data: ensurePosOrderIdentityMeta(
 						priorPayload.meta_data as Parameters<typeof ensurePosOrderIdentityMeta>[0],
@@ -267,7 +269,12 @@ export const useAddItemToOrder = () => {
 					},
 					bottom: async (e) => {
 						cartAddTiming?.markCartAddTiming('hooks', timingSequence);
-						latest = latest.getLatest();
+						const { latest: fresh, withStatus } = await latestWithCatalogTaxStatus(
+							runtime.engine,
+							latest,
+							type === 'line_items'
+						);
+						latest = fresh;
 						const incoming = e.payload.line as CartLine;
 						const temporaryOrder = order.getLatest();
 						const priorPayload = isNew ? latest.toMutableJSON().payload : latest.payload;
@@ -300,6 +307,7 @@ export const useAddItemToOrder = () => {
 						let result;
 						if (isNew) {
 							const savedOrder = await saveNewOrder(temporaryOrder, type, data, {
+								withStatus,
 								priorPayload,
 								orphanedSkeleton,
 							});
@@ -331,7 +339,7 @@ export const useAddItemToOrder = () => {
 										(latest.payload[type] as CartLine[] | undefined) ?? [],
 										type,
 										data,
-										cartConfig
+										withStatus(cartConfig)
 									),
 								} as never,
 							});

@@ -711,6 +711,14 @@ describe('Receipt of an unpaid order', () => {
 		expect(screen.queryByTestId('receipt-sync-order-button')).toBeNull();
 	});
 
+	// A web checkout's draft syncs like any order; it is no sale yet, so it reads unpaid.
+	it('a checkout-draft order carries the mark, whatever its gateway stored', () => {
+		mockGateway = { settled_order_status: 'checkout-draft' };
+		withPayload({ status: 'checkout-draft', total: '100.00' });
+		render(<Receipt resource={{} as never} />);
+		expect(screen.getByTestId('receipt-not-paid')).toBeTruthy();
+	});
+
 	it('a paid order: no mark, Print primary', () => {
 		withPayload({ status: 'completed' });
 		render(<Receipt resource={{} as never} />);

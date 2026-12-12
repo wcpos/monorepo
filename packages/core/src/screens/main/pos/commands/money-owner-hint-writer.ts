@@ -8,8 +8,11 @@ import type { WriteTarget } from '../../hooks/mutations/use-local-mutation';
 
 const logger = getLogger(['wcpos', 'pos', 'money-owner']);
 
-/** Persist ownership even when no POS screen is mounted. */
-export function createMoneyOwnerHintWriter(manager: ReturnType<typeof useQueryRuntime>) {
+/** Persist ownership even when no POS screen is mounted; `readRegisterId` reads the store session's binding. */
+export function createMoneyOwnerHintWriter(
+	manager: ReturnType<typeof useQueryRuntime>,
+	readRegisterId: () => string | null
+) {
 	let pending = new Set<string>();
 	const unsubscribe = manager.engine.events((event) => {
 		if (event.type === 'scope-switched') {
@@ -30,6 +33,7 @@ export function createMoneyOwnerHintWriter(manager: ReturnType<typeof useQueryRu
 			if (!document) return;
 			await writeOrderChanges(manager, {
 				document: document as unknown as WriteTarget,
+				registerId: readRegisterId(),
 				changes: (payload) => {
 					if (pending !== pendingOwnership) return {};
 					const meta = (payload.meta_data ?? []) as MetaDataEntry[];

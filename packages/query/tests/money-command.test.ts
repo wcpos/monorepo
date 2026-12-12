@@ -12,17 +12,20 @@ import type { StoreDatabase } from '@wcpos/database';
 import * as moneyAnswer from '../src/mutations/money-answer';
 import {
 	answerAdopted,
+	answeredBefore,
 	MoneyCommandError,
 	moneyCommandPoster,
 	recoverMoneyCommands,
 	refusedCommand,
 	resendOpenCommands,
+	residentHoldsAnswer,
 	sendMoneyCommand,
 	settleMoneyCommand,
 } from '../src/commands/money-command';
 import { forgetVetoAnswers, readVetoAnswer } from '../src/commands/veto-answers';
 import { pushRecord } from '../src/mutations/push-record';
 import * as residents from '../src/mutations/resident';
+import * as journal from '../src/store-local/money-commands';
 import {
 	CLAIM_LEASE_MS,
 	claimRoute,
@@ -984,6 +987,212 @@ describe('the answer chain and the post-answer refresh', () => {
 		});
 	});
 
+	// CodeRabbit on #3989 (round 2): another sender's newer answer recorded between the refresh's
+	// read of the chain and its write stands; the refresh never writes the older snapshot over it.
+	it('the post-answer refresh never overwrites a chain another sender recorded since its read', async () => {
+		const { data } = await send('orders/5/payments', { payment: cash() });
+		await settleCommand(storeDB, 'order', 'row-1', {
+			answerRevision: data.revision!,
+			answeredAt: Date.now(),
+		});
+		const newer = { answerRevision: 'sha256:newer', answeredAt: Date.now() + 10 };
+		const read = journal.readOrderCommands;
+		// The refresh reads the chain before and after it adopts; the answer lands after the second.
+		jest
+			.spyOn(journal, 'readOrderCommands')
+			.mockImplementationOnce(read)
+			.mockImplementationOnce(async (...args) => {
+				const commands = await read(...args);
+				await settleCommand(storeDB, 'order', null, newer);
+				return commands;
+			});
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(newer);
+	});
+
+	// CodeRabbit on #3989 (round 3): only an answer recorded before the refresh began can be dated
+	// behind its adoption (the clock-step correction). One another sender records while the refresh
+	// runs came after the adopted document: it is never read as clock skew, so the resident does
+	// not claim to hold it.
+	it('an answer recorded during the refresh is never dated behind the adoption', async () => {
+		const engine = runtime.engine as unknown as {
+			require: (requirement: { readopt?: boolean }) => { ready: Promise<unknown> };
+		};
+		const refresh = engine.require;
+		let later: { answerRevision: string; answeredAt: number } | undefined;
+		engine.require = (requirement) => {
+			const run = refresh(requirement);
+			return {
+				...run,
+				ready: run.ready.then(async (result) => {
+					later = { answerRevision: 'sha256:later', answeredAt: Date.now() };
+					await settleCommand(storeDB, 'order', null, later);
+					return result;
+				}),
+			};
+		};
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		engine.require = refresh;
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(later);
+		expect(await residentHoldsAnswer(runtime, storeDB, 'order')).toBe(false);
+	});
+
+	/** Another sender's work that lands inside each engine refresh, after its adoption: `call` is 1, 2, … */
+	function duringRefresh(during: (call: number) => Promise<unknown>) {
+		const engine = runtime.engine as unknown as {
+			require: (requirement: { readopt?: boolean }) => { ready: Promise<unknown> };
+		};
+		const refresh = engine.require;
+		let calls = 0;
+		engine.require = (requirement) => {
+			const run = refresh(requirement);
+			const call = (calls += 1);
+			return { ...run, ready: run.ready.then(async (result) => (await during(call), result)) };
+		};
+	}
+	const readopts = () => requires.filter((requirement) => requirement.readopt === true);
+
+	// The reviewer's liveness history on #4002 (pullrequestreview-6205414599): the store already
+	// held another sender's answer when the close's refresh fetched, but the till journaled it while
+	// that refresh ran. Nothing re-presses a close for the cashier, so its pre-flight looks again.
+	it('a close whose pre-flight refresh another answer overtook refreshes once more and goes out', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() }); // its refresh fails
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			if (call === 1)
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: store.revision,
+					answeredAt: Date.now(),
+				});
+		});
+		requires = [];
+		await send('orders/5/close');
+		expect(store.completions).toBe(1);
+		expect(readopts()).toHaveLength(2);
+	});
+
+	it('the pre-flight refreshes at most twice: a close overtaken by an answer in both refreshes refuses revision_unavailable', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh((call) =>
+			settleCommand(storeDB, 'order', null, {
+				answerRevision: `sha256:later-${call}`,
+				answeredAt: Date.now(),
+			})
+		);
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(2);
+		expect(store.post).toHaveBeenCalledTimes(1);
+		expect(await entries()).toEqual([]);
+	});
+
+	it('a pre-flight refresh that could not adopt is not repeated, even when an answer landed during it', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async () => {
+			await settleCommand(storeDB, 'order', null, {
+				answerRevision: 'sha256:later',
+				answeredAt: Date.now(),
+			});
+			throw new Error('offline');
+		});
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(1);
+	});
+
+	// An answer whose response came back before the refresh wrote its adoption is dated behind it,
+	// so the timestamps alone cannot say whether the adopted document holds it: the refresh that
+	// did not know of it records no barrier for it. That answer's own refresh does.
+	it('the post-answer refresh records no barrier for an answer journaled while it ran, even when its adoption is later', async () => {
+		const { data } = await send('orders/5/payments', { payment: cash() });
+		await settleCommand(storeDB, 'order', 'row-1', {
+			answerRevision: data.revision!,
+			answeredAt: Date.now(),
+		});
+		let b = { answerRevision: 'sha256:b', answeredAt: 0 };
+		duringRefresh(async () => {
+			b = { ...b, answeredAt: (await residentJSON()).sync.adopted!.at - 5 };
+			await settleCommand(storeDB, 'order', null, b);
+		});
+		await settleMoneyCommand(runtime, storeDB, 'order');
+		expect((await readOrderCommands(storeDB, 'order')).chain).toEqual(b);
+	});
+
+	// CodeRabbit on #4002 (round 1): rule 1 is the proof, not the timestamps. An answer recorded
+	// during either refresh is not known to that refresh, whichever side of its adoption it is dated.
+	it('a close whose second refresh is overtaken by an answer dated before its adoption refuses revision_unavailable', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			const adoptedAt = (await residentJSON()).sync.adopted!.at;
+			await settleCommand(storeDB, 'order', null, {
+				answerRevision: `sha256:later-${call}`,
+				answeredAt: call === 1 ? Date.now() : adoptedAt - 1,
+			});
+		});
+		requires = [];
+		await expect(send('orders/5/close')).rejects.toMatchObject({
+			reason: 'revision_unavailable',
+		});
+		expect(readopts()).toHaveLength(2);
+		expect(store.completions).toBe(0);
+	});
+
+	it('a close whose refresh is overtaken by an answer dated before its adoption refreshes once more', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() });
+		refreshWorks = true;
+		duringRefresh(async (call) => {
+			if (call === 1)
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: store.revision,
+					answeredAt: (await residentJSON()).sync.adopted!.at - 1,
+				});
+		});
+		requires = [];
+		await send('orders/5/close');
+		expect(readopts()).toHaveLength(2);
+		expect(store.completions).toBe(1);
+	});
+
+	// CodeRabbit on #4002 (round 1): a re-date another answer beat returns the chain that stands.
+	it('a command after a lost re-date goes out under the answer that beat it', async () => {
+		refreshWorks = false;
+		await sendAndSettle('orders/5/payments', { payment: cash() }); // its refresh fails
+		clock -= 1_000; // the clock steps back behind the answer: the re-date is owed
+		refreshWorks = true;
+		let refreshed = false;
+		duringRefresh(async () => (refreshed = true));
+		const read = journal.readOrderCommands;
+		let beat: string | undefined;
+		// The refresh's re-read of the chain is the first read after its adoption: another sender's
+		// answer lands between it and the re-date's write.
+		jest.spyOn(journal, 'readOrderCommands').mockImplementation(async (...args) => {
+			const commands = await read(...args);
+			if (refreshed && !beat) {
+				store.n += 1; // another sender's command moved the order
+				beat = store.revision;
+				await settleCommand(storeDB, 'order', null, {
+					answerRevision: beat,
+					answeredAt: Date.now(),
+				});
+			}
+			return commands;
+		});
+		await send('orders/5/payments', { payment: cash('row-2', '10.00') });
+		expect(sentBodies()[1].revision).toBe(beat);
+	});
+
 	// A server-mode poll that settles the row moves the order on the store (routes §4.3).
 	/** The poll settled the row on the store, which moved the order to the revision it answers. */
 	async function pollSettles() {
@@ -1359,7 +1568,10 @@ describe('defer: a record journaled offline (ADR 0040 Decided 1)', () => {
 		expect(await recover()).toEqual([
 			{
 				orderUuid: 'order',
-				answers: [],
+				// The record answered before the refusal is settled: its answer is returned with it.
+				answers: [
+					{ kind: 'record', data: expect.objectContaining({ payment: expect.anything() }) },
+				],
 				refused: { code: 'wcpos_invalid_transition', row: null, summary: null },
 			},
 		]);
@@ -1397,6 +1609,72 @@ describe('Try again: resendOpenCommands', () => {
 	it('an error no re-send answered reads no command', () => {
 		expect(refusedCommand(new Error('x'))).toBeNull();
 		expect(refusedCommand({ response: { status: 409 } })).toBeNull();
+		expect(answeredBefore(new Error('x'))).toEqual([]);
+	});
+
+	// Greptile on #4159: a void answered before a later re-send threw is mirrored and settled, so a
+	// later Try again never re-sends it; its answer rides the error for the caller to land.
+	it('a re-send that throws carries the answers re-sent before it', async () => {
+		store.modes = ['lose'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post
+			.mockImplementationOnce(answer)
+			.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition'));
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(refusedCommand(error)).toMatchObject({ kind: 'void', target: 'leg-2' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({
+					payment: expect.objectContaining({ id: 'leg-1', status: 'voided' }),
+				}),
+			},
+		]);
+	});
+
+	// Greptile on #4163: a later failure that is not the store's (its mirror threw) carries them too.
+	it('a re-send whose mirror throws carries the answers re-sent before it', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const original = moneyAnswer.mirrorMoneyAnswer;
+		jest.spyOn(moneyAnswer, 'mirrorMoneyAnswer').mockImplementation(async (...args) => {
+			if (args[2].payment?.id === 'leg-2') throw new Error('mirror failed');
+			return original(...args);
+		});
+		const error = await restart().catch((thrown: unknown) => thrown);
+		expect(error).toMatchObject({ message: 'mirror failed' });
+		expect(answeredBefore(error)).toEqual([
+			{
+				kind: 'void',
+				data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+			},
+		]);
+	});
+
+	// Greptile on #4164: the store-session recovery returns them too, refused or not.
+	it('the recovery returns the answers re-sent before a re-send that threw', async () => {
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-1/void', {})).rejects.toThrow();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments/leg-2/void', {})).rejects.toThrow();
+		const answer = store.post.getMockImplementation()!;
+		store.post.mockImplementationOnce(answer).mockRejectedValueOnce(new Error('Network Error'));
+		expect(await recover()).toEqual([
+			{
+				orderUuid: 'order',
+				answers: [
+					{
+						kind: 'void',
+						data: expect.objectContaining({ payment: expect.objectContaining({ id: 'leg-1' }) }),
+					},
+				],
+			},
+		]);
 	});
 
 	it('a retired route is never re-sent', async () => {

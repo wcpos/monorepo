@@ -91,9 +91,7 @@ Use `adhoc` or `production` in both places for those profiles.
 
 **Historical only — shipped 1.10.16 production baseline:** these binaries included
 version fields in their hashes and can never receive updates from this OTA lane.
-The first OTA-capable cohort is the first store build made after the fingerprint
-config change. When it ships, record its per-platform `.runtime.version` here
-using `eas build:view <build-id> --json` from `apps/main`, not a local fingerprint.
+The OTA-capable cohorts below replaced it.
 
 | Platform | Build ID | Runtime version |
 | --- | --- | --- |
@@ -102,14 +100,19 @@ using `eas build:view <build-id> --json` from `apps/main`, not a local fingerpri
 
 There is no single production hash: compare each platform with its shipped build of the same profile before OTA.
 
-**First OTA-capable cohort — 1.10.18 store build from `e962c8b6` (after #2087), run 35059240821.**
-This is the baseline every `eas update` on the `production` channel is compared against; a patch
-version bump no longer moves it. Read from `eas build:view <build-id> --json`, not a local fingerprint.
+**OTA baseline: the newest finished `production` build of each platform.** The route job of
+`release-native.yml` (`scripts/release/native-route.mjs`) compares the release commit's
+fingerprint with that build's runtime: equal ships an EAS update, different routes the platform
+to a store build. The baseline moves with every store build, so read it from the route job's log
+or from `eas build:view <build-id> --json` in `apps/main`, never from a list in this file.
 
-| Platform | Build ID | Runtime version |
+Cohorts so far, for reading old update logs (runtime versions, Android / iOS where known):
+
+| Store builds | Runtime versions | Updates sent to them |
 | --- | --- | --- |
-| Android | `247b12c8-4d98-47d2-8f3e-9840666d211d` | `050c0144c106f24ab23db6509c37f998f4c1dddd` |
-| iOS | `d650ce31-d233-481f-99dc-edc037e58fab` | `612a275dcc877f7d400f203cd56c0b8f77490683` |
+| 1.10.18, from `e962c8b6` (after #2087), run 35059240821 | `050c0144c106f24ab23db6509c37f998f4c1dddd` / `612a275dcc877f7d400f203cd56c0b8f77490683` | — |
+| 2.0.0, 13 Nov 2026 | `b5747f6d…`, `ee732a81…` | 2.0.3 |
+| 2.0.5 | `909e2370399e282fd5e942a61a96c59c8f2a576a` / `8530a297a1955cef0eb780a960b96aba8933206d` | 2.0.6, 2.0.7 |
 
 ## E2E store-agnostic policy
 
@@ -121,6 +124,8 @@ The `e2e-product-writer` (shop_manager) identity exists on every dev server with
 ## Standing rulings
 
 - **Web `multiInstance` is pinned to the storage engine, never set on its own.** On `main` (2.0) the engine is `sqlite-sahpool` and the flag is `false` with one live tab per origin (#2242, #2271); on `1.11.x` the engine is `opfs-filesystem` and the flag is `true` (#1057). The pair is enforced by `multi-instance-ruling.test.ts`; change both halves or neither, and never backport one lane's flag to the other. Read the Decision section of `packages/database/src/adapters/default/README.md` first.
+
+- **Merge Gate runs on `pull_request_target` under org Actions policy 21969 (Paul, 2026-12-03/04).** GitHub blocks that event on public repos by default (permanent since 2026-12-02), so a gate that dies at startup on every PR (`startup_failure`, no jobs, no annotations, workflow file unchanged) means the repo is not on the policy. The fix is adding the repo to policy 21969 (or an identical repo-level policy: `allowed_events: ["pull_request_target"]` for `.github/workflows/merge-gate.yml`), a session's to do unasked on any wcpos public repo and noted in that repo's CLAUDE.md; re-firing the event, editing the workflow or converting the gate to `pull_request` does nothing. `gh api -H "X-GitHub-Api-Version: 2026-03-10" repos/wcpos/monorepo/actions/policies` lists the org policies visible to the repo (21969 shows there even on repos whose gate never uses the event, so a listing is not proof the repo is targeted — a gate that runs is; the org endpoint `orgs/wcpos/actions/policies/21969` needs the `admin:org` scope a session token lacks); a PR blocked before the policy needs one re-fire (empty commit, or close and reopen).
 
 ## Branch lanes
 

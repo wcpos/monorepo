@@ -1,3 +1,4 @@
+import { QUANTITY_PLACES } from '@wcpos/components/quantity-keypad/reducer';
 import { netRefundable, type PaymentRow } from '@wcpos/order-math';
 import { roundHalfUp } from '@wcpos/order-math/internal';
 
@@ -146,7 +147,7 @@ export function computeRemainingRefundQuantity(input: {
 		);
 	}, 0);
 
-	return Math.max(0, quantity - refundedQuantity);
+	return roundHalfUp(Math.max(0, quantity - refundedQuantity), QUANTITY_PLACES);
 }
 
 function getRefundLineOriginalId(lineItem: RefundLineItemLike): number | undefined {

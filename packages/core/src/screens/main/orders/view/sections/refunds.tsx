@@ -16,6 +16,7 @@ import { useQuerySnapshot } from '@wcpos/query/query-state';
 import { Section } from './_section';
 import { totalRefunded } from './total-refunded';
 import { useT } from '../../../../../contexts/translations';
+import { useCashierLabel } from '../../../hooks/use-cashier-label';
 import { useCurrencyFormat } from '../../../hooks/use-currency-format';
 import { useDateFormat } from '../../../hooks/use-date-format';
 import { WCRefund } from '../use-order-refunds';
@@ -39,6 +40,8 @@ function RefundCard({
 	const lineItems = refund.line_items || [];
 	const reason = refund.reason || '';
 	const amount = refundValue(refund);
+	// `refunded_by` is the WordPress user id; name the cashier as the order sheet does.
+	const { label: refundedBy } = useCashierLabel(refund.refunded_by);
 
 	return (
 		<Card className="overflow-hidden">
@@ -52,9 +55,9 @@ function RefundCard({
 				</View>
 				<View className="items-end">
 					<Text className="text-bad text-sm font-semibold tabular-nums">{format(-amount)}</Text>
-					{refund.refunded_by ? (
+					{refundedBy ? (
 						<Text variant="help">
-							{t('orders.refunded_by')} {refund.refunded_by}
+							{t('orders.refunded_by')} {refundedBy}
 						</Text>
 					) : null}
 					{refund.id != null && (

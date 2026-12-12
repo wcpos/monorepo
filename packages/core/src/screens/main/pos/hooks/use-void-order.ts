@@ -5,10 +5,7 @@ import { useQueryRuntime } from '@wcpos/query';
 import { restoreVoidedOrder, voidOrder, type VoidOrderResult } from '@wcpos/query/mutations';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import {
-	getCurrentBoundRegisterId,
-	RegisterSessionRequiredError,
-} from '@wcpos/query/register-session';
+import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 
 import { enqueueOrderMutation } from './order-mutation-queue';
 import { useActionContext } from './use-action-context';
@@ -18,9 +15,9 @@ import {
 	dispatchAction,
 	isActionRefusal,
 	ORDER_VOID_EVENT,
-	ORDER_VOID_GUARD_IDS,
 	presentActionRefusal,
 } from '../../../../extensions/actions';
+import { useBoundRegisterReader } from '../../../../services/register/use-register-binding';
 import { getTerminalPaymentsService } from '../../../../services/terminal-payments';
 import { useStorageMoneyPathGuard } from '../../hooks/use-storage-health';
 import '../cart/void-audit-hook';
@@ -44,6 +41,21 @@ class VoidRefusedError extends Error {
 }
 
 /**
+ * True when the user holds neither order-delete capability, read at void time. The store asks
+ * for `delete_shop_orders` on an order the user owns and `delete_others_shop_orders` otherwise,
+ * so without either it refuses every delete of an order it holds; the cashier role has neither.
+ * Holding either, or capabilities not known, sends the delete as before: this hint never skips
+ * a delete the store could allow.
+ */
+function cannotDeleteOrders(capabilities: readonly string[] | undefined): boolean {
+	return (
+		Array.isArray(capabilities) &&
+		!capabilities.includes('delete_shop_orders') &&
+		!capabilities.includes('delete_others_shop_orders')
+	);
+}
+
+/**
  * The void path for the current order: the Undo snapshot, `cart.order.void` through its gate,
  * the refusal presentation and the failure toasts. The order sheet's Void button presses it; the
  * cart column registers it as the `void` surface so `pos.cart.void` runs it while the cart is
@@ -58,7 +70,8 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	const manager = useQueryRuntime();
 	const t = useT();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
-	const { ctx, actor, cashier } = useActionContext();
+	const { ctx, actor, cashier, readCapabilities } = useActionContext();
+	const readRegisterId = useBoundRegisterReader();
 
 	/**
 	 *
@@ -89,7 +102,7 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 	 */
 	const handleRemove = React.useCallback(async () => {
 		onBeforeVoid?.();
-		const registerId = getCurrentBoundRegisterId() ?? undefined;
+		const registerId = readRegisterId() ?? undefined;
 		// #163 ruling R5: voiding writes a delete (or a status change) that must be
 		// recorded locally. With the worker dead the order's fate is unknowable from
 		// this device, and the undo path below could not restore it either.
@@ -188,7 +201,6 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 				voidedIn = sessionId;
 				return dispatchAction({
 					event: ORDER_VOID_EVENT,
-					requiredGuards: ORDER_VOID_GUARD_IDS,
 					token: queue.dispatchToken,
 					ctx,
 					input: {
@@ -206,7 +218,12 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 						},
 					},
 					bottom: async () => {
-						const result = await voidOrder(manager, { recordId, registerId, undone: () => undone });
+						const result = await voidOrder(manager, {
+							recordId,
+							registerId,
+							undone: () => undone,
+							deleteRefused: Number(latest.id) > 0 && cannotDeleteOrders(readCapabilities?.()),
+						});
 						if (result.kind === 'refused')
 							throw new VoidRefusedError(result.reason, result.message);
 						return result;
@@ -280,6 +297,8 @@ export function useVoidOrder({ onBeforeVoid }: { onBeforeVoid?: () => void } = {
 		cashier,
 		getCurrentOrderRecord,
 		setCurrentOrderID,
+		readRegisterId,
+		readCapabilities,
 	]);
 
 	return { voidOrder: handleRemove, storageDegraded };

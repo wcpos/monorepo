@@ -95,6 +95,11 @@ const mockCurrentOrder = {
 	toMutableJSON: () => ({ payload: { ...mockOrderJson } }),
 };
 
+// The store session's register binding, read at write time.
+let mockBoundRegister: string | null = null;
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => mockBoundRegister,
+}));
 jest.mock('expo-router', () => ({
 	useRouter: () => mockRouter,
 }));
@@ -1014,6 +1019,7 @@ it('stamps the original register through the real writer when binding switches d
 		'site',
 		1
 	);
+	mockBoundRegister = 'register';
 	const stored = { payload: { status: 'pos-open' } };
 	const resident = {
 		toJSON: () => stored,
@@ -1060,6 +1066,7 @@ it('stamps the original register through the real writer when binding switches d
 		'site',
 		2
 	);
+	mockBoundRegister = 'new-register';
 	refuse();
 	await waitFor(() =>
 		expect(mockEngine.write).toHaveBeenCalledWith(
@@ -1074,6 +1081,7 @@ it('stamps the original register through the real writer when binding switches d
 			})
 		)
 	);
+	mockBoundRegister = null;
 });
 
 jest.mock('@wcpos/query/temporary-order', () => ({}));
@@ -1088,6 +1096,113 @@ it('closes the sheet synchronously before starting the existing void flow', asyn
 	expect(before).toHaveBeenCalledTimes(1);
 	// The delete follows the order's queue slot and the gate, so it lands a tick later.
 	await waitFor(() => expect(mockEngine.write).toHaveBeenCalled());
+});
+
+// A cashier holds neither order-delete capability, so the store refuses every delete of an order
+// it holds (live check 2026-12-10: 403 woocommerce_rest_cannot_delete, an AUTH201 error row and a
+// Health badge for a void that ended kept-cancelled as designed). The void skips that request.
+describe('a void by a user the store will not let delete orders', () => {
+	const actionContext = jest.requireMock('../hooks/use-action-context');
+	const contextWithoutCapabilities = actionContext.useActionContext;
+	const signedInWith = (capabilities: string[] | undefined) => {
+		actionContext.useActionContext = () => ({
+			...contextWithoutCapabilities(),
+			readCapabilities: () => capabilities,
+		});
+	};
+	const CASHIER = ['read', 'access_woocommerce_pos', 'edit_shop_orders', 'edit_others_shop_orders'];
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockOutcomes = [];
+		mockAwaitCalls = [];
+		mockConnectivity = 'online';
+		mockShownOrderUuid = 'order-1';
+		mockPatchAndEnqueueEngineResident.mockResolvedValue(undefined);
+	});
+	afterEach(() => {
+		actionContext.useActionContext = contextWithoutCapabilities;
+		delete mockOrderJson.meta_data;
+		mockOrderJson.id = 42;
+	});
+
+	const voided = async (toast: string) => {
+		render(<Sheet />);
+		fireEvent.click(screen.getByTestId('void-button'));
+		await waitFor(() =>
+			expect(mockCartLogger.success).toHaveBeenCalledWith(toast, expect.any(Object))
+		);
+	};
+	const deleteSent = () =>
+		mockEngine.write.mock.calls.some(([write]) => write.operation === 'delete');
+
+	it('cancels an order the store holds without sending the delete it would refuse', async () => {
+		signedInWith(CASHIER);
+		mockOrderJson.meta_data = [
+			{
+				key: '_wcpos_payments',
+				value: {
+					schema: 1,
+					payments: [{ id: 'leg-1', status: 'voided', amount: '9.00', method: 'pos_cash' }],
+				},
+			},
+		];
+		await voided('pos_cart.order_voided_cancelled');
+
+		expect(deleteSent()).toBe(false);
+		expect(mockAwaitCalls).toHaveLength(0);
+		expect(mockPatchAndEnqueueEngineResident).toHaveBeenCalledWith(
+			expect.objectContaining({ recordId: 'order-1', changes: { status: 'cancelled' } })
+		);
+		expect(mockEngine.resolveConflict).not.toHaveBeenCalled();
+		expect(mockSetCurrentOrderID).toHaveBeenCalledWith('');
+		expect(mockActionLog).toHaveBeenCalledWith(
+			'info',
+			'Order order-1 voided',
+			expect.objectContaining({
+				context: expect.objectContaining({ type: 'order.voided', outcome: 'kept-cancelled' }),
+			})
+		);
+		expect(mockCartLogger.error).not.toHaveBeenCalled();
+	});
+
+	it.each([[['delete_shop_orders']], [['delete_others_shop_orders']], [undefined]])(
+		'sends the delete as before for capabilities %j',
+		async (capabilities) => {
+			signedInWith(capabilities);
+			mockOutcomes = ['acknowledged'];
+			await voided('pos_cart.order_removed');
+
+			expect(mockEngine.write).toHaveBeenCalledWith({
+				collection: 'orders',
+				operation: 'delete',
+				recordId: 'order-1',
+			});
+			expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+		}
+	);
+
+	it('removes an order the store never had as before', async () => {
+		signedInWith(CASHIER);
+		mockOrderJson.id = 0;
+		mockEngine.write.mockResolvedValueOnce({ mutationId: 'delete-1', annihilated: true });
+		await voided('pos_cart.order_removed');
+
+		expect(deleteSent()).toBe(true);
+		expect(mockPatchAndEnqueueEngineResident).not.toHaveBeenCalled();
+	});
+
+	it('a refused delete the hint let through falls back exactly as before', async () => {
+		signedInWith(['delete_shop_orders']);
+		mockOutcomes = ['rejected'];
+		await voided('pos_cart.order_voided_cancelled');
+
+		expect(deleteSent()).toBe(true);
+		expect(mockPatchAndEnqueueEngineResident).toHaveBeenCalledWith(
+			expect.objectContaining({ changes: { status: 'cancelled' } })
+		);
+		expect(mockEngine.resolveConflict).toHaveBeenCalledWith('delete-1', 'discard');
+	});
 });
 
 it('registers no void surface: the cart column owns it (roadmap#428, PR 1b)', async () => {

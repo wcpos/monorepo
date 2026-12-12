@@ -73,7 +73,7 @@ export function translateErrorSummary(t: TranslateError, code: ErrorCode): strin
 		case 'PAYMENT121':
 			return t('health.logs.error_summary.PAYMENT121');
 		case 'PAYMENT201':
-			return t('health.logs.error_summary.PAYMENT201');
+			return t('health.logs.error_summary.PAYMENT201_v2');
 		case 'PAYMENT211':
 			return t('health.logs.error_summary.PAYMENT211');
 		case 'PAYMENT212':

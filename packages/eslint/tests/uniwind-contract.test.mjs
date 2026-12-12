@@ -1,51 +1,20 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { prContext, readBlob, readEvent } from '../../../scripts/check-test-removal.mjs';
-import {
-	animationTokens,
-	countSites,
-	ratchetErrors,
-	ROOT,
-	scanRepository,
-	scanSource,
-} from './uniwind-scanner.mjs';
+import { countSites, ratchetAgainstBase, ratchetErrors } from './fence.mjs';
+import { animationTokens, scanRepository, scanSource } from './uniwind-scanner.mjs';
 
-const allowlist = JSON.parse(
-	readFileSync(`${ROOT}/packages/eslint/uniwind-allowlist.json`, 'utf8')
-);
-const sites = scanRepository();
-// Reuse the Lint job's immutable PR base; local edits compare with HEAD. No fetch.
-const base = readEvent(prContext()?.eventPath)?.pull_request?.base?.sha ?? 'HEAD';
-const prior = readBlob(base, 'packages/eslint/uniwind-allowlist.json', ROOT);
-const scanBase = (paths) =>
-	countSites(
-		paths.flatMap((path) => scanSource(readBlob(base, path, ROOT), path, animationTokens()))
-	);
-// Bootstrap only: today's exceptions must already exist in the base source.
-const baseline = prior ? withNewCategories(JSON.parse(prior)) : scanBase(Object.keys(allowlist));
-
-/**
- * A construct the base allowlist never names is a category this change adds (raw-pressable,
- * hex-colour): like the bootstrap, it may seed only the sites that already exist in the base
- * source, so a new category starts green on today's code and still cannot license a new site.
- */
-function withNewCategories(priorList) {
-	const known = new Set(Object.values(priorList).flatMap((constructs) => Object.keys(constructs)));
-	const added = Object.entries(allowlist).filter(([, constructs]) =>
-		Object.keys(constructs).some((construct) => !known.has(construct))
-	);
-	const scanned = scanBase(added.map(([path]) => path));
-	const merged = structuredClone(priorList);
-	for (const [path, constructs] of added)
-		for (const construct of Object.keys(constructs))
-			if (!known.has(construct)) (merged[path] ??= {})[construct] = scanned[path]?.[construct] ?? 0;
-	return merged;
-}
-
+// A construct the base allowlist never names is a category the change adds (raw-pressable,
+// hex-colour): like the bootstrap, it seeds only the sites that already exist in the base source.
 test('Uniwind sites match the shrinking allowlist exactly', () => {
-	assert.deepEqual(ratchetErrors(sites, allowlist, baseline), []);
+	const tokens = animationTokens();
+	const errors = ratchetAgainstBase({
+		allowlistPath: 'packages/eslint/uniwind-allowlist.json',
+		sites: scanRepository(),
+		rescan: (text, path) => scanSource(text, path, tokens),
+		seedNewConstructs: true,
+	});
+	assert.deepEqual(errors, []);
 });
 
 test('unrelated lines above an allowlisted site do not change its identity', () => {

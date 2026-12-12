@@ -141,6 +141,15 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # On tablets the tree can lag the open sheet (run 47800391307; #3886 R16).
+      # If the first find misses, scrollUntilVisible swipes from the centre,
+      # hitting the backdrop and closing the sheet. The wait is optional:
+      # if the sheet never opens, the scroll below still fails.
+      - extendedWaitUntil:
+          visible:
+            id: "products-variations-style-inline"
+          timeout: 5000
+          optional: true
       # On phones #3674's footer leaves the Variations row below the dialog
       # body's fold, so the tap landed on the footer (run 44903204312).
       - scrollUntilVisible:
@@ -232,6 +241,33 @@ appId: com.wcpos.main.dev
                 notVisible:
                   id: "register-picker-row-.*"
                 timeout: 15000
+      # The web setup's stale-session cleanup closes the suite register (#4066)
+      # and nothing native reopens it; a closed register is price-check only, so
+      # the add does nothing (#4100, run 48383607796). The amount is pre-filled
+      # with the last count, which the cleanup always records, so the button is
+      # tapped as it stands. Gated on the button: a card without the cash
+      # permission has none and is left alone.
+      # After a pick the cart loads the session first; a gate read in that
+      # window skips and leaves the register closed (#4126, run 48412822215,
+      # Android phone). Wait for a settled cart: the open form, the no-cash
+      # notice, an empty open cart, or a counting/gate card.
+      - extendedWaitUntil:
+          visible:
+            id: "(open-register-button|open-register-no-cash-permission|cart-empty|counting-elsewhere-card|register-gate-card)"
+          timeout: 30000
+          optional: true
+      - runFlow:
+          when:
+            visible:
+              id: "open-register-button"
+          commands:
+            - evalScript: "${console.log('WCPOS_E2E register closed at flow start, opening it')}"
+            - tapOn:
+                id: "open-register-button"
+            - extendedWaitUntil:
+                notVisible:
+                  id: "open-register-card"
+                timeout: 30000
       - runFlow:
           when:
             visible:

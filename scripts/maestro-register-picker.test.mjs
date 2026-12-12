@@ -33,3 +33,24 @@ test('ensure-pos-ready picks the suite register when the picker is up', () => {
 		'the recovery guard logs'
 	);
 });
+
+test('ensure-pos-ready opens a closed suite register before going back to products', () => {
+	const guard = commands.find((step) => step.runFlow?.when?.visible?.id === 'register-bar-pill')?.runFlow;
+	assert.ok(guard, 'ensure-pos-ready checks the register bar pill');
+	const indexOf = (id) => guard.commands.findIndex((step) => step.runFlow?.when?.visible?.id === id);
+	const open = indexOf('open-register-button');
+	const pick = indexOf('register-picker-row-.*');
+	const back = indexOf('pos-tab-products');
+	assert.ok(open !== -1, 'the guard checks for the open-register button');
+	assert.ok(pick !== -1 && back !== -1, 'the guard keeps the picker and tap-back branches');
+	assert.ok(open > pick, 'the register is opened after the picker branch');
+	assert.ok(open < back, 'the register is opened before going back to products');
+	const steps = guard.commands[open].runFlow.commands;
+	const log = steps.findIndex((step) => /WCPOS_E2E register closed at flow start/.test(step.evalScript ?? ''));
+	const tap = steps.findIndex((step) => step.tapOn?.id === 'open-register-button');
+	const wait = steps.findIndex((step) => step.extendedWaitUntil?.notVisible?.id === 'open-register-card');
+	assert.ok(log !== -1, 'the recovery logs');
+	assert.ok(tap !== -1, 'the recovery taps the open-register button');
+	assert.ok(wait !== -1, 'the recovery waits for the card to go');
+	assert.ok(log < tap && tap < wait, 'log, tap, then wait');
+});

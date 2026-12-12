@@ -7,7 +7,6 @@ import {
 	Form,
 	FormField,
 	FormInput,
-	FormItem,
 	FormMessage,
 	FormSegmentedControl,
 	FormSelect,
@@ -216,14 +215,11 @@ export function CouponForm({ form, footer }: CouponFormProps) {
 								control={form.control}
 								name="amount"
 								render={({ field }) => (
-									<FormItem>
-										<DiscountAmountInput
-											discountType={discountType}
-											value={field.value ?? ''}
-											onChange={(value) => field.onChange(String(value))}
-										/>
-										<FormMessage />
-									</FormItem>
+									<DiscountAmountInput
+										discountType={discountType}
+										value={field.value ?? ''}
+										onChange={(value) => field.onChange(String(value))}
+									/>
 								)}
 							/>
 						</VStack>

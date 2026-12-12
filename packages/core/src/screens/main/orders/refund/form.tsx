@@ -55,6 +55,7 @@ import { resolvePriceNumDecimals } from '../../contexts/tax-rates/resolve-price-
 import {
 	deriveRefundDestinationOptions,
 	RefundDestination,
+	supportsOriginalMethodRefund,
 } from '../../hooks/payment-gateway-contract';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentGateways } from '../../hooks/use-payment-gateways';
@@ -78,7 +79,7 @@ interface Props {
 	order: EngineRecord<'orders'>;
 }
 
-function createRefundFormSchema(dp: number) {
+function createRefundFormSchema(dp: number, decimalQty: boolean) {
 	const decimalPattern = dp === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{0,${dp}})?$`);
 
 	return z
@@ -92,7 +93,7 @@ function createRefundFormSchema(dp: number) {
 					total: z.string(),
 					total_tax: z.string(),
 					taxes: z.array(z.object({ id: z.number(), total: z.string() })),
-					refund_qty: z.number().int().min(0),
+					refund_qty: decimalQty ? z.number().min(0) : z.number().int().min(0),
 				})
 			),
 			custom_amount: z
@@ -101,7 +102,7 @@ function createRefundFormSchema(dp: number) {
 				.default('')
 				.refine((v) => v === '' || decimalPattern.test(v), 'Invalid amount'),
 			reason: z.string().optional().default(''),
-			refund_destination: z.enum(['original_method', 'cash']).default('cash'),
+			refund_destination: z.enum(['original_method', 'cash', 'manual']).default('cash'),
 		})
 		.superRefine(({ line_items }, ctx) => {
 			line_items.forEach((item, index) => {
@@ -146,6 +147,7 @@ export function RefundOrderForm({ order }: Props) {
 	const router = useRouter();
 	const taxRates = useTaxSettingsOptional();
 	const storeDp = useDocField(store, (value) => value.wc_price_decimals) as number | undefined;
+	const decimalQty = useDocField(store, (value) => value.decimal_qty) === true;
 	const taxDisplayCart = useDocField(store, (value) => value.tax_display_cart) as
 		'incl' | 'excl' | undefined;
 	const displayTax: 'incl' | 'excl' = taxDisplayCart === 'excl' ? 'excl' : 'incl';
@@ -154,6 +156,9 @@ export function RefundOrderForm({ order }: Props) {
 		storeDp,
 	});
 	const [loading, setLoading] = React.useState(false);
+	// `loading` is state: two presses before a re-render both read false, and each refund mints its
+	// own idempotency key, so both would refund. Set before the first await, released in `finally`.
+	const submitting = React.useRef(false);
 	const [confirmOpen, setConfirmOpen] = React.useState(false);
 	const [providerRefusal, setProviderRefusal] = React.useState<{
 		title: string;
@@ -178,7 +183,10 @@ export function RefundOrderForm({ order }: Props) {
 		return normalizeRefundDetails(Array.isArray(refunds) ? refunds : []);
 	}, [refundsFallback]);
 
-	const refundFormSchema = React.useMemo(() => createRefundFormSchema(dp), [dp]);
+	const refundFormSchema = React.useMemo(
+		() => createRefundFormSchema(dp, decimalQty),
+		[dp, decimalQty]
+	);
 	const {
 		gateway,
 		loading: gatewaysLoading,
@@ -197,7 +205,11 @@ export function RefundOrderForm({ order }: Props) {
 		? 'cash'
 		: originalEnabled
 			? 'original_method'
-			: 'cash';
+			: gatewaysLoading || gatewaysError
+				? 'cash'
+				: !supportsOriginalMethodRefund(gateway)
+					? 'manual'
+					: 'cash';
 
 	React.useEffect(() => {
 		let mounted = true;
@@ -342,8 +354,8 @@ export function RefundOrderForm({ order }: Props) {
 	}, [form, initialLineItems, refundDetailsLoading]);
 
 	React.useEffect(() => {
-		// A choice made before the unverified row arrived cannot stay.
-		if (originalBlocked) {
+		// An original-method choice made before the unverified row arrived cannot stay.
+		if (originalBlocked && form.getValues('refund_destination') === 'original_method') {
 			form.setValue('refund_destination', 'cash');
 			return;
 		}
@@ -412,7 +424,7 @@ export function RefundOrderForm({ order }: Props) {
 			name={`line_items.${index}.refund_qty`}
 			render={({ field: qtyField }) => (
 				<FormAmountField
-					kind="count"
+					kind={decimalQty ? 'quantity' : 'count'}
 					live
 					{...qtyField}
 					disabled={linesLocked}
@@ -471,7 +483,9 @@ export function RefundOrderForm({ order }: Props) {
 			? t('orders.process_refund')
 			: refundDestination === 'cash'
 				? t('orders.submit_refund_cash', { amount: formattedRefundTotal })
-				: t('orders.submit_refund_original', { amount: formattedRefundTotal });
+				: refundDestination === 'manual'
+					? t('orders.submit_refund_manual', { amount: formattedRefundTotal })
+					: t('orders.submit_refund_original', { amount: formattedRefundTotal });
 
 	const handleSubmit = React.useCallback(async () => {
 		setProviderRefusal(null);
@@ -496,8 +510,16 @@ export function RefundOrderForm({ order }: Props) {
 			setConfirmOpen(false);
 			return;
 		}
-		const valid = await form.trigger();
-		if (!valid) return;
+		if (submitting.current) return;
+		submitting.current = true;
+		const valid = await form.trigger().catch((error: unknown) => {
+			submitting.current = false;
+			throw error;
+		});
+		if (!valid) {
+			submitting.current = false;
+			return;
+		}
 		setConfirmOpen(false);
 		setLoading(true);
 		const values = form.getValues();
@@ -546,7 +568,8 @@ export function RefundOrderForm({ order }: Props) {
 				refundDestination: values.refund_destination,
 			});
 
-			refundLogger.success(t('orders.refund_processed', { amount: freshRefundTotal }), {
+			const shownTotal = format(parseFloat(freshRefundTotal));
+			refundLogger.success(t('orders.refund_processed', { amount: shownTotal }), {
 				showToast: true,
 				context: {
 					orderId: orderData.id,
@@ -590,6 +613,7 @@ export function RefundOrderForm({ order }: Props) {
 			}
 			if (report.refunded) router.back();
 		} finally {
+			submitting.current = false;
 			setLoading(false);
 		}
 	}, [
@@ -606,6 +630,7 @@ export function RefundOrderForm({ order }: Props) {
 		router,
 		t,
 		dp,
+		format,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),
@@ -794,10 +819,20 @@ export function RefundOrderForm({ order }: Props) {
 									label: t('orders.refund_to_cash'),
 									testID: 'refund-destination-cash',
 								},
+								{
+									value: 'manual',
+									label: t('orders.refund_record_only'),
+									testID: 'refund-destination-manual',
+								},
 							]}
 						/>
 						{originalEnabled ? null : (
 							<Text variant="help">{t('orders.original_method_refund_unavailable')}</Text>
+						)}
+						{refundDestination === 'manual' && (
+							<Text variant="help" testID="refund-destination-manual-help">
+								{t('orders.refund_manual_help')}
+							</Text>
 						)}
 					</VStack>
 				) : null}

@@ -102,8 +102,16 @@ jest.mock('@wcpos/query', () => ({
 	}),
 }));
 
+let mockStoreSession: { site: { uuid: string }; store: { id: number } } = {
+	site: { uuid: 'site' },
+	store: { id: 0 },
+};
+jest.mock('@wcpos/hooks/use-online-status', () => ({
+	useOnlineStatus: () => ({ status: 'offline' }),
+}));
+jest.mock('../use-rest-http-client', () => ({ useRestHttpClient: () => ({}) }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useStoreSession: () => ({}),
+	useStoreSession: () => mockStoreSession,
 	useAppState: () => ({ site: { uuid: 'site' } }),
 }));
 
@@ -688,3 +696,95 @@ it.each(['ordinary', 'superseded', 'scope'] as const)(
 			);
 	}
 );
+
+// The window after a store switch, before store B's binding sync reads its pointer: the last
+// bind on the till was store A's, but the order belongs to the session's own store.
+it("stamps the store session's register, not the store last bound", async () => {
+	const { addRxPlugin, createRxDatabase } = await import('rxdb');
+	const { RxDBLocalDocumentsPlugin } = await import('rxdb/plugins/local-documents');
+	const { getRxStorageMemory } = await import('rxdb/plugins/storage-memory');
+	const { bindRegister } = await import('@wcpos/query/register-session');
+	const { remintRegister } =
+		await import('../../../../../../query/src/register-session/register-document');
+	const { scopedRegisterId } = await import('../../../../services/register/use-register-binding');
+	addRxPlugin(RxDBLocalDocumentsPlugin);
+	const userDB = await createRxDatabase({
+		name: 'window' + Math.random().toString(36).slice(2),
+		storage: getRxStorageMemory(),
+		localDocuments: true,
+		multiInstance: false,
+	});
+	try {
+		await remintRegister(userDB as never);
+		await bindRegister(userDB as never, 'site', { id: 'B', name: 'Back' }, 2);
+		await bindRegister(userDB as never, 'site', { id: 'A', name: 'Front' }, 1);
+		// Store B's directory is seeded from its persisted pointer.
+		expect(scopedRegisterId('site', 2)).toBe('B');
+		mockStoreSession = { site: { uuid: 'site' }, store: { id: 2 } };
+		activeScopeId = 'scope-1';
+		activeReturnsNullOnce = false;
+		mockStatus.mockReturnValue({ activeScopeId });
+		mockWrite.mockClear().mockResolvedValue({});
+		const stored = { uuid: 'order', payload: { status: 'pos-open', meta_data: [] as unknown[] } };
+		mockFindOneExec.mockResolvedValue({
+			toJSON: () => stored,
+			incrementalModify: async (modify: (old: typeof stored) => typeof stored) =>
+				Object.assign(stored, modify(stored)),
+		});
+		const { result } = renderHook(() => useLocalMutation());
+		await result.current.localPatch({
+			document: { uuid: 'order', collection: { name: 'orders' } } as never,
+			data: { status: 'on-hold' },
+		});
+		expect(stored.payload.meta_data).toContainEqual({ key: '_wcpos_register', value: 'B' });
+	} finally {
+		mockStoreSession = { site: { uuid: 'site' }, store: { id: 0 } };
+		await userDB.remove();
+	}
+});
+
+// A drawer carry binds the target store in the register document before the switch; the switch
+// confirm had already loaded that store's directory, so it holds no register until B's sync runs.
+it("stamps the carried-to store's register before its binding sync publishes", async () => {
+	const { addRxPlugin, createRxDatabase } = await import('rxdb');
+	const { RxDBLocalDocumentsPlugin } = await import('rxdb/plugins/local-documents');
+	const { getRxStorageMemory } = await import('rxdb/plugins/storage-memory');
+	const { bindRegister } = await import('@wcpos/query/register-session');
+	const { bindStoreRegister, remintRegister } =
+		await import('../../../../../../query/src/register-session/register-document');
+	const { scopedRegisterId } = await import('../../../../services/register/use-register-binding');
+	addRxPlugin(RxDBLocalDocumentsPlugin);
+	const userDB = await createRxDatabase({
+		name: 'carry' + Math.random().toString(36).slice(2),
+		storage: getRxStorageMemory(),
+		localDocuments: true,
+		multiInstance: false,
+	});
+	try {
+		await remintRegister(userDB as never);
+		await bindRegister(userDB as never, 'carry-site', { id: 'A', name: 'Front' }, 1);
+		// The switch confirm reads store 2's directory before the carry: nothing bound there yet.
+		expect(scopedRegisterId('carry-site', 2)).toBeNull();
+		await bindStoreRegister(userDB as never, 'carry-site', 2, { id: 'B', name: 'Back' });
+		mockStoreSession = { site: { uuid: 'carry-site' }, store: { id: 2 } };
+		activeScopeId = 'scope-1';
+		activeReturnsNullOnce = false;
+		mockStatus.mockReturnValue({ activeScopeId });
+		mockWrite.mockClear().mockResolvedValue({});
+		const stored = { uuid: 'order', payload: { status: 'pos-open', meta_data: [] as unknown[] } };
+		mockFindOneExec.mockResolvedValue({
+			toJSON: () => stored,
+			incrementalModify: async (modify: (old: typeof stored) => typeof stored) =>
+				Object.assign(stored, modify(stored)),
+		});
+		const { result } = renderHook(() => useLocalMutation());
+		await result.current.localPatch({
+			document: { uuid: 'order', collection: { name: 'orders' } } as never,
+			data: { status: 'on-hold' },
+		});
+		expect(stored.payload.meta_data).toContainEqual({ key: '_wcpos_register', value: 'B' });
+	} finally {
+		mockStoreSession = { site: { uuid: 'site' }, store: { id: 0 } };
+		await userDB.remove();
+	}
+});

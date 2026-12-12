@@ -40,6 +40,17 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		expected: { cash: '155' },
 		blind,
 		canManageCash: mockCanManageCash,
+		allowed: jest
+			.requireActual('../../../../services/register-session/register-state')
+			.deriveRegisterAllowed({
+				binding: { status: 'bound' },
+				session: null,
+				countingHere: false,
+				refusedClose: false,
+				canManageCash: mockCanManageCash,
+				figuresPending: false,
+				sessionUnreachable: false,
+			}),
 	}),
 }));
 // The movement sheet reaches the receipt document hook (REST client, expo-crypto); not this test's concern.

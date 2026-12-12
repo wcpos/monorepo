@@ -27,10 +27,6 @@ import type {
 	ShippingLineInput,
 } from './types';
 
-// DB element type — used only for the cast at the pos-data helper boundary.
-// (The structural Input types are supertypes of these; see types.assignability.test.ts.)
-type DbFeeLine = NonNullable<import('@wcpos/database').OrderDocument['fee_lines']>[number];
-
 // ===== public types (SPEC §3) =====
 
 export interface SettleOptions {
@@ -197,7 +193,7 @@ function settleOverLines(args: {
 	let percentFeeRecomputed = false;
 	const postFeeLines = args.feeLines.map((fee) => {
 		if (!isActiveFeeLine(fee)) return fee;
-		const { percent } = extractFeeLineData(fee as DbFeeLine, config.pricesIncludeTax);
+		const { percent } = extractFeeLineData(fee, config.pricesIncludeTax);
 		if (!percent) return fee;
 		const result = calculateCartLine({ kind: 'fee', line: fee, cartLineItems: lineItems }, config);
 		warnings.push(...result.warnings);

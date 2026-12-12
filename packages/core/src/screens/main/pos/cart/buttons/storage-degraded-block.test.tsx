@@ -52,6 +52,10 @@ jest.mock('../../../hooks/use-user-capabilities', () => ({
 		caps: new Proxy({}, { get: () => true }),
 	}),
 }));
+// The store session's register binding, read at write time.
+jest.mock('../../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('../../hooks/use-action-context', () => ({
 	useActionContext: () => ({
 		ctx: {

@@ -71,7 +71,6 @@ let mockSession: {
 	sessionsOn: boolean;
 	loaded?: boolean;
 	countingHere?: boolean;
-	countingElsewhere?: boolean;
 	refusedClose?: boolean;
 	overdue?: boolean;
 	canManageCash?: boolean;
@@ -96,6 +95,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				refusedClose: !!value.refusedClose,
 			}),
 			allowed: deriveRegisterAllowed({
+				binding: { status: mockBindingStatus },
 				session: value.session,
 				countingHere: !!value.countingHere,
 				refusedClose: !!value.refusedClose,
@@ -259,7 +259,6 @@ it.each([true, false])('keeps the cart only for this device’s count (countingH
 		session: { id: 's', status: 'counting' },
 		sessionsOn: true,
 		countingHere: here,
-		countingElsewhere: !here,
 	};
 	try {
 		render(<OpenOrders isColumn />);

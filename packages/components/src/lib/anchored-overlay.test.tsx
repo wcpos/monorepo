@@ -1,11 +1,22 @@
 import '../popover/overlay.test-utils';
 import * as React from 'react';
+import { type LayoutChangeEvent, type StyleProp, StyleSheet, type ViewStyle } from 'react-native';
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { TitleBarStripProvider } from '../edge-surface';
 import { DeviceScope } from './device';
-import { type AnchoredContent, AnchoredOverlay, type OverlayAnchor } from './overlay';
+import {
+	type AnchoredContent,
+	AnchoredOverlay,
+	type OverlayAnchor,
+	TriggerWidthScope,
+	useOverlayListFrame,
+	useTriggerLayout,
+} from './overlay';
+
+// The app's platform module, which a searched list's sizing reads per render (`searched` below).
+jest.mock('@wcpos/utils/platform', () => ({ Platform: { OS: 'web' } }));
 
 const { View: Part } = jest.requireMock('react-native');
 const ANCHOR: OverlayAnchor = {
@@ -139,4 +150,236 @@ it.each([
 		</TitleBarStripProvider>
 	);
 	expect(screen.getByTestId('anchored')).toHaveAttribute('data-insets', insets);
+});
+
+// A picker's panel against its trigger (select, multi-select, tree combobox): the overlay holds
+// the trigger's measured width and applies it to the anchored panel only.
+describe('fit', () => {
+	const mockPlatform = { OS: 'web' };
+	const rn = jest.requireMock('react-native');
+	const KeepPlatform = rn.Platform;
+	beforeAll(() => Object.assign(rn, { Platform: mockPlatform }));
+	afterAll(() => Object.assign(rn, { Platform: KeepPlatform }));
+	afterEach(() => (mockPlatform.OS = 'web'));
+	const seen = jest.fn();
+	const SPY: OverlayAnchor = {
+		...ANCHOR,
+		Content: ({ style, className }) => {
+			seen(style, className);
+			return null;
+		},
+	};
+	const callerLayout = jest.fn();
+	const layout: { current: (e: LayoutChangeEvent) => void } = { current: () => {} };
+	function Trigger() {
+		const onLayout = useTriggerLayout(callerLayout);
+		// The hook's callback exists only once this renders, and writing it out during render is a
+		// side effect the React compiler refuses: the effect hands the test the committed callback.
+		React.useEffect(() => {
+			layout.current = onLayout;
+		});
+		return null;
+	}
+	/** A whole layout event, as React Native delivers it to a trigger's onLayout. */
+	const layoutEvent = (width: number): LayoutChangeEvent => ({
+		bubbles: false,
+		cancelable: false,
+		currentTarget: 1,
+		defaultPrevented: false,
+		dispatchConfig: { registrationName: 'onLayout' },
+		eventPhase: 2,
+		preventDefault: () => {},
+		isDefaultPrevented: () => false,
+		stopPropagation: () => {},
+		isPropagationStopped: () => false,
+		isTrusted: true,
+		nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } },
+		persist: () => {},
+		target: 1,
+		timeStamp: 0,
+		type: 'layout',
+	});
+	function picker(phone: boolean, fit?: 'trigger' | 'at-least-trigger', style?: object) {
+		render(
+			<DeviceScope phone={phone}>
+				<TriggerWidthScope>
+					<Trigger />
+					<AnchoredOverlay
+						anchor={SPY}
+						open
+						onOpenChange={onOpenChange}
+						size="min-w-32"
+						fit={fit}
+						content={{ testID: 'panel', inline: true, style, children: <span>rows</span> }}
+					/>
+				</TriggerWidthScope>
+			</DeviceScope>
+		);
+	}
+	const measure = (width: number) => act(() => layout.current(layoutEvent(width)));
+	beforeEach(() => {
+		seen.mockClear();
+		callerLayout.mockClear();
+	});
+
+	it.each([
+		['ios', 'trigger', 96, { width: 96 }, true],
+		['web', 'trigger', 96, { width: 96 }, false],
+		['ios', 'at-least-trigger', 240, { minWidth: 240 }, false],
+		// A trigger narrower than `min-w-32` keeps that floor: the inline minWidth replaces the class.
+		['ios', 'at-least-trigger', 96, { minWidth: 128 }, false],
+		// Web's floor is the adapter's own CSS (Radix's trigger-width variable), not a style.
+		['web', 'at-least-trigger', 240, undefined, false],
+		['ios', undefined, 240, undefined, false],
+	] as const)(
+		'on %s, fit=%s at a %s trigger is %j (pin wins over min-w-32: %s)',
+		(OS, fit, width, style, pin) => {
+			mockPlatform.OS = OS;
+			picker(false, fit);
+			measure(width);
+			const [lastStyle, className] = seen.mock.calls.at(-1)!;
+			expect(lastStyle).toEqual(style);
+			expect(className.includes('min-w-0')).toBe(pin);
+			expect(className.includes('min-w-32')).toBe(!pin);
+			// The trigger's own onLayout still runs.
+			expect(callerLayout).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it("puts a caller's style after the width (#3827)", () => {
+		mockPlatform.OS = 'ios';
+		picker(false, 'at-least-trigger', { maxHeight: 300 });
+		measure(240);
+		expect(seen.mock.calls.at(-1)![0]).toEqual([{ minWidth: 240 }, { maxHeight: 300 }]);
+	});
+
+	it('adds nothing before the trigger is measured', () => {
+		mockPlatform.OS = 'ios';
+		picker(false, 'trigger', { maxHeight: 300 });
+		const [style, className] = seen.mock.calls.at(-1)!;
+		expect(style).toEqual({ maxHeight: 300 });
+		expect(className.includes('min-w-0')).toBe(false);
+	});
+
+	it('gives the phone sheet no width', () => {
+		mockPlatform.OS = 'ios';
+		picker(true, 'trigger');
+		measure(240);
+		expect(seen).not.toHaveBeenCalled();
+		expect(screen.getByTestId('panel')).toHaveClass('w-full');
+	});
+});
+
+// A searched, virtualised list (combobox, tree combobox): the overlay caps the sheet at 70% of the
+// window and the native anchored panel at 300 pt, and gives the list its native frame.
+describe('searched', () => {
+	const app = jest.requireMock('@wcpos/utils/platform').Platform;
+	const rn = jest.requireMock('react-native');
+	const KeepView = rn.View;
+	type Recorded = { testID?: string; style?: StyleProp<ViewStyle> };
+	const views: Recorded[] = [];
+	beforeAll(() =>
+		Object.assign(rn, {
+			View: (props: Recorded) => {
+				views.push(props);
+				return <KeepView {...props} />;
+			},
+		})
+	);
+	afterAll(() => Object.assign(rn, { View: KeepView }));
+	afterEach(() => {
+		app.OS = 'web';
+		views.length = 0;
+	});
+	const seen = jest.fn();
+	const frame = jest.fn();
+	const SPY: OverlayAnchor = {
+		...ANCHOR,
+		Content: ({ style, children }) => {
+			seen(style);
+			return <>{children}</>;
+		},
+	};
+	function Rows({ count }: { count: number }) {
+		frame(useOverlayListFrame(count, 36));
+		return null;
+	}
+	function searched(phone: boolean, props: { style?: object; sheetStyle?: object; rows?: number }) {
+		render(
+			<DeviceScope phone={phone}>
+				<AnchoredOverlay
+					anchor={SPY}
+					open
+					onOpenChange={onOpenChange}
+					size="max-h-75 w-80"
+					searched
+					sheetStyle={props.sheetStyle}
+					content={{
+						testID: 'panel',
+						inline: true,
+						style: props.style,
+						children: <Rows count={props.rows ?? 20} />,
+					}}
+				/>
+			</DeviceScope>
+		);
+	}
+	const sheetStyle = () =>
+		StyleSheet.flatten(views.filter((view) => view.testID === 'panel').at(-1)?.style);
+	beforeEach(() => {
+		seen.mockClear();
+		frame.mockClear();
+	});
+
+	it.each([
+		['ios', undefined, { maxHeight: 300 }],
+		// A caller's panel style comes before the cap.
+		['ios', { maxHeight: 500, minWidth: 10 }, { maxHeight: 300, minWidth: 10 }],
+		['web', undefined, undefined],
+		['web', { minWidth: 10 }, { minWidth: 10 }],
+	] as const)('on %s with a caller style %j caps the anchored panel at %j', (OS, style, capped) => {
+		app.OS = OS;
+		searched(false, { style });
+		expect(seen.mock.calls.at(-1)![0]).toEqual(capped);
+	});
+
+	// 70% of the 768 window; a caller's sheet style comes after the cap.
+	it.each(['ios', 'web'])('on %s caps the sheet at 70%% of the window', (OS) => {
+		app.OS = OS;
+		searched(true, { sheetStyle: { paddingTop: 4 } });
+		expect(sheetStyle()).toMatchObject({ maxHeight: 538, paddingTop: 4 });
+		views.length = 0;
+		searched(true, { sheetStyle: { maxHeight: 400 } });
+		expect(sheetStyle()).toMatchObject({ maxHeight: 400 });
+	});
+
+	it('leaves a sheet that is not searched uncapped', () => {
+		render(
+			<DeviceScope phone>
+				<AnchoredOverlay
+					anchor={SPY}
+					open
+					onOpenChange={onOpenChange}
+					size="w-80"
+					content={{ testID: 'panel', inline: true, children: null }}
+				/>
+			</DeviceScope>
+		);
+		expect(sheetStyle()?.maxHeight).toBeUndefined();
+	});
+
+	// The sheet's list cap is what 70% of 768 leaves after the search field and padding, capped at
+	// 420; the anchored panel's is 300 less the same; no rows still get one (an empty state's).
+	it.each([
+		[true, 'ios', 20, { height: 420, maxHeight: 420 }],
+		[false, 'ios', 20, { height: 236, maxHeight: 236 }],
+		[false, 'android', 2, { height: 72, maxHeight: 236 }],
+		[false, 'ios', 0, { height: 36, maxHeight: 236 }],
+		[true, 'web', 20, undefined],
+		[false, 'web', 20, undefined],
+	] as const)('phone=%s on %s frames %s rows as %j', (phone, OS, rows, expected) => {
+		app.OS = OS;
+		searched(phone, { rows });
+		expect(frame.mock.calls.at(-1)![0]).toEqual(expected);
+	});
 });
