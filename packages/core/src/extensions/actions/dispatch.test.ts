@@ -7,8 +7,9 @@ import {
 	registerActionHook,
 	resetActionRegistry,
 } from './registry';
+import { TENDER_GUARD_IDS } from './types';
 
-import type { ActionEventInput, ActionHook, ActionHookTier } from './types';
+import type { ActionEvent, ActionEventInput, ActionHook, ActionHookTier } from './types';
 
 const denial = { deny: { reasonKey: 'no_stock' } };
 const input: Omit<ActionEventInput<'cart.line.add'>, 'event'> = {
@@ -32,6 +33,24 @@ const dispatch = () =>
 	dispatchAction({ event: 'cart.line.add', input, ctx, token: createDispatchToken(), bottom });
 const register = (hook: ActionHook<'cart.line.add'>, tier: ActionHookTier = 'guard') =>
 	registerActionHook('cart.line.add', hook, { id: 'test.hook', tier });
+/** Pass-through guards under the event's required ids, so a test reaches the hooks it is about. */
+const stubGuards = (event: ActionEvent, ids: readonly string[]) =>
+	ids.forEach((id) =>
+		registerActionHook(event, async (_, e, next) => next(e), { id, tier: 'guard' })
+	);
+const tenderPayload: ActionEventInput<'checkout.tender.commit'>['payload'] = {
+	methodId: 'cash',
+	mode: 'manual',
+	amountMinor: 100,
+	tenderedMinor: 100,
+	balanceMinor: 100,
+	roundingMinor: 0,
+	bindingStatus: 'bound',
+	registerId: null,
+	sessionId: null,
+	conditions: { unmet: [] },
+	storeCredit: null,
+};
 beforeEach(() => {
 	resetActionRegistry();
 	jest.clearAllMocks();
@@ -620,6 +639,10 @@ it('freezes a dispatcher hook_failed refusal before an extension can edit it', a
 });
 
 it('passes tender register and session rewrites to bottom', async () => {
+	stubGuards(
+		'checkout.tender.commit',
+		TENDER_GUARD_IDS.filter((id) => id !== 'session.gate')
+	);
 	registerActionHook(
 		'checkout.tender.commit',
 		async (_, e, next) =>
@@ -634,22 +657,7 @@ it('passes tender register and session rewrites to bottom', async () => {
 		ctx,
 		token: createDispatchToken(),
 		bottom,
-		input: {
-			...input,
-			payload: {
-				methodId: 'cash',
-				mode: 'manual',
-				amountMinor: 100,
-				tenderedMinor: 100,
-				balanceMinor: 100,
-				roundingMinor: 0,
-				bindingStatus: 'bound',
-				registerId: null,
-				sessionId: null,
-				conditions: { unmet: [] },
-				storeCredit: null,
-			},
-		},
+		input: { ...input, payload: tenderPayload },
 	});
 	expect(bottom).toHaveBeenCalledWith(
 		expect.objectContaining({
@@ -659,6 +667,56 @@ it('passes tender register and session rewrites to bottom', async () => {
 			}),
 		})
 	);
+});
+it('refuses a tender commit dispatched with no requiredGuards when register.gate is not registered', async () => {
+	stubGuards(
+		'checkout.tender.commit',
+		TENDER_GUARD_IDS.filter((id) => id !== 'register.gate')
+	);
+	const tender = () =>
+		dispatchAction({
+			event: 'checkout.tender.commit',
+			ctx,
+			token: createDispatchToken(),
+			bottom,
+			input: { ...input, payload: tenderPayload },
+		});
+	expect(await tender()).toEqual({
+		deny: {
+			reasonKey: 'actions.guard_missing',
+			detail: { hookId: 'register.gate', event: 'checkout.tender.commit' },
+		},
+	});
+	expect(bottom).not.toHaveBeenCalled();
+	stubGuards('checkout.tender.commit', ['register.gate']);
+	expect(await tender()).toBe('saved');
+});
+it('refuses a void dispatched with no requiredGuards when payments.gate is not registered', async () => {
+	const result = await dispatchAction({
+		event: 'cart.order.void',
+		ctx,
+		token: createDispatchToken(),
+		bottom,
+		input: {
+			...input,
+			payload: {
+				orderId: 1,
+				orderNumber: '1',
+				status: 'pending',
+				registerId: null,
+				sessionId: null,
+				actor: null,
+				paymentLegs: { live: 0, captured: 0, device: 0 },
+			},
+		},
+	});
+	expect(result).toEqual({
+		deny: {
+			reasonKey: 'actions.guard_missing',
+			detail: { hookId: 'payments.gate', event: 'cart.order.void' },
+		},
+	});
+	expect(bottom).not.toHaveBeenCalled();
 });
 
 it('an event with no rewritable keys or hooks reaches bottom with frozen input and returns its result', async () => {

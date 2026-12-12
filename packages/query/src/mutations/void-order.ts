@@ -30,6 +30,12 @@ export interface VoidOrderInput {
 	registerId: string | undefined;
 	/** Read by the late watch: an Undo in the meantime cancels a late conversion. */
 	undone: () => boolean;
+	/**
+	 * The store is known to refuse this delete (a server-held order and a user with no
+	 * order-delete capability), so the void cancels on the store without sending it. A hint:
+	 * when it is wrong the delete goes out and a refusal still falls back below.
+	 */
+	deleteRefused?: boolean;
 }
 
 export type VoidOrderResult =
@@ -112,7 +118,7 @@ export async function voidOrder(
 	// The refused delete leaves the order resident (removal only happens at delete-ACK), so the
 	// fallback is an atomic patch-and-enqueue to status 'cancelled' — the shared rollback path
 	// unwinds the resident if the enqueue fails, and the failure surfaces instead of a success.
-	const cancelOnStore = async (deleteMutationId: string) => {
+	const cancelOnStore = async (deleteMutationId: string | null) => {
 		await patchAndEnqueueEngineResident({
 			manager,
 			collection: 'orders',
@@ -120,8 +126,13 @@ export async function voidOrder(
 			changes: { status: 'cancelled' },
 			registerId,
 		});
-		settleRefusedDelete(deleteMutationId);
+		if (deleteMutationId !== null) settleRefusedDelete(deleteMutationId);
 	};
+
+	if (input.deleteRefused) {
+		await cancelOnStore(null);
+		return { kind: 'kept-cancelled' };
+	}
 
 	const receipt = await requestServerDelete(manager.engine, { collection: 'orders', recordId });
 

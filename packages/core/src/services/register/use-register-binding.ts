@@ -90,6 +90,23 @@ export function scopedRegisterId(siteUuid: string, storeId: number | undefined):
 	return directory(siteUuid, storeId).value.registerId;
 }
 
+/**
+ * The register order writes stamp: this store session's binding, read at write time without
+ * subscribing. Keyed by site and store, so a write after a store switch never takes the
+ * register of the store bound last.
+ */
+export function useBoundRegisterReader(): () => string | null {
+	const { site, store } = useStoreSession();
+	const siteUuid = site.uuid!;
+	const storeId = store.id;
+	// The document's own binding when the directory has none yet: a drawer carry binds the target
+	// store before the switch, and a directory loaded earlier holds no register until its sync.
+	return React.useCallback(
+		() => scopedRegisterId(siteUuid, storeId) ?? getBoundRegister(siteUuid, storeId)?.id ?? null,
+		[siteUuid, storeId]
+	);
+}
+
 function publish(entry: Directory, changes: Partial<Binding>) {
 	entry.value = { ...entry.value, ...changes };
 	entry.listeners.forEach((notify) => notify());
@@ -225,7 +242,6 @@ async function syncBinding(
 	}
 	if (registers.length === 1) {
 		await adoptServerCounters(registers[0].id);
-		// `bindRegister` sets the module's current site/store, which stamps every new order.
 		if (!isCurrent()) return;
 		await bindRegister(userDB, siteUuid, registers[0], storeId);
 		if (!isCurrent()) return;

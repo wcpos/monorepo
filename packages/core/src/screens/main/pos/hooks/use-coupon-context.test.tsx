@@ -8,19 +8,26 @@ import { useQueryRuntime } from '@wcpos/query';
 import { settleCart } from '@wcpos/order-math';
 
 import { config } from '../../../../../jest/cart-write';
-import { readCouponContext, useCouponContext } from './use-coupon-context';
+import {
+	latestWithCatalogTaxStatus,
+	readCouponContext,
+	useCouponContext,
+} from './use-coupon-context';
 
 const engine = { active: jest.fn() };
+const catalogAnswer = () =>
+	of({
+		available: true,
+		products: [{ remoteId: '82', payload: { tax_status: 'none' } }],
+		variations: [] as { remoteId: string; payload: { tax_status: string } }[],
+	});
+// #4136: the catalog read is observable; a test may answer it differently once.
+const mockObserveCatalog = jest.fn();
 
 jest.mock('@wcpos/query', () => ({
 	...jest.requireActual('@wcpos/query'),
 	useQueryRuntime: () => ({ engine }),
-	observeCatalogByWooIds: () =>
-		of({
-			available: true,
-			products: [{ remoteId: '82', payload: { tax_status: 'none' } }],
-			variations: [],
-		}),
+	observeCatalogByWooIds: (...args: unknown[]) => mockObserveCatalog(...args),
 }));
 
 const engineRecord = (remoteId: string, payload: Record<string, unknown>) => ({
@@ -31,6 +38,8 @@ const engineRecord = (remoteId: string, payload: Record<string, unknown>) => ({
 });
 
 beforeEach(() => {
+	mockObserveCatalog.mockReset();
+	mockObserveCatalog.mockImplementation(catalogAnswer);
 	engine.active.mockReturnValue({
 		database: {
 			collections: {
@@ -206,4 +215,56 @@ it('puts a record with an empty or missing discount_type in neither map', async 
 	const context = await result.current.getCouponContext([]);
 	expect(context.coupons.size).toBe(0);
 	expect(context.unsupportedTypes).toEqual(new Map());
+});
+
+describe('#4136 latestWithCatalogTaxStatus', () => {
+	const posLine = {
+		product_id: 82,
+		meta_data: [{ key: '_woocommerce_pos_data', value: '{"price":"10","tax_status":"taxable"}' }],
+	};
+
+	it('returns the same config and reads nothing when every line has pos_data', async () => {
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [posLine, posLine] } }),
+		});
+		expect(withStatus(config)).toBe(config);
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+	});
+
+	it('reads only the lines with no pos_data and resolves them from the catalog', async () => {
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [posLine, { product_id: 82, meta_data: [] }] } }),
+		});
+		const result = withStatus(config);
+		expect(result).not.toBe(config);
+		expect({ ...result, taxStatusFor: undefined }).toEqual({ ...config, taxStatusFor: undefined });
+		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
+		expect(mockObserveCatalog).toHaveBeenCalledWith(engine, {
+			productIds: [82],
+			variationIds: [undefined],
+		});
+		expect(result.taxStatusFor?.({ product_id: 82 })).toBe('none');
+		expect(result.taxStatusFor?.({ product_id: 83 })).toBeUndefined();
+	});
+
+	it('a variation with an empty status inherits the parent; its own status wins', async () => {
+		mockObserveCatalog.mockImplementationOnce(() =>
+			of({
+				available: true,
+				products: [{ remoteId: '82', payload: { tax_status: 'none' } }],
+				variations: [
+					{ remoteId: '91', payload: { tax_status: '' } },
+					{ remoteId: '92', payload: { tax_status: 'taxable' } },
+				],
+			})
+		);
+		const inherits = { product_id: 82, variation_id: 91, meta_data: [] };
+		const own = { product_id: 82, variation_id: 92, meta_data: [] };
+		const { withStatus } = await latestWithCatalogTaxStatus(engine as never, {
+			getLatest: () => ({ payload: { line_items: [inherits, own] } }),
+		});
+		const result = withStatus(config);
+		expect(result.taxStatusFor?.(inherits)).toBe('none');
+		expect(result.taxStatusFor?.(own)).toBe('taxable');
+	});
 });

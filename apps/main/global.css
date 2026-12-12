@@ -271,28 +271,37 @@
   from { opacity: 1; transform: none; }
   to { opacity: 0; transform: translateY(-6px); }
 }
-/* QuantityKeypad (components/quantity-keypad, decision 36): the panel is drawn growing out of
-   the cart's quantity box. The panel is a 3 x 6 grid of 48 px cells and opens with the box
-   centred in the stepper row's middle cell, so the clip starts as that cell less the 6 px above
-   and below a 36 px box: 48 px off each side, 6 px from the row's edge, 42 px down to its other
-   edge. `-up` is the same from the bottom row, for a panel that opened above the box. */
+/* The keypads' grow (components/grow-keypad): the panel's style carries the box it measured on
+   open, `--grow-row` (a row, 48 px), `--grow-cell` (a cell's width) and `--grow-inset` (half
+   the row less the box: the row overhangs the box by it above and below; 4/2/-2 px at the
+   40/44/52 px boxes).
+   QuantityKeypad (decision 36): the panel is a 3-cell grid that opens with the box centred in
+   the stepper row's middle cell, so the clip starts as the box: a cell off each side, the inset
+   from the row's edge, a row less the inset down to its other edge. `-up` is the same from the
+   bottom row, for a panel that opened above the box. */
 @keyframes quantity-grow {
-  from { clip-path: inset(6px 48px calc(100% - 42px) 48px round 8px); }
+  from {
+    clip-path: inset(var(--grow-inset) var(--grow-cell)
+      calc(100% - var(--grow-row) + var(--grow-inset)) var(--grow-cell) round 8px);
+  }
   to { clip-path: inset(0 round 8px); }
 }
 @keyframes quantity-grow-up {
-  from { clip-path: inset(calc(100% - 42px) 48px 6px 48px round 8px); }
+  from {
+    clip-path: inset(calc(100% - var(--grow-row) + var(--grow-inset)) var(--grow-cell)
+      var(--grow-inset) var(--grow-cell) round 8px);
+  }
   to { clip-path: inset(0 round 8px); }
 }
-/* PriceKeypad (components/price-keypad, Paul 2026-10-24): the panel grows out of the cart's
-   price. Its first row is the display, the panel's full width and 48 px tall, opened over the
-   price; the clip starts as that row. `-up` is the same from the bottom row. */
+/* PriceKeypad (Paul 2026-10-24): the panel grows out of the cart's price. Its first row is the
+   display, the panel's full width, opened over the price; the clip starts as that row. `-up` is
+   the same from the bottom row. */
 @keyframes price-grow {
-  from { clip-path: inset(0 0 calc(100% - 48px) 0 round 8px); }
+  from { clip-path: inset(0 0 calc(100% - var(--grow-row)) 0 round 8px); }
   to { clip-path: inset(0 round 8px); }
 }
 @keyframes price-grow-up {
-  from { clip-path: inset(calc(100% - 48px) 0 0 0 round 8px); }
+  from { clip-path: inset(calc(100% - var(--grow-row)) 0 0 0 round 8px); }
   to { clip-path: inset(0 round 8px); }
 }
 @keyframes dialog-in {

@@ -1,0 +1,157 @@
+name: Release native
+on:
+  release: {types: [published]}
+  workflow_dispatch:
+    inputs:
+      tag: {type: string, required: true}
+      dry_run: {type: boolean, default: true}
+      plugin_floor_live:
+        description: Set only when the plugin release that raises the floor is already live for merchants.
+        type: boolean
+        default: false
+concurrency:
+  group: release-native-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+permissions: {contents: read, checks: read, actions: read}
+jobs:
+  preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v2.')) }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      version: ${{ steps.gate.outputs.version }}
+      dry_run: ${{ steps.gate.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: 📝 How this run starts
+        run: |
+          printf '%s\n' "release-native starts only from a release published by a person or by a GitHub App token; a release published with a workflow's GITHUB_TOKEN does not start it." \
+            'A tag older than this workflow starts nothing when its release is published; dispatch release-native from main with that tag instead.' >> "$GITHUB_STEP_SUMMARY"
+      - name: 🔒 Check the tag and the dry run
+        id: gate
+        env: {TAG: '${{ github.event.release.tag_name || inputs.tag }}', EVENT_NAME: '${{ github.event_name }}', DRY_RUN_INPUT: '${{ inputs.dry_run }}'}
+        run: |
+          [[ "$TAG" =~ ^v2\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid release tag: $TAG"; exit 1; }
+          dry_run=true
+          if [[ "$EVENT_NAME" == release || ( "$EVENT_NAME" == workflow_dispatch && "$DRY_RUN_INPUT" == false ) ]]; then dry_run=false; fi
+          printf 'tag=%s\nversion=%s\ndry_run=%s\n' "$TAG" "${TAG#v}" "$dry_run" >> "$GITHUB_OUTPUT"
+      - name: 🔎 Check the version and the plugin floor
+        id: check
+        env: {TAG: '${{ steps.gate.outputs.tag }}', PLUGIN_FLOOR_LIVE: '${{ inputs.plugin_floor_live }}'}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}"); echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git show "$sha:apps/main/package.json" > "$RUNNER_TEMP/package.json"
+          node scripts/release/native-route.mjs version "$TAG" "$RUNNER_TEMP/package.json"
+          prev=$(git describe --tags --abbrev=0 --match 'v2.*' --exclude 'v2.*-*' "$sha^")
+          floor=packages/core/src/utils/wcpos-plugin-version.ts
+          git show "$sha:$floor" > "$RUNNER_TEMP/current.ts"
+          git show "$prev:$floor" > "$RUNNER_TEMP/previous.ts"
+          floors=$(node scripts/release/native-route.mjs floor "$RUNNER_TEMP/current.ts" "$RUNNER_TEMP/previous.ts")
+          echo "$floors" >> "$GITHUB_OUTPUT"
+          [[ "$floors" == *$'\nmoved=false' || "$PLUGIN_FLOOR_LIVE" == true ]] || { echo "::error::${floors//$'\n'/ }; release the plugin first and re-dispatch with plugin_floor_live"; exit 1; }
+      - name: 🌐 Require the web lane to serve this version
+        env: {GH_TOKEN: '${{ github.token }}', VERSION: '${{ steps.gate.outputs.version }}'}
+        run: |
+          set -euo pipefail
+          source scripts/release/tag-web-bundle.sh
+          lane=$(lane_of_version "$VERSION"); n=$(list_bundle_tags | highest_patch_on_lane "$lane")
+          [[ -n "$n" ]] || { echo "::error::No web bundle on lane $lane"; exit 1; }
+          sha=$(gh api "repos/${WEB_BUNDLE_REPO}/commits/v$lane.$n" --jq .commit.message | monorepo_sha_from_message)
+          served=$(git show "$sha:apps/main/package.json" | jq -r .version)
+          [[ "$served" == "$VERSION" ]] || { echo "::error::Web lane $lane (v$lane.$n) serves $served, not release $VERSION. Web goes first, then native."; exit 1; }
+  route:
+    needs: preflight
+    runs-on: ubuntu-latest
+    outputs:
+      android_route: ${{ steps.route.outputs.android_route }}
+      ios_route: ${{ steps.route.outputs.ios_route }}
+      android_runtime: ${{ steps.route.outputs.android_runtime }}
+      ios_runtime: ${{ steps.route.outputs.ios_runtime }}
+      android_build_id: ${{ steps.route.outputs.android_build_id }}
+      ios_build_id: ${{ steps.route.outputs.ios_build_id }}
+      ota_platform: ${{ steps.route.outputs.ota_platform }}
+      store_platform: ${{ steps.route.outputs.store_platform }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: {ref: '${{ needs.preflight.outputs.sha }}', fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/setup-monorepo
+        with: {expo-token: '${{ secrets.EXPO_TOKEN }}', rxdb-license-key: '${{ secrets.RXDB_LICENSE_KEY }}'}
+      - name: 🧭 Route each platform
+        id: route
+        working-directory: apps/main
+        env: {EXPO_TOKEN: '${{ secrets.EXPO_TOKEN }}', EAS_BUILD_PROFILE: production, SHA: '${{ needs.preflight.outputs.sha }}', DRY_RUN: '${{ needs.preflight.outputs.dry_run }}'}
+        run: |
+          set -euo pipefail
+          # The release tree may predate the routing script.
+          git show "$GITHUB_SHA:scripts/release/native-route.mjs" > "$RUNNER_TEMP/native-route.mjs"
+          fp="$RUNNER_TEMP/fp.json"; builds="$RUNNER_TEMP/builds.json"
+          declare -A platforms=([ota]='' [store]=''); waiting=''
+          printf '| platform | route | runtime | build |\n|---|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          desktop='electron dispatch (needs only preflight; not gated by ota or store)'; [[ "$DRY_RUN" != true ]] || desktop='none (dry run)'
+          printf '| desktop | %s | n/a | n/a |\n' "$desktop" >> "$GITHUB_STEP_SUMMARY"
+          web='deploy.yml dispatch at the tag, target=production (needs only preflight)'; [[ "$DRY_RUN" != true ]] || web='none (dry run)'
+          printf '| web | %s | n/a | n/a |\n' "$web" >> "$GITHUB_STEP_SUMMARY"
+          for p in android ios; do
+            eas fingerprint:generate --platform "$p" --build-profile production --json --non-interactive > "$fp"
+            eas build:list --platform "$p" --build-profile production --limit 20 --json --non-interactive > "$builds"
+            result=$(node "$RUNNER_TEMP/native-route.mjs" route "$SHA" "$fp" "$builds")
+            declare -A fields=()
+            while IFS= read -r line; do
+              fields[${line%%=*}]=${line#*=}
+              printf '%s_%s\n' "$p" "$line"
+            done <<< "$result" >> "$GITHUB_OUTPUT"
+            route=${fields[route]}
+            printf '| %s | %s | %s | %s |\n' "$p" "$route" "${fields[runtime]}" "${fields[build_id]}" >> "$GITHUB_STEP_SUMMARY"
+            case "$route" in
+              ota|store) if [[ -z "${platforms[$route]}" ]]; then platforms[$route]=$p; else platforms[$route]=all; fi ;;
+              wait)
+                msg="$p: a production build ${fields[build_id]} with this runtime is still building at ${fields[build_sha]}; when it finishes, re-run the failed jobs of this run and the release goes out as an update"
+                echo "::error::$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"; waiting="${waiting:+$waiting }$p" ;;
+              none) ;; *) exit 1 ;;
+            esac
+          done
+          printf 'ota_platform=%s\nstore_platform=%s\nwaiting=%s\n' "${platforms[ota]}" "${platforms[store]}" "$waiting" >> "$GITHUB_OUTPUT"
+      - name: ⏳ Hold a platform whose runtime is still building
+        if: ${{ steps.route.outputs.waiting != '' }}
+        env: {WAITING: '${{ steps.route.outputs.waiting }}'}
+        run: |
+          echo "::error::Release held for $WAITING: a production build with this runtime is still building. When it finishes, re-run the failed jobs of this run."
+          exit 1
+  ota:
+    needs: [preflight, route]
+    if: ${{ !cancelled() && needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.ota_platform != '' }}
+    uses: ./.github/workflows/publish-mobile-update.yml
+    with: {monorepo_ref: '${{ needs.preflight.outputs.sha }}', channel: production, platform: '${{ needs.route.outputs.ota_platform }}', no_override_field: true}
+    secrets: inherit
+  store:
+    needs: [preflight, route]
+    if: ${{ !cancelled() && needs.preflight.outputs.dry_run == 'false' && needs.route.outputs.store_platform != '' }}
+    uses: ./.github/workflows/build.yml
+    with: {platform: '${{ needs.route.outputs.store_platform }}', profile: production, submit: true, sha: '${{ needs.preflight.outputs.sha }}', no_override_field: true}
+    secrets: inherit
+  desktop:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.dry_run == 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859
+        with: {app-id: '${{ secrets.WCPOS_BOT_APP_ID }}', private-key: '${{ secrets.WCPOS_BOT_PRIVATE_KEY }}', owner: wcpos, repositories: electron}
+      - name: 🖥️ Tell wcpos/electron the app was released
+        env: {GH_TOKEN: '${{ steps.token.outputs.token }}', TAG: '${{ needs.preflight.outputs.tag }}', SHA: '${{ needs.preflight.outputs.sha }}'}
+        run: gh api repos/wcpos/electron/dispatches -f event_type=monorepo-app-released -f "client_payload[tag]=$TAG" -f "client_payload[sha]=$SHA"
+  web:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.dry_run == 'false' }}
+    runs-on: ubuntu-latest
+    permissions: {actions: write, contents: read}
+    steps:
+      - name: 🌐 Publish production web at the release tag
+        env: {GH_TOKEN: '${{ github.token }}', TAG: '${{ needs.preflight.outputs.tag }}', REPO: '${{ github.repository }}'}
+        run: |
+          set -euo pipefail
+          gh workflow run deploy.yml --repo "$REPO" --ref "$TAG" -f target=production -f skip_e2e=true
+          printf 'web: dispatched deploy.yml at %s with target=production (https://github.com/%s/actions/workflows/deploy.yml)\n' "$TAG" "$REPO" >> "$GITHUB_STEP_SUMMARY"

@@ -391,6 +391,7 @@ type RequirementDrainOverrides = Pick<
 	| 'referenceLanes'
 	| 'refundHistory'
 	| 'targetedOrders'
+	| 'keepTaskIds'
 	| 'maxRequestsPerTask'
 	| 'refreshBrowseWindowKey'
 	| 'nowMs'
@@ -1458,8 +1459,15 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 							database,
 							item.requirement.readopt ? remaining : [],
 							// A targeted walk drains every runnable orders:ids: task, including
-							// any left behind by an earlier walk that was released.
-							() => drainScheduler({ nowMs, targetedOrders: undefined })
+							// any left behind by an earlier walk that was released. A readopt walk
+							// (a cashier waits on it after every money command, #4052) drains only
+							// its own seeds, at any priority, and write-path repulls (>= 1000).
+							() =>
+								drainScheduler(
+									item.requirement.readopt
+										? { nowMs, targetedOrders: 'exclude', keepTaskIds: seedResult.taskIds }
+										: { nowMs, targetedOrders: undefined }
+								)
 						);
 						appliedRecordIds.push(
 							...drainResult.tasks

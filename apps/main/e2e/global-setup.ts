@@ -585,7 +585,8 @@ function runCashierLogins(shards: number) {
 				username: login.username,
 				password: login.password,
 				// Every band's cashiers too: a PR run cleans a stray a push run left, and back.
-				openers: [...new Set([...openers, ...ALL_E2E_CASHIER_USERNAMES])],
+				// And the fallback login: it opens sessions the cashiers then sell on (11-09 to 12-08, ~18,500 sales).
+				openers: [...new Set([...openers, ...ALL_E2E_CASHIER_USERNAMES, E2E_USERNAME])],
 			};
 		}
 	);

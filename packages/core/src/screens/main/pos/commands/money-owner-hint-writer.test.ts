@@ -25,13 +25,15 @@ it.each([{}, { renameOnly: true }])(
 		};
 		// The writer takes no contract: a store reporting 1.3 cannot stand it down.
 		const stop = createMoneyOwnerHintWriter(
-			manager as unknown as ReturnType<typeof useQueryRuntime>
+			manager as unknown as ReturnType<typeof useQueryRuntime>,
+			() => 'register-1'
 		);
 		listener({ type: 'order-money-divergence', recordId: 'order', ...classification });
 		await new Promise((resolve) => setImmediate(resolve));
 		expect(writeOrderChanges).toHaveBeenCalledTimes(1);
 		expect(findEngineResident).toHaveBeenCalledTimes(1);
 		const input = jest.mocked(writeOrderChanges).mock.calls[0][1];
+		expect(input.registerId).toBe('register-1');
 		expect(input.changes({})).toEqual({
 			meta_data: [{ key: '_wcpos_money_owner_hint', value: 'server' }],
 		});

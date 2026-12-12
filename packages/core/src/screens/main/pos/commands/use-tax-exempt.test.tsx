@@ -25,6 +25,10 @@ import { presentActionRefusal } from '../../../../extensions/actions/present';
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 
 let site: { wc_version?: string } | undefined;
+// The store session's register binding, read at write time.
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => 'register-1',
+}));
 jest.mock('../../../../contexts/app-state', () => ({ useStoreSession: () => ({ site }) }));
 const runtime = { engine: {} };
 jest.mock('@wcpos/query', () => ({
@@ -302,6 +306,10 @@ it.each([false, true])(
 		expect(allowed(payload, true)).toBe(false);
 		const changes = () => ({});
 		await write(changes);
-		expect(writeOrderChanges).toHaveBeenCalledWith(runtime, { document: order, changes });
+		expect(writeOrderChanges).toHaveBeenCalledWith(runtime, {
+			document: order,
+			changes,
+			registerId: 'register-1',
+		});
 	}
 );

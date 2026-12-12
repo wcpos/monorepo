@@ -7,19 +7,17 @@ import { ScrollView as GestureHandlerScrollView } from 'react-native-gesture-han
 
 import { Platform } from '@wcpos/utils/platform';
 
-import { FieldBox } from '../field-box';
+import { FieldBox, TriggerDisabledContext } from '../field-box';
 import { Icon } from '../icon';
 import { Input } from '../input';
 import { useArrowKeyNavigation } from '../lib/use-arrow-key-navigation';
 import { applyCascadeToggle, useHierarchy } from './use-hierarchy';
 import {
-	getNativeListHeight,
-	NATIVE_LIST_MAX_HEIGHT,
-	NATIVE_POPOVER_MAX_HEIGHT,
-	usePhoneSheetMetrics,
-} from '../lib/native-popover-sizing';
-import { useIsPhone } from '../lib/device';
-import { AnchoredOverlay } from '../lib/overlay';
+	AnchoredOverlay,
+	TriggerWidthScope,
+	useOverlayListFrame,
+	useTriggerLayout,
+} from '../lib/overlay';
 import { MinTargetBand } from '../lib/min-target';
 import { cn } from '../lib/utils';
 import { MenuRow } from '../menu-row';
@@ -48,17 +46,9 @@ interface TreeComboboxContextType {
 	onFilterChange: (value: string) => void;
 	searchMode: 'tree' | 'flat';
 	searchResetKey: number;
+	/** A form's error on the field (the root's `aria-invalid`): the closed box draws it red. */
+	invalid?: boolean;
 }
-
-interface TreeComboboxWidthContextType {
-	triggerWidth: number | undefined;
-	setTriggerWidth: (width: number) => void;
-}
-
-const TreeComboboxWidthContext = React.createContext<TreeComboboxWidthContextType>({
-	triggerWidth: undefined,
-	setTriggerWidth: () => {},
-});
 
 const TreeComboboxContext = React.createContext<TreeComboboxContextType | null>(null);
 
@@ -86,10 +76,10 @@ function TreeCombobox<T = undefined>({
 	expandedIds: controlledExpandedIds,
 	onExpandChange,
 	cascadeSelection = !!multiple,
+	'aria-invalid': invalid,
 }: TreeComboboxProps<T>) {
 	const [filterValue, setFilterValue] = React.useState('');
 	const [searchResetKey, setSearchResetKey] = React.useState(0);
-	const [triggerWidth, setTriggerWidth] = React.useState<number | undefined>();
 	const [, startTransition] = React.useTransition();
 
 	const handleFilterChange = React.useCallback(
@@ -188,6 +178,7 @@ function TreeCombobox<T = undefined>({
 			onFilterChange: handleFilterChange,
 			searchMode,
 			searchResetKey,
+			invalid,
 		}),
 		[
 			hierarchy,
@@ -201,20 +192,14 @@ function TreeCombobox<T = undefined>({
 			handleFilterChange,
 			searchMode,
 			searchResetKey,
+			invalid,
 		]
-	);
-
-	const widthContextValue = React.useMemo(
-		() => ({ triggerWidth, setTriggerWidth }),
-		[triggerWidth]
 	);
 
 	return (
 		<PopoverPrimitive.Root onOpenChange={handleOpenChange}>
 			<TreeComboboxContext.Provider value={contextValue}>
-				<TreeComboboxWidthContext.Provider value={widthContextValue}>
-					{children}
-				</TreeComboboxWidthContext.Provider>
+				<TriggerWidthScope>{children}</TriggerWidthScope>
 			</TreeComboboxContext.Provider>
 		</PopoverPrimitive.Root>
 	);
@@ -228,23 +213,17 @@ function TreeComboboxTrigger({
 	onLayout,
 	...props
 }: PopoverPrimitive.TriggerProps) {
-	const { setTriggerWidth } = React.useContext(TreeComboboxWidthContext);
-
-	const handleLayout = React.useCallback(
-		(e: import('react-native').LayoutChangeEvent) => {
-			setTriggerWidth(e.nativeEvent.layout.width);
-			onLayout?.(e);
-		},
-		[setTriggerWidth, onLayout]
-	);
+	const handleLayout = useTriggerLayout(onLayout);
 
 	return (
-		<PopoverPrimitive.Trigger
-			className={cn(className, disabled && 'web:cursor-not-allowed opacity-45')}
-			disabled={disabled}
-			onLayout={handleLayout}
-			{...props}
-		/>
+		<TriggerDisabledContext.Provider value={!!disabled}>
+			<PopoverPrimitive.Trigger
+				className={cn(className, disabled && 'web:cursor-not-allowed opacity-45')}
+				disabled={disabled}
+				onLayout={handleLayout}
+				{...props}
+			/>
+		</TriggerDisabledContext.Provider>
 	);
 }
 
@@ -264,9 +243,11 @@ interface TreeComboboxValueProps {
  */
 function TreeComboboxValue({ children, hasValue, className }: TreeComboboxValueProps) {
 	const { open } = PopoverPrimitive.useRootContext();
+	const invalid = React.useContext(TreeComboboxContext)?.invalid;
 	return (
 		<FieldBox
-			state={open ? 'open' : 'rest'}
+			invalid={invalid}
+			open={open}
 			empty={!hasValue}
 			className={cn('w-full px-3', className)}
 		>
@@ -323,21 +304,9 @@ function TreeComboboxContent<T>({
 	renderItem,
 }: TreeComboboxContentProps<T> & { inline?: boolean }) {
 	const ctx = useTreeComboboxContext();
-	const widthCtx = React.useContext(TreeComboboxWidthContext);
 	const { open, onOpenChange } = PopoverPrimitive.useRootContext();
-	const phone = useIsPhone();
-	const sheet = usePhoneSheetMetrics();
-	const isNative = Platform.OS !== 'web';
-	const isAndroid = Platform.OS === 'android';
 
 	useArrowKeyNavigation();
-
-	const contentStyle = React.useMemo(() => {
-		const widthStyle =
-			matchWidth && widthCtx.triggerWidth ? { width: widthCtx.triggerWidth } : undefined;
-		if (!isNative) return widthStyle;
-		return { ...widthStyle, maxHeight: NATIVE_POPOVER_MAX_HEIGHT };
-	}, [isNative, matchWidth, widthCtx.triggerWidth]);
 
 	const renderTreeItem = React.useCallback(
 		({ item: flatItem }: { item: FlatTreeItem<T> }) => {
@@ -417,39 +386,11 @@ function TreeComboboxContent<T>({
 				placeholder={searchPlaceholder}
 			/>
 			{ctx.displayItems.length > 0 ? (
-				isNative ? (
-					<View
-						style={{
-							height: getNativeListHeight(
-								ctx.displayItems.length,
-								estimatedItemSize,
-								phone ? sheet.listMaxHeight : NATIVE_LIST_MAX_HEIGHT
-							),
-							maxHeight: phone ? sheet.listMaxHeight : NATIVE_LIST_MAX_HEIGHT,
-						}}
-					>
-						<VirtualizedListPrimitive.Root className="flex-1">
-							<VirtualizedListPrimitive.List
-								data={ctx.displayItems}
-								estimatedItemSize={estimatedItemSize}
-								renderItem={renderTreeItem as any}
-								parentProps={{ style: { height: '100%' } }}
-								renderScrollComponent={isAndroid ? GestureHandlerScrollView : undefined}
-							/>
-						</VirtualizedListPrimitive.Root>
-					</View>
-				) : (
-					<VirtualizedListPrimitive.Root className="flex-1">
-						<VirtualizedListPrimitive.List
-							data={ctx.displayItems}
-							estimatedItemSize={estimatedItemSize}
-							renderItem={renderTreeItem as any}
-							parentProps={{
-								style: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
-							}}
-						/>
-					</VirtualizedListPrimitive.Root>
-				)
+				<TreeComboboxList
+					data={ctx.displayItems}
+					estimatedItemSize={estimatedItemSize}
+					renderItem={renderTreeItem}
+				/>
 			) : (
 				ctx.isSearching && (
 					<View className="px-2 py-1.5">
@@ -465,11 +406,40 @@ function TreeComboboxContent<T>({
 			open={open}
 			onOpenChange={onOpenChange}
 			size="web:cursor-auto web:outline-none max-h-75 w-80"
-			content={{ style: contentStyle, className, inline, portalHost, children: content }}
-			// The shell pads the safe area; the sheet adds only its own inset.
-			sheetStyle={{ maxHeight: sheet.maxHeight }}
+			fit={matchWidth ? 'trigger' : undefined}
+			searched
+			content={{ className, inline, portalHost, children: content }}
 		/>
 	);
+}
+
+/** The rows, rendered inside the overlay so their native frame is the sheet's or the panel's. */
+function TreeComboboxList<T>({
+	data,
+	estimatedItemSize,
+	renderItem,
+}: {
+	data: FlatTreeItem<T>[];
+	estimatedItemSize: number;
+	renderItem: VirtualizedListPrimitive.ListProps<FlatTreeItem<T>>['renderItem'];
+}) {
+	const frame = useOverlayListFrame(data.length, estimatedItemSize);
+	const list = (
+		<VirtualizedListPrimitive.Root className="flex-1">
+			<VirtualizedListPrimitive.List
+				data={data}
+				estimatedItemSize={estimatedItemSize}
+				renderItem={renderItem}
+				parentProps={{
+					style: frame ? { height: '100%' } : { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
+				}}
+				renderScrollComponent={
+					frame && Platform.OS === 'android' ? GestureHandlerScrollView : undefined
+				}
+			/>
+		</VirtualizedListPrimitive.Root>
+	);
+	return frame ? <View style={frame}>{list}</View> : list;
 }
 
 export {

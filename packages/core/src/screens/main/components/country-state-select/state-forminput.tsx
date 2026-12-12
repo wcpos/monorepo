@@ -32,6 +32,7 @@ function StateFormInputBase({ value, onChangeText, ...props }: React.ComponentPr
 				emptyLabel={t('common.no_state_found')}
 				triggerTestID="state-select"
 				aria-labelledby={props['aria-labelledby']}
+				aria-invalid={props['aria-invalid']}
 			/>
 		);
 	}

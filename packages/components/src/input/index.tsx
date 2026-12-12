@@ -11,7 +11,7 @@ import { useControllableState } from '@rn-primitives/hooks';
 
 import { useMergedRef } from '@wcpos/hooks/use-merged-ref';
 
-import { FieldBox } from '../field-box';
+import { FieldBox, type InvalidAria } from '../field-box';
 import { Icon, type IconName } from '../icon';
 import { IconButton } from '../icon-button';
 import { MAX_FONT_SCALE } from '../lib/scale';
@@ -38,16 +38,20 @@ interface RootProps {
 	children: React.ReactNode;
 	className?: string;
 	disabled?: boolean;
+	/** A form's error on the field: the box draws it red. */
+	invalid?: boolean;
 }
 
-function Root({ children, className, disabled = false, figure }: RootProps) {
+function Root({ children, className, disabled = false, invalid, figure }: RootProps) {
 	const [isFocused, setIsFocused] = React.useState(false);
 
 	return (
 		<InputContext.Provider value={{ isFocused, setIsFocused }}>
 			<FieldBox
 				figure={figure}
-				state={disabled ? 'disabled' : isFocused ? 'open' : 'rest'}
+				disabled={disabled}
+				invalid={invalid}
+				open={isFocused}
 				className={cn('w-full', className)}
 			>
 				{children}
@@ -60,7 +64,7 @@ function Left({ children, className }: { children: React.ReactNode; className?: 
 	return <View className={cn('justify-center pl-3', className)}>{children}</View>;
 }
 
-interface InputFieldProps extends RNTextInputProps {
+interface InputFieldProps extends RNTextInputProps, InvalidAria {
 	ref?: React.Ref<TextInputInstance>;
 	type?:
 		| 'text'
@@ -250,7 +254,7 @@ function Input({
 	};
 
 	return (
-		<Root className={className} disabled={isDisabled}>
+		<Root className={className} disabled={isDisabled} invalid={props['aria-invalid']}>
 			{leftIcon && (
 				// The glyph sits inside the field's border, so a tap on it is a tap on the field:
 				// it focuses the input rather than being a dead strip (Codex review on #2396).

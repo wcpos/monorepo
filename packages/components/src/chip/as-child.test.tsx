@@ -34,7 +34,6 @@ jest.mock('react-native', () => {
 // Only native layout/list dependencies: the Chip, Slot, picker roots and triggers stay real.
 jest.mock('react-native-gesture-handler', () => ({ ScrollView: () => null }));
 jest.mock('../virtualized-list', () => ({}));
-jest.mock('../lib/native-popover-sizing', () => ({}));
 jest.mock('../lib/overlay', () => ({}));
 jest.mock('../icon', () => ({ Icon: () => null }));
 jest.mock('../input', () => ({ Input: () => null }));

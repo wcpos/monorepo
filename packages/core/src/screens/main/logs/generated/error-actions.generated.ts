@@ -67,7 +67,7 @@ export function translateErrorAction(t: TranslateError, code: ErrorCode): string
 		case 'PAYMENT121':
 			return t('health.logs.error_action.PAYMENT121');
 		case 'PAYMENT201':
-			return t('health.logs.error_action.PAYMENT201');
+			return t('health.logs.error_action.PAYMENT201_v2');
 		case 'PAYMENT211':
 			return t('health.logs.error_action.PAYMENT211');
 		case 'PAYMENT212':

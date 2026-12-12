@@ -124,6 +124,7 @@ describe('deriveRegisterState', () => {
 
 describe('deriveRegisterAllowed', () => {
 	const facts = (overrides: Partial<RegisterAllowedInput> = {}): RegisterAllowedInput => ({
+		binding: bound,
 		session: null,
 		countingHere: false,
 		refusedClose: false,
@@ -139,29 +140,34 @@ describe('deriveRegisterAllowed', () => {
 		retryClose: false,
 		setAside: false,
 		close: true,
+		openSession: true,
+		closeFirstOnSignOut: false,
 	};
+	// A live session to close before signing out, with the cash permission.
+	const live = { ...none, closeFirstOnSignOut: true };
 
 	it.each([
 		['no session', facts(), none],
-		['open', facts({ session: open }), { ...none, startCount: true }],
-		['open, figures pending', facts({ session: open, figuresPending: true }), none],
+		['open', facts({ session: open }), { ...live, startCount: true }],
+		['open, figures pending', facts({ session: open, figuresPending: true }), live],
 		[
 			'open after a refused close',
 			facts({ session: open, refusedClose: true }),
-			{ ...none, startCount: true, retryClose: true },
+			{ ...live, startCount: true, retryClose: true },
 		],
 		[
 			'counting here',
 			facts({ session: counting, countingHere: true }),
-			{ ...none, countPane: true, abandonOnLeave: true },
+			{ ...live, countPane: true, abandonOnLeave: true },
 		],
 		// #2016: the close cleared the count mark; a close the store refused is still this till's count.
 		[
 			'counting, refused close, not here',
 			facts({ session: counting, refusedClose: true }),
-			{ ...none, countPane: true, abandonOnLeave: true, retryClose: true },
+			{ ...live, countPane: true, abandonOnLeave: true, retryClose: true },
 		],
-		['counting elsewhere', facts({ session: counting }), { ...none, abandonOnLeave: true }],
+		// Sign out still asks to close a session counted on another till (D5, kept).
+		['counting elsewhere', facts({ session: counting }), { ...live, abandonOnLeave: true }],
 		['closed, closure unwritten', facts({ session: closed }), { ...none, countPane: true }],
 		[
 			'closed, close refused',
@@ -172,24 +178,24 @@ describe('deriveRegisterAllowed', () => {
 		[
 			'counting, the store no longer has the session',
 			facts({ session: counting, countingHere: true, sessionUnreachable: true }),
-			{ ...none, countPane: true, retryClose: true, setAside: true },
+			{ ...live, countPane: true, retryClose: true, setAside: true },
 		],
 		// Without the cash permission the store refuses every POST (REGISTER231).
 		[
 			'counting here, no cash permission',
 			facts({ session: counting, countingHere: true, canManageCash: false }),
-			{ ...none, abandonOnLeave: true, close: false },
+			{ ...none, abandonOnLeave: true, close: false, openSession: false },
 		],
 		[
 			'open, refused close, no cash permission',
 			facts({ session: open, refusedClose: true, canManageCash: false }),
-			{ ...none, close: false },
+			{ ...none, close: false, openSession: false },
 		],
 		// The set-aside writes only on the device, so every cashier is offered it.
 		[
 			'unreachable, no cash permission',
 			facts({ session: open, sessionUnreachable: true, canManageCash: false }),
-			{ ...none, setAside: true, close: false },
+			{ ...none, setAside: true, close: false, openSession: false },
 		],
 	] as const)('%s', (_name, value, allowed) => {
 		expect(deriveRegisterAllowed(value)).toEqual(allowed);
@@ -215,6 +221,22 @@ describe('deriveRegisterAllowed', () => {
 						expect(countPane).toBe(landing);
 						expect(countPane).toBe(canManageCash && ownsCount);
 					}
+	});
+
+	// The cashier sheet's Sign out before it read `allowed` (#3056, #3489): only a session still
+	// open or being counted is one to close first; a closed one awaiting its closure write is not.
+	it('asks to close first exactly as the cashier sheet did', () => {
+		for (const status of ['bound', 'choose', 'none', 'unknown'] as const)
+			for (const session of [null, open, counting, closed])
+				for (const canManageCash of [false, true]) {
+					const { closeFirstOnSignOut, openSession } = deriveRegisterAllowed(
+						facts({ binding: { status }, session, canManageCash })
+					);
+					expect(closeFirstOnSignOut).toBe(
+						status === 'bound' && !!session && session.status !== 'closed' && canManageCash
+					);
+					expect(openSession).toBe(canManageCash);
+				}
 	});
 });
 

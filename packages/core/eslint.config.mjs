@@ -1,10 +1,4 @@
-import {
-	config,
-	designSystemOwnershipFiles,
-	designSystemOwnershipSelectors,
-	gateScreenFiles,
-	gateScreenSelector,
-} from '../eslint/index.js';
+import { config, designSystemOwnershipFiles, gateScreenFiles } from '../eslint/index.js';
 
 export default [
 	// The shared ownership globs are repo-root-relative, but `pnpm lint` runs ESLint from
@@ -27,20 +21,10 @@ export default [
 		// Tests may spell the literal: pinning delete intents in tests is the point.
 		ignores: ['src/screens/**/*.test.ts', 'src/screens/**/*.test.tsx'],
 		rules: {
-			// This block REPLACES the shared `no-restricted-syntax` for src/screens/** (flat config
-			// does not merge a rule's options), so the design-system ownership selectors are
-			// restated beside the #1093 one, or the ownership rule stops applying under src/screens.
-			// The gate-screen guard is restated for the same reason.
-			'no-restricted-syntax': [
-				'error',
-				...designSystemOwnershipSelectors,
-				gateScreenSelector,
-				{
-					selector: "Property[key.name='operation'] > Literal[value='delete']",
-					message:
-						"operation:'delete' is a SERVER delete (#1093). Deliberate destructive actions use requestServerDelete(); local cache eviction uses useCollectionReset()/scope.resetCollection().",
-				},
-			],
+			'wcpos/server-delete': 'error',
+			// The blocks above cover src/screens/**/*.tsx; these also cover its .ts files.
+			'wcpos/design-system-ownership': 'error',
+			'wcpos/gate-screen': 'error',
 		},
 	},
 ];

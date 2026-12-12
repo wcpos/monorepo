@@ -323,7 +323,7 @@ describe('(a) precision preservation — an ack that only RE-SPELLS money must n
 			expect(payload.cart_tax).toBe('6.71328');
 			expect(lineOf(payload).total_tax).toBe('6.71328');
 			expect((lineOf(payload).taxes as Record<string, unknown>[])[0]!.total).toBe('5.994');
-			expect((payload.tax_lines as Record<string, unknown>[])[1]!.tax_total).toBe('0.72');
+			expect((payload.tax_lines as Record<string, unknown>[])[1]!.tax_total).toBe('0.719280');
 		} finally {
 			await run.dispose();
 		}

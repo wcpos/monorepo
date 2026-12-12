@@ -48,7 +48,7 @@ export function RegisterAmount({
 		</PressableSurface>
 	);
 	return (
-		<Input.Root figure>
+		<Input.Root figure invalid={props['aria-invalid'] === true}>
 			{!!prefix && <Input.Left>{symbol(prefix)}</Input.Left>}
 			<Input.InputField
 				{...props}

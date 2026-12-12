@@ -67,6 +67,9 @@ jobs:
       - name: "\U0001F9EA Run script tests"
         run: pnpm test:scripts
 
+      - name: "\U0001F4DC Check Free contract copies"
+        run: node scripts/free-contracts.mjs check
+
       - name: "\U0001F310 Check translation source strings"
         run: pnpm translations:check
 

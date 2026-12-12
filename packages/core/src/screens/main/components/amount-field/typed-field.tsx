@@ -143,7 +143,8 @@ export function TypedField({
 			aria-describedby={props['aria-describedby']}
 			aria-invalid={props['aria-invalid']}
 			className={cn(
-				props.tone === 'attention' && fieldBox({ state: 'attention' }),
+				// An error outranks the mark, as on the keypads: the Input's own box draws it red.
+				props.tone === 'attention' && !props['aria-invalid'] && fieldBox({ tone: 'attention' }),
 				props.className
 			)}
 			inputClassName={cn('tabular-nums', props.textClassName)}

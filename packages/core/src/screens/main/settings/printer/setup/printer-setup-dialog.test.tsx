@@ -112,6 +112,8 @@ jest.mock('@wcpos/printer', () => ({
 	queryUsbPrinterModel: async () => null,
 	createIdentifyProbes: () => ({}),
 	isPrinterConnectionError: () => false,
+	isStarLanSdkProfile: jest.requireActual('@wcpos/printer/transport/star-lan-sdk')
+		.isStarLanSdkProfile,
 }));
 it('pre-selects the sole printer, prints on the button, then asks with three answers', async () => {
 	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -401,4 +403,82 @@ it('saves a generic native BLE printer after the cashier confirms the test page'
 		mockExtraPrinters.length = 0;
 		mockHideNetwork = false;
 	}
+});
+
+describe('use it anyway', () => {
+	// An office-printer label and a no-connection label are guesses the cashier may overrule.
+	const office = {
+		id: 'office',
+		name: 'Back office',
+		address: '192.168.1.60',
+		connectionType: 'network',
+		port: 9100,
+		vendor: 'star',
+		identity: { vendor: null, lane: null, ports: [], notReceiptPrinter: true },
+	};
+	const silent = {
+		id: 'silent',
+		name: 'Silent',
+		address: '192.168.1.61',
+		connectionType: 'network',
+		port: 9100,
+		identity: { vendor: null, lane: null, ports: [] },
+	};
+	beforeEach(() => {
+		Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+		mockExtraPrinters.push(office, silent);
+	});
+	afterEach(() => {
+		mockExtraPrinters.length = 0;
+	});
+
+	it('offers "Use it anyway" on office-printer and no-connection rows only', async () => {
+		let renderer!: ReactTestRenderer;
+		await act(async () => {
+			renderer = create(<PrinterSetupDialog open onOpenChange={jest.fn()} onSave={jest.fn()} />);
+		});
+		for (const address of ['192.168.1.60', '192.168.1.61']) {
+			const button = renderer.root.findByProps({ testID: `printer-setup-use-anyway-${address}` });
+			expect(button.props.children).toBe(createTestT()('settings.setup_use_anyway'));
+			// The row keeps its badge and stays disabled; the button sits beside it.
+			const [row] = renderer.root.findAllByProps({ testID: `printer-setup-result-${address}` });
+			expect(row?.props.disabled).toBe(true);
+		}
+		// The ready Epson at .10 has nothing to overrule.
+		expect(
+			renderer.root.findAllByProps({ testID: 'printer-setup-use-anyway-192.168.1.10' })
+		).toHaveLength(0);
+		act(() => renderer.unmount());
+	});
+
+	it('saves an office printer the cashier used anyway after the test page', async () => {
+		jest.mocked(savePrinterProfile).mockClear();
+		mockTestPrint.mockClear();
+		let renderer!: ReactTestRenderer;
+		await act(async () => {
+			renderer = create(<PrinterSetupDialog open onOpenChange={jest.fn()} onSave={jest.fn()} />);
+		});
+		await act(async () => {
+			renderer.root
+				.findByProps({ testID: 'printer-setup-use-anyway-192.168.1.60' })
+				.props.onPress();
+		});
+		// Choosing it is not printing: the test page stays the cashier's tap.
+		expect(mockTestPrint).not.toHaveBeenCalled();
+		for (const action of ['setup_print_test', 'setup_ok']) {
+			await act(async () => {
+				renderer.root.findByProps({ testID: `printer-setup-${action}` }).props.onPress();
+			});
+		}
+		expect(mockTestPrint).toHaveBeenCalledWith(
+			expect.objectContaining({ address: '192.168.1.60', vendor: 'star', port: 9100 }),
+			{ openDrawer: false }
+		);
+		expect(savePrinterProfile).toHaveBeenCalledWith(
+			{},
+			expect.objectContaining({ address: '192.168.1.60', vendor: 'star', port: 9100 }),
+			{ reuseByAddress: true }
+		);
+		act(() => renderer.unmount());
+	});
 });

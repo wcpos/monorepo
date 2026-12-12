@@ -9,8 +9,6 @@ export const ACTION_API_VERSION = 1;
 export const TENDER_COMMIT_EVENT = 'checkout.tender.commit' as const satisfies ActionEvent;
 export const CHECKOUT_COMPLETE_EVENT = 'checkout.complete' as const satisfies ActionEvent;
 export const ORDER_VOID_EVENT = 'cart.order.void' as const satisfies ActionEvent;
-/** The guard a void must have registered; the dispatch refuses without it. */
-export const ORDER_VOID_GUARD_IDS = ['payments.gate'] as const;
 /** Closed list for v1. */
 export const ACTION_EVENTS = [
 	'cart.line.add',
@@ -28,13 +26,6 @@ export const ACTION_EVENTS = [
 // `satisfies readonly ActionEvent[]` admits a short list; this line refuses one.
 type MissingFromActionEvents = Exclude<ActionEvent, (typeof ACTION_EVENTS)[number]>;
 export const ACTION_EVENTS_COMPLETE: MissingFromActionEvents extends never ? true : never = true;
-/** The guards a tender commit must have registered; the dispatch refuses without them. */
-export const TENDER_GUARD_IDS = [
-	'register.gate',
-	'session.gate',
-	'conditions.gate',
-	'store-credit.gate',
-] as const;
 export type ActionEvent = keyof ActionContracts;
 export type CartLineType = 'line_items' | 'fee_lines' | 'shipping_lines' | 'coupon_lines';
 type PlainLine = Record<string, unknown>;
@@ -199,30 +190,51 @@ export interface ActionContracts {
 		result: { kind: 'removed' | 'kept-cancelled' };
 	};
 }
-/** Every other payload key is restored by the dispatcher. */
-export const REWRITABLE_PAYLOAD_KEYS = {
-	[CHECKOUT_COMPLETE_EVENT]: [],
-	'cart.line.add': ['line'],
-	'cart.line.update': ['changes'],
-	'cart.line.remove': [],
-	'cart.line.split': [],
+export type ActionEventSpec<E extends ActionEvent> = {
+	/** One budget per tier; after-work gets the same again (`dispatch.ts`). */
+	readonly budgetMs: number;
+	/** Payload keys a hook may rewrite; the dispatcher restores every other key. */
+	readonly rewritable: readonly (keyof ActionContracts[E]['payload'] & string)[];
+	/** Guard ids that must be registered as guards, else the dispatch refuses `actions.guard_missing`. */
+	readonly requiredGuards: readonly string[];
+};
+/** Each event's budget, rewritable keys and required guards, declared once; `dispatchAction` reads it. */
+export const ACTION_EVENT_SPECS = {
+	// An observer has no business being slow, but a replay runs many.
+	[CHECKOUT_COMPLETE_EVENT]: { budgetMs: 5_000, rewritable: [], requiredGuards: [] },
+	'cart.line.add': { budgetMs: 1500, rewritable: ['line'], requiredGuards: [] },
+	'cart.line.update': { budgetMs: 1500, rewritable: ['changes'], requiredGuards: [] },
+	'cart.line.remove': { budgetMs: 1500, rewritable: [], requiredGuards: [] },
+	'cart.line.split': { budgetMs: 1500, rewritable: [], requiredGuards: [] },
 	// The discount is recalculated by the writer from the line it is handed; a consumer that wants
 	// to rewrite a coupon line first makes the recalculation read the payload.
-	'cart.coupon.apply': [],
-	'cart.coupon.remove': [],
-	'cart.customer.set': ['billing', 'shipping', 'taxIds'],
-	'cart.tax_exempt.set': [],
-	[ORDER_VOID_EVENT]: [],
-	// The handler derives the split, provenance and completion facts from the payload after the
-	// chain, so the amounts are rewritable (cash rounding, #66 and #84).
-	'checkout.tender.commit': [
-		'amountMinor',
-		'balanceMinor',
-		'roundingMinor',
-		'registerId',
-		'sessionId',
-	],
-} as const satisfies Record<ActionEvent, readonly string[]>;
+	'cart.coupon.apply': { budgetMs: 1500, rewritable: [], requiredGuards: [] },
+	'cart.coupon.remove': { budgetMs: 1500, rewritable: [], requiredGuards: [] },
+	'cart.customer.set': {
+		budgetMs: 1500,
+		rewritable: ['billing', 'shipping', 'taxIds'],
+		requiredGuards: [],
+	},
+	'cart.tax_exempt.set': { budgetMs: 1500, rewritable: [], requiredGuards: [] },
+	// The gate reads counts the dispatcher already took; a void cannot run without it.
+	[ORDER_VOID_EVENT]: { budgetMs: 1500, rewritable: [], requiredGuards: ['payments.gate'] },
+	[TENDER_COMMIT_EVENT]: {
+		// A card leg already waits longer.
+		budgetMs: 5_000,
+		// The handler derives the split, provenance and completion facts from the payload after the
+		// chain, so the amounts are rewritable (cash rounding, #66 and #84).
+		rewritable: ['amountMinor', 'balanceMinor', 'roundingMinor', 'registerId', 'sessionId'],
+		requiredGuards: ['register.gate', 'session.gate', 'conditions.gate', 'store-credit.gate'],
+	},
+} as const satisfies { readonly [E in ActionEvent]: ActionEventSpec<E> };
+/** The guards a tender commit must have registered; the dispatch refuses without them. */
+export const TENDER_GUARD_IDS = ACTION_EVENT_SPECS[TENDER_COMMIT_EVENT].requiredGuards;
+/** The guard a void must have registered; the dispatch refuses without it. */
+export const ORDER_VOID_GUARD_IDS = ACTION_EVENT_SPECS[ORDER_VOID_EVENT].requiredGuards;
+/** Every other payload key is restored by the dispatcher. */
+export const REWRITABLE_PAYLOAD_KEYS = Object.fromEntries(
+	ACTION_EVENTS.map((event) => [event, ACTION_EVENT_SPECS[event].rewritable])
+) as { readonly [E in ActionEvent]: (typeof ACTION_EVENT_SPECS)[E]['rewritable'] };
 export type ActionActor = {
 	userId: number | null;
 	registerId: string | null;

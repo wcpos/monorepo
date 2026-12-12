@@ -220,7 +220,7 @@ export function QuantityKeypad({
 				aria-describedby={describedBy}
 				aria-invalid={invalid || undefined}
 				className={cn(
-					fieldBox({ state: disabled ? 'disabled' : invalid ? 'invalid' : (tone ?? 'rest') }),
+					fieldBox({ disabled, invalid, tone }),
 					// The outline Button's pressed wash, written as Button writes its own (`wash="none"`).
 					'active:bg-accent max-w-full min-w-10 items-start justify-center px-3',
 					className
