@@ -41,6 +41,8 @@ export async function refreshSessions({
 		const detail = detailResponse.data as RegisterSessionRow & {
 			as_of_gmt?: string;
 			order_ids?: number[];
+			// The orders `sales_count` counted, legs or not; older plugins send only `order_ids`.
+			sale_order_ids?: number[];
 			ledger_row_ids?: string[];
 			refund_ids?: number[];
 			ledger_rows?: RegisterSessionRow['server_ledger_rows'];
@@ -64,7 +66,8 @@ export async function refreshSessions({
 			server_terms: detail.terms ?? null,
 			server_expected_at: serverExpectedAt,
 			server_movement_ids: (detail.movements ?? []).map(({ id }) => id),
-			server_order_ids: detail.order_ids ?? null,
+			// The sales count merges by the orders the store counted, else by its leg orders.
+			server_order_ids: detail.sale_order_ids ?? detail.order_ids ?? null,
 			server_ledger_row_ids: detail.ledger_row_ids ?? null,
 			server_refund_ids: detail.refund_ids ?? null,
 			server_ledger_rows: detail.ledger_rows ?? null,

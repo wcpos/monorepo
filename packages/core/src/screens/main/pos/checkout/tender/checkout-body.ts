@@ -39,9 +39,17 @@ const holdsLiveManualLeg = (flow: TenderFlow) =>
 	(flow.retainedRows.length === 0 ||
 		flow.liveRows.some((row) => !flow.retainedRows.some(({ id }) => id === row.id)));
 
-/** The header's Cancel payment shows while a manual leg is live and its view is not open. */
+/**
+ * The header's Cancel payment shows while a manual leg is live and its view is not open. Under an
+ * unanswered command the gate is the whole body and Try again its only action: a cancel view
+ * opened there would be hidden, and would surface once the command is answered.
+ */
 export const offersCancelPayment = (flow: TenderFlow) =>
-	holdsLiveManualLeg(flow) && flow.state.view !== 'cancel';
+	holdsLiveManualLeg(flow) && flow.state.view !== 'cancel' && !gatesCheckout(flow);
+
+/** The cancel view outlived what it asked about: every leg ended elsewhere (a recovered void). */
+export const cancelOutlived = (flow: Pick<TenderFlow, 'state' | 'hasLiveLeg'>) =>
+	flow.state.view === 'cancel' && !flow.hasLiveLeg;
 
 /**
  * Back, Escape and close on either host. Closing on a half-paid order is pressing Cancel payment:

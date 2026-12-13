@@ -27,6 +27,7 @@ import {
 	SESSION_SET_ASIDE,
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
+import { refreshSessions } from '../../src/register-session/refresh';
 import { setAsideSession } from '../../src/register-session/session-store';
 import {
 	markSeededIn,
@@ -314,6 +315,72 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
+// Live, 2026-12-11: three cash sales beside voided and cancelled orders and a checkout draft read
+// "7 sales" where the store's session said 3. The store's rule (Session_Figures::facts): each
+// completion naming the session, or one sale for an order with a captured leg in it and no history.
+describe('counts sales by the store’s rule', () => {
+	const leg = (id: number, status: string) => ({
+		id: `leg-${id}`,
+		created_at_gmt: '2026-10-28T14:00:00',
+		updated_at_gmt: '2026-10-28T14:00:00',
+		session_id: 's1',
+		kind: 'cash',
+		method_id: 'cash',
+		status,
+		amount: '18',
+		refunded_amount: '0',
+		refunds: [],
+	});
+	const order = (id: number, status: string, meta: { key: string; value: unknown }[]) =>
+		engineOrder({
+			uuid: `order-${id}`,
+			id,
+			status,
+			date_modified_gmt: '2026-10-28T14:00:00',
+			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
+		});
+	const payments = (...rows: unknown[]) => ({
+		key: '_wcpos_payments',
+		value: { schema: 1, payments: rows },
+	});
+	const completions = (...sessions: string[]) => ({
+		key: '_wcpos_completions',
+		value: sessions.map((session, n) => ({ id: `c${n}`, n: n + 1, session })),
+	});
+	const session = async () => {
+		await engineDB.collections.orders.bulkInsert([
+			order(1, 'completed', [payments(leg(1, 'captured')), completions('s1')]),
+			order(2, 'completed', [payments(leg(2, 'captured')), completions('s1')]),
+			// Offline, before the store stamped its completion: one sale by its captured leg.
+			order(3, 'completed', [payments(leg(3, 'captured'))]),
+			order(4, 'cancelled', [payments(leg(4, 'voided'))]),
+			order(5, 'pos-open', [payments(leg(5, 'voided'))]),
+			order(6, 'cancelled', [payments(leg(6, 'voided'))]),
+			order(7, 'checkout-draft', []),
+			// Reopened and completed again in this session: the store counts it twice.
+			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
+		]);
+	};
+
+	it('with no store baseline: captured or completed here, never a void or a draft', async () => {
+		await insert();
+		await session();
+		const snapshot = await drawer();
+		expect(snapshot.salesCount).toBe(5);
+	});
+
+	it('beside the store baseline: what it counted plus the sales it has not seen', async () => {
+		await insert({
+			server_expected_at: '2026-10-28T15:00:00.000Z',
+			server_sales_count: 3,
+			server_order_ids: [1, 2, 3],
+		});
+		await session();
+		const snapshot = await drawer();
+		expect(snapshot.salesCount).toBe(5);
+	});
+});
+
 describe('unsynced, by the closure row’s rule', () => {
 	it.each([
 		['synced', 0],
@@ -409,4 +476,73 @@ it.each([
 	const snapshot = await drawer((value) => value.lastClosure !== null);
 	expect(snapshot.session).toBeNull();
 	expect(snapshot.closedElsewhere).toEqual(want);
+});
+
+// The store's sales count counts a $0 sale and a sale paid in an earlier session by their
+// completion, but its `order_ids` lists only orders with a captured leg in this session: merged
+// by those, the till counted both again. The detail's `sale_order_ids` names what it counted.
+describe('merges the store’s sales count by the orders it counted', () => {
+	const order = (id: number, meta: { key: string; value: unknown }[]) =>
+		engineOrder({
+			uuid: `order-${id}`,
+			id,
+			date_modified_gmt: '2026-10-28T14:00:00',
+			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
+		});
+	const leg = (id: number, session: string) => ({
+		key: '_wcpos_payments',
+		value: {
+			schema: 1,
+			payments: [
+				{
+					id: `leg-${id}`,
+					created_at_gmt: '2026-10-28T14:00:00',
+					updated_at_gmt: '2026-10-28T14:00:00',
+					session_id: session,
+					kind: 'cash',
+					method_id: 'cash',
+					status: 'captured',
+					amount: '18',
+					refunded_amount: '0',
+					refunds: [],
+				},
+			],
+		},
+	});
+	const completed = { key: '_wcpos_completions', value: [{ id: 'c1', n: 1, session: 's1' }] };
+	const refreshWith = (ids: Record<string, number[]>) =>
+		refreshSessions({
+			registerId: 'A',
+			storeDB,
+			http: {
+				post: jest.fn(),
+				get: async (url: string) => {
+					const session = { ...row, business_day: '2026-10-28', store_id: null };
+					if (url === 'sessions') return { data: [session] };
+					const detail = { ...session, movements: [], sales_count: 3, ...ids };
+					return { data: { ...detail, as_of_gmt: '2026-10-28 15:00:00' } };
+				},
+			},
+		});
+
+	it('a $0 sale and a sale paid in an earlier session count once; a sale after the snapshot adds', async () => {
+		await engineDB.collections.orders.bulkInsert([
+			order(1, [leg(1, 's1'), completed]),
+			// $0: no payment at all.
+			order(2, [completed]),
+			// Paid in the session before, completed in this one.
+			order(3, [leg(3, 's0'), completed]),
+			// Taken after the store's snapshot.
+			order(4, [leg(4, 's1')]),
+		]);
+		await refreshWith({ order_ids: [1], sale_order_ids: [1, 2, 3] });
+		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
+		expect(snapshot.salesCount).toBe(4);
+	});
+
+	it('an older plugin without the list: the leg orders decide, as before', async () => {
+		await refreshWith({ order_ids: [1] });
+		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
+		expect(snapshot.session?.server_order_ids).toEqual([1]);
+	});
 });
