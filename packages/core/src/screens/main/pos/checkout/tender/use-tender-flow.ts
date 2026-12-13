@@ -263,8 +263,9 @@ export function useTenderFlow(
 		});
 		return () => subscription.unsubscribe();
 	}, [storeDB, order.uuid]);
-	// While this till's own press is in flight its entry is sent too; that is not unanswered. A
-	// Try again in flight keeps the gate: its keypad is never shown (CodeRabbit 4346454764).
+	// While this till's own press or void is in flight its entry is sent too; that is not
+	// unanswered. A Try again in flight keeps the gate: its keypad is never shown (CodeRabbit
+	// 4346454764).
 	const [pressing, setPressing] = React.useState(false);
 	const unansweredCommand = gated && !pressing;
 	const actor = React.useMemo(
@@ -1472,10 +1473,14 @@ export function useTenderFlow(
 				});
 				return false;
 			}
+			// The poster journals the void as sent before it posts: this press, not unanswered.
+			setPressing(true);
 			outcome = await voidPayments(order, paymentIds);
 			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
+		} finally {
+			setPressing(false);
 		}
 		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
 		if ('thrown' in outcome || outcome.kind === 'offline') return false;
