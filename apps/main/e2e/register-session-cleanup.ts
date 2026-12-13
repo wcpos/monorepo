@@ -11,7 +11,7 @@ import { isSuiteRegister } from './suite-register';
 import type { StoreRequestAuth } from './order-cleanup';
 
 /**
- * E2E register-session cleanup: close the stale register sessions the run's cashiers left open.
+ * E2E register-session cleanup: close the stale register sessions the suite's logins left open.
  *
  * `ensureRegisterOpen` (fixtures.ts) opens a real session through the POS UI and leaves it open
  * for later runs, and nothing closed it, so every E2E sale landed on one session for hours or
@@ -68,6 +68,8 @@ interface SessionRow {
 export interface CloseSessionsResult {
 	closed: string[];
 	failed: string[];
+	/** Old enough to close, but opened by a login that is not the suite's: left open and warned. */
+	leftOpen: string[];
 	/** Why nothing was attempted on this store, or null. */
 	skipped: string | null;
 }
@@ -135,14 +137,15 @@ async function registerName(transport: SessionTransport, id: string): Promise<st
  * Close every open or counting session that one of `usernames` opened, on any register: over
  * `SESSION_MIN_AGE_MS` ago on the suite's own, at any age on a register the suite did not create.
  * A register whose name cannot be read counts as the suite's. Sessions other people opened are
- * never touched: the store may be shared with humans.
+ * never touched: the store may be shared with humans. One of those past `SESSION_MIN_AGE_MS` is
+ * warned about and listed in `leftOpen`, since E2E sales land on it if it is on the suite's till.
  */
 export async function closeOpenRegisterSessions(
 	transport: SessionTransport,
 	usernames: readonly string[],
 	now = Date.now()
 ): Promise<CloseSessionsResult> {
-	const result: CloseSessionsResult = { closed: [], failed: [], skipped: null };
+	const result: CloseSessionsResult = { closed: [], failed: [], leftOpen: [], skipped: null };
 	const skip = (reason: string) => {
 		result.skipped = reason;
 		console.log(`${LOG} skipped: ${reason}`);
@@ -172,7 +175,15 @@ export async function closeOpenRegisterSessions(
 	for (const row of rows) {
 		const openedAt = Date.parse(`${row.opened_at_gmt?.replace(' ', 'T')}Z`);
 		if (row.status !== 'open' && row.status !== 'counting') continue;
-		if (!openers.has(row.opened_by)) continue;
+		if (!openers.has(row.opened_by)) {
+			if (now - openedAt >= SESSION_MIN_AGE_MS) {
+				result.leftOpen.push(row.id);
+				console.warn(
+					`${LOG} session ${row.id} (register ${row.register_id}, opened ${row.opened_at_gmt} GMT by user ${row.opened_by}) left open: its opener is not an E2E login; E2E sales land on it if it is on the suite's register`
+				);
+			}
+			continue;
+		}
 		try {
 			if (!(now - openedAt >= SESSION_MIN_AGE_MS)) {
 				const name = await registerName(transport, row.register_id);
@@ -231,7 +242,7 @@ export interface StoreLogin {
 	storeUrl: string;
 	username: string;
 	password: string;
-	/** The cashiers whose sessions may be closed. */
+	/** The E2E logins (cashiers and the fallback login) whose sessions may be closed. */
 	openers: string[];
 }
 

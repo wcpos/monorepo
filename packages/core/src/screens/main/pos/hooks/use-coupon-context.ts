@@ -9,7 +9,15 @@ import {
 	useQueryRuntime,
 } from '@wcpos/query';
 import { wooIdOf } from '@wcpos/sync-core';
-import type { CouponContext, CouponInput, LineItemInput, TaxStatus } from '@wcpos/order-math';
+import {
+	type CartConfig,
+	type CouponContext,
+	type CouponInput,
+	createCartConfig,
+	type LineItemInput,
+	type TaxStatus,
+} from '@wcpos/order-math';
+import { parsePosData } from '@wcpos/order-math/internal';
 
 import { quickDiscountCouponInput, readQuickDiscountIntent } from './quick-discount';
 import { useStoreCalculatedCouponTypes } from '../../hooks/use-coupon-types';
@@ -44,6 +52,26 @@ export async function readCatalogTaxStatuses(
 			statuses.set(key(line), own ?? status(products, line.product_id));
 		}
 	return (line) => statuses.get(key(line));
+}
+
+/** Reading statuses for other bare lines is local and only happens on a reopened web order. */
+export async function latestWithCatalogTaxStatus<
+	R extends { getLatest(): { payload: { line_items?: readonly LineItemInput[] } } },
+>(
+	engine: QueryRuntime['engine'],
+	record: R,
+	enabled = true
+): Promise<{ latest: ReturnType<R['getLatest']>; withStatus: (config: CartConfig) => CartConfig }> {
+	const first = record.getLatest() as ReturnType<R['getLatest']>;
+	const bare = enabled
+		? first.payload.line_items?.filter((line) => parsePosData(line) == null)
+		: undefined;
+	if (!bare?.length) return { latest: first, withStatus: (config) => config };
+	const taxStatusFor = await readCatalogTaxStatuses(engine, bare);
+	return {
+		latest: record.getLatest() as ReturnType<R['getLatest']>,
+		withStatus: (config) => createCartConfig({ ...config, taxStatusFor }),
+	};
 }
 
 function isDiscountType(value: unknown): value is CouponInput['discount_type'] {

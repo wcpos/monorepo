@@ -2,9 +2,11 @@ import toNumber from 'lodash/toNumber';
 
 import { POS_META_KEYS } from '@wcpos/sync-core';
 
-type LineItem = NonNullable<import('@wcpos/database').OrderDocument['line_items']>[number];
-type FeeLine = NonNullable<import('@wcpos/database').OrderDocument['fee_lines']>[number];
-type ShippingLine = NonNullable<import('@wcpos/database').OrderDocument['shipping_lines']>[number];
+import type { FeeLineInput, LineItemInput, ShippingLineInput } from '../../types';
+
+type LineItem = LineItemInput;
+type FeeLine = FeeLineInput;
+type ShippingLine = ShippingLineInput;
 export type CartLine = LineItem | FeeLine | ShippingLine;
 type TaxStatus = 'taxable' | 'none';
 type PosData = {
@@ -169,8 +171,14 @@ export const getLineItemTaxStatus = (
  * no coupons are applied. For POS items, `extractLineItemData` overrides
  * both values from `_woocommerce_pos_data` meta, which is the authoritative
  * source for per-unit prices.
+ * #4137: WooCommerce's `subtotal` is pre-coupon, so on an order with coupons both prices come
+ * from it; without coupons the flag is off and `price` keeps a wp-admin line discount.
  */
-export const extractLineItemPrices = (item: LineItem, pricesIncludeTax: boolean) => {
+export const extractLineItemPrices = (
+	item: LineItem,
+	pricesIncludeTax: boolean,
+	orderHasCoupons = false
+) => {
 	const quantity = item.quantity ?? 0;
 	const total = toNumber(item.total ?? 0);
 	const subtotal = toNumber(item.subtotal ?? 0);
@@ -180,16 +188,22 @@ export const extractLineItemPrices = (item: LineItem, pricesIncludeTax: boolean)
 	const price = pricesIncludeTax ? (total + totalTax) / quantity : total / quantity;
 	const regularPrice = pricesIncludeTax ? (subtotal + subtotalTax) / quantity : subtotal / quantity;
 
+	if (orderHasCoupons) return { price: regularPrice, regularPrice };
 	return { price, regularPrice };
 };
 
 /**
  * Extracts line item data, considering metadata overrides.
  */
-export const extractLineItemData = (item: LineItem, pricesIncludeTax: boolean) => {
+export const extractLineItemData = (
+	item: LineItem,
+	pricesIncludeTax: boolean,
+	orderHasCoupons = false
+) => {
 	const { price: defaultPrice, regularPrice: defaultRegularPrice } = extractLineItemPrices(
 		item,
-		pricesIncludeTax
+		pricesIncludeTax,
+		orderHasCoupons
 	);
 
 	const {

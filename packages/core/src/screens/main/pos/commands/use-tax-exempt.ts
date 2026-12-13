@@ -21,6 +21,7 @@ import { readCatalogTaxStatuses, readCouponContext } from '../hooks/use-coupon-c
 import { isActionRefusal } from '../../../../extensions/actions';
 import { presentActionRefusal } from '../../../../extensions/actions/present';
 import { useStoreSession } from '../../../../contexts/app-state';
+import { useBoundRegisterReader } from '../../../../services/register/use-register-binding';
 
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 import type { OrderPayload } from './cart-config-for-order';
@@ -122,6 +123,7 @@ export function useRepairTaxExempt() {
 	const deps = useTaxExemptDeps();
 	const commit = useBoundaryCommitter('system');
 	const runtime = useQueryRuntime();
+	const readRegisterId = useBoundRegisterReader();
 	return React.useCallback(
 		(record: CurrentOrderRecord, exempt: boolean, valid: () => boolean = () => true) =>
 			setTaxExempt(
@@ -131,7 +133,12 @@ export function useRepairTaxExempt() {
 						commit({
 							order: order as EngineRecord<'orders'>,
 							queue,
-							write: (changes) => writeOrderChanges(runtime, { document: order, changes }),
+							write: (changes) =>
+								writeOrderChanges(runtime, {
+									document: order,
+									changes,
+									registerId: readRegisterId(),
+								}),
 							coupons: coupons && {
 								...coupons.context,
 								taxStatusFor: coupons.taxStatusFor ?? coupons.context.taxStatusFor,
@@ -146,6 +153,6 @@ export function useRepairTaxExempt() {
 				record,
 				{ exempt, source: 'repair', valid }
 			),
-		[deps, commit, runtime]
+		[deps, commit, runtime, readRegisterId]
 	);
 }

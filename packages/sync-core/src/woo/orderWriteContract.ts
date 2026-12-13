@@ -67,9 +67,7 @@ export type PushableOrderStatus = (typeof PUSHABLE_ORDER_STATUSES)[number];
 
 /**
  * Order fields and meta the server owns under ADR 0040 rule 2: it derives paid from
- * its own payment rows and drops these from a push. Mirrors
- * `Pos_Order_Audit::SERVER_MONEY_FIELDS` / `SERVER_MONEY_META_KEYS`; a new key joins
- * both in one change.
+ * its own payment rows and drops these from a push.
  */
 export const SERVER_OWNED_ORDER_FIELDS: readonly string[] = [
 	'set_paid',
@@ -84,6 +82,8 @@ export const SERVER_OWNED_ORDER_META_KEYS: readonly string[] = [
 	'_wcpos_payment_method',
 	'_wcpos_payment_id',
 	'_wcpos_payment_live',
+	'_wcpos_payment_session',
+	'_wcpos_tip_payment_id',
 	'_wcpos_commands',
 	'_wcpos_completed_at',
 	'_wcpos_completions',
@@ -97,6 +97,7 @@ export const SERVER_OWNED_ORDER_META_KEYS: readonly string[] = [
 	'_transaction_id',
 	'_date_paid',
 	'_paid_date',
+	'_wcpos_checkout_state',
 ];
 
 /** Never on the wire. `date_modified_gmt` is a readonly revision stamp, not a claim. */

@@ -3,6 +3,9 @@ import { withTargetAddressSpace } from './local-fetch';
 
 // Manual vendor detection allows slower printers three seconds to answer.
 const VENDOR_PROBE_TIMEOUT_MS = 3000;
+// A printer that serves WebPRNT over HTTPS answers within a second on a LAN; past this the
+// attempt is a host dropping 443 silently, and the http fallback needs what is left.
+const STAR_HTTPS_ATTEMPT_MS = 1_200;
 
 /**
  * A vendor web-print endpoint that answered an HTTP probe.
@@ -61,60 +64,96 @@ export async function probeVendorEndpoint(
 		}
 	};
 
-	const probeStar = async (): Promise<ProbedEndpoint | null> => {
-		try {
-			const response = await fetch(`https://${host}/StarWebPRNT/SendMessage`, {
-				method: 'GET',
-				signal: controller.signal,
-			});
-			statusesSeen.push(`webprnt:443=${response.status}`);
-			return isEndpointPresent(response)
-				? { vendor: 'star', port: 443, protocol: 'https', status: response.status }
-				: null;
-		} catch {
-			// Star printers on HTTPS with self-signed certs will fail in
-			// browsers due to certificate rejection. Try HTTP as fallback —
-			// port 80 is the WebPRNT default; 8008 covers the dev virtual
-			// printer (VP_VENDOR=star VP_HTTP_PORT=8008).
-			for (const port of [80, 8008]) {
-				if (controller.signal.aborted) return null;
-				const httpUrl = `http://${host}:${port}/StarWebPRNT/SendMessage`;
-				try {
-					const response = await fetch(
-						httpUrl,
-						withTargetAddressSpace(httpUrl, { method: 'GET', signal: controller.signal })
-					);
-					statusesSeen.push(`webprnt:${port}=${response.status}`);
-					if (isEndpointPresent(response)) {
-						return { vendor: 'star', port, protocol: 'http', status: response.status };
-					}
-				} catch {
-					// keep trying the next HTTP port
-				}
-			}
-			return null;
-		}
-	};
+	const probeStar = () => probeStarWith(host, controller.signal, statusesSeen);
 
 	try {
 		const [epson, star] = await Promise.all([probeEpson(), probeStar()]);
 		const endpoint = epson ?? star ?? null;
-		if (endpoint) {
-			printerLogger.debug('Vendor probe decided', {
-				context: {
-					host,
-					vendor: endpoint.vendor,
-					port: endpoint.port,
-					protocol: endpoint.protocol,
-					status: endpoint.status,
-				},
-			});
-		} else {
-			printerLogger.debug('Vendor probe undecided', { context: { host, statusesSeen } });
-		}
+		logProbeResult(host, endpoint, statusesSeen);
 		return endpoint;
 	} finally {
 		clearTimeout(id);
+	}
+}
+
+/** The Star half of {@link probeVendorEndpoint} alone, for callers that probe Epson themselves. */
+export async function probeStarEndpoint(
+	host: string,
+	timeoutMs = VENDOR_PROBE_TIMEOUT_MS
+): Promise<ProbedEndpoint | null> {
+	const controller = new AbortController();
+	const id = setTimeout(() => controller.abort(), timeoutMs);
+	const statusesSeen: string[] = [];
+	try {
+		const endpoint = await probeStarWith(host, controller.signal, statusesSeen);
+		logProbeResult(host, endpoint, statusesSeen);
+		return endpoint;
+	} finally {
+		clearTimeout(id);
+	}
+}
+
+async function probeStarWith(
+	host: string,
+	signal: AbortSignal,
+	statusesSeen: string[]
+): Promise<ProbedEndpoint | null> {
+	// The HTTPS attempt has its own, shorter abort (still tied to the shared one), so a host that
+	// silently drops 443 leaves time for the http fallback inside the same overall deadline.
+	const https = new AbortController();
+	const abortHttps = () => https.abort();
+	signal.addEventListener('abort', abortHttps);
+	const httpsTimer = setTimeout(abortHttps, STAR_HTTPS_ATTEMPT_MS);
+	try {
+		const response = await fetch(`https://${host}/StarWebPRNT/SendMessage`, {
+			method: 'GET',
+			signal: https.signal,
+		});
+		statusesSeen.push(`webprnt:443=${response.status}`);
+		return isEndpointPresent(response)
+			? { vendor: 'star', port: 443, protocol: 'https', status: response.status }
+			: null;
+	} catch {
+		// Star printers on HTTPS with self-signed certs will fail in
+		// browsers due to certificate rejection. Try HTTP as fallback —
+		// port 80 is the WebPRNT default; 8008 covers the dev virtual
+		// printer (VP_VENDOR=star VP_HTTP_PORT=8008).
+		for (const port of [80, 8008]) {
+			if (signal.aborted) return null;
+			const httpUrl = `http://${host}:${port}/StarWebPRNT/SendMessage`;
+			try {
+				const response = await fetch(
+					httpUrl,
+					withTargetAddressSpace(httpUrl, { method: 'GET', signal })
+				);
+				statusesSeen.push(`webprnt:${port}=${response.status}`);
+				if (isEndpointPresent(response)) {
+					return { vendor: 'star', port, protocol: 'http', status: response.status };
+				}
+			} catch {
+				// keep trying the next HTTP port
+			}
+		}
+		return null;
+	} finally {
+		clearTimeout(httpsTimer);
+		signal.removeEventListener('abort', abortHttps);
+	}
+}
+
+function logProbeResult(host: string, endpoint: ProbedEndpoint | null, statusesSeen: string[]) {
+	if (endpoint) {
+		printerLogger.debug('Vendor probe decided', {
+			context: {
+				host,
+				vendor: endpoint.vendor,
+				port: endpoint.port,
+				protocol: endpoint.protocol,
+				status: endpoint.status,
+			},
+		});
+	} else {
+		printerLogger.debug('Vendor probe undecided', { context: { host, statusesSeen } });
 	}
 }
 

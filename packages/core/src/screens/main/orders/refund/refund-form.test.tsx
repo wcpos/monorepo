@@ -22,6 +22,7 @@ function mockWebProps({ testID, ...props }: any) {
 }
 
 let mockEnableRefundActions = false;
+let mockDecimalQty = false;
 let mockOnlineStatus = 'online-website-available';
 let mockSpacingUnit = 4;
 // The refund form's heads grow with their text (TableHead's own h-9 does not).
@@ -92,17 +93,19 @@ jest.mock('@wcpos/components/form', () => ({
 }));
 
 // FormInput is mocked; its keypad fields never render. The custom amount renders a plain input, and
-// the count fields render too, addressed by their field name.
+// the count and quantity fields render too, addressed by their field name.
 jest.mock('../../components/amount-field', () => ({
 	AmountField: () => null,
 	FormAmountField: ({ testID, name, kind, onChange, disabled, ...props }: any) => {
-		const id = testID ?? (kind === 'count' ? name : undefined);
+		const numeric = kind === 'count' || kind === 'quantity';
+		const id = testID ?? (numeric ? name : undefined);
 		return id ? (
 			<input
 				data-testid={id}
+				data-kind={kind}
 				disabled={disabled}
 				aria-labelledby={props['aria-labelledby']}
-				onChange={(e) => onChange(kind === 'count' ? Number(e.target.value) : e.target.value)}
+				onChange={(e) => onChange(numeric ? Number(e.target.value) : e.target.value)}
 			/>
 		) : null;
 	},
@@ -221,6 +224,7 @@ jest.mock('@wcpos/components/segmented-control', () => ({
 					key={segment.value}
 					type="radio"
 					aria-label={segment.label}
+					aria-checked={segment.value === value}
 					value={segment.value}
 					disabled={segment.disabled}
 					data-testid={segment.testID}
@@ -279,6 +283,10 @@ jest.mock('../../../../contexts/translations', () => ({
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({
 		store: {
+			decimal_qty$: {
+				getValue: () => mockDecimalQty,
+				subscribe: () => ({ unsubscribe() {} }),
+			},
 			wc_price_decimals$: {
 				getValue: () => 2,
 				subscribe: () => ({ unsubscribe() {} }),
@@ -316,10 +324,13 @@ describe('RefundOrderForm', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		mockEnableRefundActions = false;
+		mockDecimalQty = false;
 		mockOnlineStatus = 'online-website-available';
 		mockSpacingUnit = 4;
 	});
 
+	// The first test pays the form's cold first render (59 ms here vs 13 ms for the next);
+	// slow CI runners took it past jest's 5 s default (#4065).
 	it('formats the summary totals and enables original-method refunds when supported', async () => {
 		mockGet.mockImplementation((url: string) => {
 			if (url === 'payment-gateways') {
@@ -355,7 +366,7 @@ describe('RefundOrderForm', () => {
 			expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
 		);
 		expect(screen.getByLabelText('orders.refund_to_cash')).toBeEnabled();
-	});
+	}, 20000);
 
 	it('holds Process Refund while gateways load, then defaults the destination from the gateway', async () => {
 		let resolveGateways!: (value: unknown) => void;
@@ -526,6 +537,38 @@ describe('RefundOrderForm', () => {
 
 		await waitFor(() => expect(pendingRefund).toHaveBeenCalledTimes(1));
 		expect(processLabel()).toHaveAttribute('data-loading', 'true');
+	});
+
+	// Each mutation call mints its own idempotency key, so a second call is a second refund
+	// (two 201s on dev-pro order 371524, 2026-12-10).
+	it('two confirm presses before a re-render send one refund', async () => {
+		mockEnableRefundActions = true;
+		const refund = jest.fn(() => new Promise<void>(() => {}));
+		mockUseRefundMutation.mockReturnValue(refund);
+		mockGet.mockImplementation((url: string) => {
+			if (url === 'payment-gateways') return Promise.resolve({ data: [] });
+			return Promise.resolve({ data: [], headers: { 'x-wp-totalpages': '1' } });
+		});
+
+		render(<RefundOrderForm order={order} />);
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId('process-refund-button')).getByText(/^orders\./)
+			).toBeTruthy()
+		);
+		fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '5' } });
+		fireEvent.click(screen.getByTestId('process-refund-button'));
+		const confirm = screen.getByTestId('confirm-process-refund-button');
+		act(() => {
+			fireEvent.click(confirm);
+			fireEvent.click(confirm);
+		});
+
+		await waitFor(() => expect(refund).toHaveBeenCalled());
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		expect(refund).toHaveBeenCalledTimes(1);
 	});
 
 	it('gives the number columns a floor and lets the product name wrap to two lines', async () => {
@@ -912,6 +955,260 @@ describe('RefundOrderForm', () => {
 			);
 		});
 
+		describe('decimal quantities', () => {
+			const lineOrder = {
+				...order,
+				payment_method: 'pos_cash',
+				refunds: [],
+				line_items: [
+					{ id: 81, name: 'Rope', quantity: 1.5, total: '4.95', total_tax: '0.00', taxes: [] },
+				],
+			};
+			beforeEach(() => {
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data: [], headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			});
+
+			it('posts a fractional refund quantity when the store sells decimal quantities', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '1.65',
+							lineItems: [expect.objectContaining({ id: 81, quantity: 0.5 })],
+						})
+					)
+				);
+			});
+
+			it('refuses a fractional refund quantity when the store does not sell decimal quantities', async () => {
+				mockDecimalQty = false;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				const confirm = screen.queryByTestId('confirm-process-refund-button');
+				if (confirm)
+					await act(async () => {
+						fireEvent.click(confirm);
+					});
+				await waitFor(() => expect(mockRefundCall).not.toHaveBeenCalled());
+			});
+
+			it('shows a fractional line with the decimal quantity field', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Rope').closest('tr') as HTMLElement;
+					expect(within(row).getByText('1.5')).toBeInTheDocument();
+				});
+				expect(qty).toHaveAttribute('data-kind', 'quantity');
+			});
+
+			it('refunds the last 0.1 of a 0.3 line after two 0.1 refunds', async () => {
+				mockDecimalQty = true;
+				const refunds = [6, 7].map((id) => ({ id, total: '-1.00' }));
+				const twineOrder = {
+					...lineOrder,
+					refunds,
+					line_items: [
+						{ id: 82, name: 'Twine', quantity: 0.3, total: '3.00', total_tax: '0.00', taxes: [] },
+					],
+				};
+				const data = refunds.map((refund) => ({
+					...refund,
+					line_items: [{ id: 82, quantity: -0.1 }],
+				}));
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				render(<RefundOrderForm order={twineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Twine').closest('tr') as HTMLElement;
+					expect(within(row).getByText('0.1')).toBeInTheDocument();
+				});
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.1' },
+				});
+				await labelReads('orders.submit_refund_cash:€1.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '1.00',
+							lineItems: [expect.objectContaining({ id: 82, quantity: 0.1 })],
+						})
+					)
+				);
+			});
+
+			it('refuses more than the rounded remaining and takes exactly it', async () => {
+				mockDecimalQty = true;
+				const refunds = [8, 9, 10].map((id) => ({ id, total: '-3.00' }));
+				const cordOrder = {
+					...lineOrder,
+					refunds,
+					line_items: [
+						{ id: 83, name: 'Cord', quantity: 1.2, total: '12.00', total_tax: '0.00', taxes: [] },
+					],
+				};
+				const data = refunds.map((refund) => ({
+					...refund,
+					line_items: [{ id: 83, quantity: -0.3 }],
+				}));
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				render(<RefundOrderForm order={cordOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Cord').closest('tr') as HTMLElement;
+					expect(within(row).getByText('0.3')).toBeInTheDocument();
+				});
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.300001' },
+				});
+				fireEvent.click(processButton());
+				const confirm = screen.queryByTestId('confirm-process-refund-button');
+				if (confirm)
+					await act(async () => {
+						fireEvent.click(confirm);
+					});
+				expect(mockRefundCall).not.toHaveBeenCalled();
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.3' },
+				});
+				await labelReads('orders.submit_refund_cash:€3.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '3.00',
+							lineItems: [expect.objectContaining({ id: 83, quantity: 0.3 })],
+						})
+					)
+				);
+			});
+
+			it('keeps the whole-number count field when the store does not sell decimal quantities', async () => {
+				mockDecimalQty = false;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				expect(qty).toHaveAttribute('data-kind', 'count');
+			});
+		});
+
+		describe('record only', () => {
+			const cardOrder = { ...order, payment_method: 'pos_card', payment_method_title: 'Card' };
+			const cardGateways = {
+				data: [{ id: 'pos_card', capabilities: { supports_provider_refunds: false } }],
+			};
+
+			it('F1 defaults POS Card to record only and submits manual', async () => {
+				mockGateways(Promise.resolve(cardGateways));
+				render(<RefundOrderForm order={cardOrder} />);
+				await waitFor(() =>
+					expect(screen.getByTestId('refund-destination-manual')).toHaveAttribute(
+						'aria-checked',
+						'true'
+					)
+				);
+				expect(screen.getByTestId('refund-destination-original_method')).toBeDisabled();
+				expect(screen.getByTestId('refund-destination-cash')).toBeEnabled();
+				expect(screen.getByTestId('refund-destination-manual-help')).toHaveTextContent(
+					'orders.refund_manual_help'
+				);
+				enterAmount('20');
+				await labelReads('orders.submit_refund_manual:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'manual' })
+					)
+				);
+			});
+
+			it.each([
+				{ name: 'F2', method: 'cod', gateways: [{ id: 'cod' }] },
+				{ name: 'F3', method: 'bacs', gateways: [] },
+			])(
+				'$name defaults $method to manual without an advertised provider refund',
+				async ({ method, gateways }) => {
+					mockGateways(Promise.resolve({ data: gateways }));
+					render(<RefundOrderForm order={{ ...order, payment_method: method }} />);
+					await waitFor(() =>
+						expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'manual')
+					);
+				}
+			);
+
+			it('F1b choosing cash for POS Card hides the manual help and submits cash', async () => {
+				mockGateways(Promise.resolve(cardGateways));
+				render(<RefundOrderForm order={cardOrder} />);
+				await screen.findByTestId('refund-destination-manual-help');
+				fireEvent.click(screen.getByTestId('refund-destination-cash'));
+				expect(screen.queryByTestId('refund-destination-manual-help')).not.toBeInTheDocument();
+				enterAmount('20');
+				await labelReads('orders.submit_refund_cash:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'cash' })
+					)
+				);
+			});
+
+			it('F4 defaults a provider gateway to original method but submits manual when chosen', async () => {
+				mockGateways(Promise.resolve(supportedGateway));
+				render(<RefundOrderForm order={order} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				fireEvent.click(screen.getByTestId('refund-destination-manual'));
+				enterAmount('20');
+				await labelReads('orders.submit_refund_manual:€20.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ refundDestination: 'manual' })
+					)
+				);
+			});
+		});
+
 		describe('#3651: money recorded by hand against the gateway', () => {
 			// prettier-ignore
 			const leg = (id: string, overrides: Record<string, unknown> = {}) => ({
@@ -960,6 +1257,17 @@ describe('RefundOrderForm', () => {
 				mockGateways(Promise.resolve(supportedGateway));
 				render(<RefundOrderForm order={withLedger([corrected, minus, unverified])} />);
 				await submitsCash();
+			});
+
+			it('F5 a record-only choice made before the unverified row arrives stays manual', async () => {
+				mockGateways(Promise.resolve(supportedGateway));
+				const { rerender } = render(<RefundOrderForm order={withLedger([corrected])} />);
+				await waitFor(() => expect(original()).toBeEnabled());
+				fireEvent.click(screen.getByTestId('refund-destination-manual'));
+				expect(destination()).toHaveAttribute('data-value', 'manual');
+				rerender(<RefundOrderForm order={withLedger([corrected, minus, unverified])} />);
+				expect(original()).toBeDisabled();
+				expect(destination()).toHaveAttribute('data-value', 'manual');
 			});
 
 			it('the same on a mixed sale with a verified provider leg', async () => {
@@ -1521,7 +1829,7 @@ describe('RefundOrderForm', () => {
 
 			await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
 			expect(success).toHaveBeenCalledWith(
-				'orders.refund_processed:5.00',
+				'orders.refund_processed:€5.00',
 				expect.objectContaining({ showToast: true })
 			);
 			expect(warn).not.toHaveBeenCalledWith('Refund failed', expect.anything());

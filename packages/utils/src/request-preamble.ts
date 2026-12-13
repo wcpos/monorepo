@@ -26,30 +26,44 @@ export type RequestPurpose =
 	| 'probe-echo'
 	| 'probe-cache'
 	| 'probe-bare';
-export interface PreambleSite {
-	wp_api_url?: string;
+/**
+ * The site record's transport verdicts (the `use_*` fields of the sites schema), as connect
+ * and the re-probe store them. A new verdict is added here, in `siteTransportOf` and in the
+ * schema; readers carry the profile whole and never pick the fields by hand.
+ */
+export interface SiteTransport {
+	use_jwt_as_param?: boolean;
 	use_rest_route_param?: boolean;
 	use_cache_buster?: boolean;
-	use_jwt_as_param?: boolean;
 	use_protocol_headers?: boolean;
+	use_instance_header?: boolean;
+}
+/** The one projection from a site record to its transport profile. */
+export function siteTransportOf(site: SiteTransport): SiteTransport {
+	const {
+		use_jwt_as_param,
+		use_rest_route_param,
+		use_cache_buster,
+		use_protocol_headers,
+		use_instance_header,
+	} = site;
+	return {
+		use_jwt_as_param,
+		use_rest_route_param,
+		use_cache_buster,
+		use_protocol_headers,
+		use_instance_header,
+	};
+}
+export interface PreambleSite extends SiteTransport {
+	wp_api_url?: string;
 	wcpos_version?: string;
 }
 export function toPreambleSite(site: PreambleSite): PreambleSite {
-	const {
-		wp_api_url,
-		use_rest_route_param,
-		use_cache_buster,
-		use_jwt_as_param,
-		use_protocol_headers,
-		wcpos_version,
-	} = site;
 	return {
-		wp_api_url,
-		use_rest_route_param,
-		use_cache_buster,
-		use_jwt_as_param,
-		use_protocol_headers,
-		wcpos_version,
+		wp_api_url: site.wp_api_url,
+		...siteTransportOf(site),
+		wcpos_version: site.wcpos_version,
 	};
 }
 // Probes measure individual channels, never persisted transport/protocol preferences.

@@ -6,6 +6,7 @@ import {
 	registerActionHook,
 	resetActionRegistry,
 	TENDER_COMMIT_EVENT,
+	TENDER_GUARD_IDS,
 } from '../../../../extensions/actions';
 import { createDispatchToken } from '../../../../extensions/actions/registry';
 import { cashRounding } from './cash-rounding-hook';
@@ -82,6 +83,10 @@ beforeEach(() => {
 		tier: 'extension',
 		order: 0,
 	});
+	// The tender commit refuses without its guards; these pass through so the hook is what is tested.
+	TENDER_GUARD_IDS.forEach((id) =>
+		registerActionHook(TENDER_COMMIT_EVENT, async (_ctx, e, next) => next(e), { id, tier: 'guard' })
+	);
 });
 
 it.each([

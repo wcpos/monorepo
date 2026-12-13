@@ -1,3 +1,5 @@
+import { ORDER_MONEY_ORACLE } from '@wcpos/sync-core/testing';
+
 import { calculateOrderTotals } from './order-totals';
 
 describe('calculateOrderTotals', () => {
@@ -856,6 +858,28 @@ describe('calculateOrderTotals — parity regressions', () => {
 		});
 
 		expect(result).toMatchObject({ cart_tax: '6.71328', total_tax: '6.71', total: '36.68' });
+
+		// The oracle's `pos` is MEASURED from this function, so its tax lines must
+		// match what we emit. Rounded at subtotal, WC stores the RAW per-rate sum.
+		// `shipping_tax_total` is compared numerically: the oracle spells it "0".
+		const oracleTaxLines = ORDER_MONEY_ORACLE.pos.tax_lines as {
+			rate_id: number;
+			tax_total: string;
+			shipping_tax_total: string;
+		}[];
+		expect(
+			result.tax_lines.map((line) => ({
+				rate_id: line.rate_id,
+				tax_total: line.tax_total,
+				shipping_tax_total: Number(line.shipping_tax_total),
+			}))
+		).toEqual(
+			oracleTaxLines.map((line) => ({
+				rate_id: line.rate_id,
+				tax_total: line.tax_total,
+				shipping_tax_total: Number(line.shipping_tax_total),
+			}))
+		);
 	});
 
 	describe('tax line storage precision', () => {

@@ -9,7 +9,6 @@ import type { CalcLineResult } from './cart-line';
 import type { CartConfig } from './config';
 import type { FeeLineInput, LineItemInput } from './types';
 
-type DbLineItem = NonNullable<import('@wcpos/database').OrderDocument['line_items']>[number];
 export type TaxStatus = 'taxable' | 'none' | 'shipping';
 export type RetaxLineInput =
 	| { kind: 'line_item'; line: LineItemInput; taxStatus?: TaxStatus }
@@ -42,8 +41,7 @@ export function retaxLine(
 	let taxStatus: string;
 	if (input.kind === 'line_item') {
 		taxClass = input.line.tax_class ?? '';
-		taxStatus =
-			input.taxStatus ?? extractLineItemData(input.line as DbLineItem, pricesIncludeTax).tax_status;
+		taxStatus = input.taxStatus ?? extractLineItemData(input.line, pricesIncludeTax).tax_status;
 	} else {
 		taxClass = input.line.tax_class;
 		taxStatus = input.line.tax_status ?? 'taxable';

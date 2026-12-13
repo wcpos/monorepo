@@ -1,9 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { Subject } from 'rxjs';
 
 import { requantifyLineItem } from '@wcpos/order-math';
+import { parsePosData } from '@wcpos/order-math/internal';
 import { wooMetaCarrier } from '@wcpos/sync-core';
 
 import { expectSettledWrites } from '../../../../../jest/cart-write';
@@ -25,6 +27,19 @@ jest.mock('uuid', () => ({
 
 // Logger mocks are provided by moduleNameMapper in jest.config.js
 
+// #4136: the catalog read is observable, and a test puts the products it answers with in it.
+let mockCatalogProducts: { remoteId: string; payload: { tax_status: string } }[] = [];
+const mockObserveCatalog = jest.fn();
+jest.mock('@wcpos/query', () => ({
+	...jest.requireActual('@wcpos/query'),
+	useQueryRuntime: () => ({ engine: {} }),
+	observeCatalogByWooIds: (...args: unknown[]) =>
+		mockObserveCatalog(...args) ??
+		jest
+			.requireActual('rxjs')
+			.of({ available: true, products: mockCatalogProducts, variations: [] }),
+}));
+
 // Mock the localPatch function
 const mockLocalPatch = jest.fn();
 const mockReadCatalog = jest.fn();
@@ -36,6 +51,12 @@ let mockUuidCount = 0;
 let mockLineItemQuantity = 1;
 let mockReducedStock: unknown;
 let mockVatExempt = false;
+// #4136: the line to split carries no pos_data (a line created outside the POS).
+let mockBareLine = false;
+let mockOtherBare = false;
+let mockPulledName: string | undefined;
+// #4136: every config the reader hands out, so a test can tell whether the split got the same one.
+const mockReadConfigs: unknown[] = [];
 
 jest.mock('@wcpos/utils/logger', () => {
 	const logger = {
@@ -106,13 +127,19 @@ jest.mock('../contexts/current-order', () => ({
 		currentOrderRecord: {
 			uuid: 'order-uuid',
 			getLatest: () => {
+				const posData = {
+					key: '_woocommerce_pos_data',
+					value: JSON.stringify({ price: 10, regular_price: 10, tax_status: 'taxable' }),
+				};
 				const lineItems = [
 					{
+						...(mockPulledName && { name: mockPulledName }),
 						meta_data: [
 							{
 								key: '_woocommerce_pos_uuid',
 								value: '5aa605ce-325e-47c8-96a9-fef1c55ea5b7',
 							},
+							posData,
 						],
 					},
 					{
@@ -129,14 +156,7 @@ jest.mock('../contexts/current-order', () => ({
 								key: '_woocommerce_pos_uuid',
 								value: '23e108ca-63a7-469a-ad12-ed72e0d04be3',
 							},
-							{
-								key: '_woocommerce_pos_data',
-								value: JSON.stringify({
-									price: 10,
-									regular_price: 10,
-									tax_status: 'taxable',
-								}),
-							},
+							...(mockBareLine ? [] : [posData]),
 							...(mockReducedStock === undefined
 								? []
 								: [{ key: '_reduced_stock', value: mockReducedStock }]),
@@ -148,6 +168,7 @@ jest.mock('../contexts/current-order', () => ({
 								key: '_woocommerce_pos_uuid',
 								value: 'f5e3c8d3-7d6d-4a3b-8c1d-0c2a0d1b3c8d',
 							},
+							...(mockOtherBare ? [] : [posData]),
 						],
 					},
 				];
@@ -210,13 +231,16 @@ jest.mock('./use-cart-config', () => {
 	});
 	return {
 		useCartConfig: () => config,
-		useCartConfigReader: () => (payload: import('@wcpos/query').OrderPayload) =>
-			createCartConfig({
+		useCartConfigReader: () => (payload: import('@wcpos/query').OrderPayload) => {
+			const read = createCartConfig({
 				...config,
 				vatExempt: jest
 					.requireActual('@wcpos/sync-core')
 					.wooMetaCarrier.vatExempt(payload.meta_data),
-			}),
+			});
+			mockReadConfigs.push(read);
+			return read;
+		},
 	};
 });
 
@@ -230,6 +254,11 @@ describe('useSplitLineItem', () => {
 		resetActionRegistry();
 		mockUuidCount = 0;
 		mockVatExempt = false;
+		mockBareLine = false;
+		mockOtherBare = false;
+		mockPulledName = undefined;
+		mockCatalogProducts = [];
+		mockReadConfigs.length = 0;
 		for (const [event, hooks] of stockHooks) {
 			for (const { hook, ...registration } of hooks) registerActionHook(event, hook, registration);
 		}
@@ -283,7 +312,9 @@ describe('useSplitLineItem', () => {
 				{ quantity: 3 },
 				{ skipStockGuard: true }
 			);
-			await Promise.resolve();
+			// #4136: the update awaits its catalog check first, so wait for its patch to be in flight.
+			for (let tick = 0; tick < 20 && !resolveFirstPatch; tick += 1) await Promise.resolve();
+			expect(resolveFirstPatch).toBeDefined();
 			const split = result.current.splitLineItem(uuid);
 
 			resolveFirstPatch?.();
@@ -409,6 +440,84 @@ describe('useSplitLineItem', () => {
 			expect.objectContaining({ quantity: 1 }),
 			expect.objectContaining({ quantity: 0.5 }),
 		]);
+	});
+
+	it('#4136: a line with pos_data splits with the config as read, and no catalog query', async () => {
+		mockLineItemQuantity = 2;
+		const { result } = renderHook(() => useSplitLineItem());
+		await act(async () => {
+			await result.current.splitLineItem('23e108ca-63a7-469a-ad12-ed72e0d04be3');
+		});
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+		// The very object the reader returned, not a rebuilt copy.
+		const calls = (requantifyLineItem as jest.Mock).mock.calls;
+		expect(calls.length).toBeGreaterThan(0);
+		for (const call of calls) expect(mockReadConfigs).toContain(call[2]);
+	});
+
+	it('#4136: a bare line elsewhere in the order costs exactly one catalog read; the pos_data line splits byte-identical', async () => {
+		mockLineItemQuantity = 2;
+		const uuid = '23e108ca-63a7-469a-ad12-ed72e0d04be3';
+		const { result } = renderHook(() => useSplitLineItem());
+		await act(async () => {
+			await result.current.splitLineItem(uuid);
+		});
+		const baseline = mockLocalPatch.mock.calls[0][0].data.line_items.slice(1, -1);
+		expect(baseline).toHaveLength(2);
+		expect(mockObserveCatalog).not.toHaveBeenCalled();
+
+		mockOtherBare = true;
+		mockUuidCount = 0;
+		await act(async () => {
+			await result.current.splitLineItem(uuid);
+		});
+		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
+		expect(mockLocalPatch.mock.calls[1][0].data.line_items.slice(1, -1)).toEqual(baseline);
+	});
+
+	it('#4136: a line with no pos_data splits with the catalog tax status', async () => {
+		mockBareLine = true;
+		mockLineItemQuantity = 2;
+		mockCatalogProducts = [{ remoteId: '1', payload: { tax_status: 'none' } }];
+		const { result } = renderHook(() => useSplitLineItem());
+		await act(async () => {
+			await result.current.splitLineItem('23e108ca-63a7-469a-ad12-ed72e0d04be3');
+		});
+		expect(mockObserveCatalog).toHaveBeenCalledTimes(1);
+		const config = (requantifyLineItem as jest.Mock).mock.calls[0][2];
+		expect(config.taxStatusFor({ product_id: 1, variation_id: 0 })).toBe('none');
+		const written = mockLocalPatch.mock.calls[0][0].data.line_items.slice(1, -1);
+		expect(written).toHaveLength(2);
+		for (const line of written) {
+			expect(line).toMatchObject({ quantity: 1, total_tax: '0' });
+			expect(parsePosData(line)?.tax_status).toBe('none');
+		}
+	});
+
+	it('#4136 race: splitLineItem preserves a pulled line', async () => {
+		mockBareLine = true;
+		mockLineItemQuantity = 2;
+		const catalog = new Subject();
+		mockObserveCatalog.mockReturnValueOnce(catalog);
+		const { result } = renderHook(useSplitLineItem);
+		await act(async () => {
+			const pending = result.current.splitLineItem('23e108ca-63a7-469a-ad12-ed72e0d04be3');
+			await waitFor(() => expect(mockObserveCatalog).toHaveBeenCalledTimes(1));
+			mockPulledName = 'Pulled name';
+			catalog.next({
+				available: true,
+				products: [{ remoteId: '1', payload: { tax_status: 'none' } }],
+				variations: [],
+			});
+			await pending;
+		});
+		const written = mockLocalPatch.mock.calls[0][0].data.line_items;
+		expect(written[0].name).toBe('Pulled name');
+		expect(written).toHaveLength(4);
+		for (const part of written.slice(1, -1)) {
+			expect(part).toMatchObject({ quantity: 1, total_tax: '0' });
+			expect(parsePosData(part)?.tax_status).toBe('none');
+		}
 	});
 
 	it('dispatches cart.line.split with the exploded lines', async () => {

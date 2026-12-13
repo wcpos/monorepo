@@ -122,6 +122,8 @@ const mockResend = jest.fn(
 );
 // The command a Try again refusal answered (query `refusedCommand`): none unless a test names one.
 const mockRefusedCommand = jest.fn((_error: unknown): unknown => null);
+// What a Try again answered before the re-send that threw (query `answeredBefore`): none by default.
+const mockAnsweredBefore = jest.fn((_error: unknown): unknown[] => []);
 const mockPosterInputs: { approval: unknown }[] = [];
 const mockDefer = jest.fn(async (_url: string, body: unknown) => body);
 const mockStoreDB = {
@@ -434,6 +436,7 @@ jest.mock('@wcpos/query', () => ({
 	resendOpenCommands: (...args: Parameters<typeof import('@wcpos/query').resendOpenCommands>) =>
 		mockResend(...args),
 	refusedCommand: (error: unknown) => mockRefusedCommand(error),
+	answeredBefore: (error: unknown) => mockAnsweredBefore(error),
 }));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
@@ -1600,6 +1603,32 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	// A paid sale whose close the store refused: the toast reads the store's sentence, not the
+	// bare CHECKOUT101 "cart is safe to retry" summary (paid order will not close, 2026-12-08).
+	it('a zero balance whose close is refused toasts the store sentence under CHECKOUT101', async () => {
+		const sentence = 'Payment transition is invalid.';
+		mockPayload = { id: 42, total: '0.00', meta_data: [] };
+		mockManualPost.mockRejectedValueOnce(
+			Object.assign(new Error('wcpos_invalid_transition'), {
+				response: { status: 409, data: { code: 'wcpos_invalid_transition', message: sentence } },
+			})
+		);
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+
+		await act(async () => result.current.commands.takeTender());
+
+		expect(mockManualPost).toHaveBeenCalledWith('orders/42/close', {});
+		expect(mockError).toHaveBeenCalledWith(
+			sentence,
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: sentence },
+				context: expect.objectContaining({ reason: 'wcpos_invalid_transition' }),
+			})
+		);
+	});
+
 	it('a zero balance offline is refused with CHECKOUT101 and writes nothing', async () => {
 		mockPayload = { id: 42, total: '0.00', meta_data: [] };
 		mockOnlineStatus = 'offline';
@@ -1612,7 +1641,11 @@ describe('useTenderFlow', () => {
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 		expect(mockError).toHaveBeenCalledWith(
 			'pos_checkout.close_needs_connection',
-			expect.objectContaining({ code: 'CHECKOUT101', showToast: true })
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: 'pos_checkout.close_needs_connection' },
+			})
 		);
 	});
 
@@ -1630,7 +1663,11 @@ describe('useTenderFlow', () => {
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
 		expect(mockError).toHaveBeenCalledWith(
 			'pos_checkout.close_needs_connection',
-			expect.objectContaining({ code: 'CHECKOUT101', showToast: true })
+			expect.objectContaining({
+				code: 'CHECKOUT101',
+				showToast: true,
+				toast: { title: 'pos_checkout.close_needs_connection' },
+			})
 		);
 	});
 
@@ -2398,6 +2435,189 @@ describe('useTenderFlow', () => {
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		await act(async () => result.current.commands.cancelOnePayment('b'));
 		expect(mockVoidPayments).not.toHaveBeenCalled();
+	});
+
+	// A void whose answer was lost, re-sent by Try again and answered: it says what a void answered
+	// first time says, and the next payment is planned over what is left, as after a cancel.
+	describe('a void that lands on Try again', () => {
+		const leg = payment({ id: 'a', amount: '9.00', tendered: null });
+		const voided = { ...leg, status: 'voided' as const };
+		const said = () =>
+			mockInfo.mock.calls.filter(([, options]) =>
+				['payment.voided', 'payment.cancelled'].includes(options?.context?.type)
+			);
+		const voidAnswered = (rows: PaymentRow[]) =>
+			mockResend.mockImplementationOnce(async () => {
+				mockPayload.meta_data = withLedger(mockPayload.meta_data, rows);
+				return rows.map((row) => ({ kind: 'void', data: { payment: row, order: null } }));
+			});
+
+		it('writes the voided row and says Payment cancelled, as a first-time cancel does', async () => {
+			mockPayload.meta_data = withLedger([], [leg]);
+			mockVoidPayments.mockImplementationOnce(async () => {
+				mockPayload.meta_data = withLedger(mockPayload.meta_data, [voided]);
+				return { kind: 'voided', via: 'online', rows: [voided], failed: [], order: null };
+			});
+			const first = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => first.result.current.commands.cancelOnePayment('a'));
+			const firstTime = said();
+			expect(firstTime.map(([message]) => message)).toEqual([
+				'Payment voided',
+				'pos_checkout.payment_cancelled',
+			]);
+			first.unmount();
+
+			mockInfo.mockClear();
+			mockPayload.meta_data = withLedger([], [leg]);
+			voidAnswered([voided]);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+			expect(said()).toEqual(firstTime);
+			expect(mockError).not.toHaveBeenCalled();
+		});
+
+		it('says nothing for a re-sent void the store answered without voiding', async () => {
+			const other = payment({ id: 'b', amount: '5.00', tendered: null });
+			mockPayload.meta_data = withLedger([], [leg, other]);
+			voidAnswered([voided, other]);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+			expect(
+				said().map(([, options]) => [options.context.type, options.context.paymentId])
+			).toEqual([
+				['payment.voided', 'a'],
+				['payment.cancelled', 'a'],
+			]);
+		});
+
+		it('a re-sent void the store refused says only the refusal', async () => {
+			mockPayload.meta_data = withLedger([], [leg]);
+			mockResend.mockRejectedValueOnce(
+				Object.assign(new Error('refused'), {
+					response: { status: 409, data: { code: 'wcpos_invalid_transition', message: 'No.' } },
+				})
+			);
+			mockRefusedCommand.mockReturnValueOnce({ kind: 'void', target: 'a', body: {} });
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+			expect(said()).toEqual([]);
+			expect(mockError).toHaveBeenCalledWith(
+				'No.',
+				expect.objectContaining({ code: 'PAYMENT221' })
+			);
+		});
+
+		// Seen live on dev-pro (2026-12-10): an $18 sale whose $9 cash leg was recorded and then
+		// cancelled, each through Try again, read "$18.00 · Part payment · $0.00 left after this".
+		it('a record and then its void, each landed by Try again, leave the entry at the balance', async () => {
+			mockPayload = { id: 42, total: '18.00', meta_data: [] };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 900 }));
+			mockRecordManualPayment.mockResolvedValueOnce({ kind: 'unknown', row: leg });
+			await act(async () => result.current.commands.takeTender());
+			mockResend.mockImplementationOnce(async () => {
+				mockPayload.meta_data = withLedger([], [leg]);
+				const summary = { status: 'pos-partial', total: '18.00', paid: '9.00', balance: '9.00' };
+				return [{ kind: 'record', data: { payment: leg, order: summary } }];
+			});
+			await act(async () => result.current.commands.retryCommand());
+			// A record landed by Try again writes its row as the press's does.
+			expect(
+				mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+			).toHaveLength(1);
+			mockVoidPayments.mockResolvedValueOnce({
+				kind: 'voided',
+				via: 'online',
+				rows: [],
+				failed: [{ paymentId: 'a', message: 'lost', refused: false }],
+				order: null,
+			});
+			await act(async () => result.current.commands.cancelOnePayment('a'));
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.void_failed',
+				expect.objectContaining({ code: 'PAYMENT201' })
+			);
+			voidAnswered([voided]);
+			await act(async () => result.current.commands.retryCommand());
+			// The resident's new ledger renders the pane, as the record's own change does in the app.
+			rerender();
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+			expect(result.current.figures.entryAppliedMinor).toBe(result.current.figures.dueMinor);
+		});
+
+		// Greptile on #4159: void 1 answered, then void 2's re-send threw. Void 1 is settled, so no
+		// later Try again re-sends it: it lands now, and void 2's failure reads as it does alone.
+		it('a void answered before a later re-send threw still lands, and the failure reads as before', async () => {
+			const other = payment({ id: 'b', amount: '5.00', tendered: null });
+			const refusal = () =>
+				Object.assign(new Error('refused'), {
+					response: { status: 409, data: { code: 'wcpos_invalid_transition', message: 'No.' } },
+				});
+			const failing = async () => {
+				mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [leg, other]) };
+				mockResend.mockImplementationOnce(async () => {
+					mockPayload.meta_data = withLedger([], [voided, other]);
+					throw refusal();
+				});
+				mockRefusedCommand.mockReturnValueOnce({ kind: 'void', target: 'b', body: {} });
+				const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+				await act(async () => result.current.commands.retryCommand());
+				rerender();
+				return result;
+			};
+			await failing();
+			const alone = [...mockError.mock.calls, ...mockWarn.mock.calls];
+			expect(said()).toEqual([]);
+
+			jest.clearAllMocks();
+			mockAnsweredBefore.mockReturnValueOnce([
+				{ kind: 'void', data: { payment: voided, order: null } },
+			]);
+			const result = await failing();
+			expect(
+				said().map(([, options]) => [options.context.type, options.context.paymentId])
+			).toEqual([
+				['payment.voided', 'a'],
+				['payment.cancelled', 'a'],
+			]);
+			expect(result.current.state.entryMinor).toBe(result.current.balanceMinor);
+			expect([...mockError.mock.calls, ...mockWarn.mock.calls]).toEqual(alone);
+			expect(alone).toEqual([['No.', expect.objectContaining({ code: 'PAYMENT221' })]]);
+			// CodeRabbit on #4163: the failure is the last toast, never hidden behind "Payment cancelled".
+			const cancelled = mockInfo.mock.calls.findIndex(
+				([message]) => message === 'pos_checkout.payment_cancelled'
+			);
+			expect(mockInfo.mock.invocationCallOrder[cancelled]).toBeLessThan(
+				mockError.mock.invocationCallOrder[0]
+			);
+		});
+
+		it('a record answered before a later re-send threw is landed, and the failure is still said', async () => {
+			const row = payment({ id: 'r', amount: '50.00' });
+			const summary = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+			mockResend.mockImplementationOnce(async () => {
+				mockPayload.meta_data = withLedger([], [row]);
+				throw new Error('Network Error');
+			});
+			mockAnsweredBefore.mockReturnValueOnce([
+				{ kind: 'record', data: { payment: row, order: summary } },
+			]);
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockCompleteOrderFlow).toHaveBeenCalledWith(
+				expect.objectContaining({ source: 'manual', via: 'online', row, order: summary }),
+				undefined
+			);
+			expect(
+				mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+			).toHaveLength(1);
+			expect(mockError).toHaveBeenCalledWith(
+				'pos_checkout.payment_unanswered',
+				expect.objectContaining({ code: 'PAYMENT201' })
+			);
+		});
 	});
 
 	it('stays put when a provider reports a failed void', async () => {
@@ -6535,6 +6755,32 @@ describe('cash rounding (#66, #84)', () => {
 		});
 		await act(async () => result.current.commands.retryCommand());
 		expect(mockPayload).toMatchObject({ total: '10.03' });
+	});
+
+	// Greptile on #4159: the next payment is planned over the total the sweep left, not the rounded one.
+	it('a void Try again recovers re-plans the entry over 10.03 once its fee is off, so a card is not blocked', async () => {
+		mockPayload = sale('10.03');
+		let rowId = '';
+		mockRecordManualPayment.mockImplementationOnce(async (_o, _m, input: { paymentId: string }) => {
+			rowId = input.paymentId;
+			return { ...recorded, row: payment({ id: rowId, amount: '10.05' }) };
+		});
+		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		await act(async () => result.current.commands.takeTender());
+		mockResend.mockImplementationOnce(async () => {
+			const voided = payment({ id: rowId, amount: '10.05', status: 'voided' });
+			mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+			return [{ kind: 'void', data: { payment: voided, order: { status: 'pos-open' } } }];
+		});
+		await act(async () => result.current.commands.retryCommand());
+		rerender();
+		expect(mockPayload).toMatchObject({ total: '10.03' });
+		expect(result.current.balanceMinor).toBe(1003);
+		// A no-change method takes the balance, not the voided leg's rounded amount.
+		act(() => result.current.commands.pickMethod('pos_card'));
+		expect(result.current.state.entryMinor).toBe(1003);
+		expect(result.current.figures.noChange).toBe(false);
 	});
 
 	it('a replay refused by a thrown payment conflict takes its fee back off: 10.05 returns to 10.03', async () => {

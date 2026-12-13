@@ -7,6 +7,7 @@ import {
 	identifyModel,
 	identifyPrinter,
 	isPrinterConnectionError,
+	isStarLanSdkProfile,
 	queryUsbPrinterModel,
 	resolveNativePrinterColumns,
 } from '@wcpos/printer';
@@ -50,6 +51,8 @@ export function classifyPrinter(printer: DiscoveredPrinter, platform: SetupPlatf
 	// Native SDK discovery only lists the Bluetooth printers it can already talk to.
 	if (platform === 'native' && printer.connectionType === 'bluetooth') return 'ready';
 	if (isUsbLikeDevice(printer) || hasTargetKind(printer, 'serial')) return 'ready';
+	// The Star SDK found it on the LAN and prints to it on that interface; no TCP probe applies.
+	if (platform === 'native' && isStarLanSdkProfile(printer)) return 'ready';
 	if (printer.identity?.notReceiptPrinter) return 'notprinter';
 	const lane = printer.identity?.lane;
 	// The native raw lane prints, so a vendor the SDK knows is ready; on Electron raw is only a guess.
@@ -127,6 +130,8 @@ interface SetupState {
 	/** What the printer said about itself after the last test page; null when it cannot be asked. */
 	lastStatus?: PrinterStatus | null;
 	troubleReason?: TroubleReason;
+	/** The cashier chose "Use it anyway" on an office-printer or no-connection row. */
+	usedAnyway?: boolean;
 	profileDraft: PrinterFormValues;
 }
 interface SetupArgs {
@@ -271,6 +276,7 @@ export function usePrinterSetupFlow(
 				: identifyModel(selected.name).columns;
 		update({
 			selected: candidate(selected),
+			usedAnyway: false,
 			failure: undefined,
 			columnsKnown: knownColumns != null,
 			lane: secureTarget ? 'sdk-secure' : undefined,
@@ -308,6 +314,11 @@ export function usePrinterSetupFlow(
 		// Electron USB: the printer can say its model (GS I 67) when its product string did not (Spec K3).
 		else if (platform === 'electron' && knownColumns == null && /^usb:/.test(selected.address))
 			void queryUsbColumns(selected.address);
+	}
+	/** The cashier overrules an office-printer or no-connection label; the test page is still their tap. */
+	function selectAnyway(printer: DiscoveredPrinter) {
+		select(printer, printer.address === current.current.profileDraft.address);
+		update({ usedAnyway: true });
 	}
 	async function queryUsbColumns(address: string) {
 		const generation = ++columnsQuery.current;
@@ -554,6 +565,7 @@ export function usePrinterSetupFlow(
 		chooseWidth,
 		cancelScan,
 		select,
+		selectAnyway,
 		testPrint,
 		answer,
 		retry: testPrint,

@@ -16,6 +16,10 @@ import { type EngineRecord, WriteOutcomeTimeoutError } from '@wcpos/query';
 import { EditOrderForm } from './form';
 
 // Paid on has its own integration suite; keep this form harness focused on its existing rows.
+// The store session's register binding, read at write time.
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('./paid-on', () => ({ PaidOn: () => null }));
 
 const testLogger = getLogger(['test']);

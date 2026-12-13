@@ -116,7 +116,7 @@ const displayRow = () => screen.getByTestId('price-keypad-value').parentElement!
 it("a field rests as the field box with the Input's padding, its display row inset to match", () => {
 	renderKeypad({ rest: 'field' });
 	const trigger = screen.getByTestId('price');
-	expect(trigger.className).toContain(fieldBox({ state: 'rest' }));
+	expect(trigger.className).toContain(fieldBox());
 	expect(trigger.className).toContain('px-3');
 	// The outline Button's pressed wash, written as Button writes it.
 	expect(trigger.className).toContain('active:bg-accent');
@@ -125,7 +125,7 @@ it("a field rests as the field box with the Input's padding, its display row ins
 
 it('an invalid field draws the field box in its invalid state', () => {
 	renderKeypad({ rest: 'field', invalid: true });
-	expect(screen.getByTestId('price').className).toContain(fieldBox({ state: 'invalid' }));
+	expect(screen.getByTestId('price').className).toContain(fieldBox({ invalid: true }));
 });
 
 it('a bare price rests as ghost text, the tint past it, its display row inset as little', () => {

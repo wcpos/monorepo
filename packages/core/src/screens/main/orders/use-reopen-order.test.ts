@@ -16,6 +16,10 @@ const mockPush = jest.fn();
 const mockNavigate = jest.fn();
 const mockCanDismiss = jest.fn(() => false);
 const mockDismiss = jest.fn();
+// The store session's register binding, read at write time.
+jest.mock('../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
 		push: mockPush,

@@ -155,7 +155,8 @@ liveTest.describe('POS device capture with the simulated driver (live store)', (
 									? row.status === 'failed' || row.status === 'voided'
 									: row.status === 'voided'
 							),
-						'reader rejection must not mark the sale paid'
+						'reader rejection must not mark the sale paid',
+						storeAuthorization
 					);
 					expect(ledgerRows(failedOrder)).toHaveLength(1);
 					expect(failedOrder.date_paid ?? failedOrder.date_paid_gmt).toBeFalsy();
@@ -196,7 +197,8 @@ liveTest.describe('POS device capture with the simulated driver (live store)', (
 								ledgerRows(order).some(
 									(row) => row.id?.toLowerCase() === paymentId && row.status === 'captured'
 								),
-							'a refused repeat capture must find the same row already captured'
+							'a refused repeat capture must find the same row already captured',
+							storeAuthorization
 						);
 					}
 					const sent = response.request().postDataJSON();
@@ -217,7 +219,8 @@ liveTest.describe('POS device capture with the simulated driver (live store)', (
 					authorization,
 					orderId,
 					(order) => ledgerRows(order).some((row) => row.status === 'captured'),
-					'device capture must be confirmed on the server ledger'
+					'device capture must be confirmed on the server ledger',
+					storeAuthorization
 				);
 				const rows = ledgerRows(server);
 				expect(rows).toHaveLength(scenario === 'decline' ? 2 : 1);

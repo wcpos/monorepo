@@ -47,7 +47,14 @@ module.exports = {
 	useAnimatedStyle: () => ({}),
 	useDerivedValue: (fn) => ({ value: fn() }),
 	useReducedMotion: () => false,
-	useSharedValue: (value) => React.useRef({ value }).current,
+	// `set` is the shared value's writer (the Textarea's grown height).
+	useSharedValue: (value) =>
+		React.useRef({
+			value,
+			set(next) {
+				this.value = next;
+			},
+		}).current,
 	withDelay: (_ms, value) => value,
 	withRepeat: settled,
 	withSequence: (...steps) => steps.at(-1),

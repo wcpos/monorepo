@@ -185,6 +185,19 @@ describe('the order wire (ADR 0040)', () => {
 	});
 });
 
+it.each(['_wcpos_payment_session', '_wcpos_tip_payment_id', '_wcpos_checkout_state'])(
+	'strips the store-owned %s from a push, and a change to it asserts nothing',
+	(key) => {
+		const kept = { key: 'custom', value: 'kept' };
+		expect(toOrderWirePayload({ meta_data: [kept, { key, value: 'x' }] })).toEqual({
+			meta_data: [kept],
+		});
+		expect(orderChangesAssertIntent({ meta_data: [{ key, value: 'y' }] }, { meta_data: [] })).toBe(
+			false
+		);
+	}
+);
+
 it('never asserts the sale-day fact, but sends its request', () => {
 	const fact = { key: '_wcpos_sale_day', value: { at_gmt: '2026-11-23T09:12:00Z', reason: 'Old' } };
 	const request = {

@@ -229,6 +229,13 @@ describe('error registry', () => {
 		expect(guidance).not.toMatch(/\bcash\b|\boffline\b/i);
 	});
 
+	// PAYMENT201 is raised for manual (cash, card-manual), gateway and terminal
+	// payments alike, and its row carries no method, so its copy names none.
+	it('keeps PAYMENT201 true for any payment method', () => {
+		const entry = entryFor('PAYMENT201');
+		expect([entry.summary, entry.actionHint].join(' ')).not.toMatch(/\b(terminal|card|reader)\b/i);
+	});
+
 	it('covers non-record local write failures in SYNC101 guidance', () => {
 		const guidance = entryFor('SYNC101').troubleshooting.join(' ');
 		expect(guidance).toContain('Site and credential writes');

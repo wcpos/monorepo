@@ -52,7 +52,9 @@ jest.mock('@wcpos/query', () => ({
 jest.mock('../../../../../../query/src/register-session/register-document', () => ({
 	...jest.requireActual('../../../../../../query/src/register-session/register-document'),
 	getRegisterId: () => 'device-till',
-	getCurrentBoundRegisterId: () => 'device-register',
+}));
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => 'device-register',
 }));
 
 const till = [

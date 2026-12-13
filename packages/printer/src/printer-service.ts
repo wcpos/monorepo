@@ -19,6 +19,7 @@ import { CloudAdapter } from './transport/cloud-adapter';
 import { usesSystemPrintDialog } from './transport/device-key';
 import { describeStatus } from './transport/escpos-status';
 import { PRINT_JOB_SLOW_MS } from './transport/print-timeouts';
+import { isStarLanSdkProfile } from './transport/star-lan-sdk';
 import { SystemPrintAdapter } from './transport/system-print-adapter';
 
 import type { EncodeReceiptOptions } from './encoder/encode-receipt';
@@ -196,6 +197,12 @@ export class PrinterService {
 			case 'network': {
 				if (!profile.address) {
 					throw new Error('Network printer profile is missing an address');
+				}
+				// The Star SDK's LAN find is addressed by its SDK identifier, not a host: raw TCP cannot reach it.
+				if (isStarLanSdkProfile(profile)) {
+					const { createDeviceTransport } = await import('./transport/device-adapter');
+					transport = await createDeviceTransport(profile);
+					break;
 				}
 				const { NetworkAdapter } = await import('./transport/network-adapter');
 				transport = new NetworkAdapter(profile.address, profile.port, profile.vendor);

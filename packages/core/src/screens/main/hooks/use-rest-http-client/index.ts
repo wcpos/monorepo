@@ -214,13 +214,14 @@ export const useRestHttpClient = (endpoint = '') => {
 			// joining so the composed path never carries `//`. Pretty routing
 			// tolerated the double slash, but rest_route matching is strict.
 			const pathFormBaseURL = apiURL.replace(/\/+$/, '') + '/' + endpoint;
+			const preambleSite = { ...toPreambleSite(site), use_jwt_as_param: shouldUseJwtAsParam };
 			const defaultConfig: RequestConfig = {
 				baseURL: pathFormBaseURL,
 				headers: {},
 				params: {},
 				wcposPreamble: {
 					purpose: 'rest',
-					site: { ...toPreambleSite(site), use_jwt_as_param: shouldUseJwtAsParam },
+					site: preambleSite,
 					accessToken: jwt,
 					storeId: store.id,
 				},
@@ -243,7 +244,7 @@ export const useRestHttpClient = (endpoint = '') => {
 			const installId = await getInstanceId();
 			if (
 				installId !== undefined &&
-				sendsInstanceHeader(AppInfo.platform, site.use_instance_header)
+				sendsInstanceHeader(AppInfo.platform, preambleSite.use_instance_header)
 			) {
 				config.headers[INSTANCE_HEADER] = installId;
 			}

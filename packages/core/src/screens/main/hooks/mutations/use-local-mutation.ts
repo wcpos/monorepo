@@ -9,9 +9,10 @@ import {
 	ResidentWriteError,
 	type WriteTarget,
 } from '@wcpos/query/mutations';
-import { getCurrentBoundRegisterId } from '@wcpos/query/register-session';
 import { getErrorMessage, getLogger, markErrorReported } from '@wcpos/utils/logger';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
+
+import { useBoundRegisterReader } from '../../../../services/register/use-register-binding';
 
 export {
 	documentRecordId,
@@ -28,6 +29,7 @@ export {
 const mutationLogger = getLogger(['wcpos', 'mutations', 'local']);
 export const useLocalMutation = () => {
 	const manager = useQueryRuntime();
+	const readRegisterId = useBoundRegisterReader();
 	const localPatch = React.useCallback(
 		async <TDocument extends WriteTarget, TData extends object>(
 			input: LocalPatchProps<TDocument, TData>,
@@ -45,7 +47,7 @@ export const useLocalMutation = () => {
 			const { document } = input;
 			try {
 				return await applyLocalPatch(manager, input, {
-					registerId: getCurrentBoundRegisterId() ?? undefined,
+					registerId: readRegisterId() ?? undefined,
 					...(options.explicit ? { explicit: true } : {}),
 					...(options.collectionName ? { collectionName: options.collectionName } : {}),
 					...(options.stampTill === false ? { stampTill: false } : {}),
@@ -83,7 +85,7 @@ export const useLocalMutation = () => {
 				}
 			}
 		},
-		[manager]
+		[manager, readRegisterId]
 	);
 	return { localPatch };
 };

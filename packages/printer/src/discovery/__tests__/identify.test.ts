@@ -190,6 +190,38 @@ describe('identifyPrinter', () => {
 		});
 	});
 
+	it('never touches raw 9100 when WebPRNT answers', async () => {
+		const connectTcp = vi.fn(async () => 'open' as const);
+		const identity = await identifyPrinter(
+			'192.168.1.32',
+			{ name: 'Star TSP143' },
+			probes({ connectTcp, fetchStar: async () => ({ port: 80, protocol: 'http' }) })
+		);
+
+		expect(connectTcp).not.toHaveBeenCalled();
+		expect(identity.lane).toMatchObject({ port: 80, protocol: 'webprnt' });
+	});
+
+	it('still probes raw 9100 when the WebPRNT probe never settles', async () => {
+		// A host that silently drops HTTPS used to spend the whole budget there, leaving the raw
+		// probe no time: the printer read "No connection". The raw probe keeps a slice of its own.
+		vi.useFakeTimers();
+		const connectTcp = vi.fn(async (_host: string, port: number): Promise<'open' | 'closed'> =>
+			port === 9100 ? 'open' : 'closed'
+		);
+		const result = identifyPrinter(
+			'192.168.1.37',
+			{ name: 'Star TSP100IV' },
+			probes({ connectTcp, fetchStar: () => new Promise<never>(() => undefined) })
+		);
+
+		await vi.advanceTimersByTimeAsync(4_000);
+		await expect(result).resolves.toMatchObject({
+			lane: { port: 9100, protocol: 'raw', encrypted: false },
+		});
+		expect(connectTcp).toHaveBeenCalledWith('192.168.1.37', 9100, expect.any(Number));
+	});
+
 	it('marks an IPP-only host as not a receipt printer', async () => {
 		const identity = await identifyPrinter(
 			'192.168.1.33',
@@ -283,6 +315,36 @@ describe('identifyDiscoveredPrinters', () => {
 			fetchStar: async () => ({ port: 80, protocol: 'http' }),
 			...(printableLanes ? { printableLanes } : {}),
 		});
+
+	it('does not probe a row the Star SDK found on the LAN', async () => {
+		// Its address is the SDK identifier (a MAC), not a host: every probe would fail and the
+		// named-but-closed rule would label a working TSP100IV an office printer.
+		const connectTcp = vi.fn(async () => 'closed' as const);
+		const postEpos = vi.fn(async () => {
+			throw new Error('closed');
+		});
+		const fetchStar = vi.fn(async () => null);
+		const sdkRow: DiscoveredPrinter = {
+			id: 'star-001162425C79',
+			name: 'TSP100IV',
+			connectionType: 'network',
+			address: '001162425C79',
+			port: 9100,
+			vendor: 'star',
+			nativeInterfaceType: 'Lan',
+		};
+
+		const [identified] = await identifyDiscoveredPrinters(
+			[sdkRow],
+			probes({ connectTcp, postEpos, fetchStar })
+		);
+
+		expect(connectTcp).not.toHaveBeenCalled();
+		expect(postEpos).not.toHaveBeenCalled();
+		expect(fetchStar).not.toHaveBeenCalled();
+		expect(identified).toEqual(sdkRow);
+		expect(identified?.identity?.notReceiptPrinter).toBeUndefined();
+	});
 
 	it('keeps the discovered port when the platform cannot print on the identified lane', async () => {
 		// Electron sends Star output as raw TCP (network-adapter.electron.ts), so WebPRNT on 80 is

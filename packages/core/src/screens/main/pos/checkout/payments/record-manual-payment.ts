@@ -15,6 +15,7 @@ import {
 	derive,
 	mintManualPayment,
 	readLedger,
+	readOrderPayments,
 	toMinor,
 	upsertPaymentRow,
 } from '@wcpos/order-math';
@@ -246,8 +247,8 @@ export async function recordManualPayment(
 	if (!hasId) return { kind: 'failed', reason: 'offline_unavailable' };
 	const row = (await deps.unansweredRecord?.()) ?? minted.row;
 
-	const { balance } = derive(order.total, readLedger(order.meta_data), [method], { dp: deps.dp });
-	if (toMinor(row.amount, deps.dp) === toMinor(balance, deps.dp)) {
+	const { balanceMinor } = readOrderPayments(order, { dp: deps.dp, methods: [method] });
+	if (toMinor(row.amount, deps.dp) === balanceMinor) {
 		try {
 			await deps.persistProvenance?.({ push: online });
 		} catch {

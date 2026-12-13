@@ -5,7 +5,12 @@ import cloneDeep from 'lodash/cloneDeep';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { moneyCommandPoster, useDocField, useQueryRuntime } from '@wcpos/query';
 import { getLogger } from '@wcpos/utils/logger';
-import { derive, type PaymentMethodDescriptor, readLedger, samePaymentId } from '@wcpos/order-math';
+import {
+	type PaymentMethodDescriptor,
+	readLedger,
+	readOrderPayments,
+	samePaymentId,
+} from '@wcpos/order-math';
 import { readAwaitingAnswer } from '@wcpos/query/store-local';
 import type { EngineRecord } from '@wcpos/query';
 
@@ -99,10 +104,9 @@ export function useRecordManualPayment(): (
 				// the judge reads the resident's status and ledger-derived balance, as for its own 200.
 				settledRecord: async (rowId) => {
 					const latest = order.getLatest().payload;
-					const ledger = readLedger(latest.meta_data ?? []);
-					const found = ledger.find((r) => samePaymentId(r.id, rowId));
+					const view = readOrderPayments(latest, { dp: storeDecimals, methods });
+					const found = view.rows.find((r) => samePaymentId(r.id, rowId));
 					if (!found) return null;
-					const view = derive(latest.total, ledger, methods, { dp: storeDecimals });
 					const summary = latest.status
 						? {
 								status: latest.status,

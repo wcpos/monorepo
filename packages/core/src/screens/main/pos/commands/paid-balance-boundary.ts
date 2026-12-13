@@ -1,10 +1,10 @@
 import {
 	activeAwaitingCustomer,
-	derive,
 	getNetPaymentTotal,
 	hasLiveSettlementLeg,
 	isSettledPaymentRow,
 	readLedger,
+	readOrderPayments,
 	serverOwnsMoney,
 	settlementPatch,
 	toMinor,
@@ -17,8 +17,7 @@ import type { OrderPayload } from './cart-config-for-order';
 type BoundaryResult = Parameters<typeof settlementPatch>[0];
 
 export function netPaidForBoundary(payload: OrderPayload, dp: number) {
-	const rows = readLedger(payload.meta_data);
-	const paid = derive(payload.total, rows, [], { dp }).paid;
+	const { rows, paid } = readOrderPayments(payload, { dp, methods: [] });
 	return getNetPaymentTotal(
 		paid,
 		rows

@@ -22,7 +22,7 @@ const BASE_OPTIONS = {
 		cashierId: 'cashier-1',
 	},
 	multiInstance: false,
-	useRestRouteParam: false,
+	transport: { use_rest_route_param: false },
 } satisfies CreateAppSyncEngineOptions;
 
 const OTHER_SITE_OPTIONS = {
@@ -196,13 +196,11 @@ function loadCreateAppEngine(
 		getMetricsEpoch: jest.fn(() => 0),
 	}));
 
-	const {
-		createAppSyncEngine,
-		switchAppEngineScope,
-		createSessionFetcherOptions,
-		inventoryLegacyScopeDatabases,
-		runLegacyInventory,
-	} = jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { createAppSyncEngine, switchAppEngineScope, createSessionFetcherOptions } =
+		jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { inventoryLegacyScopeDatabases, runLegacyInventory } = jest.requireActual<
+		typeof import('./legacy-scope-inventory')
+	>('./legacy-scope-inventory');
 	const { setAppOnlineStatus } =
 		jest.requireActual<typeof import('./connectivity')>('./connectivity');
 	return {
@@ -360,7 +358,7 @@ describe('createAppSyncEngine scope cache', () => {
 		createAppSyncEngine({
 			...BASE_OPTIONS,
 			wpApiUrl: 'https://store.example.test/?rest_route=/',
-			useRestRouteParam: true,
+			transport: { use_rest_route_param: true },
 		});
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 
@@ -1707,7 +1705,7 @@ describe('createAppSyncEngine scope cache', () => {
 			...BASE_OPTIONS,
 			credentials: latestCredentials,
 			refreshAuth: latestRefreshAuth,
-			useJwtAsParam: true,
+			transport: { ...BASE_OPTIONS.transport, use_jwt_as_param: true },
 		});
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
@@ -1733,7 +1731,7 @@ describe('createAppSyncEngine scope cache', () => {
 		const { createAppSyncEngine, createRxdbSyncEngine } = loadCreateAppEngine();
 		createAppSyncEngine(BASE_OPTIONS);
 
-		createAppSyncEngine({ ...BASE_OPTIONS, useRestRouteParam: true });
+		createAppSyncEngine({ ...BASE_OPTIONS, transport: { use_rest_route_param: true } });
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
 

@@ -341,23 +341,35 @@ export async function deferEntry(
 /** The store has not answered this offline record yet: the till marks its sale until it does. */
 export const isDeferred = (entry: Pick<MoneyCommandEntry, 'deferredAt'>) => !!entry.deferredAt;
 
+/** The same answer: neither a new answer nor a re-date has replaced it. */
+export const sameAnswer = (a?: RevisionChain | null, b?: RevisionChain | null) =>
+	a?.answeredAt === b?.answeredAt && a?.answerRevision === b?.answerRevision;
+
 /**
  * Deletes the entry (with `claimant`, only while it holds the entry; `null` = only while nobody
- * does) and records a 2xx's chain.
+ * does) and records a 2xx's chain. True when it wrote the chain.
  */
-export function settleCommand(
+export async function settleCommand(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string,
 	id: string | null,
 	chain?: RevisionChain,
-	claimant?: string | null
-) {
-	return modifyOrder(storeDB, orderUuid, (order) => {
+	claimant?: string | null,
+	/** The chain the caller read: a newer one recorded since (another sender's answer) stands. */
+	read?: RevisionChain
+): Promise<boolean> {
+	let wrote = false;
+	await modifyOrder(storeDB, orderUuid, (order) => {
+		wrote = false;
 		const held =
 			claimant === undefined || (order.entries[id ?? '']?.claimedBy ?? null) === claimant;
 		if (id !== null && held) delete order.entries[id];
-		if (chain) order.chain = chain;
+		if (chain && (!read || sameAnswer(order.chain, read))) {
+			order.chain = chain;
+			wrote = true;
+		}
 	});
+	return wrote;
 }
 
 /** The tender's named read: the order's open commands and its revision chain. */

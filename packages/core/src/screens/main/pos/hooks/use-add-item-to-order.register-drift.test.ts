@@ -119,14 +119,15 @@ jest.mock('@wcpos/query', () => ({
 	isRecordClosed: jest.requireActual('../../../../../../query/src/records/engine-record')
 		.isRecordClosed,
 	useDocField: jest.requireActual('@wcpos/core-test/mock-use-doc-field').mockUseDocField,
-	useQueryRuntime: () => ({}),
+	useQueryRuntime: () => ({ engine: { ready: Promise.resolve() } }),
+	observeCatalogByWooIds: () =>
+		jest.requireActual('rxjs').of({ available: true, products: [], variations: [] }),
 }));
 
 jest.mock('@wcpos/query/register-session', () => ({
 	boundRegisterIdOf: jest.requireActual(
 		'../../../../../../query/src/register-session/register-document'
 	).boundRegisterIdOf,
-	getCurrentBoundRegisterId: () => 'register',
 }));
 
 // The cart scope's register: by default the binding directory's value for this store.

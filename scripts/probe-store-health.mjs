@@ -13,7 +13,8 @@
  * produces a usable run; the point is that the annotation is there when the
  * failures are read.
  *
- * Usage: node scripts/probe-store-health.mjs <storeUrl> [label] [phase]
+ * Usage: node scripts/probe-store-health.mjs [--wait-until-healthy] <storeUrl> [label] [phase]
+ * Test-only overrides: --wait-interval-ms=<n>, --wait-budget-ms=<n>, --degraded-ms=<n>, --request-timeout-ms=<n>.
  */
 
 const SAMPLES = 3;
@@ -22,6 +23,10 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const DEGRADED_MS = 3_000;
 /** Above this, the store is effectively unusable for a parallel E2E run. */
 const SATURATED_MS = 8_000;
+/** Time between measurements of an unhealthy store. */
+const WAIT_INTERVAL_MS = 60_000;
+/** Maximum time the probe runs in wait mode, measurements included; the CI step is capped at 12 minutes. */
+const WAIT_BUDGET_MS = 600_000;
 
 function annotate(level, title, message) {
 	// GitHub picks these up as run annotations; harmless locally.
@@ -33,12 +38,12 @@ async function sample(url, fallbackUrl) {
 	try {
 		let response = await fetch(url, {
 			headers: { 'X-WCPOS': '1' },
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			signal: AbortSignal.timeout(requestTimeoutMs),
 		});
 		if (response.status === 404) {
 			response = await fetch(fallbackUrl, {
 				headers: { 'X-WCPOS': '1' },
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+				signal: AbortSignal.timeout(requestTimeoutMs),
 			});
 		}
 		// 401 is expected and fine — it proves PHP answered, which is what we measure.
@@ -52,9 +57,22 @@ async function sample(url, fallbackUrl) {
 	}
 }
 
-const storeUrl = process.argv[2];
-const label = process.argv[3] ?? storeUrl;
-const phase = process.argv[4] ?? 'at probe time';
+let waitUntilHealthy = false;
+let interval = WAIT_INTERVAL_MS;
+let budget = WAIT_BUDGET_MS;
+let degradedMs = DEGRADED_MS;
+let requestTimeoutMs = REQUEST_TIMEOUT_MS;
+const [storeUrl, label = storeUrl, phase = 'at probe time'] = process.argv
+	.slice(2)
+	.filter((arg) => {
+		if (arg === '--wait-until-healthy') waitUntilHealthy = true;
+		else if (arg.startsWith('--wait-interval-ms=')) interval = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--wait-budget-ms=')) budget = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--degraded-ms=')) degradedMs = Number(arg.split('=')[1]);
+		else if (arg.startsWith('--request-timeout-ms=')) requestTimeoutMs = Number(arg.split('=')[1]);
+		else return true;
+		return false;
+	});
 if (!storeUrl) {
 	console.log('probe-store-health: no store URL given, nothing to probe');
 	process.exit(0);
@@ -63,26 +81,48 @@ if (!storeUrl) {
 const root = storeUrl.replace(/\/+$/, '');
 const endpoint = `${root}/wp-json/wcpos/v2/auth/test`;
 const fallbackEndpoint = `${root}/index.php?rest_route=/wcpos/v2/auth/test`;
-const results = [];
-for (let index = 0; index < SAMPLES; index += 1) {
-	results.push(await sample(endpoint, fallbackEndpoint));
+async function measure() {
+	const results = [];
+	for (let index = 0; index < SAMPLES; index += 1) {
+		results.push(await sample(endpoint, fallbackEndpoint));
+	}
+
+	const timings = results.map((result) => result.ms).sort((a, b) => a - b);
+	const median = timings[Math.floor(timings.length / 2)];
+	// A 404 after the plain-permalink fallback means the host answered but the store is not
+	// there (wrong host, hijacked port, plugin inactive): a failure, never health. Two days of a
+	// hijacked :8443 read as healthy before this (2026-10-19).
+	const notFound = results.filter((result) => result.status === 404).length;
+	const failures = results.filter((result) => result.status === 0).length + notFound;
+	const summary = results
+		.map((result) =>
+			result.status === 0 ? `timeout(${result.ms}ms)` : `${result.status}/${result.ms}ms`
+		)
+		.join(' ');
+	console.log(`[store-health] samples: ${summary} — median ${median}ms`);
+	return { results, timings, median, notFound, failures, summary };
 }
 
-const timings = results.map((result) => result.ms).sort((a, b) => a - b);
-const median = timings[Math.floor(timings.length / 2)];
-// A 404 after the plain-permalink fallback means the host answered but the store is not
-// there (wrong host, hijacked port, plugin inactive): a failure, never health. Two days of a
-// hijacked :8443 read as healthy before this (2026-10-19).
-const notFound = results.filter((result) => result.status === 404).length;
-const failures = results.filter((result) => result.status === 0).length + notFound;
-const summary = results
-	.map((result) =>
-		result.status === 0 ? `timeout(${result.ms}ms)` : `${result.status}/${result.ms}ms`
-	)
-	.join(' ');
-
+const worstMeasureMs = SAMPLES * 2 * requestTimeoutMs;
 console.log(`[store-health] ${label} ${endpoint}`);
-console.log(`[store-health] samples: ${summary} — median ${median}ms`);
+const started = Date.now();
+let { results, median, notFound, failures } = await measure();
+let waited = 0;
+while (
+	waitUntilHealthy &&
+	notFound !== results.length &&
+	(failures > 0 || median >= degradedMs) &&
+	Date.now() - started + interval + worstMeasureMs <= budget
+) {
+	console.log(
+		`[store-health] median ${median}ms is not healthy; waiting ${interval / 1000} s ` +
+			`and probing again (${waited / 1000} s of ${budget / 1000} s waited)`
+	);
+	await new Promise((resolve) => setTimeout(resolve, interval));
+	waited += interval;
+	({ results, median, notFound, failures } = await measure());
+}
+if (waited) console.log(`[store-health] waited ${waited / 1000} s for the store before the flows`);
 
 if (notFound === results.length) {
 	annotate(
@@ -99,12 +139,12 @@ if (notFound === results.length) {
 			`Failures in this run are very likely environmental — the store could not serve the run, ` +
 			`whatever the diff does. Re-run when the queue drains rather than debugging the diff.`
 	);
-} else if (median >= DEGRADED_MS) {
+} else if (median >= degradedMs) {
 	annotate(
 		'warning',
 		'E2E store degraded',
 		`${label} responded in ${median}ms median ${phase} (healthy is well under ` +
-			`${DEGRADED_MS}ms). Treat timeouts and global-setup failures in this run as suspect.`
+			`${degradedMs}ms). Treat timeouts and global-setup failures in this run as suspect.`
 	);
 } else {
 	console.log(`[store-health] ${label} healthy (median ${median}ms)`);

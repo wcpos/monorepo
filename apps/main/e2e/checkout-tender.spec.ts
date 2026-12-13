@@ -215,7 +215,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 1,
-				'the server must record exactly one payment leg'
+				'the server must record exactly one payment leg',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const [row] = ledgerRows(server);
@@ -348,7 +349,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'the server must record both split legs'
+				'the server must record both split legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -444,7 +446,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'the server must record both even split legs'
+				'the server must record both even split legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -506,7 +509,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'S3: the server must record all 2 payment legs'
+				'S3: the server must record all 2 payment legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -581,7 +585,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'S4: the server must record all 2 payment legs'
+				'S4: the server must record all 2 payment legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -676,7 +681,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 3,
-				'S9: the server must record all 3 payment legs'
+				'S9: the server must record all 3 payment legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -743,7 +749,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => Array.isArray(order.line_items),
-				'S7: read the saved order lines before picking or paying'
+				'S7: read the saved order lines before picking or paying',
+				storeAuthorization
 			);
 			liveTest.skip(
 				before.line_items!.length !== 1 || Number(before.line_items![0].quantity) !== 2,
@@ -814,7 +821,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'S7: the server must record all 2 payment legs'
+				'S7: the server must record all 2 payment legs',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -886,7 +894,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 1,
-				'S15: the server records the partial cash payment before cancellation'
+				'S15: the server records the partial cash payment before cancellation',
+				storeAuthorization
 			);
 			const [leg] = ledgerRows(taken);
 			expect(leg.status, 'S15: the leg to cancel is captured').toBe('captured');
@@ -914,7 +923,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).find((row) => row.id === leg.id)?.status === 'voided',
-				'S15: the same partial cash leg is voided on the server'
+				'S15: the same partial cash leg is voided on the server',
+				storeAuthorization
 			);
 			await page.getByTestId(`checkout-method-${cash!.id}`).click();
 			await clickAndExpectPaymentWrite(page, 'checkout-commit', orderId, 'record');
@@ -930,7 +940,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === 2,
-				'S15: the server keeps the voided leg and records the full payment'
+				'S15: the server keeps the voided leg and records the full payment',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -1018,7 +1029,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 				authorization,
 				orderId,
 				(order) => ledgerRows(order).length === legCount,
-				'the server must record every leg of the item split'
+				'the server must record every leg of the item split',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const rows = ledgerRows(server);
@@ -1203,7 +1215,8 @@ liveTest.describe('POS two-pane checkout (live store)', () => {
 					const rows = ledgerRows(order);
 					return rows.length === 1 && rows.every((row) => row.status === 'voided');
 				},
-				'the cancelled leg must be voided on the server'
+				'the cancelled leg must be voided on the server',
+				storeAuthorization
 			);
 			const rows = ledgerRows(server);
 			expect(rows, 'the voided leg stays on the ledger as a record').toHaveLength(1);
@@ -1374,7 +1387,8 @@ liveTest.describe('POS declared UI: a gateway that sends the customer away (live
 				authorization,
 				orderId,
 				(order) => awaitingCustomer(order) !== null && order.status !== 'pos-open',
-				'the server must stamp the sent order and leave it unpaid'
+				'the server must stamp the sent order and leave it unpaid',
+				storeAuthorization
 			);
 			expect(ledgerRows(server), 'a sent order carries no payment leg').toHaveLength(0);
 			const firstAttempt = awaitingCustomer(server)!.attempt_id;
@@ -1410,7 +1424,8 @@ liveTest.describe('POS declared UI: a gateway that sends the customer away (live
 					const stamp = awaitingCustomer(order);
 					return stamp !== null && stamp.attempt_id !== firstAttempt;
 				},
-				'a second send must replace the stamp with a new attempt'
+				'a second send must replace the stamp with a new attempt',
+				storeAuthorization
 			);
 
 			// 3. Cancel from Orders: the order comes back open, the stamp goes.
@@ -1426,7 +1441,8 @@ liveTest.describe('POS declared UI: a gateway that sends the customer away (live
 				authorization,
 				orderId,
 				(order) => awaitingCustomer(order) === null && order.status === 'pos-open',
-				'cancelling the invoice must return the order to pos-open without the stamp'
+				'cancelling the invoice must return the order to pos-open without the stamp',
+				storeAuthorization
 			);
 			expect(ledgerRows(server), 'a cancelled invoice records no payment').toHaveLength(0);
 		}

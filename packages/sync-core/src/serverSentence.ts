@@ -25,7 +25,7 @@ export function readServerSentence(
 		typeof status === 'number' && status >= 500 ? readWpFatalDetail(error.data) : undefined;
 	if (fatal !== undefined) return fatal;
 	if (typeof error.message !== 'string') return undefined;
-	const message = stripTags(error.message);
+	const message = toPlainText(error.message);
 	if (message.length === 0) return undefined;
 	const params = error.code === 'rest_invalid_param' ? readInvalidParams(error.data) : undefined;
 	return params ?? message;
@@ -43,7 +43,7 @@ function readInvalidParams(data: unknown): string | undefined {
 	if (typeof params !== 'object' || params === null) return undefined;
 	const entries = Object.entries(params)
 		.filter((entry): entry is [string, string] => typeof entry[1] === 'string')
-		.map(([key, reason]) => `${key}: ${stripTags(reason)}`);
+		.map(([key, reason]) => `${key}: ${toPlainText(reason)}`);
 	return entries.length > 0 ? entries.join('; ') : undefined;
 }
 
@@ -66,7 +66,7 @@ export function readWpFatalDetail(data: unknown): string | undefined {
 	if (error === null || typeof error !== 'object') return undefined;
 	const { message: raw, file, line } = error as Record<string, unknown>;
 	if (typeof raw !== 'string') return undefined;
-	const firstLine = stripTags(raw.split('\n')[0] ?? '');
+	const firstLine = toPlainText(raw.split('\n')[0] ?? '');
 	if (firstLine === '') return undefined;
 	const location = typeof file === 'string' && file !== '' ? fatalLocation(file, line) : '';
 	const budget = Math.max(SERVER_SENTENCE_MAX_CHARS - location.length, MIN_MESSAGE_CHARS);
@@ -107,8 +107,10 @@ function fatalLocation(file: string, line: unknown): string {
 /**
  * WordPress ships its error copy as HTML — the critical-error boilerplate is
  * `<p>…</p><p><a href="…">Learn more…</a></p>` — and the sentence is quoted on a
- * ledger row and in toasts, where tags would render literally. Entities are left
- * alone: the renderer decodes them.
+ * ledger row and in toasts, where tags would render literally. WooCommerce also
+ * escapes its messages (`Coupon &quot;x&quot; has expired.`), and toasts print
+ * text as-is, so the entities WordPress emits are decoded AFTER the tags go:
+ * an escaped `&lt;b&gt;` comes out as the literal text `<b>`, never as markup.
  */
 // Longest tag WordPress error copy emits is the troubleshooting link (~90 chars).
 const TAG_MAX = 256;
@@ -119,7 +121,7 @@ const TAG_START = /[A-Za-z/!]/;
 const KNOWN_TAG =
 	/^(?:\/?(?:p|a|br|b|strong|i|em|u|code|pre|span|div|ul|ol|li|h[1-6])(?:\s+[A-Za-z_:][A-Za-z0-9:._-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=`]+))*\s*\/?|!--[\s\S]*--|!\[CDATA\[[\s\S]*\]\])$/i;
 
-function stripTags(html: string): string {
+function toPlainText(html: string): string {
 	// A linear scan rather than a `<[^>]*>` regex: on server-controlled input that
 	// regex is polynomial on a run of `<` (CodeQL js/polynomial-redos), and the
 	// scan keeps a lone `<` with no closing `>` as the literal it is.
@@ -153,5 +155,17 @@ function stripTags(html: string): string {
 		text += `${html.slice(cursor, open)} `;
 		cursor = open + 1 + closeInWindow + 1;
 	}
-	return text.replace(/\s+/g, ' ').trim();
+	return decodeEntities(text).replace(/\s+/g, ' ').trim();
+}
+
+const NAMED_ENTITIES: Record<string, string> = { quot: '"', amp: '&', lt: '<', gt: '>' };
+// One pass, so `&amp;quot;` decodes once to `&quot;`; anything else (`&nbsp;`) is kept as sent.
+const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|(quot|amp|lt|gt));/g;
+
+function decodeEntities(text: string): string {
+	return text.replace(ENTITY, (entity, decimal?: string, hex?: string, name?: string) => {
+		if (name !== undefined) return NAMED_ENTITIES[name]!;
+		const codePoint = decimal !== undefined ? Number(decimal) : parseInt(hex!, 16);
+		return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
+	});
 }

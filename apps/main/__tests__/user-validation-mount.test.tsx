@@ -54,6 +54,9 @@ jest.mock('@wcpos/core/screens/main/pos/checkout/completion-journal-bridge', () 
 jest.mock('@wcpos/core/screens/main/pos/cart/new-customer-link-bridge', () => ({
 	NewCustomerLinkBridge: () => null,
 }));
+jest.mock('@wcpos/core/screens/main/components/money-owner-hint-bridge', () => ({
+	MoneyOwnerHintBridge: () => null,
+}));
 jest.mock('@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge', () => ({
 	TerminalPaymentsBridge: () => null,
 }));
@@ -119,9 +122,9 @@ jest.mock('../lib/connectivity', () => ({ setAppOnlineStatus: jest.fn() }));
 jest.mock('../lib/create-app-engine', () => ({
 	createAppSyncEngine: jest.fn(),
 	createSessionFetcherOptions: jest.fn(() => ({})),
-	runLegacyInventory: jest.fn(),
 	switchAppEngineScope: jest.fn(),
 }));
+jest.mock('../lib/legacy-scope-inventory', () => ({ runLegacyInventory: jest.fn() }));
 jest.mock('../lib/metrics', () => ({
 	getMetricsBuckets: jest.fn(),
 	hydrateMetricsBuckets: jest.fn(),

@@ -219,10 +219,12 @@ env:
                 optional: true
       - tapOn:
           id: 'connect-store-button'
+      # Under concurrent web E2E, dev-pro REST took 3–15 s in bursts
+      # (run 47837299271, 2026-12-07) and the app's connect exceeded 60 s.
       - extendedWaitUntil:
           visible:
             id: 'add-user-button'
-          timeout: 60000
+          timeout: 120000
       - tapOn:
           id: 'add-user-button'
 # iOS shows the ASWebAuthenticationSession consent alert ("WCPOS" Wants to
@@ -241,6 +243,8 @@ env:
 # lost presses (#1719, #1832): the event was delivered, the UI did not react.
 # One logged re-tap, only when NEITHER sign-in surface is up AND the button is
 # still there (a slow-but-arriving alert leaves the button covered/gone).
+# The alert can cover the button between the check and the re-tap (iOS phone,
+# run 47800391307). The re-tap is optional; the 60 s wait below finds the alert.
 - extendedWaitUntil:
     visible: 'Continue|Use without an account|Username or Email Address|Nombre de usuario o correo electrónico'
     timeout: 20000
@@ -257,6 +261,7 @@ env:
             - evalScript: "${console.log('WCPOS_E2E add-user tap did not open sign-in within 20 s, tapping again')}"
             - tapOn:
                 id: 'add-user-button'
+                optional: true
 - extendedWaitUntil:
     visible: 'Continue|Use without an account|Username or Email Address|Nombre de usuario o correo electrónico'
     timeout: 60000

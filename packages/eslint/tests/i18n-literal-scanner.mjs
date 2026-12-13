@@ -1,17 +1,22 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import ts from 'typescript';
 
-import { ROOT } from './uniwind-scanner.mjs';
+import { ROOT, scanFiles, sourceFiles } from './fence.mjs';
 
 // `scripts/extract-js-strings.js` reads a key only from `t('literal')` (or `ctx.t('literal')`).
 // A key built from a template or passed through a variable is invisible to it and drops out
 // of the catalog sent to translators. A site is any `t(…)` / `….t(…)` call whose first
 // argument is not a plain string literal; the fix is a table or switch of literal calls.
 const TREES = ['apps/main', 'packages'];
-const SKIP_DIRS =
-	/^(?:node_modules|dist|build|web-build|public|ios|android|__tests__|__mocks__|fixtures|tests?)$/;
+// Sources only: no build output, native project, test tree or dot-dir.
+const WALK = {
+	ext: /\.[jt]sx?$/,
+	skipDirs:
+		/^(?:node_modules|dist|build|web-build|public|ios|android|__tests__|__mocks__|fixtures|tests?|\..*)$/,
+	skip: /\.(?:test|spec|d)\.[jt]sx?$/,
+};
 export const CONSTRUCT = 'i18n-computed-key';
 // A catalog key handed to any other function (`translate('common.x')`) is invisible too.
 const CATALOG = new Set(
@@ -49,15 +54,5 @@ export function scanSource(text, path) {
 }
 
 export function scanRepository() {
-	function walk(directory) {
-		return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-			const path = join(directory, entry.name);
-			if (entry.isDirectory())
-				return SKIP_DIRS.test(entry.name) || entry.name.startsWith('.') ? [] : walk(path);
-			if (!/\.[jt]sx?$/.test(entry.name) || /\.(?:test|spec|d)\.[jt]sx?$/.test(entry.name))
-				return [];
-			return scanSource(readFileSync(path, 'utf8'), relative(ROOT, path));
-		});
-	}
-	return TREES.flatMap((tree) => walk(join(ROOT, tree))).sort();
+	return scanFiles(sourceFiles(TREES, WALK), scanSource);
 }

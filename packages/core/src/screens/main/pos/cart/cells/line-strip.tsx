@@ -598,7 +598,7 @@ export function LineStrip({ line: { uuid, type, item }, rowRefs, openLine, child
 							testID="cart-line-remove"
 							tabIndex={tile}
 							// The swipe block fills the row it sits under, square (the 2026-10-08 swipe ruling).
-							// eslint-disable-next-line no-restricted-syntax
+							// eslint-disable-next-line wcpos/design-system-ownership
 							className="min-w-tile h-auto rounded-none px-5"
 							onPress={(event) => {
 								if (!secondClick(event)) leave(true);
@@ -626,7 +626,7 @@ export function LineStrip({ line: { uuid, type, item }, rowRefs, openLine, child
 								variant="ghost"
 								testID="cart-line-close"
 								tabIndex={tile}
-								// eslint-disable-next-line no-restricted-syntax
+								// eslint-disable-next-line wcpos/design-system-ownership
 								className="h-auto flex-1 rounded-none"
 								onPress={(event) => {
 									// The pointer that pressed Close is over the total again once the strip leaves.

@@ -170,11 +170,7 @@ function PaidOnRow({ payload, busy, onMove, rungUp }: Props & { rungUp: string }
 									disabled={sending}
 									accessibilityLabel={t('orders.sale_day_to')}
 								>
-									<FieldBox
-										state={calendarOpen ? 'open' : 'rest'}
-										empty={!day}
-										className="gap-2 px-3"
-									>
+									<FieldBox open={calendarOpen} empty={!day} className="gap-2 px-3">
 										<Icon name="calendar" className="text-muted-foreground" />
 										<Text>{day ? dayLabel(day) : t('orders.sale_day_pick')}</Text>
 									</FieldBox>

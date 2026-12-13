@@ -10,6 +10,8 @@ import {
 	hasUnverifiedMoney,
 	netRefundable,
 } from './derive';
+import { hasRefundableBalance } from '../index';
+import { withLedger } from './ledger';
 
 import type { CaptureMode, PaymentKind, PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -353,11 +355,15 @@ describe('derive', () => {
 });
 
 describe('allowedOrderStatuses', () => {
+	const ledger = (rows: PaymentRow[]) => withLedger([], rows);
 	const base = ['pos-open', 'pending', 'on-hold', 'cancelled'] as const;
 
 	it('hides Cancelled while a row has refundable money', () => {
 		expect(
-			allowedOrderStatuses(base, 'pos-open', { total: '100', rows: [row({ amount: '10.00' })] })
+			allowedOrderStatuses(base, 'pos-open', {
+				total: '100',
+				meta_data: ledger([row({ amount: '10.00' })]),
+			})
 		).toEqual(['pos-open', 'pending', 'on-hold']);
 	});
 
@@ -366,24 +372,27 @@ describe('allowedOrderStatuses', () => {
 			allowedOrderStatuses(base, 'pos-open', {
 				total: '100',
 				refunds: [{ total: '-20' }],
-				rows: [row({ amount: '20' })],
+				meta_data: ledger([row({ amount: '20' })]),
 			})
 		).toEqual(base);
 	});
 
 	it('keeps Cancelled when unpaid', () => {
-		expect(allowedOrderStatuses(base, 'pos-open', { rows: [] })).toEqual(base);
+		expect(allowedOrderStatuses(base, 'pos-open', { meta_data: ledger([]) })).toEqual(base);
 	});
 
 	it('keeps the current Cancelled status even when paid', () => {
 		expect(
-			allowedOrderStatuses(base, 'cancelled', { total: '100', rows: [row({ amount: '10.00' })] })
+			allowedOrderStatuses(base, 'cancelled', {
+				total: '100',
+				meta_data: ledger([row({ amount: '10.00' })]),
+			})
 		).toEqual(base);
 	});
 
 	it.each(['voided', 'failed'] as const)('does not hide Cancelled for a %s row', (status) => {
 		expect(
-			allowedOrderStatuses(base, 'pos-open', { total: '100', rows: [row({ status })] })
+			allowedOrderStatuses(base, 'pos-open', { total: '100', meta_data: ledger([row({ status })]) })
 		).toEqual(base);
 	});
 
@@ -398,12 +407,55 @@ describe('allowedOrderStatuses', () => {
 				refunds: [{ id: 1, amount, status: 'succeeded', provider_ref: null }],
 			});
 			expect(
-				allowedOrderStatuses(base, 'pos-open', { total: '100', rows: [payment] }).includes(
-					'cancelled'
-				)
+				allowedOrderStatuses(base, 'pos-open', {
+					total: '100',
+					meta_data: ledger([payment]),
+				}).includes('cancelled')
 			).toBe(allowed);
 		}
 	);
+});
+
+describe('hasRefundableBalance', () => {
+	const order = (
+		rows: PaymentRow[],
+		facts: { total?: string; refunds?: { total?: string }[] } = {}
+	) => ({
+		total: '100',
+		...facts,
+		meta_data: [{ key: 'note', value: 'x' }, ...withLedger([], rows)],
+	});
+
+	it('is true while a captured row has refundable money', () => {
+		expect(hasRefundableBalance(order([row({ amount: '10.00' })]))).toBe(true);
+	});
+
+	it('is false with no ledger, a null total and no refunds', () => {
+		expect(hasRefundableBalance({})).toBe(false);
+		expect(hasRefundableBalance({ total: null, refunds: null, meta_data: null })).toBe(false);
+	});
+
+	it.each(['voided', 'failed', 'authorized'] as const)('is false for a %s row', (status) => {
+		expect(hasRefundableBalance(order([row({ amount: '10.00', status })]))).toBe(false);
+	});
+
+	it('is false after an unallocated Woo refund exhausts the captured money', () => {
+		const facts = { refunds: [{ total: '-20' }] };
+		expect(hasRefundableBalance(order([row({ amount: '20' })], facts))).toBe(false);
+		expect(hasRefundableBalance(order([row({ amount: '30' })], facts))).toBe(true);
+	});
+
+	it('is false once the order total is refunded, whatever the ledger holds', () => {
+		const facts = { total: '20', refunds: [{ total: '-20' }] };
+		expect(hasRefundableBalance(order([row({ amount: '50' })], facts))).toBe(false);
+	});
+
+	it('counts a pending refund allocation as spent, as a succeeded one', () => {
+		const payment = (status: 'pending' | 'succeeded') =>
+			row({ amount: '10.00', refunds: [{ id: 1, amount: '10.00', status, provider_ref: null }] });
+		expect(hasRefundableBalance(order([payment('pending')]))).toBe(false);
+		expect(hasRefundableBalance(order([payment('succeeded')]))).toBe(false);
+	});
 });
 
 describe('refund availability', () => {

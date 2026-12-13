@@ -56,7 +56,7 @@ void ledger.recordLedger(order, { fee_lines: [], total: '0' });
 void ledger.stampCompletion(order, []);
 void ledger.writeLedgerChanges(order, () => ({}));
 void ledger.stampCompletion({ uuid: order.uuid, isNew: false }, []); // the ledger verbs name 'orders'
-void write(manager, { document: order, changes: () => ({}) });
+void write(manager, { document: order, changes: () => ({}), registerId: null });
 // `useMutation().patchRecord` takes a RecordWriteTarget (the seam scan fences naming it here).
 const couponTarget: RecordWriteTarget = coupon;
 void couponTarget;

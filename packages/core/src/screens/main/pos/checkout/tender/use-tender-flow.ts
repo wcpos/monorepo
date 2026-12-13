@@ -6,35 +6,33 @@ import { Toast } from '@wcpos/components/toast';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	activeAwaitingCustomer,
-	calculateCartLine,
 	type DeclaredValues,
-	derive,
 	fromMinor,
 	type GatewayAttempt,
 	isLivePaymentStatus,
 	isOfflineDeviceAuthorization,
-	mintDevicePayment,
-	mintServerPayment,
 	partitionVoidableRows,
 	type PaymentMethodDescriptor,
 	type PaymentRow,
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
+	readOrderPayments,
 	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
 import {
+	answeredBefore,
 	type EngineRecord,
 	refusedCommand,
 	resendOpenCommands,
+	type ResentCommand,
 	useDocField,
 	useRecordField,
 } from '@wcpos/query';
 import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
-import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
-import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { isActionRefusal } from '../../../../../extensions/actions';
@@ -48,7 +46,6 @@ import {
 } from '../../../../../services/terminal-payments';
 import { presentSessionRequired } from '../session-required';
 import { presentTenderRefusal } from '../present-tender-refusal';
-import { vetoSentence } from '../veto-sentence';
 import {
 	type CompletionResult,
 	persistSaleProvenance,
@@ -87,12 +84,19 @@ import { useCompleteOrderFlow } from '../hooks/use-complete-order-flow';
 import { type CheckoutHost, useLeaveCheckoutHost } from '../receipt-stage/use-finish-sale';
 import {
 	attemptUnanswered,
+	clearFailure,
+	closeFailure,
+	gatewayRefusal,
+	invoiceCancelled,
+	// The land site's local `notMirrored` is the mirror's failure; this is what it says.
+	notMirrored as notMirroredReport,
 	pressFailure,
 	retryFailure,
 	sayMoneyReport,
-	storeSentence,
+	voidReport,
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
+import { roundingFee } from '../payments/rounding-fee';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
@@ -103,7 +107,6 @@ import {
 	firstMissingRequired,
 	isValueComponent,
 	prefillValues,
-	readerScopedFields,
 } from './declared-fields';
 import { useRegisterBinding } from '../../../../../services/register/use-register-binding';
 import { getDriver } from '../../../../../services/payment-drivers/registry';
@@ -111,6 +114,7 @@ import { driverReady, useDriverChanges, useDriverStatus } from './use-driver-sta
 import { rowsSince, splitView, useSplitStore } from './split-view';
 import { restoredPlan, splitCommands } from './split-module';
 import { type RememberedReader, useRememberedReader } from './remembered-readers';
+import { startTerminalLeg } from './start-terminal-leg';
 import { disabledReasonText, failureReasonLabel, providerErrorMessage } from './labels';
 import {
 	activePlan,
@@ -129,7 +133,7 @@ import {
 	selectableReaders,
 } from './tiles';
 import { writeZeroBalanceCompletion } from '../../commands/zero-balance-completion';
-import { type CloseOutcome, useCloseSale } from '../../commands/close-sale';
+import { useCloseSale } from '../../commands/close-sale';
 import {
 	answerOf,
 	landAnswer,
@@ -223,35 +227,6 @@ export interface TenderFlow extends LedgerView {
 
 type TenderCommand =
 	'takeTender' | 'retryCommand' | 'cancelInvoice' | 'clearAttempt' | 'cancelPayment';
-type OrderPayload = EngineRecord<'orders'>['payload'];
-type FeeLines = NonNullable<OrderPayload['fee_lines']>;
-// A fee edit moves the stored total by the fee money alone (the rounding fee has no tax) and
-// recomputes nothing: the store may own the order's money (ADR 0032).
-const feeMinor = (fees: FeeLines, dp: number) =>
-	fees.reduce(
-		(sum, fee) =>
-			fee.name == null ? sum : sum + toMinor(fee.total, dp) + toMinor(fee.total_tax, dp),
-		0
-	);
-function withFees(latest: OrderPayload, dp: number, edit: (fees: FeeLines) => FeeLines) {
-	const fees = latest.fee_lines ?? [];
-	const fee_lines = edit(fees);
-	const totalMinor = toMinor(latest.total, dp) + feeMinor(fee_lines, dp) - feeMinor(fees, dp);
-	return { fee_lines, total: fromMinor(totalMinor, dp) };
-}
-/** A zero balance the store did not close: say why, and what is due when it said. */
-function closeMessage(
-	closed: Exclude<CloseOutcome, { kind: 'answered' | 'unanswered' }>,
-	t: ReturnType<typeof useT>
-): string {
-	if (closed.kind === 'refused') return closed.message;
-	if (closed.kind === 'order_changed')
-		return vetoSentence(closed.veto, t) ?? t('pos_checkout.order_changed_retry');
-	if (closed.kind === 'outstanding')
-		return t('pos_checkout.close_balance_outstanding', { balance: closed.order?.balance ?? '' });
-	return t('pos_checkout.close_needs_connection');
-}
-
 type LandOptions = {
 	notMirrored?: NotMirrored;
 	queue?: OrderMutationContext;
@@ -342,14 +317,12 @@ export function useTenderFlow(
 	const leaveHost = useLeaveCheckoutHost(host);
 	const t = useT();
 
-	const rows = React.useMemo(() => readLedger(payload.meta_data), [payload.meta_data]);
-	const derived = React.useMemo(
-		() => derive(payload.total, rows, methods, { dp }),
-		[payload.total, rows, methods, dp]
+	const { rows, paidMinor, balanceMinor } = React.useMemo(
+		() =>
+			readOrderPayments({ total: payload.total, meta_data: payload.meta_data }, { dp, methods }),
+		[payload.total, payload.meta_data, methods, dp]
 	);
 	const totalMinor = toMinor(payload.total, dp);
-	const paidMinor = toMinor(derived.paid, dp);
-	const balanceMinor = toMinor(derived.balance, dp);
 	// Initialised from the checkout store rather than always from scratch: the store carries
 	// the method the URL seeded or the cashier picked before switching tabs, so the keypad
 	// comes back the way it was left. The reducer stays the truth for the entry itself, and
@@ -707,6 +680,34 @@ export function useTenderFlow(
 		},
 		[actor, orderContext, splitting]
 	);
+	/** A payment the store voided, its answer first time or through Try again: its row. */
+	const paymentVoided = React.useCallback(
+		(row: PaymentRow) =>
+			logger.info('Payment voided', {
+				actor,
+				terminal: { operationId: row.id },
+				context: {
+					...orderContext,
+					type: 'payment.voided',
+					paymentId: row.id,
+					amount: row.amount,
+					method: row.method_id,
+				},
+			}),
+		[actor, orderContext]
+	);
+	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */
+	const paymentCancelled = React.useCallback(
+		async (paymentId: string) => {
+			await splitting.legVoided(paymentId);
+			logger.info(t('pos_checkout.payment_cancelled'), {
+				actor,
+				showToast: true,
+				context: { ...orderContext, type: 'payment.cancelled', paymentId },
+			});
+		},
+		[splitting, t, actor, orderContext]
+	);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(
@@ -721,37 +722,11 @@ export function useTenderFlow(
 			const toast = (sentence: string) => logger.info(sentence, { showToast: true, context });
 			// The store answered; only this till's copy failed to save, said before the finish (which
 			// can still throw). PAYMENT111 names a payment; a reopened replay took no money.
-			if (notMirrored && answer.kind !== 'reopened') {
-				const sent = answer.kind === 'sent';
-				const close = answer.kind === 'close';
-				const row = answer.kind === 'recorded' ? answer.row : null;
-				// A zero-balance close took no payment: its sentences name the sale, and the toast
-				// carries them itself (the code's own summary and Help page describe a payment).
-				const sentence = sent
-					? t('pos_checkout.invoice_sent_not_synced')
-					: close
-						? t('pos_checkout.sale_closed_not_synced')
-						: t('pos_checkout.payment_recorded_not_synced');
-				const closeToast = {
-					title: sentence,
-					text2: t('pos_checkout.sale_closed_not_synced_description'),
-					showErrorCode: false,
-				};
-				logger.warn(sentence, {
-					code: ERROR_CODES[
-						sent ? 'PAYMENT_INVOICE_NOT_MIRRORED' : 'PAYMENT_RECORDED_NOT_MIRRORED'
-					],
-					showToast: true,
-					...(sent ? { toast: { title: sentence } } : close ? { toast: closeToast } : {}),
-					...(row ? { terminal: { operationId: row.id } } : {}),
-					context: {
-						...context,
-						type: 'payment.not-mirrored',
-						...(row ? { paymentId: row.id, amount: row.amount, status: row.status } : {}),
-						error: getErrorMessage(notMirrored.cause),
-					},
+			if (notMirrored && answer.kind !== 'reopened')
+				sayMoneyReport(logger, notMirroredReport(answer, notMirrored.cause, t), {
+					...context,
+					type: 'payment.not-mirrored',
 				});
-			}
 			// A reopen is said however the answer arrived; the press's own moments (paid for the
 			// order, invoice sent, open again) only at the press, never over "not synced".
 			const presentLanded = (result: CompletionResult | 'reopened') => {
@@ -790,21 +765,21 @@ export function useTenderFlow(
 	 * capture is left to the terminal service, which owns that leg's completion.
 	 */
 	const runRetry = React.useCallback(async () => {
+		const voided: string[] = [];
+		// Said last: a later "Payment cancelled" toast would stack over it (CodeRabbit on #4163).
+		let failed: ReturnType<typeof retryFailure> | null = null;
 		try {
-			const answers = await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
-				post: (url, body) => http.post(url, body),
-			});
-			for (const resent of answers) {
-				const answer = answerOf(resent, order.getLatest().payload);
-				if (answer) {
-					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
-					await land(answer, {}, balanceMinor - legMinor);
-				}
-				// A recovered send the store already settled or cancelled finishes nothing; a later
-				// paid attempt can auto-print again.
-				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
-			}
+			await landAll(
+				await resendOpenCommands(ctx.runtime, storeDB, order.uuid, {
+					post: (url, body) => http.post(url, body),
+				})
+			);
 		} catch (error) {
+			// What the store answered before the re-send that threw lands as it would have; a throw
+			// there is reported as the success path's is.
+			await landAll(answeredBefore(error)).catch((thrown: unknown) =>
+				sayMoneyReport(logger, retryFailure(thrown, t), orderContext)
+			);
 			const command = refusedCommand(error);
 			let failure = error;
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
@@ -829,14 +804,35 @@ export function useTenderFlow(
 					[leg.intentId, leg.row.id].some((own) => samePaymentId(own, id))
 				);
 			};
-			const report = retryFailure(failure, t, command, held, legPresents);
-			sayMoneyReport(logger, report, orderContext);
+			failed = retryFailure(failure, t, command, held, legPresents);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
 			await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes)).catch(
 				() => undefined
 			);
+			// Re-planned over the total without the voided legs' rounding, as the press's void is.
+			for (const paymentId of voided) await paymentCancelled(paymentId);
+			if (failed) sayMoneyReport(logger, failed, orderContext);
+		}
+		async function landAll(answers: ResentCommand[]) {
+			for (const resent of answers) {
+				const answer = answerOf(resent, order.getLatest().payload);
+				if (answer) {
+					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
+					await land(answer, {}, balanceMinor - legMinor);
+				}
+				// A recovered send the store already settled or cancelled finishes nothing; a later
+				// paid attempt can auto-print again.
+				else if (resent.kind === 'submit') releaseUnconfirmedReceipt(order.uuid);
+				// A void the store applied says what a void answered first time says.
+				else if (resent.kind === 'void') {
+					const row = resent.data.payment as PaymentRow | undefined;
+					if (row?.status !== 'voided') continue;
+					paymentVoided(row);
+					voided.push(row.id);
+				}
+			}
 		}
 		/** The press's judge (`judgeRecordRefusal`) on Try again's re-sent record. */
 		function judgeResentRecord(row: PaymentRow, error: unknown) {
@@ -855,7 +851,21 @@ export function useTenderFlow(
 					}),
 			});
 		}
-	}, [recordLedger, ctx, storeDB, order, http, t, land, dp, balanceMinor, orderContext, titleOf]);
+	}, [
+		recordLedger,
+		ctx,
+		storeDB,
+		order,
+		http,
+		t,
+		land,
+		dp,
+		balanceMinor,
+		orderContext,
+		titleOf,
+		paymentVoided,
+		paymentCancelled,
+	]);
 	const retryCommand = React.useCallback(
 		() => exclusive('retryCommand', runRetry),
 		[exclusive, runRetry]
@@ -908,35 +918,17 @@ export function useTenderFlow(
 				balanceMinor,
 				amountMinor,
 			});
-			// The rounding fee (#66, #84) lands before the leg, so the writer's total, the provenance
-			// push and the store's ledger all see the rounded due; it names the row it rounds.
 			const target = queue.order ?? order;
-			const roundingFee = (latest: typeof payload, paymentRef: string | null) =>
-				withFees(latest, dp, (fees) => {
-					const posData = {
-						amount: fromMinor(roundingMinor, dp),
-						percent: false,
-						prices_include_tax: false,
-						rounding: { ...method?.defaults.rounding, payment_ref: paymentRef },
-					};
-					const line = wooMetaCarrier.ensureLineUuid(
-						{
-							name: t('pos_checkout.rounding'),
-							tax_class: '',
-							tax_status: 'none',
-							meta_data: [{ key: POS_META_KEYS.posData, value: posData }],
-						},
-						uuidv4
-					);
-					const fee = calculateCartLine(
-						{ kind: 'fee', line, cartLineItems: latest.line_items ?? [] },
-						cartConfig
-					);
-					return [...fees, fee.line] as FeeLines;
-				});
-			const patchFees = async (data: ReturnType<typeof withFees>) => {
-				if (!(await recordLedger(target, data))) throw new Error('rounding_fee_failed');
-			};
+			const rounding = roundingFee({
+				storeDB,
+				target,
+				dp,
+				roundingMinor,
+				rounding: method?.defaults.rounding,
+				cartConfig,
+				t,
+				write: (changes) => recordLedger(target, changes),
+			});
 			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
 			const attempt: Parameters<typeof recordSaleAttempt>[1] = {
 				order,
@@ -975,7 +967,7 @@ export function useTenderFlow(
 					sessionId,
 					queue,
 					write: (changes) => writeLedgerChanges(order, changes),
-					changes: (latest) => (roundingMinor !== 0 ? roundingFee(latest, null) : {}),
+					changes: rounding.closeChanges,
 					complete: (_order, slot, { order: summary, notMirrored }) => {
 						answered = true;
 						return land(
@@ -990,26 +982,12 @@ export function useTenderFlow(
 						return closeSale.close(target, { sessionId, approval: closeApproval });
 					},
 				});
-				if (closed.kind !== 'closed' && closed.kind !== 'superseded') {
-					const context = {
+				if (closed.kind !== 'closed' && closed.kind !== 'superseded')
+					sayMoneyReport(logger, closeFailure(closed, t), {
 						orderId: payload.id ?? null,
 						orderUUID: order.uuid,
 						close: closed.kind,
-					};
-					// The store's answer on this sale is a notice; no close at all is a failed checkout.
-					if (closed.kind === 'unanswered')
-						sayMoneyReport(logger, attemptUnanswered(closed.attemptId, t), context);
-					else if (closed.kind === 'offline' || closed.kind === 'refused')
-						logger.error(closeMessage(closed, t), {
-							code: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
-							showToast: true,
-							context: {
-								...context,
-								...(closed.kind === 'refused' ? { reason: closed.code } : {}),
-							},
-						});
-					else logger.info(closeMessage(closed, t), { showToast: true, context });
-				}
+					});
 				return;
 			}
 			if (!method) return;
@@ -1041,114 +1019,35 @@ export function useTenderFlow(
 			}
 			await recordSaleAttempt(ctx, attempt);
 
-			if (method.capture.mode === 'device') {
-				const liveDriver = getDriver(method.capture.provider);
-				const status = liveDriver?.status$.get();
-				if (
-					!deviceTransport ||
-					!liveDriver?.availability().available ||
-					status?.connection !== 'connected' ||
-					status.reader?.transport !== deviceTransport
-				) {
-					logger.info(
-						status?.connection === 'connecting'
-							? t('pos_checkout.reader_connecting')
-							: t('pos_checkout.reader_disconnected'),
-						{ showToast: true, context: { ...orderContext, method: method.id } }
-					);
-					return;
-				}
-				if (!service) throw new Error('terminal_service_unavailable');
-				const offline = sale.lane !== 'online';
-				const minted = mintDevicePayment({
-					readerId: status.reader.id,
-					registerId,
-					sessionId,
+			if (method.capture.mode === 'device' || method.capture.mode === 'server') {
+				const started = await startTerminalLeg({
 					method,
-					transport: deviceTransport,
-					recordedOffline: offline,
+					sale,
 					orderId: sale.orderId,
-					amount: fromMinor(amountMinor, dp),
+					orderUuid: order.uuid,
+					orderNumber: payload.number,
+					service,
+					deviceTransport,
+					readerId: state.readerId,
+					readerFieldValues: state.readerFieldValues,
+					approval,
 					currency,
+					dp,
 					cashierId: wpCredentials.id ?? 0,
 					storeId: store.id || null,
-					dp,
-					now: () => new Date().toISOString(),
-					uuid: uuidv4,
+					saveProvenance,
+					legPressed: leg.legPressed,
+					intentRow,
+					t,
 				});
-				if (!minted.ok) throw new Error(minted.reason);
-				await saveProvenance(minted.row.id);
-				// A terminal leg clears the entry long before it settles: its picks freeze here.
-				leg.legPressed(minted.row.id);
-				intentRow.current = minted.row.id;
-				service.begin({
-					dp,
-					orderUuid: order.uuid,
-					orderId: sale.orderId,
-					orderNumber: payload.number ?? '',
-					row: minted.row,
-					reader: status.reader.id,
-					method,
-					transport: deviceTransport,
-					offline,
-					approval,
-					tipEligibleMinor:
-						method.capabilities.tips === 'on_reader' &&
-						deviceTransports(method).find((item) => item.transport === deviceTransport)?.tips ===
-							'on_reader'
-							? amountMinor
-							: null,
-				});
-				splitting.legStarted();
-				return;
-			}
-			if (method.capture.mode === 'server') {
-				const reader = selectableReaders(method, service?.readersInUse(), order.uuid).readers.find(
-					(reader) => reader.id === state.readerId
-				);
-				if (!reader || reader.inUseBy !== null) {
-					logger.info(
-						reader?.inUseBy
-							? t('pos_checkout.reader_in_use', { number: reader.inUseBy })
-							: t('pos_checkout.choose_a_terminal'),
-						{ showToast: true, context: { ...orderContext, method: method.id } }
-					);
+				if (started.kind === 'refused') {
+					logger.info(started.sentence, {
+						showToast: true,
+						context: { ...orderContext, method: method.id },
+					});
 					return;
 				}
-				if (!service) throw new Error('terminal_service_unavailable');
-				const minted = mintServerPayment({
-					registerId,
-					sessionId,
-					method,
-					orderId: sale.orderId,
-					amount: fromMinor(amountMinor, dp),
-					currency,
-					cashierId: wpCredentials.id ?? 0,
-					storeId: store.id || null,
-					dp,
-					now: () => new Date().toISOString(),
-					uuid: uuidv4,
-				});
-				if (!minted.ok) throw new Error(minted.reason);
-				await saveProvenance(minted.row.id);
-				leg.legPressed(minted.row.id);
-				intentRow.current = minted.row.id;
-				const readerFields = readerScopedFields(method, reader.id);
-				const readerValues = readerFields && declaredValues(readerFields, state.readerFieldValues);
-				service.begin({
-					dp,
-					orderUuid: order.uuid,
-					orderId: sale.orderId,
-					orderNumber: payload.number ?? String(sale.orderId),
-					row: minted.row,
-					reader: reader.id,
-					approval,
-					// Only a ticked box travels: an all-false body is still validated and could refuse a sale.
-					...(readerValues && Object.values(readerValues).includes(true)
-						? { fields: readerValues }
-						: {}),
-				});
-				void remember(reader);
+				if (started.reader) void remember(started.reader);
 				splitting.legStarted();
 				return;
 			}
@@ -1200,13 +1099,8 @@ export function useTenderFlow(
 					return;
 				}
 				if (outcome.kind === 'refused') {
-					// The gateway's own sentence is the cashier copy; a contract refusal gets its code's summary.
-					logger.error(outcome.message, {
-						code: ERROR_CODES.PAYMENT_GATEWAY_REFUSED,
-						showToast: true,
-						...(outcome.provider ? { toast: { title: outcome.message } } : {}),
-						context: { ...orderContext, method: method.id, refusal: outcome.code },
-					});
+					const context = { ...orderContext, method: method.id };
+					sayMoneyReport(logger, gatewayRefusal(outcome, 'submit'), context);
 					return;
 				}
 				answered = true;
@@ -1220,33 +1114,25 @@ export function useTenderFlow(
 			}
 
 			if (!sale.lane) throw new Error('press_lane_missing');
+			const lane = sale.lane;
 			const tendered = method.capabilities.change ? fromMinor(sale.tenderedMinor, dp) : null;
 			const paymentId = roundingMinor !== 0 || split.legUnits ? uuidv4() : undefined;
 			// A stamp the last leg left in flight lands before this leg's meta is composed.
 			const extraMeta = await leg.completionMeta(paymentId);
 			if (paymentId) leg.legPressed(paymentId);
-			// The id is also minted for picked units; only a rounded leg carries a fee.
-			if (roundingMinor !== 0 && paymentId)
-				await patchFees(roundingFee(target.getLatest().payload, paymentId));
-			// A leg that did not land takes its rounding with it: the next tender may be a card.
-			const unround = () => sweepDeadRounding(storeDB, target, dp, patchFees);
+			// The rounding fee (#66, #84) lands before the record and comes off if it does not land.
 			// The slot's record has a server id here: the engine resident, never a temporary order.
-			const outcome = await recordManualPayment(target as EngineRecord<'orders'>, method, {
-				amount: fromMinor(amountMinor, dp),
-				tendered,
-				lane: sale.lane,
-				...(paymentId ? { paymentId } : {}),
-				...(extraMeta ? { extraMeta } : {}),
-				// The gate resolved and the handler wrote; the writer must not resolve again.
-				session: { registerId, sessionId },
-			}).catch(async (error: unknown) => {
-				// A thrown refusal of a replay takes back its row's fee, as a returned one does.
-				await unround().catch(() => undefined);
-				throw error;
-			});
-			// An unanswered record keeps its rounding: the journal re-sends it at the rounded amount.
-			// A refused replay takes back the fee its own row carried (Codex 4343139031 on #2832).
-			if (outcome.kind !== 'recorded' && outcome.kind !== 'unknown') await unround();
+			const outcome = await rounding.record(paymentId, () =>
+				recordManualPayment(target as EngineRecord<'orders'>, method, {
+					amount: fromMinor(amountMinor, dp),
+					tendered,
+					lane,
+					...(paymentId ? { paymentId } : {}),
+					...(extraMeta ? { extraMeta } : {}),
+					// The gate resolved and the handler wrote; the writer must not resolve again.
+					session: { registerId, sessionId },
+				})
+			);
 			if (outcome.kind === 'recorded') {
 				answered = true;
 				// A failed mirror trusts only the store's summary: the pane stays on what is left to pay.
@@ -1496,18 +1382,13 @@ export function useTenderFlow(
 		try {
 			attemptRef.current = null;
 			const outcome = await gateway.cancel(order, invoiceSent);
+			const context = { ...orderContext, method: invoiceSent.method_id };
 			if (outcome.kind === 'refused') {
-				// No code is true for a refused cancel (the invoice was sent): the store's sentence alone.
-				const context = { method: invoiceSent.method_id, refusal: outcome.code };
-				sayMoneyReport(logger, storeSentence(outcome.message, context), orderContext);
+				sayMoneyReport(logger, gatewayRefusal(outcome, 'cancel'), context);
 				return;
 			}
-			// Answered, but the order is not open again: the invoice stands (it may have been paid).
 			if (!outcome.reopened) {
-				logger.warn(t('pos_checkout.invoice_not_cancelled'), {
-					showToast: true,
-					context: { ...orderContext, method: invoiceSent.method_id, status: outcome.order.status },
-				});
+				sayMoneyReport(logger, invoiceCancelled(outcome, t), context);
 				return;
 			}
 			logger.info(t('pos_checkout.invoice_cancelled'), {
@@ -1523,25 +1404,13 @@ export function useTenderFlow(
 			});
 			// The store cancelled it; only this till's copy is behind. "Try again" would 409.
 			if (outcome.notMirrored)
-				// The code's own summary would replace this sentence on the toast; name it explicitly.
-				logger.warn(t('pos_checkout.invoice_cancelled_not_synced'), {
-					code: ERROR_CODES.PAYMENT_INVOICE_NOT_MIRRORED,
-					showToast: true,
-					toast: { title: t('pos_checkout.invoice_cancelled_not_synced') },
-					context: {
-						...orderContext,
-						error: getErrorMessage(outcome.notMirrored.cause),
-					},
-				});
+				sayMoneyReport(
+					logger,
+					notMirroredReport({ kind: 'cancel' }, outcome.notMirrored.cause, t),
+					orderContext
+				);
 		} catch (error) {
-			logger.error(t('pos_checkout.invoice_cancel_failed'), {
-				code: ERROR_CODES.PAYMENT_UNEXPECTED,
-				showToast: true,
-				context: {
-					...orderContext,
-					error: error instanceof Error ? error.message : String(error),
-				},
-			});
+			sayMoneyReport(logger, invoiceCancelled({ thrown: error }, t), orderContext);
 		}
 	}, [gateway, invoiceSent, order, orderContext, actor, t]);
 	const cancelInvoice = React.useCallback(
@@ -1565,11 +1434,7 @@ export function useTenderFlow(
 			attemptRef.current = null;
 			const outcome = await gateway.clear(order, unansweredAttempt);
 			if (outcome.kind === 'refused') {
-				const invalid = outcome.code === 'wcpos_invalid_transition';
-				logger.warn(invalid ? t('pos_checkout.attempt_not_cleared') : outcome.message, {
-					showToast: true,
-					context: { ...context, refusal: outcome.code },
-				});
+				sayMoneyReport(logger, clearFailure(outcome, t), context);
 				return;
 			}
 			// Covered first: a covered sale can sit in an open status, and "open for payment" there
@@ -1583,10 +1448,7 @@ export function useTenderFlow(
 						: t('pos_checkout.attempt_cleared');
 			logger.info(said, { actor, showToast: true, context });
 		} catch (error) {
-			logger.warn(t('pos_checkout.attempt_clear_unanswered'), {
-				showToast: true,
-				context: { ...context, error: getErrorMessage(error) },
-			});
+			sayMoneyReport(logger, clearFailure({ thrown: error }, t), context);
 		}
 	}, [gateway, unansweredAttempt, confirm, order, orderContext, actor, dp, t]);
 	const clearAttempt = React.useCallback(
@@ -1596,6 +1458,7 @@ export function useTenderFlow(
 
 	/** The void and what it says, shared by both cancels: false unless every named leg is voided. */
 	async function voidAndReport(paymentIds?: string[]) {
+		let outcome: Parameters<typeof voidReport>[0];
 		try {
 			if (
 				rows.some(
@@ -1611,90 +1474,14 @@ export function useTenderFlow(
 				});
 				return false;
 			}
-			const outcome = await voidPayments(order, paymentIds);
-			// Nothing reached the store: no leg was voided and none was refused, so the cashier is
-			// told the cancel needs a connection, never to refund by hand (the legs are still held).
-			if (outcome.kind === 'offline') {
-				logger.info(t('pos_checkout.void_needs_connection'), {
-					showToast: true,
-					context: { ...orderContext, paymentId: outcome.paymentIds.join(', ') },
-				});
-				return false;
-			}
-			for (const row of outcome.rows) {
-				logger.info('Payment voided', {
-					actor,
-					terminal: { operationId: row.id },
-					context: {
-						...orderContext,
-						type: 'payment.voided',
-						paymentId: row.id,
-						amount: row.amount,
-						method: row.method_id,
-					},
-				});
-			}
-			// A leg the store keeps by its own rule (a captured card leg, a captured row a completion
-			// counted) was announced as a refund on the confirm and is never sent a void, so it is
-			// not a failed void and "Try again" is wrong advice: it is reported once, as information.
-			// The sale stays in checkout, because money is still held (the stage is derived from the
-			// live ledger rows, #2861); the leg leaves through a refund from the order (tender flows
-			// §6 rule 6: a settled leg leaves through `refund`).
-			const retained = outcome.failed.filter(
-				({ message }) => message === 'captured_refund_required'
-			);
-			const failed = outcome.failed.filter(({ message }) => message !== 'captured_refund_required');
-			if (failed.length > 0) {
-				// Each of these is money still held on the customer's card. The row has to
-				// name them, or the merchant cannot tell which payment to refund by hand.
-				//
-				// Only a refusal the store actually answered earns the definitive "refund
-				// these" instruction. A void whose answer was lost may already have been
-				// applied, and refunding it by hand would return the money twice.
-				const everyoneRefused = failed.every((failure) => failure.refused);
-				logger.error(t('pos_checkout.void_failed'), {
-					code: everyoneRefused
-						? ERROR_CODES.PAYMENT_VOID_REFUSED
-						: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-					showToast: true,
-					context: {
-						// The type is the row's title on every till; it must not promise a
-						// refusal the store never gave.
-						type: everyoneRefused ? 'payment.void-refused' : 'payment.void-unknown',
-						...orderContext,
-						paymentId: failed.map((failure) => failure.paymentId).join(', '),
-						reason: failed.map((failure) => `${failure.paymentId}: ${failure.message}`).join('; '),
-						voided: outcome.rows.length,
-					},
-				});
-			}
-			// Each kind of unvoided payment has its own report, whichever others the run holds.
-			if (retained.length > 0) {
-				logger.info(t('pos_checkout.cancel_refund_required'), {
-					showToast: true,
-					context: {
-						type: 'payment.void-refused',
-						...orderContext,
-						paymentId: retained.map((failure) => failure.paymentId).join(', '),
-						voided: outcome.rows.length,
-					},
-				});
-			}
-			return outcome.failed.length > 0 ? false : outcome.rows.length;
-		} catch (error) {
-			// `voidPayments` reports every send failure itself; what escapes it is a store answer
-			// this till could not mirror or settle. The void may well be applied: never "refund these".
-			logger.error(t('pos_checkout.void_failed'), {
-				code: ERROR_CODES.PAYMENT_OUTCOME_UNKNOWN,
-				showToast: true,
-				context: {
-					type: 'payment.void-unknown',
-					...orderContext,
-					error: error instanceof Error ? error.message : String(error),
-				},
-			});
-			return false;
+			outcome = await voidPayments(order, paymentIds);
+			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
+		} catch (thrown) {
+			outcome = { thrown };
 		}
+		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
+		if ('thrown' in outcome || outcome.kind === 'offline') return false;
+		return outcome.failed.length > 0 ? false : outcome.rows.length;
 	}
 
 	const runCancelPayment = React.useCallback(async () => {
@@ -1733,13 +1520,7 @@ export function useTenderFlow(
 			testID: 'checkout-cancel-one',
 		}).catch(() => false);
 		if (!confirmed || (await voidAndReport([paymentId])) === false) return;
-		// Its units are unpaid again, and the next payment is re-planned over what is left.
-		await splitting.legVoided(paymentId);
-		logger.info(t('pos_checkout.payment_cancelled'), {
-			actor,
-			showToast: true,
-			context: { ...orderContext, type: 'payment.cancelled', paymentId },
-		});
+		await paymentCancelled(paymentId);
 	}
 	const cancelOnePayment = (paymentId: string) =>
 		exclusive('cancelPayment', () => cancelOne(paymentId));
