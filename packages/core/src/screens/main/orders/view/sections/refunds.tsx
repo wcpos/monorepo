@@ -36,7 +36,7 @@ function RefundCard({
 	const t = useT();
 	const { format } = useCurrencyFormat({ currencySymbol });
 	const router = useRouter();
-	const date = useDateFormat(refund.date_created);
+	const date = useDateFormat(refund.date_created_gmt);
 	const lineItems = refund.line_items || [];
 	const reason = refund.reason || '';
 	const amount = refundValue(refund);

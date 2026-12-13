@@ -38,6 +38,7 @@ import {
 } from '../../../../../extensions/actions';
 import { cashRounding } from '../cash-rounding-hook';
 import { useStoredValueContract } from '../../../hooks/use-pos-contract';
+import { resetSaidRows } from '../payments/payment-rows';
 import { useTerminalPaymentsService } from '../payments/server/use-terminal-payments-service';
 import { createServerLeg } from '../payments/server/server-leg';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
@@ -133,6 +134,8 @@ const mockStoreDB = {
 	addState: jest.fn(async () => mockReaderState),
 };
 beforeEach(() => {
+	// Each test is a new run: a payment id a test reuses is said again (`payment-rows`).
+	resetSaidRows();
 	mockGate$.next(false);
 	for (const key of Object.keys(mockReaderPreferences)) delete mockReaderPreferences[key];
 	mockReadersInUse.clear();
@@ -906,6 +909,25 @@ describe('useTenderFlow', () => {
 		]);
 	});
 
+	// CodeRabbit and Codex on #4164: the reconnect recovery settled and said this record while the
+	// press still held it; the press's late 2xx (or its `settled_elsewhere` landing) is the same
+	// payment and lands with no second row.
+	it('a record the recovery already said lands at the press with no second payment.recorded row', async () => {
+		const { sayPaymentRecorded } = jest.requireActual('../payments/payment-rows');
+		const row = payment({ id: 'said-by-recovery' });
+		sayPaymentRecorded(row, 'online', { orderContext: { orderId: 42, orderUUID: 'order-1' } });
+		mockRecordManualPayment.mockResolvedValue({ ...recorded, row });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockCompleteOrderFlow).toHaveBeenCalledWith(
+			expect.objectContaining({ source: 'manual', row }),
+			expect.anything()
+		);
+		expect(
+			mockInfo.mock.calls.filter(([, options]) => options?.context?.type === 'payment.recorded')
+		).toHaveLength(1);
+	});
+
 	// A record answered on a sale another till reopened says so at the press, as Try again does.
 	it('a record answered on a reopened sale says the sale was reopened elsewhere', async () => {
 		mockPayload.id = 42;
@@ -969,6 +991,44 @@ describe('useTenderFlow', () => {
 			answer([]);
 			await retried;
 		});
+	});
+
+	// The poster journals a void as sent before it posts: the cashier's own cancel in flight is not
+	// an unanswered command (live, 2026-12-11: the Try again notice flashed on every cancel).
+	it.each(['cancelPayment', 'cancelOnePayment'] as const)(
+		'%s in flight is not unanswered while its void is sent',
+		async (command) => {
+			mockPayload.meta_data = withLedger([], [payment({ id: 'b' })]);
+			let answer!: (value: { rows: never[]; failed: never[] }) => void;
+			mockVoidPayments.mockImplementationOnce(() => {
+				mockGate$.next(true);
+				return new Promise((resolve) => (answer = resolve));
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			let pending!: Promise<void>;
+			act(() => {
+				pending = result.current.commands[command]('b');
+			});
+			await waitFor(() => expect(mockVoidPayments).toHaveBeenCalledTimes(1));
+			expect(result.current.unansweredCommand).toBe(false);
+			await act(async () => {
+				mockGate$.next(false);
+				answer({ rows: [], failed: [] });
+				await pending;
+			});
+			expect(result.current.unansweredCommand).toBe(false);
+		}
+	);
+
+	it('a void whose answer never came still reads unanswered once the press ends', async () => {
+		mockVoidPayments.mockImplementationOnce(async () => {
+			mockGate$.next(true);
+			return { rows: [], failed: [{ paymentId: 'payment-1', message: 'timeout', refused: false }] };
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelPayment());
+		expect(result.current.unansweredCommand).toBe(true);
+		expect(result.current.tiles).toEqual([]);
 	});
 
 	// R11: the tender's commands share one busy gate, held while the command is in flight.
@@ -1318,6 +1378,27 @@ describe('useTenderFlow', () => {
 			'pos_checkout.sale_reopened_elsewhere',
 			expect.objectContaining({ showToast: true })
 		);
+	});
+
+	// A record the till journaled offline already wrote its row (`payment.recorded-offline`); Try
+	// again re-sends it with the other journaled commands, and its answer lands with no second row.
+	it('an offline record that Try again lands is still one row', async () => {
+		const row = payment({ id: 'offline-1', recorded_offline: true });
+		mockRecordManualPayment.mockResolvedValueOnce({ ...recorded, via: 'offline', row });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.takeTender());
+		const summary = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+		mockResend.mockResolvedValueOnce([{ kind: 'record', data: { payment: row, order: summary } }]);
+		await act(async () => result.current.commands.retryCommand());
+		expect(mockCompleteOrderFlow).toHaveBeenLastCalledWith(
+			expect.objectContaining({ source: 'manual', row, order: summary }),
+			undefined
+		);
+		expect(
+			mockInfo.mock.calls
+				.filter(([, options]) => options?.context?.paymentId === 'offline-1')
+				.map(([, options]) => options.context.type)
+		).toEqual(['payment.recorded-offline']);
 	});
 
 	it('a Try again the store answers finishes the sale like a first answer', async () => {
@@ -2803,6 +2884,8 @@ describe('useTenderFlow', () => {
 			]);
 			first.unmount();
 
+			// The same payment again, as its own run.
+			resetSaidRows();
 			mockInfo.mockClear();
 			mockPayload.meta_data = withLedger([], [leg]);
 			voidAnswered([voided]);
