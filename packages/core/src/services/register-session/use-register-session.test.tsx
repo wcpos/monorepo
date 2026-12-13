@@ -145,7 +145,13 @@ let mockHasSessions = true;
 const FIGURES = ['view_woocommerce_pos_reports', 'view_woocommerce_pos_expected_cash'];
 let mockCapabilities: string[] | undefined = FIGURES;
 let mockGeneration = {};
-const mockBinding = { registerId: 'register', registerName: 'Front' };
+const mockBinding = {
+	status: 'bound' as const,
+	failed: false,
+	retrying: false as const,
+	registerId: 'register',
+	registerName: 'Front',
+};
 const mockRuntime = { engine: {}, locale: 'en' };
 let mockCloseTime: string | null | undefined = null;
 const mockStoreSession = {
@@ -1453,10 +1459,10 @@ it('reports counting on this device from the cached mark', async () => {
 		await markCountingHere(userDB, 'site', 'register', true);
 		const result = await settled();
 		expect(result.current.countingHere).toBe(true);
-		expect(result.current.countingElsewhere).toBe(false);
+		expect(result.current.state.kind).toBe('own-count');
 		await act(() => markCountingHere(userDB, 'site', 'register', false));
 		await waitFor(() => expect(result.current.countingHere).toBe(false));
-		expect(result.current.countingElsewhere).toBe(true);
+		expect(result.current.state.kind).toBe('counting-elsewhere');
 	} finally {
 		mockStoreSession.userDB = previous;
 		await userDB.remove();
@@ -1490,7 +1496,7 @@ it.each([
 it('does not name a counter while selling', async () => {
 	const result = await settled();
 	expect(result.current.countingBy).toBeNull();
-	expect(result.current.countingElsewhere).toBe(false);
+	expect(result.current.state.kind).toBe('open');
 });
 
 it.each(['elsewhere', 'here', 'no-marker', 'no-closure', 'different-session', 'own-recreated'])(
@@ -1660,7 +1666,7 @@ describe('#2016: a refused close', () => {
 		closureRows = [closure('failed')];
 		const result = await current();
 		expect(result.current.refusedClose).toBe(true);
-		expect(result.current.countingElsewhere).toBe(false);
+		expect(result.current.state.kind).toBe('own-count');
 	});
 	it.each([
 		['abandoned', { status: 'open', sync_status: 'pending', pending_status: 'open' }],

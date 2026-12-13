@@ -314,6 +314,9 @@ export type RunEngineSchedulerDrainInput = {
 	refundHistory?: 'exclude';
 	/** An abandoned targeted orders walk must not ride another requirement's drain. */
 	targetedOrders?: 'exclude' | undefined;
+	/** #4052: tasks a `targetedOrders: 'exclude'` drain still runs at any priority (a readopt
+	 * walk's own seeds, which can sit below 1000). */
+	keepTaskIds?: readonly string[];
 	/** Override for an explicitly requested foreground drain. Background drains
 	 * keep the bounded default when this is omitted. */
 	maxRequestsPerTask?: number;
@@ -598,6 +601,7 @@ export async function runEngineSchedulerDrain(
 			const referenceLanes = input.referenceLanes;
 			const refundHistory = input.refundHistory;
 			const targetedOrders = input.targetedOrders;
+			const keepTaskIds = input.keepTaskIds ?? [];
 			const repository =
 				taskId === undefined &&
 				referenceLanes === undefined &&
@@ -613,7 +617,8 @@ export async function runEngineSchedulerDrain(
 										targetedOrders === 'exclude' &&
 										taskId === undefined &&
 										state.queryKey.startsWith(SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX) &&
-										state.priority < WRITE_PATH_ORDER_REPULL_PRIORITY
+										state.priority < WRITE_PATH_ORDER_REPULL_PRIORITY &&
+										!keepTaskIds.includes(state.taskId)
 									)
 										return false;
 									if (

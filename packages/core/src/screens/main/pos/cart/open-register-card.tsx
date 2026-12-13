@@ -29,7 +29,7 @@ import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { RegisterAmount } from '../../components/register-count';
 
 export function OpenRegisterCard({ onLastClosure }: { onLastClosure?: () => void }) {
-	const { binding, lastClosed, lastClosure, actions, blind, closedElsewhere, canManageCash } =
+	const { binding, lastClosed, lastClosure, actions, blind, closedElsewhere, allowed } =
 		useRegisterSession();
 	const { site, store: sessionStore } = useStoreSession();
 	const { store } = useAppState();
@@ -75,7 +75,7 @@ export function OpenRegisterCard({ onLastClosure }: { onLastClosure?: () => void
 		}
 	};
 	// The store refuses an open without the cash permission: the sentence takes the float entry's place.
-	if (!canManageCash)
+	if (!allowed.openSession)
 		return (
 			<ScrollView
 				className="flex-1"

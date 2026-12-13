@@ -295,17 +295,7 @@ export function getBoundRegisterId(siteUuid: string, storeId?: number): string |
 	return boundRegisterIdOf(currentRegister, siteUuid, storeId);
 }
 
-let currentSiteUuid: string | null = null;
-let currentStoreId: number | undefined;
-
-/** The bound register of the site/store last bound or read — for callers that hold no site handle. */
-export function getCurrentBoundRegisterId(): string | null {
-	return currentSiteUuid ? getBoundRegisterId(currentSiteUuid, currentStoreId) : null;
-}
-
 export async function readBoundRegister(userDB: UserDatabase, siteUuid: string, storeId?: number) {
-	currentSiteUuid = siteUuid;
-	currentStoreId = storeId;
 	await readRegister(userDB);
 	return getBoundRegister(siteUuid, storeId);
 }
@@ -328,8 +318,6 @@ export async function bindRegister(
 ): Promise<void> {
 	const doc = await userDB.getLocal<RegisterDocument>('register');
 	if (!doc) throw new Error('Register is not initialized');
-	currentSiteUuid = siteUuid;
-	currentStoreId = storeId;
 	const updated = await doc.incrementalModify((data) => ({
 		...data,
 		sites: {

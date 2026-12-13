@@ -843,6 +843,28 @@ describe('PrinterService', () => {
 			'BluetoothLE'
 		);
 	});
+	it('routes a Star LAN printer from the SDK scan through the Star SDK, every other network profile raw', async () => {
+		const bytes = new Uint8Array([0x1b, 0x40]);
+		const route = async (overrides: Partial<PrinterProfile>) => {
+			starNativeCtorMock.mockClear();
+			networkCtorMock.mockClear();
+			await new PrinterService().printRaw(bytes, networkProfile(overrides));
+		};
+
+		// The SDK identifier is a MAC, not a host: raw TCP to it can never connect.
+		await route({ vendor: 'star', nativeInterfaceType: 'Lan', address: '001162425C79' });
+		expect(starNativeCtorMock).toHaveBeenCalledWith('001162425C79', 'network', 'Lan');
+		expect(networkCtorMock).not.toHaveBeenCalled();
+
+		await route({ vendor: 'star', address: '192.168.1.50', port: 9100 });
+		expect(networkCtorMock).toHaveBeenCalledWith('192.168.1.50', 9100, 'star');
+		expect(starNativeCtorMock).not.toHaveBeenCalled();
+
+		await route({ vendor: 'epson', nativeInterfaceType: 'Lan', address: '192.168.1.51' });
+		expect(networkCtorMock).toHaveBeenCalledWith('192.168.1.51', 443, 'epson');
+		expect(starNativeCtorMock).not.toHaveBeenCalled();
+	});
+
 	it('opens a clone drawer with the queued ESC p pulse instead of the Epson real-time kick', async () => {
 		const service = new PrinterService();
 		const transport: PrinterTransport = {

@@ -451,7 +451,7 @@ describe('RowDetail', () => {
 
 			const action =
 				code === 'PAYMENT201'
-					? 'Check the terminal and provider dashboard before re-charging.'
+					? 'Do not take the payment again until you know whether it went through.'
 					: 'Check the printer before reprinting.';
 			expect(
 				screen.getByText(`The result couldn't be confirmed — check before trying again. ${action}`)

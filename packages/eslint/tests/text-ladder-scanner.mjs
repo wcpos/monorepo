@@ -1,9 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
 import ts from 'typescript';
 
-import { ROOT } from './uniwind-scanner.mjs';
+import { scanFiles, sourceFiles } from './fence.mjs';
+import { APP_WALK } from './uniwind-scanner.mjs';
 
 // The type ladder is `Text`'s `variant` axis (`packages/components/src/text/ladder.ts`). A `Text`
 // whose classes restate one of these ranks is a site: one site per `className`. A combination
@@ -85,31 +83,5 @@ export function scanSource(text, path) {
 }
 
 export function scanRepository() {
-	function walk(directory) {
-		return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-			const path = join(directory, entry.name);
-			if (entry.isDirectory())
-				return /^(?:__tests__|__mocks__|fixtures)$/.test(entry.name) ? [] : walk(path);
-			if (!/\.[jt]sx?$/.test(entry.name) || /\.(?:test|spec|d)\.[jt]sx?$/.test(entry.name))
-				return [];
-			return scanSource(readFileSync(path, 'utf8'), relative(ROOT, path));
-		});
-	}
-	return TREES.filter((tree) => existsSync(join(ROOT, tree)))
-		.flatMap((tree) => walk(join(ROOT, tree)))
-		.sort();
-}
-
-/** The baseline file's shape, `{ path: count }`, from scanned sites. */
-export function countByPath(sites) {
-	const counts = {};
-	for (const site of sites) {
-		const path = site.slice(0, site.indexOf(':'));
-		counts[path] = (counts[path] ?? 0) + 1;
-	}
-	return Object.fromEntries(
-		Object.keys(counts)
-			.sort()
-			.map((path) => [path, counts[path]])
-	);
+	return scanFiles(sourceFiles(TREES, APP_WALK), scanSource);
 }

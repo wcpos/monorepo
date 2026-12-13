@@ -3,6 +3,7 @@ const mockPendingTransitions: (() => void)[] = [];
 const mockAnimation = { duration: jest.fn().mockReturnThis(), easing: jest.fn().mockReturnThis() };
 const mockPlatform = { OS: 'ios' };
 const mockGestureHandlerScrollView = jest.fn();
+const mockTriggerLayout: { current?: (e: unknown) => void } = {};
 
 jest.mock('react', () => {
 	const actual = jest.requireActual('react');
@@ -12,7 +13,7 @@ jest.mock('react', () => {
 	};
 });
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { TreeCombobox, TreeComboboxContent, TreeComboboxTrigger } from './tree-combobox';
 
@@ -65,9 +66,10 @@ jest.mock('@rn-primitives/popover', () => {
 	const React = require('react');
 	return {
 		Root: ({ children }: any) => <>{children}</>,
-		Trigger: ({ children, onLayout: _onLayout, ...props }: any) => (
-			<button {...props}>{children}</button>
-		),
+		Trigger: ({ children, onLayout, ...props }: any) => {
+			mockTriggerLayout.current = onLayout;
+			return <button {...props}>{children}</button>;
+		},
 		Portal: ({ children }: any) => <>{children}</>,
 		Overlay: ({ children, ...props }: any) => <div {...props}>{children}</div>,
 		Content: ({
@@ -78,7 +80,13 @@ jest.mock('@rn-primitives/popover', () => {
 			sideOffset: _sideOffset,
 			...props
 		}: any) => (
-			<div data-testid="tree-combobox-content" data-classname={className} style={style} {...props}>
+			<div
+				data-testid="tree-combobox-content"
+				data-classname={className}
+				// A width and a caller's cap arrive as an RN style array; the DOM takes one object.
+				style={Array.isArray(style) ? Object.assign({}, ...style) : style}
+				{...props}
+			>
 				{children}
 			</div>
 		),
@@ -176,6 +184,23 @@ describe('TreeCombobox native content', () => {
 		expect(listRoot.parentElement).toHaveStyle({ maxHeight: '236px' });
 		expect(listRoot).toHaveStyle({ flex: '1' });
 		expect(screen.getByTestId('tree-combobox-list-parent')).toHaveStyle({ height: '100%' });
+	});
+
+	// The trigger width is the overlay's (`fit`): pinned under `matchWidth`, and the native cap stays.
+	it.each([
+		[true, { width: '240px', maxHeight: '300px' }],
+		[false, { maxHeight: '300px' }],
+	] as const)('matchWidth=%s sizes the anchored panel %j', (matchWidth, style) => {
+		render(
+			<TreeCombobox options={[{ value: '1', label: 'Category 1' }]}>
+				<TreeComboboxTrigger>Open</TreeComboboxTrigger>
+				<TreeComboboxContent matchWidth={matchWidth} searchPlaceholder="Search categories" />
+			</TreeCombobox>
+		);
+		act(() => mockTriggerLayout.current?.({ nativeEvent: { layout: { width: 240 } } }));
+		const content = screen.getByTestId('tree-combobox-content');
+		expect(content).toHaveStyle(style);
+		if (!matchWidth) expect(content.style.width).toBe('');
 	});
 
 	it('uses the gesture-handler scroll view for Android popover lists', () => {

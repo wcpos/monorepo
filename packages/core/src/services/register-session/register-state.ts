@@ -102,6 +102,7 @@ export type RegisterAllowedInput = Pick<
 	RegisterStateInput,
 	'session' | 'countingHere' | 'refusedClose'
 > & {
+	binding: Pick<RegisterStateInput['binding'], 'status'>;
 	canManageCash: boolean;
 	figuresPending: boolean;
 	/** The store no longer has the session (#3753). */
@@ -125,9 +126,14 @@ export type RegisterAllowed = {
 	setAside: boolean;
 	/** The cart offers Close register. */
 	close: boolean;
+	/** The open card offers the float entry, and the store switch offers to carry the drawer. */
+	openSession: boolean;
+	/** Sign out asks to close the register first. */
+	closeFirstOnSignOut: boolean;
 };
 
 export function deriveRegisterAllowed({
+	binding,
 	session,
 	countingHere,
 	refusedClose,
@@ -144,5 +150,10 @@ export function deriveRegisterAllowed({
 		// Set aside writes only on the device, so every cashier is offered it (#3753, option A).
 		setAside: sessionUnreachable,
 		close: canManageCash,
+		openSession: canManageCash,
+		// Only a session still open or being counted (here or on another till) is one to close
+		// first: a closed one awaiting its closure write would be reopened by Close (#3056).
+		closeFirstOnSignOut:
+			canManageCash && binding.status === 'bound' && !!session && session.status !== 'closed',
 	};
 }

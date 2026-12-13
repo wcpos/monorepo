@@ -1,4 +1,5 @@
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
+import type { SiteTransport } from '@wcpos/utils/request-preamble';
 import { SYNC_PROTOCOL_VERSION } from '@wcpos/utils/sync-protocol';
 
 const mockNetworkInfo = jest.fn();
@@ -40,10 +41,8 @@ function createFetcherHarness(
 		auth?: typeof BASE_AUTH & {
 			refreshAuth?: (context?: { operationId?: string }) => Promise<string | null>;
 			onAuthExhausted?: (token: string | null) => void;
-			useJwtAsParam?: boolean;
 			bareAuthParam?: boolean;
-			useProtocolHeaders?: boolean;
-			useInstanceHeader?: boolean;
+			transport?: SiteTransport;
 		};
 		clockSkew?: { generation: number; evaluated: boolean };
 		scope?: { storeId?: number | string | null };
@@ -82,7 +81,10 @@ function createFetcherHarness(
 	};
 	const scope = input.scope ?? {};
 	const fetcher = createEngineFetcher({
-		auth: input.auth ?? { ...BASE_AUTH, useRestRouteParam: input.useRestRouteParam ?? false },
+		auth: input.auth ?? {
+			...BASE_AUTH,
+			transport: { use_rest_route_param: input.useRestRouteParam ?? false },
+		},
 		clockSkew: input.clockSkew ?? { generation: 0, evaluated: false },
 		scope,
 		emitTransport,
@@ -960,7 +962,7 @@ describe('createEngineFetcher', () => {
 		const fetch = jest.fn().mockResolvedValue(new Response(null, { status: 200 }));
 		const { fetcher, networkInfo, appMetricsObserver } = createFetcherHarness({
 			fetch,
-			auth: { ...BASE_AUTH, useJwtAsParam: true },
+			auth: { ...BASE_AUTH, transport: { use_jwt_as_param: true } },
 		});
 
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/push/orders?cursor=secret', {
@@ -1908,7 +1910,7 @@ it.each([true, false, undefined])(
 		try {
 			const fetch = jest.fn(async () => new Response('{}'));
 			const { fetcher } = createFetcherHarness({
-				auth: { ...BASE_AUTH, useInstanceHeader: flag },
+				auth: { ...BASE_AUTH, transport: { use_instance_header: flag } },
 				fetch,
 			});
 			await fetcher('https://store.example.test/wp-json/wcpos/v2/changes/tick', {

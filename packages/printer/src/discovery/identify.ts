@@ -52,6 +52,12 @@ export interface IdentifyProbes {
 	) => Promise<{ port: number; protocol: 'http' | 'https'; status?: number } | null>;
 }
 const EXPIRED = Symbol('expired');
+/**
+ * Time kept back from the HTTP probes for raw 9100/631. A raw TCP connect on a LAN answers in well
+ * under a second; without the reserve, a host that silently drops HTTPS spent the whole budget on
+ * that probe and the raw probes never ran, so a working raw printer read "No connection".
+ */
+const RAW_PROBE_RESERVE_MS = 1_200;
 
 export function canPrintLane(protocol: LaneProtocol, probes: IdentifyProbes): boolean {
 	return probes.printableLanes?.has(protocol) ?? true;
@@ -88,6 +94,9 @@ export async function identifyPrinter(
 ): Promise<PrinterIdentity> {
 	const startedAt = Date.now();
 	const deadline = startedAt + (opts.timeoutMs ?? 4_000);
+	// The HTTP probes stop short of the deadline so the raw probes, which still run only after them,
+	// keep a slice of their own.
+	const httpDeadline = deadline - RAW_PROBE_RESERVE_MS;
 	const ports: PrinterIdentity['ports'] = [];
 	const namedVendor = vendorFromName(hints.name);
 	const hintedVendor =
@@ -117,8 +126,8 @@ export async function identifyPrinter(
 		eposPort = await probeEposEndpoint(host, async (port, path, xml, timeoutMs) => {
 			request = { path, xml };
 			try {
-				const response = await beforeDeadline(deadline, () =>
-					probes.postEpos(host, port, path, xml, Math.min(timeoutMs, deadline - Date.now()))
+				const response = await beforeDeadline(httpDeadline, () =>
+					probes.postEpos(host, port, path, xml, Math.min(timeoutMs, httpDeadline - Date.now()))
 				);
 				if (response === EXPIRED) throw EXPIRED;
 				eposStatusByPort.set(port, response.status);
@@ -141,8 +150,8 @@ export async function identifyPrinter(
 		});
 		if (eposPort === 443 && request) {
 			try {
-				const response = await beforeDeadline(deadline, () =>
-					probes.postEpos(host, 80, request!.path, request!.xml, deadline - Date.now())
+				const response = await beforeDeadline(httpDeadline, () =>
+					probes.postEpos(host, 80, request!.path, request!.xml, httpDeadline - Date.now())
 				);
 				if (response === EXPIRED) throw EXPIRED;
 				if (response.status >= 200 && response.status < 300) {
@@ -161,7 +170,7 @@ export async function identifyPrinter(
 	})();
 	const starTask = (async () => {
 		try {
-			const result = await beforeDeadline(deadline, () => probes.fetchStar(host));
+			const result = await beforeDeadline(httpDeadline, () => probes.fetchStar(host));
 			if (result === EXPIRED || !result) return null;
 			ports.push({
 				port: result.port,
@@ -279,7 +288,12 @@ export async function identifyDiscoveredPrinters(
 	const identified = [...printers];
 	const pending = printers
 		.map((printer, index) => ({ printer, index }))
-		.filter(({ printer }) => printer.connectionType === 'network' && !printer.identity);
+		// A vendor-SDK row (it carries a native interface type) is addressed by its SDK identifier,
+		// not a host: probing it reads every port as closed and labels a Star LAN printer "office".
+		.filter(
+			({ printer }) =>
+				printer.connectionType === 'network' && !printer.identity && !printer.nativeInterfaceType
+		);
 	for (let offset = 0; offset < pending.length; offset += 4) {
 		await Promise.all(
 			pending.slice(offset, offset + 4).map(async ({ printer, index }) => {

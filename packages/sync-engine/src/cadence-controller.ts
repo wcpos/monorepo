@@ -60,6 +60,10 @@ export function createCadenceController(options: {
 	let writeDrainTimer: ReturnType<typeof setInterval> | null = null;
 	const maintenanceTimers = new Map<EngineLane, ReturnType<typeof setInterval>>();
 	const laneNextDueAtMs = new Map<EngineLane, number>();
+	// When each interval lane last ran (or was first armed). It outlives a hidden pause, which
+	// drops the lane's timer and due time: without it a tab hidden and shown again inside every
+	// interval re-arms from zero each time and the lane never runs at all.
+	const laneLastRunAtMs = new Map<EngineLane, number>();
 	let pullBatchSize: number | undefined;
 	let cadenceStartAnnounced = false;
 	let started = false;
@@ -130,8 +134,10 @@ export function createCadenceController(options: {
 		intervalMs: number
 	): ReturnType<typeof setInterval> => {
 		laneNextDueAtMs.set(lane, options.now() + intervalMs);
+		if (!laneLastRunAtMs.has(lane)) laneLastRunAtMs.set(lane, options.now());
 		options.onStatusChange();
 		return timers.setInterval(() => {
+			laneLastRunAtMs.set(lane, options.now());
 			laneNextDueAtMs.set(lane, (laneNextDueAtMs.get(lane) ?? options.now()) + intervalMs);
 			options.onStatusChange();
 			void options.gate.runLane(lane);
@@ -289,7 +295,14 @@ export function createCadenceController(options: {
 					) {
 						continue;
 					}
-					maintenanceTimers.set(lane, armLaneInterval(lane, options.intervals[entry.intervalKey]));
+					const intervalMs = options.intervals[entry.intervalKey];
+					maintenanceTimers.set(lane, armLaneInterval(lane, intervalMs));
+					// Overdue across the pause: run it now, once. The re-armed interval alone would
+					// make it wait a full interval more, and a short visit would lose that too.
+					if (options.now() - laneLastRunAtMs.get(lane)! >= intervalMs) {
+						laneLastRunAtMs.set(lane, options.now());
+						void options.gate.runLane(lane);
+					}
 				}
 			});
 		}

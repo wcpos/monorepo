@@ -1,4 +1,4 @@
-import { derive, readLedger, toMinor } from '@wcpos/order-math';
+import { readOrderPayments } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
 import { RegisterSessionRequiredError, requireOpenSession } from '@wcpos/query/register-session';
 
@@ -7,7 +7,6 @@ import {
 	type ActionRefusal,
 	dispatchAction,
 	TENDER_COMMIT_EVENT,
-	TENDER_GUARD_IDS,
 } from '../../../../extensions/actions';
 import { conditionRules } from '../conditions/evaluate';
 import { countConditionsInSlot } from '../conditions/snapshot';
@@ -95,10 +94,7 @@ export function commitSale<R>(
 		const retained = amounts.kind === 'retained-captures';
 		const balanceMinor = retained
 			? 0
-			: toMinor(
-					derive(latest.total, readLedger(latest.meta_data), [], { dp: ctx.dp }).balance,
-					ctx.dp
-				);
+			: readOrderPayments(latest, { dp: ctx.dp, methods: [] }).balanceMinor;
 		// The keypad's facts were read at render, before any cart edit queued ahead.
 		if (amounts.kind === 'entry' && amounts.expectedBalanceMinor !== balanceMinor)
 			return {
@@ -120,7 +116,6 @@ export function commitSale<R>(
 		// The event leaves its result open; a non-refusal is the bottom handler's own return.
 		return dispatchAction({
 			event: TENDER_COMMIT_EVENT,
-			requiredGuards: TENDER_GUARD_IDS,
 			token: queue.dispatchToken,
 			ctx: ctx.actionCtx,
 			input: {

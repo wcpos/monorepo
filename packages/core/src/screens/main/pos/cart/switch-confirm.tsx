@@ -76,7 +76,7 @@ export function SwitchConfirm({
 	}
 	const { wpCredentials, store, site } = useStoreSession();
 	const credentials = useObservableSuspense(credentialsListResource(site));
-	const { session, expected, blind, figuresPending, binding, unsyncedCount, canManageCash } =
+	const { session, expected, blind, figuresPending, binding, unsyncedCount, allowed } =
 		useRegisterSession();
 	// The cashier's open carts from the same handle the POS layout owns (the rail's sheet renders
 	// outside CurrentOrderProvider, so the context read would say none); never suspends.
@@ -116,6 +116,8 @@ export function SwitchConfirm({
 	if (reason && choice !== 'leave') setChoice('leave');
 	if (!request) return null;
 	// The slip is a report: a cashier counting blind does not read it (the register panel's X-report rule).
+	// The bound, open session itself, not `state.kind`: a directory retry still in flight reads as
+	// `gate` while the drawer is bound and open (CodeRabbit, #4054).
 	const handover =
 		request.kind === 'cashier' &&
 		binding.status === 'bound' &&
@@ -186,8 +188,9 @@ export function SwitchConfirm({
 			// Until the target's directory has answered once, say nothing about its register: an
 			// empty list is "not loaded yet", not "you'll choose one" (CodeRabbit, #3046).
 			const known = y.loaded || y.registers.length > 0;
+			// The carry opens the drawer at the target register.
 			const offered =
-				canManageCash &&
+				allowed.openSession &&
 				binding.status === 'bound' &&
 				session?.status === 'open' &&
 				online &&

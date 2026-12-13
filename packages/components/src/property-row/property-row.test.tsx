@@ -349,6 +349,24 @@ it('pressing the key acts on the control it names (focus, toggle)', () => {
 	expect(press).toHaveBeenCalledTimes(1);
 });
 
+it("a label-less control that passes no press leaves the key's press to the one that does", () => {
+	const press = jest.fn();
+	function Pressed() {
+		useFormControlAria({ onLabelPress: press });
+		return null;
+	}
+	render(
+		<InForm>
+			<PropertyRow label="Discount">
+				<Pressed />
+				<Field placeholder="Amount" />
+			</PropertyRow>
+		</InForm>
+	);
+	fireEvent.click(screen.getByText('Discount'));
+	expect(press).toHaveBeenCalledTimes(1);
+});
+
 it.each([
 	['a dialog', false, false, ['w-32', 'shrink-0'], 'flex-row'],
 	['a settings page', true, false, ['w-64', 'lg:w-72'], 'flex-row'],

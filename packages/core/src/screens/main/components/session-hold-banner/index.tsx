@@ -82,7 +82,7 @@ export function SessionHoldProvider({ children }: { children: React.ReactNode })
 			logger.warn('Please log in to continue', {
 				showToast: true,
 				toast: {
-					action: { label: t('auth.log_in'), onClick: () => triggerAuthFlow() },
+					action: { label: t('auth.log_in'), onClick: () => void triggerAuthFlow() },
 				},
 				code: ERROR_CODES.SESSION_EXPIRED,
 				context: { siteName: site.name },

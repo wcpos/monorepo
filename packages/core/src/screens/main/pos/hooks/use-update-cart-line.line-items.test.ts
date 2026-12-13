@@ -15,6 +15,17 @@ jest.mock('uuid', () => ({
 
 // Logger mocks are provided by moduleNameMapper in jest.config.js
 
+// #4136: a line with no pos_data makes the writer read the catalog; here it knows no product.
+const mockObserveCatalog = jest.fn();
+jest.mock('@wcpos/query', () => ({
+	...jest.requireActual('@wcpos/query'),
+	useQueryRuntime: () => ({ engine: {} }),
+	observeCatalogByWooIds: (...args: unknown[]) => {
+		mockObserveCatalog(...args);
+		return jest.requireActual('rxjs').of({ available: true, products: [], variations: [] });
+	},
+}));
+
 // Mock the localPatch function
 const mockLocalPatch = jest.fn();
 const mockReadCatalog = jest.fn();

@@ -194,13 +194,29 @@ export async function pollOrder(
 	authorization: StoreAuthorization,
 	orderId: number,
 	check: (order: ServerOrder) => boolean,
-	message: string
+	message: string,
+	storeAuthorization?: () => StoreAuthorization | null
 ): Promise<ServerOrder> {
 	const seen: { order: ServerOrder | null } = { order: null };
+	let credential = authorization;
 	await expect
 		.poll(
 			async () => {
-				seen.order = await readOrder(request, testInfo, authorization, orderId);
+				try {
+					seen.order = await readOrder(request, testInfo, credential, orderId);
+				} catch (error) {
+					// #4052: the access token lives 30 min (probe-credential.ts), so a long or retried
+					// test outlives the one resolved at its start. Re-resolve once per 401, poll on.
+					const expired = error instanceof Error && /: HTTP 401$/.test(error.message);
+					if (!expired || storeAuthorization === undefined) throw error;
+					credential = await resolveProbeAuthorization(
+						request,
+						getStoreUrl(testInfo),
+						storeAuthorization,
+						{ route: '/wcpos/v2/orders' }
+					);
+					return false;
+				}
 				return check(seen.order);
 			},
 			{ timeout: 90_000, intervals: [1_000, 2_000, 3_000, 5_000], message }

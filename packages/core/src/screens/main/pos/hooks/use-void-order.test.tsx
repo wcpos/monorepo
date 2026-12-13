@@ -26,7 +26,9 @@ jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string
 jest.mock('../../hooks/use-storage-health', () => ({
 	useStorageMoneyPathGuard: () => ({ blockIfDegraded: () => false, storageDegraded: false }),
 }));
-jest.mock('@wcpos/query/register-session', () => ({ getCurrentBoundRegisterId: () => 'till' }));
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => 'till',
+}));
 jest.mock('../../../../services/terminal-payments', () => ({
 	getTerminalPaymentsService: () => null,
 }));

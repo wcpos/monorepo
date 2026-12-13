@@ -100,7 +100,12 @@ export function GrowKeypad({
 }: GrowKeypadProps) {
 	const trigger = React.useRef<TriggerRef>(null);
 	const panel = React.useRef<ViewInstance>(null);
-	const [frame, setFrame] = React.useState({ open: false, grow: 'down' as Grow, offset: 0 });
+	const [frame, setFrame] = React.useState({
+		open: false,
+		grow: 'down' as Grow,
+		offset: 0,
+		inset: 0,
+	});
 	// Escape and dismiss() keep the stored value; every other close commits.
 	const discard = React.useRef(false);
 	const isOpen = React.useRef(false);
@@ -124,7 +129,9 @@ export function GrowKeypad({
 		if (open) {
 			discard.current = false;
 			const box = (trigger.current as unknown as HTMLElement | null)?.getBoundingClientRect?.();
-			setFrame({ open, ...growFrame(box, rows.length * ROW, window.innerHeight) });
+			// The first row overhangs the box by this much above and below: where the grow starts.
+			const inset = (ROW - (box?.height ?? 0)) / 2;
+			setFrame({ open, inset, ...growFrame(box, rows.length * ROW, window.innerHeight) });
 			onOpen();
 		} else {
 			onClose(discard.current);
@@ -181,6 +188,14 @@ export function GrowKeypad({
 					focusPanel();
 				}}
 				{...({ dataSet: { grow: frame.grow } } as object)}
+				// Web: the grow keyframes in global.css clip from the measured box, not a fixed one.
+				{...(isWeb && {
+					style: {
+						'--grow-cell': `${cell}px`,
+						'--grow-row': `${ROW}px`,
+						'--grow-inset': `${frame.inset}px`,
+					} as object,
+				})}
 				className={cn(
 					'w-auto overflow-hidden p-0',
 					frame.open && (frame.grow === 'up' ? animation.up : animation.down)

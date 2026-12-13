@@ -36,7 +36,7 @@ describe('supportsOriginalMethodRefund', () => {
 });
 
 describe('deriveRefundDestinationOptions', () => {
-	it('always offers cash and only enables original_method when provider refunds are supported', () => {
+	it('always offers cash and manual and only enables original_method when provider refunds are supported', () => {
 		expect(
 			deriveRefundDestinationOptions({
 				id: 'stripe_terminal_for_woocommerce',
@@ -45,6 +45,7 @@ describe('deriveRefundDestinationOptions', () => {
 		).toEqual([
 			{ value: 'original_method', enabled: true },
 			{ value: 'cash', enabled: true },
+			{ value: 'manual', enabled: true },
 		]);
 
 		expect(
@@ -55,6 +56,13 @@ describe('deriveRefundDestinationOptions', () => {
 		).toEqual([
 			{ value: 'original_method', enabled: false },
 			{ value: 'cash', enabled: true },
+			{ value: 'manual', enabled: true },
+		]);
+
+		expect(deriveRefundDestinationOptions(undefined)).toEqual([
+			{ value: 'original_method', enabled: false },
+			{ value: 'cash', enabled: true },
+			{ value: 'manual', enabled: true },
 		]);
 	});
 });

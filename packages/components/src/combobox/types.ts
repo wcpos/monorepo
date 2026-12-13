@@ -2,6 +2,8 @@ import type { ViewProps } from 'react-native';
 
 import type { ListProps as VirtualizedListPrimitiveProps } from '@wcpos/components/virtualized-list';
 
+import type { InvalidAria } from '../field-box';
+
 export interface Option<T = undefined> {
 	value: string;
 	label: string;
@@ -14,6 +16,8 @@ interface ComboboxRootContextType {
 	onValueChange: (option: Option<any> | Option<any>[] | undefined) => void;
 	isSelected: (value: string) => boolean;
 	disabled?: boolean;
+	/** A form's error on the field (the root's `aria-invalid`): the closed box draws it red. */
+	invalid?: boolean;
 	filterValue: string;
 	onFilterChange: (text: string) => void;
 	decodeLabels: boolean;
@@ -53,7 +57,8 @@ type ComboboxMultiRootProps<T = undefined> = {
 };
 
 type ComboboxRootProps<T = undefined> = (ComboboxSingleRootProps<T> | ComboboxMultiRootProps<T>) &
-	ComboboxDecodeProps;
+	ComboboxDecodeProps &
+	InvalidAria;
 
 type ComboboxTriggerProps = object;
 

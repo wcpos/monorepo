@@ -201,11 +201,8 @@ export type SaleOutcome =
 	  };
 
 /**
- * Statuses that never settle a sale whatever the merchant stored: the parked POS statuses
- * are open carts, `failed`/`cancelled` are a payment that did not happen, and `refunded`/
- * `trash` are a sale that is undone or gone. The settings picker offers every registered
- * status, so a stored `failed` is reachable through the UI; honouring it would report a
- * failed payment as a finished sale.
+ * Statuses that never settle a sale whatever the merchant stored: open carts, a payment that did
+ * not happen, a sale undone or gone, and a `checkout-draft` that is no order yet.
  */
 const NEVER_SETTLED_STATUSES = [
 	'pos-open',
@@ -213,6 +210,7 @@ const NEVER_SETTLED_STATUSES = [
 	'failed',
 	'cancelled',
 	'refunded',
+	'checkout-draft',
 	'trash',
 ];
 

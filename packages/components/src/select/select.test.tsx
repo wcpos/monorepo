@@ -9,25 +9,46 @@ jest.mock('@rn-primitives/select', () =>
 );
 const mockMultiContent = jest.fn();
 const mockMultiLayout: { current: (e: unknown) => void } = { current: () => {} };
-jest.mock('./select-multi', () => ({
-	SelectMultiRoot: ({ children }: { children: React.ReactNode }) => children,
-	SelectMultiTrigger: ({ onLayout }: { onLayout: (e: unknown) => void }) => {
-		mockMultiLayout.current = onLayout;
+jest.mock('./select-multi', () => {
+	function Part({ children }: { children?: React.ReactNode }) {
+		return children;
+	}
+	function Content({ style }: { style?: unknown }) {
+		mockMultiContent(style);
 		return null;
-	},
-	SelectMultiContent: (props: { style?: unknown }) => {
-		mockMultiContent(props.style);
-		return null;
-	},
-}));
+	}
+	// As the real one: its `fit` and props reach the overlay, which sizes the anchored panel.
+	function SelectMultiContent({ fit, ...props }: { fit?: 'trigger' | 'at-least-trigger' }) {
+		const { AnchoredOverlay } = jest.requireActual('../lib/overlay');
+		return (
+			<AnchoredOverlay
+				anchor={{ Portal: Part, Scrim: Part, Content }}
+				open
+				onOpenChange={() => {}}
+				size="max-h-96 min-w-32 p-1.5"
+				fit={fit}
+				content={{ inline: true, ...props }}
+			/>
+		);
+	}
+	return {
+		SelectMultiRoot: ({ children }: { children: React.ReactNode }) => children,
+		SelectMultiTrigger: ({ onLayout }: { onLayout: (e: unknown) => void }) => {
+			mockMultiLayout.current = onLayout;
+			return null;
+		},
+		SelectMultiContent,
+	};
+});
 const mockFieldBox = jest.fn();
 jest.mock('../field-box', () => {
 	const actual = jest.requireActual('../field-box');
 	return {
 		...actual,
-		fieldBox: (props: { state?: string }) => {
-			mockFieldBox(props?.state);
-			return actual.fieldBox(props);
+		fieldBox: (props: object) => {
+			const classes = actual.fieldBox(props);
+			mockFieldBox(classes);
+			return classes;
 		},
 	};
 });
@@ -153,13 +174,14 @@ it('gives an OptionSelect trigger and each option a stable testID', () => {
 	expect(screen.getByTestId('class-select-option-reduced-rate')).toBeTruthy();
 });
 
+const { fieldBox: realFieldBox } = jest.requireActual('../field-box');
 it.each([
-	[false, false, 'attention'],
-	[true, false, 'open'],
-	[false, true, 'disabled'],
+	[false, false, 'attention', { tone: 'attention' }],
+	[true, false, 'open', { open: true }],
+	[false, true, 'disabled', { disabled: true }],
 ] as const)(
 	"a tone='attention' trigger (open %s, disabled %s) draws the %s box",
-	(open, disabled, state) => {
+	(open, disabled, _state, look) => {
 		mockRoot.open = open;
 		render(
 			<C.OptionSelect
@@ -169,7 +191,7 @@ it.each([
 				options={[{ value: 'a', label: 'A' }]}
 			/>
 		);
-		expect(mockFieldBox).toHaveBeenLastCalledWith(state);
+		expect(mockFieldBox).toHaveBeenLastCalledWith(realFieldBox(look));
 	}
 );
 
@@ -232,6 +254,7 @@ it.each([
 ] as const)(
 	'the multi-select list on %s (matchWidth %s, trigger %s) is floored at its trigger',
 	(OS, matchWidth, width, style) => {
+		mockPhone.current = false;
 		mockPlatform.OS = OS;
 		try {
 			render(
@@ -249,6 +272,7 @@ it.each([
 );
 
 it("a caller's style on the multi-select list keeps the trigger floor", () => {
+	mockPhone.current = false;
 	mockPlatform.OS = 'ios';
 	try {
 		render(

@@ -32,6 +32,10 @@ jest.mock('../../../../contexts/app-state', () => ({
 }));
 jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: jest.fn(() => null) }));
 jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
+// The store session's register binding, read at write time.
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => 'register-1',
+}));
 const runtime = { engine: {} };
 jest.mock('@wcpos/query', () => ({
 	OPEN_ORDER_STATUSES: jest.requireActual('@wcpos/query').OPEN_ORDER_STATUSES,
@@ -332,6 +336,10 @@ it.each([false, true])(
 		expect(allowed(payload, true)).toBe(false);
 		const changes = () => ({});
 		await write(changes);
-		expect(writeOrderChanges).toHaveBeenCalledWith(runtime, { document: order, changes });
+		expect(writeOrderChanges).toHaveBeenCalledWith(runtime, {
+			document: order,
+			changes,
+			registerId: 'register-1',
+		});
 	}
 );

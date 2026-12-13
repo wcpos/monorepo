@@ -2,9 +2,10 @@
  * Pure derivation mirrors the server ledger so balance and order status have one contract.
  */
 
-import { isLivePaymentStatus, reversedPaymentIds, samePaymentId } from './ledger';
+import { isLivePaymentStatus, readLedger, reversedPaymentIds, samePaymentId } from './ledger';
 import { fromMinor, toMinor } from './money';
 
+import type { MetaDataEntry } from './ledger';
 import type { DerivedOrderView, PaymentMethodDescriptor, PaymentRow } from './types';
 
 // ADR 0040 D6: only captured money counts toward paid; an authorization is a hold, not
@@ -110,19 +111,28 @@ export function netRefundable(
 	return Math.max(0, captured.length ? Math.min(remaining, available) : remaining) / 1e6;
 }
 
-/** Hide Cancelled while captured money remains after refund allocations and unallocated Woo refunds. */
+/** The order facts the "refundable?" question reads: its total, Woo refunds and ledger meta. */
+export interface RefundableOrderFacts {
+	total?: string | null;
+	refunds?: readonly { total?: string | null }[] | null;
+	meta_data?: readonly MetaDataEntry[] | null;
+}
+
+/** Whether captured money remains after refund allocations and unallocated Woo refunds. */
+export function hasRefundableBalance(order: RefundableOrderFacts): boolean {
+	const rows = readLedger(order.meta_data);
+	return (
+		hasRefundableMoney(rows) && netRefundable(order.total ?? '0', order.refunds ?? [], rows) > 0
+	);
+}
+
+/** Hide Cancelled while the order has a refundable balance. */
 export function allowedOrderStatuses(
 	base: readonly string[],
 	currentStatus: string,
-	order: {
-		total?: string | null;
-		refunds?: readonly { total?: string | null }[] | null;
-		rows: readonly PaymentRow[];
-	}
+	order: RefundableOrderFacts
 ): string[] {
-	const { total, refunds, rows } = order;
-	const refundable =
-		hasRefundableMoney(rows) && netRefundable(total ?? '0', refunds ?? [], rows) > 0;
+	const refundable = hasRefundableBalance(order);
 	return base.filter((status) => status !== 'cancelled' || !refundable || status === currentStatus);
 }
 

@@ -132,7 +132,8 @@ test.describe('J2 Sell to a guest', () => {
 				authorization,
 				sale.orderId,
 				(order) => ledgerRows(order).length === 1,
-				'the server must record exactly one payment leg'
+				'the server must record exactly one payment leg',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const [row] = ledgerRows(server);
@@ -268,7 +269,8 @@ test.describe('J2 Sell to a guest', () => {
 			authorization,
 			sale.orderId,
 			(order) => ledgerRows(order).length === 2,
-			'the server must record two payment legs'
+			'the server must record two payment legs',
+			storeAuthorization
 		);
 		expectOrderPaid(server);
 		const legs = ledgerRows(server).reduce((sum, row) => sum + Number(row.amount), 0);

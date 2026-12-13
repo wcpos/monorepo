@@ -3,11 +3,11 @@ import { TextInput } from 'react-native';
 
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
-import { fieldBox } from '../field-box';
+import { fieldBox, type InvalidAria } from '../field-box';
 import { MAX_FONT_SCALE } from '../lib/scale';
 import { cn } from '../lib/utils';
 
-interface TextareaProps extends React.ComponentPropsWithoutRef<typeof TextInput> {
+interface TextareaProps extends React.ComponentPropsWithoutRef<typeof TextInput>, InvalidAria {
 	minHeight?: number;
 }
 
@@ -104,7 +104,9 @@ function Textarea({
 		<AnimatedTextInput
 			className={cn(
 				fieldBox({
-					state: props.editable === false ? 'disabled' : isFocused ? 'open' : 'rest',
+					disabled: props.editable === false,
+					invalid: props['aria-invalid'],
+					open: isFocused,
 					multiline: true,
 				}),
 				// One line sits in the middle of the control's 44 (12 + the base line's 19 + 12), and

@@ -64,6 +64,17 @@ jest.mock('@wcpos/utils/logger', () => ({
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 
 describe('buildRefundPayload', () => {
+	it('P1 maps record only to refund_destination=manual and api_refund=false', () => {
+		expect(
+			buildRefundPayload({
+				amount: '10.00',
+				reason: '',
+				lineItems: [],
+				refundDestination: 'manual',
+			})
+		).toMatchObject({ refund_destination: 'manual', api_refund: false });
+	});
+
 	it('maps explicit cash destination to refund_destination=cash and api_refund=false', () => {
 		expect(
 			buildRefundPayload({

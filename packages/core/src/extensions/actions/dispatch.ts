@@ -1,12 +1,11 @@
 import {
-	ACTION_BUDGET_MS,
 	ACTION_HOOK_STRIKES,
 	getActionHooks,
 	getActionHookState,
 	isDispatchToken,
 	recordActionHookStrike,
 } from './registry';
-import { isActionRefusal, REWRITABLE_PAYLOAD_KEYS } from './types';
+import { ACTION_EVENT_SPECS, isActionRefusal } from './types';
 
 import type { DispatchToken } from './registry';
 import type {
@@ -43,15 +42,16 @@ export async function dispatchAction<E extends ActionEvent>({
 	token: DispatchToken;
 	ctx: ActionContext;
 	bottom: (e: ActionEventInput<E>) => Promise<ActionResult<E>>;
-	/** Guard ids that must be registered, else the dispatch refuses (`actions.guard_missing`). */
+	/** Guard ids required beyond the event's own (`ACTION_EVENT_SPECS`), else `actions.guard_missing`. */
 	requiredGuards?: readonly string[];
 }): Promise<ActionResult<E> | ActionRefusal> {
 	if (!isDispatchToken(token))
 		throw new Error('dispatchAction must run inside enqueueOrderMutation');
 	const hooks = getActionHooks(event);
-	// A money path names the guards it cannot run without; losing their registering import must
-	// refuse the action, never run it unguarded.
-	const missing = (requiredGuards ?? []).find(
+	const spec = ACTION_EVENT_SPECS[event];
+	// A money event declares the guards it cannot run without; losing their registering import
+	// must refuse the action, never run it unguarded.
+	const missing = [...spec.requiredGuards, ...(requiredGuards ?? [])].find(
 		(id) => !hooks.some((hook) => hook.id === id && hook.tier === 'guard')
 	);
 	if (missing !== undefined)
@@ -63,8 +63,7 @@ export async function dispatchAction<E extends ActionEvent>({
 	// timeout would be an extension veto). Hook latency before the writer is bounded by two
 	// budgets; after-work budgets (below) add one per hook that called `next`.
 	const deadlines: Partial<Record<ActionHookTier, number>> = {};
-	const deadlineFor = (tier: ActionHookTier) =>
-		(deadlines[tier] ??= ctx.now() + ACTION_BUDGET_MS[event]);
+	const deadlineFor = (tier: ActionHookTier) => (deadlines[tier] ??= ctx.now() + spec.budgetMs);
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	let reachedBottom = false;
 	let writerFailed = false;
@@ -103,7 +102,7 @@ export async function dispatchAction<E extends ActionEvent>({
 			if (nextCalled) throw new Error('next called twice');
 			if (settled) return Promise.resolve(undefined); // Late next cannot write after refusal/skip.
 			const payload = { ...e.payload };
-			for (const key of REWRITABLE_PAYLOAD_KEYS[event]) {
+			for (const key of spec.rewritable) {
 				if (key in rewrite.payload)
 					Object.assign(payload, { [key]: rewrite.payload[key as keyof typeof rewrite.payload] });
 			}
@@ -127,7 +126,7 @@ export async function dispatchAction<E extends ActionEvent>({
 		};
 		const startAfterTimer = () => {
 			if (settled || timer !== undefined) return;
-			timer = setTimeout(() => rejectRace(timeout), ACTION_BUDGET_MS[event]);
+			timer = setTimeout(() => rejectRace(timeout), spec.budgetMs);
 			timers.add(timer);
 		};
 		let reason: string;

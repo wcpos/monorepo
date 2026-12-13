@@ -1,8 +1,7 @@
 import * as React from 'react';
 import type { TextInputInstance } from 'react-native';
 
-import { useFormControlAria } from './aria';
-import { FormDescription, FormItem, FormLabel, FormMessage } from './common';
+import { FieldFrame } from './frame';
 import { Textarea } from '../textarea';
 
 import type { FormItemProps } from './common';
@@ -17,11 +16,6 @@ export function FormTextarea({
 }: FormItemProps<string> &
 	Partial<React.ComponentProps<typeof Textarea>> & { ref?: React.Ref<TextInputInstance> }) {
 	const textareaRef = React.useRef<TextInputInstance>(null);
-	const { itemNativeID, labelNativeID, ariaProps } = useFormControlAria({
-		label,
-		description,
-		onLabelPress: handleOnLabelPress,
-	});
 
 	React.useImperativeHandle(ref, () => {
 		if (!textareaRef.current) {
@@ -42,16 +36,8 @@ export function FormTextarea({
 	}
 
 	return (
-		<FormItem nativeID={itemNativeID}>
-			{!!label && (
-				<FormLabel nativeID={labelNativeID} onPress={handleOnLabelPress}>
-					{label}
-				</FormLabel>
-			)}
-
-			<Component ref={textareaRef} {...ariaProps} onChangeText={onChange} {...props} />
-			{!!description && <FormDescription>{description}</FormDescription>}
-			<FormMessage />
-		</FormItem>
+		<FieldFrame label={label} description={description} onLabelPress={handleOnLabelPress}>
+			{({ aria }) => <Component ref={textareaRef} {...aria} onChangeText={onChange} {...props} />}
+		</FieldFrame>
 	);
 }

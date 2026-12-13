@@ -26,11 +26,14 @@ test('there is one inline-variations block per platform', () => {
 	}
 });
 
-test('the Android block is the plain tap #3860 restored', () => {
+test('the Android block is the plain tap #3860 restored, with an optional wait before the scroll', () => {
 	assert.deepEqual(android.commands.map((step) => Object.keys(step)), [
-		['tapOn'], ['scrollUntilVisible'], ['tapOn'], ['tapOn'], ['evalScript'],
+		['tapOn'], ['extendedWaitUntil'], ['scrollUntilVisible'], ['tapOn'], ['tapOn'], ['evalScript'],
 	]);
-	assert.ok(!Object.hasOwn(android.commands[1].scrollUntilVisible, 'centerElement'));
+	assert.deepEqual(android.commands[1].extendedWaitUntil, {
+		visible: { id: segment }, timeout: 5000, optional: true,
+	});
+	assert.ok(!Object.hasOwn(android.commands[2].scrollUntilVisible, 'centerElement'));
 });
 
 test('every iOS scroll to the segment is centred', () => {

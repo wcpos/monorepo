@@ -11,6 +11,14 @@ import {
 } from '../../../../extensions/actions';
 import { useUpdateCartLine } from './use-update-cart-line';
 
+// #4136: the writer reads the catalog only for a line item; a shipping edit never queries it.
+const mockObserveCatalog = jest.fn();
+jest.mock('@wcpos/query', () => ({
+	...jest.requireActual('@wcpos/query'),
+	useQueryRuntime: () => ({ engine: {} }),
+	observeCatalogByWooIds: (...args: unknown[]) => mockObserveCatalog(...args),
+}));
+
 const mockLocalPatch = jest.fn();
 const mockLoggerError = jest.fn();
 const mockLoggerWarn = jest.fn();
