@@ -464,6 +464,23 @@ describe('TenderCheckout', () => {
 		);
 	});
 
+	// Live pass on #4166 (order 375211): under the unanswered notice, Cancel payment opened a view
+	// the notice hides, and the button vanished. Try again is the only action there. (X still asks
+	// to cancel under the gate, as pinned by D7 in checkout-body-close.test.ts.)
+	it('offers no Cancel payment while a command is unanswered', () => {
+		mockFlow = makeFlow({ hasLiveLeg: true, unansweredCommand: true });
+		render(<TenderCheckout order={order} />);
+		expect(screen.queryByTestId('checkout-cancel-payment')).toBeNull();
+	});
+
+	// Live pass on #4166 (order 375247): the void the cancel view asked about landed elsewhere;
+	// the view must not outlive it.
+	it('closes the cancel view once nothing is left to cancel', () => {
+		mockFlow = makeFlow({ hasLiveLeg: false, state: { ...initialTenderState, view: 'cancel' } });
+		render(<TenderCheckout order={order} />);
+		expect(mockFlow.commands.dispatch).toHaveBeenCalledWith({ type: 'back' });
+	});
+
 	it('does not close a live payment while its cancellation view is open', () => {
 		mockFlow = makeFlow({
 			hasLiveLeg: true,
