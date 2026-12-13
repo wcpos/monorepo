@@ -95,6 +95,10 @@ const mockCurrentOrder = {
 	toMutableJSON: () => ({ payload: { ...mockOrderJson } }),
 };
 
+jest.mock('../checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
 // The store session's register binding, read at write time.
 let mockBoundRegister: string | null = null;
 jest.mock('../../../../services/register/use-register-binding', () => ({

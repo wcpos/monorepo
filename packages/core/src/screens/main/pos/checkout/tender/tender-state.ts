@@ -55,6 +55,7 @@ export type TenderAction =
 	| { type: 'set-reader-fields'; values: DeclaredValues }
 	| { type: 'key'; key: TenderKey }
 	| { type: 'set-entry'; minor: number }
+	| { type: 'balance-changed'; balanceMinor: number }
 	/** A quick-cash tile: takes exactly its figure and switches "+ amount" off. */
 	| { type: 'quick-tender'; minor: number }
 	/** The picks (checkout store) changed: they are the entry again until typed over. */
@@ -193,6 +194,14 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				),
 				entryDirty: true,
 			};
+		case 'balance-changed':
+			return !state.entryDirty &&
+				state.plan === null &&
+				state.extraMinor === null &&
+				state.entryMode === 'money' &&
+				state.view === 'amount'
+				? { ...state, entryMinor: action.balanceMinor }
+				: state;
 		case 'quick-tender':
 			return {
 				...state,

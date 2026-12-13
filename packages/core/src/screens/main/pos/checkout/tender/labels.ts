@@ -39,6 +39,8 @@ export function disabledReasonText(
 ): string {
 	if (typeof reason === 'object') return t('pos_checkout.reader_in_use', { title, ...reason });
 	switch (reason) {
+		case 'stored_value_offline':
+			return t('pos_checkout.stored_value_offline', {});
 		case 'unsupported_mode':
 		case 'no_driver':
 		case 'unsupported_fields':

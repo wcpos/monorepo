@@ -99,6 +99,7 @@ export {
 	refusedCommand,
 	resendOpenCommands,
 	residentHoldsAnswer,
+	storedValueRevision,
 	type CommandProvenance,
 	type MoneyCommandErrorReason,
 	type MoneyCommandPoster,

@@ -44,6 +44,10 @@ const mockLogger = getLogger(['test']) as unknown as {
 	success: jest.Mock;
 };
 
+jest.mock('../../checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
 // The order sheet gates on the user's capabilities; every flag is on so the hook never loads app-state.
 jest.mock('../../../hooks/use-user-capabilities', () => ({
 	useUserCapabilities: () => ({

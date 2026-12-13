@@ -201,6 +201,7 @@ export function PayButton() {
 			reportPushFailure(orderLogger, 'Checkout failed', error, {
 				fallback: ERROR_CODES.CHECKOUT_FAILED_CART_SAFE,
 				title: t('pos_cart.checkout_failed'),
+				tenderTakenTitle: t('pos_cart.stored_value_locked'),
 				// The store dedupes the order on its uuid, so pressing Checkout again is safe.
 				stillSendingTitle: t('pos_cart.checkout_still_sending'),
 				// SYNC191's "nothing to do" would contradict the title's "press Checkout again".

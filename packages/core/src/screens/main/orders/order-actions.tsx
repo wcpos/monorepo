@@ -27,6 +27,7 @@ import { useT } from '../../../contexts/translations';
 import { requestServerDelete } from '../hooks/mutations/request-server-delete';
 import { useStorageMoneyPathGuard } from '../hooks/use-storage-health';
 import { useUserCapabilities } from '../hooks/use-user-capabilities';
+import { useReturnStoredValueSales } from '../pos/checkout/payments/stored-value/use-return-stored-value-sales';
 import { useReopenOrder } from './use-reopen-order';
 
 const syncLogger = getLogger(['wcpos', 'orders', 'actions', 'sync']);
@@ -47,6 +48,7 @@ export function useOrderActions(
 	const t = useT();
 	const orderID = useRecordField(order, ({ payload }) => payload.id);
 	const runtime = useQueryRuntime();
+	const returnSales = useReturnStoredValueSales();
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	// Money taken makes any status refundable; checkout's cancel refusal sends the cashier here.
 	// Without refund_woocommerce_pos_sales Refund (`order-modal-refund`) is gone (contract §3).
@@ -96,6 +98,11 @@ export function useOrderActions(
 		// #163 ruling R5: same hazard as the cart's Void — a delete the device
 		// cannot record leaves the order's fate unknowable locally.
 		if (blockIfDegraded('void', { orderId: order.uuid })) return;
+		const returned = await returnSales(order.uuid!, orderID ?? null);
+		if (returned.kind === 'refused') {
+			syncLogger.warn(returned.sentence, { showToast: true, context: { orderId: order.uuid } });
+			return;
+		}
 
 		const receipt = await requestServerDelete(runtime.engine, {
 			collection: 'orders',
@@ -117,7 +124,7 @@ export function useOrderActions(
 			});
 		}
 		onDeleted?.();
-	}, [blockIfDegraded, runtime, order.uuid, t, onDeleted]);
+	}, [blockIfDegraded, returnSales, runtime, order.uuid, orderID, t, onDeleted]);
 
 	return {
 		orderID,
