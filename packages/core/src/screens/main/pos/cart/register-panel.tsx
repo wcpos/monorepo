@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { format as formatDate } from 'date-fns/format';
+import { decode } from 'html-entities';
 import { useObservableSuspense } from 'observable-hooks';
 
 import { AmountFigure } from '@wcpos/components/amount-figure';
@@ -239,7 +240,7 @@ export function RegisterPanel({
 	// Only the description ticks, wherever it is shown; the panel never re-renders on the clock.
 	const describe = (nowMs: number) =>
 		[
-			store.name,
+			store.name && decode(store.name),
 			openedTime &&
 				(session
 					? t('register.open_since', { time: openedTime })

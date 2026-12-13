@@ -1,3 +1,4 @@
+import { decode } from 'html-entities';
 import { useObservable, useObservableState } from 'observable-hooks';
 import { of } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
@@ -48,7 +49,7 @@ export function useStoreLabel(value: unknown): StoreLabel {
 	}
 
 	if (store) {
-		return { id, label: store.name || fallback, document: store };
+		return { id, label: decode(store.name ?? '') || fallback, document: store };
 	}
 
 	return { id, label: fallback, document: undefined };
