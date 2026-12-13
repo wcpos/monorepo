@@ -99,6 +99,7 @@ import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { roundingFee } from '../payments/rounding-fee';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
+import { sayPaymentRecorded, sayPaymentVoided } from '../payments/payment-rows';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
 import { useGatewayPayment } from '../payments/use-gateway-payment';
 import {
@@ -263,8 +264,9 @@ export function useTenderFlow(
 		});
 		return () => subscription.unsubscribe();
 	}, [storeDB, order.uuid]);
-	// While this till's own press is in flight its entry is sent too; that is not unanswered. A
-	// Try again in flight keeps the gate: its keypad is never shown (CodeRabbit 4346454764).
+	// While this till's own press or void is in flight its entry is sent too; that is not
+	// unanswered. A Try again in flight keeps the gate: its keypad is never shown (CodeRabbit
+	// 4346454764).
 	const [pressing, setPressing] = React.useState(false);
 	const unansweredCommand = gated && !pressing;
 	const actor = React.useMemo(
@@ -666,19 +668,7 @@ export function useTenderFlow(
 	const tenderRecorded = React.useCallback(
 		(row: PaymentRow, via?: 'online' | 'offline') => {
 			landedHere.current.add(`recorded ${row.id}`);
-			if (via) {
-				logger.info('Manual payment recorded', {
-					actor,
-					terminal: { operationId: row.id },
-					context: {
-						...orderContext,
-						type: via === 'offline' ? 'payment.recorded-offline' : 'payment.recorded',
-						paymentId: row.id,
-						amount: row.amount,
-						method: row.method_id,
-					},
-				});
-			}
+			if (via) sayPaymentRecorded(row, via, { actor, orderContext });
 			splitting.legRecorded(row);
 		},
 		[actor, orderContext, splitting]
@@ -687,17 +677,7 @@ export function useTenderFlow(
 	const paymentVoided = React.useCallback(
 		(row: PaymentRow) => {
 			landedHere.current.add(`voided ${row.id}`);
-			logger.info('Payment voided', {
-				actor,
-				terminal: { operationId: row.id },
-				context: {
-					...orderContext,
-					type: 'payment.voided',
-					paymentId: row.id,
-					amount: row.amount,
-					method: row.method_id,
-				},
-			});
+			sayPaymentVoided(row, { actor, orderContext });
 		},
 		[actor, orderContext]
 	);
@@ -808,7 +788,13 @@ export function useTenderFlow(
 				notMirrored,
 			};
 			const result = await landAnswer(answer, deps, remainingMinor).finally(
-				() => answer.kind === 'recorded' && tenderRecorded(answer.row, answer.via)
+				// A row made offline wrote its row when journaled: its later answer is the same payment.
+				() =>
+					answer.kind === 'recorded' &&
+					tenderRecorded(
+						answer.row,
+						answer.via === 'online' && answer.row.recorded_offline ? undefined : answer.via
+					)
 			);
 			presentLanded(result);
 		},
@@ -1528,10 +1514,14 @@ export function useTenderFlow(
 				});
 				return false;
 			}
+			// The poster journals the void as sent before it posts: this press, not unanswered.
+			setPressing(true);
 			outcome = await voidPayments(order, paymentIds);
 			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
+		} finally {
+			setPressing(false);
 		}
 		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
 		if ('thrown' in outcome || outcome.kind === 'offline') return false;

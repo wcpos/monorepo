@@ -79,7 +79,7 @@ interface Props {
 	order: EngineRecord<'orders'>;
 }
 
-function createRefundFormSchema(dp: number) {
+function createRefundFormSchema(dp: number, decimalQty: boolean) {
 	const decimalPattern = dp === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{0,${dp}})?$`);
 
 	return z
@@ -93,7 +93,7 @@ function createRefundFormSchema(dp: number) {
 					total: z.string(),
 					total_tax: z.string(),
 					taxes: z.array(z.object({ id: z.number(), total: z.string() })),
-					refund_qty: z.number().int().min(0),
+					refund_qty: decimalQty ? z.number().min(0) : z.number().int().min(0),
 				})
 			),
 			custom_amount: z
@@ -147,6 +147,7 @@ export function RefundOrderForm({ order }: Props) {
 	const router = useRouter();
 	const taxRates = useTaxSettingsOptional();
 	const storeDp = useDocField(store, (value) => value.wc_price_decimals) as number | undefined;
+	const decimalQty = useDocField(store, (value) => value.decimal_qty) === true;
 	const taxDisplayCart = useDocField(store, (value) => value.tax_display_cart) as
 		'incl' | 'excl' | undefined;
 	const displayTax: 'incl' | 'excl' = taxDisplayCart === 'excl' ? 'excl' : 'incl';
@@ -182,7 +183,10 @@ export function RefundOrderForm({ order }: Props) {
 		return normalizeRefundDetails(Array.isArray(refunds) ? refunds : []);
 	}, [refundsFallback]);
 
-	const refundFormSchema = React.useMemo(() => createRefundFormSchema(dp), [dp]);
+	const refundFormSchema = React.useMemo(
+		() => createRefundFormSchema(dp, decimalQty),
+		[dp, decimalQty]
+	);
 	const {
 		gateway,
 		loading: gatewaysLoading,
@@ -420,7 +424,7 @@ export function RefundOrderForm({ order }: Props) {
 			name={`line_items.${index}.refund_qty`}
 			render={({ field: qtyField }) => (
 				<FormAmountField
-					kind="count"
+					kind={decimalQty ? 'quantity' : 'count'}
 					live
 					{...qtyField}
 					disabled={linesLocked}

@@ -1,7 +1,7 @@
 import { combineLatest, defer, map, shareReplay } from 'rxjs';
 
 import type { UserDatabase } from '@wcpos/database';
-import { readLedger } from '@wcpos/order-math';
+import { readCompletions, readLedger } from '@wcpos/order-math';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 
 import { afterBaseline, baselineContains, outsideBaseline } from './baseline';
@@ -32,6 +32,24 @@ type Movements = NonNullable<ObservedValueOf<ReturnType<typeof observeCashMoveme
 type Closures = NonNullable<ObservedValueOf<ReturnType<typeof observeRegisterClosures>>>;
 
 type StoreDB = NonNullable<RegisterStoreDatabase> & { name?: string };
+
+/**
+ * One order's sales in the session, by the store's rule (Session_Figures::facts): each completion
+ * naming the session, or one for a captured leg in it when the order has no completion history.
+ * A voided, cancelled or draft order is no sale.
+ */
+function salesIn(
+	record: { payload: { meta_data?: Parameters<typeof readLedger>[0] } },
+	id: string
+) {
+	const completions = readCompletions(record.payload.meta_data);
+	if (completions.length) return completions.filter(({ session }) => session === id).length;
+	const captured = readLedger(record.payload.meta_data).some(
+		(row) => row.session_id === id && row.status === 'captured'
+	);
+	return captured ? 1 : 0;
+}
+
 export type DrawerContext = {
 	storeDB: StoreDB;
 	userDB: UserDatabase;
@@ -78,6 +96,8 @@ function deriveDrawer(
 	const refusedCash = refusedCashOf(movements);
 	const records = accounting.orders.hits.map(({ record }) => record);
 	const orders = session ? records.filter((record) => isSessionOrder(record, session.id)) : [];
+	const sales = (list: typeof orders) =>
+		list.reduce((sum, record) => sum + (session ? salesIn(record, session.id) : 0), 0);
 	const drawerInput = session
 		? {
 				session,
@@ -144,10 +164,12 @@ function deriveDrawer(
 		salesCount:
 			session?.server_sales_count != null && session.server_expected_at != null
 				? session.server_sales_count +
-					orders.filter((record) =>
-						outsideBaseline(record, session.server_expected_at, serverOrderIds)
-					).length
-				: orders.length,
+					sales(
+						orders.filter((record) =>
+							outsideBaseline(record, session.server_expected_at, serverOrderIds)
+						)
+					)
+				: sales(orders),
 		/** § 4.9 invariant 1: a seeded session's figures are unknown until the server's baseline. */
 		figuresPending:
 			!!session &&
