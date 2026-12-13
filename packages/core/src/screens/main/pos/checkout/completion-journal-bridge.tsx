@@ -3,6 +3,7 @@ import * as React from 'react';
 import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
+import type { PaymentRow } from '@wcpos/order-math';
 import {
 	moneyCommandRecovery,
 	observeResidentOrders,
@@ -49,6 +50,7 @@ import {
 } from '../../../../services/terminal-payments';
 import { useSaleContext } from './hooks/use-sale-context';
 import { raisePaymentRefusal } from './payments/payment-refusal-attention';
+import { sayPaymentRecorded, sayPaymentVoided } from './payments/payment-rows';
 import { completeSale, isSaleComplete, refreshOrderRecord } from './sale-completion';
 
 const logger = getLogger(['wcpos', 'pos', 'checkout']);
@@ -263,6 +265,23 @@ export function SaleCompletionBridge(): null {
 			await resolveCompletionAttempt(storeDB, uuid);
 		};
 		/**
+		 * A record or void the re-send landed writes the row the press writes for it; no toast, as no
+		 * cashier asked. An offline record wrote its row (`payment.recorded-offline`) at the till.
+		 */
+		const sayRecoveredRows = async (uuid: string, answers: ResentCommand[]) => {
+			// The row names the order from the answer when the resident cannot be read.
+			const payload = (await findOrder(uuid).catch(() => null))?.getLatest().payload;
+			for (const { kind, data } of answers) {
+				const row = data.payment as PaymentRow | undefined;
+				if (!row) continue;
+				const orderId = payload?.id ?? row.order_id ?? null;
+				const facts = { actor: current.ctx.actor, orderContext: { orderId, orderUUID: uuid } };
+				const recorded = kind === 'record' || (kind === 'submit' && data.outcome === 'recorded');
+				if (recorded && !row.recorded_offline) sayPaymentRecorded(row, 'online', facts);
+				else if (kind === 'void' && row.status === 'voided') sayPaymentVoided(row, facts);
+			}
+		};
+		/**
 		 * The order has a command awaiting the store's answer: sent, or deferred offline. A
 		 * never-sent crash leftover awaits nothing, so it holds neither an adopted sale nor its
 		 * bounded abandonment; the online recovery drops it.
@@ -274,8 +293,10 @@ export function SaleCompletionBridge(): null {
 			if (current.stopped) return new Map();
 			try {
 				const recovered = await current.recovery.recover();
-				for (const { orderUuid, refused } of recovered)
+				for (const { orderUuid, refused, answers } of recovered) {
 					if (refused) await raiseRefusal(orderUuid, refused).catch(() => undefined);
+					await sayRecoveredRows(orderUuid, answers).catch(() => undefined);
+				}
 				return new Map(
 					recovered
 						.filter(({ answers }) => answers.length > 0)
