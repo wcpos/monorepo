@@ -187,9 +187,11 @@ it.each(['center', 'left', 'right', 'bottom', 'page'] as OverlayPresentation[])(
 				enabled: !bottom,
 				className: bottom
 					? 'max-w-full max-h-[92%] w-full'
-					: fullHeight
-						? 'max-w-full h-full max-h-full'
-						: 'max-w-full max-h-full',
+					: presentation === 'page'
+						? 'max-w-full h-full w-full max-h-full'
+						: fullHeight
+							? 'max-w-full h-full max-h-full'
+							: 'max-w-full max-h-full',
 				pointerEvents: 'box-none',
 			})
 		);
@@ -206,9 +208,31 @@ it.each(['center', 'left', 'right', 'bottom', 'page'] as OverlayPresentation[])(
 			expect.arrayContaining(['max-h-full', 'max-w-full'])
 		);
 		expect(panel.className?.split(' ').includes('h-full')).toBe(fullHeight);
+		expect(panel.className?.split(' ').includes('w-full')).toBe(presentation === 'page' || bottom);
 		expect(screen.getByTestId('probe')).toHaveAttribute('data-defer', 'false');
 	}
 );
+
+it('gives a phone page the window width on both native wrappers', () => {
+	const { rerender } = render(
+		<OverlayShell presentation="page" open Scrim={Pressable}>
+			<View />
+		</OverlayShell>
+	);
+	const keyboard = mockViews.find((props) => 'behavior' in props);
+	expect(keyboard?.className?.split(' ')).toEqual(expect.arrayContaining(['w-full', 'h-full']));
+	expect(mockAnimatedViews.at(-1)?.className?.split(' ')).toEqual(
+		expect.arrayContaining(['w-full', 'h-full'])
+	);
+	rerender(
+		<OverlayShell presentation="right" open Scrim={Pressable}>
+			<View />
+		</OverlayShell>
+	);
+	const rightKeyboard = mockViews.filter((props) => 'behavior' in props).at(-1);
+	expect(rightKeyboard?.className?.split(' ')).not.toContain('w-full');
+	expect(mockAnimatedViews.at(-1)?.className?.split(' ')).not.toContain('w-full');
+});
 
 it("turns a bottom sheet's keyboard wrapper on only while the keyboard is up", () => {
 	// Hidden: the it.each above pins it off (`enabled: !bottom`).

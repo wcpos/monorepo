@@ -717,6 +717,8 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 					'max-w-full',
 					fullHeight && 'h-full',
 					fill && 'h-full w-full',
+					// A w-full phone page needs window-wide wrappers or it sizes to content (Android emulator, 2026-12-13: 393 of 1080 px).
+					presentation === 'page' && 'w-full',
 					presentation === 'bottom' ? cn(SHEET_CAP.box, 'w-full') : 'max-h-full'
 				)}
 			>
@@ -732,6 +734,7 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 						'max-h-full max-w-full',
 						fullHeight && 'h-full',
 						fill && 'h-full w-full',
+						presentation === 'page' && 'w-full',
 						presentation === 'bottom' && 'w-full'
 					)}
 				>
