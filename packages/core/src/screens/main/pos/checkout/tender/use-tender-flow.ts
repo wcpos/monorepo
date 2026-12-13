@@ -698,11 +698,23 @@ export function useTenderFlow(
 	 * this tender did not send, or another till does. Its split follows, as after its own (no
 	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
 	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
-	 * share or pick the cashier entered is theirs: only an untouched entry is re-planned.
+	 * share or pick the cashier entered is theirs: an outside landing re-plans only if the entry is
+	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166).
 	 */
 	const seenLive = React.useRef(liveRows);
-	// Read after the sweep's await: the cashier may have typed meanwhile (Codex on #4166).
-	const untouchedNow = React.useRef(true);
+	const entryNow = React.useRef({ state, picked });
+	React.useLayoutEffect(() => {
+		entryNow.current = { state, picked };
+	});
+	const untouchedEntry = React.useCallback(() => {
+		const { state: entry, picked: picks } = entryNow.current;
+		return (
+			!entry.entryDirty &&
+			entry.extraMinor === null &&
+			entry.entryMode === 'money' &&
+			Object.keys(picks).length === 0
+		);
+	}, []);
 	React.useEffect(() => {
 		const before = seenLive.current;
 		seenLive.current = liveRows;
@@ -719,11 +731,7 @@ export function useTenderFlow(
 				row.capture_mode === 'manual' &&
 				!before.some(({ id }) => id === row.id)
 		);
-		const untouched =
-			!state.entryDirty &&
-			state.extraMinor === null &&
-			state.entryMode === 'money' &&
-			Object.keys(picked).length === 0;
+		const untouched = untouchedEntry();
 		if (voided.length === 0 && added.length === 0) return;
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
@@ -731,8 +739,9 @@ export function useTenderFlow(
 				await sweepDeadRounding(storeDB, order, dp, (changes) =>
 					recordLedger(order, changes)
 				).catch(() => undefined);
-			if (!untouched || !untouchedNow.current) return;
-			for (const { id } of voided) await splitting.legVoided(id);
+			if (!untouched) return;
+			for (const { id } of voided) await splitting.legVoided(id, untouchedEntry);
+			if (!untouchedEntry()) return;
 			// Each as it stands now: one voided while the sweep ran is not counted (Codex on #4166).
 			const now = readLedger(order.getLatest().payload.meta_data);
 			for (const { id } of added) {
@@ -740,10 +749,7 @@ export function useTenderFlow(
 				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
 			}
 		})();
-	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, state, picked]);
-	React.useEffect(() => {
-		untouchedNow.current = !state.entryDirty && Object.keys(picked).length === 0;
-	}, [state.entryDirty, picked]);
+	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, untouchedEntry]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(

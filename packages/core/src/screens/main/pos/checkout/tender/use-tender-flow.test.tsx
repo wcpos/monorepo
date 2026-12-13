@@ -2624,6 +2624,62 @@ describe('useTenderFlow', () => {
 			});
 			expect(result.current.state.entryMinor).toBe(500);
 		});
+
+		// CodeRabbit on #4166: the entry is judged when the re-plan runs, after the void's stamp.
+		it('units picked while an outside void is stamped stay picked', async () => {
+			let release!: () => void;
+			mockLocalPatch.mockImplementationOnce(
+				() => new Promise((resolve) => (release = () => resolve({ document: order })))
+			);
+			mockPayload = {
+				id: 42,
+				total: '18.00',
+				meta_data: withLedger([], [leg]),
+				line_items: [{ id: 1, name: 'Lemonade', quantity: 4, total: '18.00' }],
+			};
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			act(() => result.current.commands.dispatch({ type: 'pick-units', lineId: 1, units: 1 }));
+			await act(async () => release());
+			expect(result.current.figures.pickedMinor).toBe(450);
+		});
+
+		// CodeRabbit on #4166: a percent share or "+ amount" is an entry the cashier made.
+		it.each([
+			[
+				'a percent share',
+				{ type: 'set-entry-mode', mode: 'percent' } as const,
+				'entryMode',
+				'percent',
+			],
+			['"+ amount"', { type: 'arm-extra' } as const, 'extraMinor', 0],
+		] as const)(
+			'%s switched on while an outside void is swept is kept',
+			async (_, action, field, value) => {
+				const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+				let release!: (ids: Set<string>) => void;
+				readJournaledRecordIds.mockImplementationOnce(
+					() => new Promise<Set<string>>((resolve) => (release = resolve))
+				);
+				mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+				const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+				act(() => result.current.commands.pickMethod('pos_cash'));
+				await act(async () => {
+					mockPayload = {
+						...mockPayload,
+						meta_data: withLedger([], [{ ...leg, status: 'voided' }]),
+					};
+					rerender();
+				});
+				act(() => result.current.commands.dispatch(action));
+				await act(async () => release(new Set()));
+				expect(result.current.state[field]).toBe(value);
+			}
+		);
 	});
 
 	it('cancelOnePayment leaves a typed amount alone (CodeRabbit on #3405)', async () => {
