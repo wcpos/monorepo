@@ -1,5 +1,5 @@
 import { QUANTITY_PLACES } from '@wcpos/components/quantity-keypad/reducer';
-import { netRefundable, type PaymentRow } from '@wcpos/order-math';
+import { fromMinor, netRefundable, type PaymentRow, toMinor } from '@wcpos/order-math';
 import { roundHalfUp } from '@wcpos/order-math/internal';
 
 interface LineItemInput {
@@ -77,6 +77,35 @@ export function calculateRefundTotal(input: {
 	}
 
 	return roundHalfUp(total, dp).toFixed(dp);
+}
+
+/**
+ * The refund's amount: the lines and the custom amount, plus, when every remaining unit of every
+ * line is selected on an order carrying the cash-rounding fee, the rounding still unrefunded, so a
+ * full refund returns the cash taken. That share is the gap between the goods and what is still
+ * refundable, and only when the rounding fee explains it (same sign, no larger); otherwise, as on
+ * an order without the fee, the goods alone. A custom amount is the cashier's own figure, so it
+ * takes no share. The refund's line items stay the goods: WooCommerce settles the order on the amount.
+ */
+export function computeRefundAmount(input: {
+	lineItems: { refund_qty: number; remaining_quantity: number }[];
+	lineItemRefunds: LineItemRefund[];
+	customAmount: string;
+	maxRefundable: number;
+	/** The order's cash-rounding fee total, when it carries one. */
+	roundingFee?: string;
+	dp?: number;
+}): string {
+	const { lineItems, lineItemRefunds, customAmount, maxRefundable, roundingFee, dp = 2 } = input;
+	const total = calculateRefundTotal({ lineItemRefunds, customAmount, dp });
+	const feeMinor = toMinor(roundingFee, dp);
+	const everyUnit =
+		lineItems.some((item) => item.remaining_quantity > 0) &&
+		lineItems.every((item) => item.refund_qty === item.remaining_quantity);
+	if (feeMinor === 0 || !everyUnit || toMinor(customAmount, dp) !== 0) return total;
+	const gapMinor = toMinor(maxRefundable, dp) - toMinor(total, dp);
+	const explained = gapMinor * feeMinor > 0 && Math.abs(gapMinor) <= Math.abs(feeMinor);
+	return explained ? fromMinor(toMinor(total, dp) + gapMinor, dp) : total;
 }
 
 export function formatLineItemRefundWithTax(

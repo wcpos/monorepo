@@ -5,6 +5,7 @@ import {
 	calculateLineItemRefund,
 	calculateRefundTotal,
 	computeMaxRefundable,
+	computeRefundAmount,
 	computeRemainingRefundQuantity,
 	formatRefundUnitPrice,
 } from './calculate-refund';
@@ -498,5 +499,66 @@ describe('computeRemainingRefundQuantity', () => {
 				refunds: [{ line_items: [{ id: 999, item_id: 123, quantity: 1 }] }],
 			})
 		).toBe(1);
+	});
+});
+
+describe('computeRefundAmount', () => {
+	const item = (total: string, refundQty = 1, remaining = 1) => ({
+		line: { refund_qty: refundQty, remaining_quantity: remaining },
+		refund: { refund_total: refundQty ? total : '0.00', refund_tax: [] },
+	});
+	const amount = (
+		items: ReturnType<typeof item>[],
+		maxRefundable: number,
+		roundingFee?: string,
+		customAmount = ''
+	) =>
+		computeRefundAmount({
+			lineItems: items.map((i) => i.line),
+			lineItemRefunds: items.map((i) => i.refund),
+			customAmount,
+			maxRefundable,
+			roundingFee,
+			dp: 2,
+		});
+
+	it('a full refund of a rounded-up cash sale returns the rounding with the goods', () => {
+		expect(amount([item('10.03')], 10.05, '0.02')).toBe('10.05');
+	});
+
+	it('a full refund of a rounded-down cash sale returns what was taken', () => {
+		expect(amount([item('10.02')], 10, '-0.02')).toBe('10.00');
+	});
+
+	it('a partial refund stays the goods amount', () => {
+		expect(amount([item('5.01'), item('5.02', 0)], 10.05, '0.02')).toBe('5.01');
+	});
+
+	it('the last line of a partly refunded rounded sale carries the rounding', () => {
+		expect(amount([item('5.01', 0, 0), item('5.02')], 5.04, '0.02')).toBe('5.04');
+		expect(amount([item('5.01', 0, 0), item('5.01')], 4.99, '-0.02')).toBe('4.99');
+	});
+
+	it('an order without a rounding fee refunds the goods, as before', () => {
+		expect(amount([item('10.03')], 10.05)).toBe('10.03');
+		expect(amount([item('10.03')], 10.05, '0.00')).toBe('10.03');
+	});
+
+	it('a gap the rounding fee does not explain is left as before', () => {
+		// An earlier custom-amount refund, or a rounding already returned.
+		expect(amount([item('10.03')], 5.05, '0.02')).toBe('10.03');
+		expect(amount([item('10.03')], 10.03, '0.02')).toBe('10.03');
+		expect(amount([item('10.03')], 10.1, '0.02')).toBe('10.03');
+		expect(amount([item('10.02')], 10.04, '-0.02')).toBe('10.02');
+	});
+
+	it('nothing selected refunds nothing, and a custom amount adds on top', () => {
+		expect(amount([item('10.03', 0)], 10.05, '0.02')).toBe('0.00');
+		expect(amount([item('10.03', 0)], 10.05, '0.02', '1.00')).toBe('1.00');
+	});
+
+	it('a custom amount typed beside every item is the cashier’s amount, as before', () => {
+		expect(amount([item('10.03')], 10.05, '0.02', '0.01')).toBe('10.04');
+		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.03');
 	});
 });
