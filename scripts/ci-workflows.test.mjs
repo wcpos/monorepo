@@ -2521,11 +2521,8 @@ test('the native iOS job allows 90 minutes, so a slow runner that passes every f
 test('the shared-store queue stays removed', () => {
 	// A queue JOB that held the whole store for a run stays removed: the
 	// 2026-08-12 → 2026-08-18 one starved every merge gate under a 40-, then
-	// 70-minute poll (#1265). Since 2026-11-13 the shards queue instead: dev-pro
-	// hit pm.max_children=32 58 times in one day whenever two or more web E2E
-	// runs overlapped, so each shard now queues per lane and shard index
-	// through `concurrency.queue: max` (pinned in the main-lane test below).
-	// These pins are the tripwire that keeps a whole-run queue job out.
+	// 70-minute poll (#1265). No cross-run queue, turnstile or slot group for
+	// shards (ruled 2026-11-27); whole runs queue in e2e-setup (#3848).
 	const workflow = readWorkflow('deploy.yml');
 
 	assert.ok(!('queue' in workflow.jobs), 'deploy.yml grew a queue job again');
@@ -2541,9 +2538,8 @@ test('the shared-store queue stays removed', () => {
 	assert.ok(!('QUEUE_RESULT' in gate.steps[0].env), 'e2e-gate re-grew QUEUE_RESULT');
 	assert.doesNotMatch(gate.steps[0].run, /QUEUE_RESULT/);
 
-	// Queued runs pipeline shard by shard instead of holding the store whole,
-	// so the merge gate must out-wait the runs ahead of it: 480 × 30s = 240 min,
-	// sized for four queued runs. A gate must wait, not go red and need a rerun.
+	// Whole runs queue in e2e-setup, so the merge gate must out-wait the runs ahead of it:
+	// 480 × 30s = 240 min, sized for four queued runs. A gate must wait, not go red and need a rerun.
 	const mergeGate = readWorkflow('merge-gate.yml');
 	const gateStep = mergeGate.jobs['merge-gate'].steps.find(
 		({ name }) => name === 'Evaluate merge policy'
@@ -2551,40 +2547,12 @@ test('the shared-store queue stays removed', () => {
 	assert.equal(gateStep.env.MERGE_GATE_MAX_ATTEMPTS, '480');
 });
 
-test('main-lane web E2E shards queue across runs per dev store', () => {
-	const { concurrency } = readWorkflow('deploy.yml').jobs.e2e;
-	assert.equal(concurrency.queue, 'max');
-	assert.equal(concurrency['cancel-in-progress'], false);
-	assert.ok(
-		concurrency.group.includes(
-			"format('e2e-store-{0}-slot-{1}', needs.changes.outputs.lane, fromJSON('[0,1,2,3,3,2,1]')[matrix.shardIndex])"
-		)
-	);
-	assert.match(concurrency.group, /github\.event_name == 'schedule'/);
-	assert.match(concurrency.group, /inputs\.quarantine_only/);
-	assert.match(concurrency.group, /needs\.changes\.outputs\.lane == ''/);
-});
-
-test('main-lane web E2E shards queue in three store slots, paired 1+6, 2+5, 3+4', () => {
-	// Desk ruling 2026-11-18: at most 3 shards per dev store across all runs.
-	// The slot comes from an index into a literal array, never a matrix
-	// `include`, which would add stray jobs to a one-shard narrowed run.
+test('web E2E shards never queue across runs in concurrency slots (ruled 2026-11-27)', () => {
 	const { concurrency, strategy } = readWorkflow('deploy.yml').jobs.e2e;
-	assert.ok(concurrency.group.includes('e2e-store-{0}-slot-{1}'));
-	assert.ok(!concurrency.group.includes('e2e-store-{0}-shard-{1}'));
-	const slotsLiteral = concurrency.group.match(/fromJSON\('(\[[^']*\])'\)\[matrix\.shardIndex\]/);
-	assert.ok(slotsLiteral, 'the slot index into a literal array is gone');
-	const slots = JSON.parse(slotsLiteral[1]);
-	const slotOf = Object.fromEntries([1, 2, 3, 4, 5, 6].map((shard) => [shard, slots[shard]]));
-	assert.deepEqual(slotOf, { 1: 1, 6: 1, 2: 2, 5: 2, 3: 3, 4: 3 });
+	const raw = readFileSync(path.join(ROOT, '.github', 'workflows', 'deploy.yml'), 'utf8');
+	assert.equal(concurrency, undefined);
+	assert.doesNotMatch(raw, /e2e-store-\{0\}-(slot|shard)-\{1\}/);
 	assert.ok(!('include' in strategy.matrix), 'a matrix include adds stray jobs to narrowed runs');
-	assert.equal(concurrency['cancel-in-progress'], false);
-	assert.equal(concurrency.queue, 'max');
-
-	const gateStep = readWorkflow('merge-gate.yml').jobs['merge-gate'].steps.find(
-		({ name }) => name === 'Evaluate merge policy'
-	);
-	assert.equal(gateStep.env.MERGE_GATE_MAX_ATTEMPTS, '480');
 });
 
 test('main web E2E tests its own production deploy, never the alias', () => {
@@ -3021,8 +2989,7 @@ test('both workflows push only on main, so the queue scan may skip push runs', (
 
 test('the dev-next queue never uses concurrency groups or serialises web shards', () => {
 	const deploy = readWorkflow('deploy.yml');
-	assert.match(deploy.jobs.e2e.concurrency.group, /matrix\.shardIndex/);
-	assert.match(deploy.jobs.e2e.concurrency.group, /github\.run_id/);
+	assert.equal(deploy.jobs.e2e.concurrency, undefined);
 	for (const workflow of [deploy, readWorkflow('e2e-native.yml')]) {
 		for (const { concurrency } of [workflow, ...Object.values(workflow.jobs)]) {
 			if (concurrency) assert.doesNotMatch(concurrency.group, /dev-next|devnext|next-store|queue/i);
@@ -3165,7 +3132,6 @@ test('the deploy concurrency contract isolates stale rerun attempts', () => {
 		assert.match(concurrency.group, /github\.ref == 'refs\/heads\/main'/);
 		assert.equal(concurrency['cancel-in-progress'], true);
 	}
-	assert.match(workflow.jobs.e2e.concurrency.group, /matrix\.shardIndex/);
 	// The deploy job serialises on main and is never cancelled in flight.
 	const deployConcurrency = workflow.jobs.deploy.concurrency;
 	assert.ok(deployConcurrency, 'deploy must serialise on main');
@@ -3546,7 +3512,7 @@ test('the weekly quarantine-only run (#2284) tests main in one shard and reports
 	}
 	// Schedules run from the default branch and test it: no checkout pin (until #3192 they pinned
 	// `next`; #3218 deleted it until the GA re-cut), a preview deploy, and none of main's groups,
-	// for the schedule AND a quarantine-only dispatch, which now also runs on main (e2e's own queue guards: the main-lane queue test).
+	// for the schedule AND a quarantine-only dispatch, which now also runs on main.
 	for (const job of ['deploy', 'e2e', 'quarantine-report']) {
 		const checkout = workflow.jobs[job].steps.find(({ uses }) => uses?.includes('checkout@'));
 		assert.equal(checkout.with?.ref, undefined, job);
