@@ -21,7 +21,7 @@ import { useReceiptDocument } from '../../screens/main/receipt/use-receipt-docum
 import { useResolvedPrinter } from '../../screens/main/receipt/hooks/use-resolved-printer';
 
 // Existing register-report printer selection, shared by the till and Reports.
-const REPORT_TEMPLATE = { id: 'register-session', output_type: 'escpos', paper_width: null };
+export const REPORT_TEMPLATE = { id: 'register-session', output_type: 'escpos', paper_width: null };
 
 export function useSessionReport(
 	closure?: ReadonlyClosureDocument | null,
