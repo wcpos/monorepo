@@ -264,15 +264,19 @@ export function splitCommands(deps: SplitDeps) {
 		 * A voided payment's units are unpaid again. An untouched entry follows the balance and the
 		 * surviving legs (Greptile on #3405); an amount the cashier typed stays theirs (CodeRabbit).
 		 */
-		async legVoided(paymentId: string) {
+		async legVoided(paymentId: string, replans = () => !state.entryDirty) {
 			const { [paymentId]: _dropped, ...kept } =
 				getCheckoutModeSnapshot().allocations.get(uuid) ?? {};
 			setAllocations(uuid, kept);
-			const latest = readLedger(order.getLatest().payload.meta_data).map((candidate) =>
-				candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
-			);
-			await stamp(latest);
-			if (!state.entryDirty) replan(latest, balanceOf(latest));
+			const ledger = () =>
+				readLedger(order.getLatest().payload.meta_data).map((candidate) =>
+					candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
+				);
+			await stamp(ledger());
+			// Read again: a payment can land while the stamp is written (Codex on #4166).
+			const latest = ledger();
+			// Asked after the stamp: an outside landing's entry may be touched meanwhile (CodeRabbit).
+			if (replans()) replan(latest, balanceOf(latest));
 		},
 	};
 }
