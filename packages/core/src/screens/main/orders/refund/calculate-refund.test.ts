@@ -555,6 +555,10 @@ describe('computeRefundAmount', () => {
 	it('nothing selected refunds nothing, and a custom amount adds on top', () => {
 		expect(amount([item('10.03', 0)], 10.05, '0.02')).toBe('0.00');
 		expect(amount([item('10.03', 0)], 10.05, '0.02', '1.00')).toBe('1.00');
-		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.05');
+	});
+
+	it('a custom amount typed beside every item is the cashier’s amount, as before', () => {
+		expect(amount([item('10.03')], 10.05, '0.02', '0.01')).toBe('10.04');
+		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.03');
 	});
 });
