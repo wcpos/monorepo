@@ -1248,6 +1248,51 @@ describe('RefundOrderForm', () => {
 				await refunds('10.05', [posted(81, '10.03')]);
 			});
 
+			it('a provider refusal stops offering cash once the rounding share moves', async () => {
+				const refused = {
+					response: {
+						status: 422,
+						data: {
+							code: 'wcpos_refund_refused',
+							message: 'Declined.',
+							data: { status: 422, reason: 'provider_refused' },
+						},
+					},
+				};
+				const refund = jest.fn().mockRejectedValueOnce(refused);
+				mockUseRefundMutation.mockReturnValue(refund);
+				let refundRows: object[] = [];
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? supportedGateway
+							: { data: refundRows, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				const rounded = (refunds: object[]) =>
+					sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+						payment_method: order.payment_method,
+						refunds,
+					});
+				const { rerender } = render(<RefundOrderForm order={rounded([])} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_original:€10.05');
+				fireEvent.click(processButton());
+				await act(async () => {
+					fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				});
+				expect(screen.getByTestId('refund-provider-refused')).toBeInTheDocument();
+
+				// Another register refunds 0.01 by amount: the same selection now refunds 10.04.
+				refundRows = [{ id: 9, total: '-0.01', line_items: [] }];
+				rerender(<RefundOrderForm order={rounded([{ id: 9, total: '-0.01' }])} />);
+				await labelReads('orders.submit_refund_original:€10.04');
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+			});
+
 			it('another fee is not rounding: every item refunds the item amount, as before', async () => {
 				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02', null)])} />);
 				await select(0);

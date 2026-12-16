@@ -165,6 +165,7 @@ export function RefundOrderForm({ order }: Props) {
 		title: string;
 		customAmount: string;
 		quantities: string;
+		amount: string;
 	} | null>(null);
 	const orderData = useRecordField(order, (record) => record.payload);
 	const [refundDetails, setRefundDetails] = React.useState<RefundDetail[]>(() =>
@@ -453,14 +454,6 @@ export function RefundOrderForm({ order }: Props) {
 		control: form.control,
 		name: 'refund_destination',
 	});
-	// The notice promises the same amount, so show it only while the form holds what was refused.
-	const refusalNotice =
-		providerRefusal !== null &&
-		providerRefusal.customAmount === (watchedCustomAmount || '') &&
-		providerRefusal.quantities === watchedLineItems.map((item) => item.refund_qty).join(',')
-			? providerRefusal.title
-			: null;
-
 	const lineItemRefunds = React.useMemo(() => {
 		return watchedLineItems.map((item) =>
 			calculateLineItemRefund({
@@ -482,6 +475,15 @@ export function RefundOrderForm({ order }: Props) {
 		dp,
 	});
 
+	// The notice promises the same amount, so show it only while the form holds what was refused;
+	// the refundable balance can move the amount (the rounding share) under the same entries.
+	const refusalNotice =
+		providerRefusal !== null &&
+		providerRefusal.customAmount === (watchedCustomAmount || '') &&
+		providerRefusal.quantities === watchedLineItems.map((item) => item.refund_qty).join(',') &&
+		providerRefusal.amount === refundTotal
+			? providerRefusal.title
+			: null;
 	const refundTotalNum = parseFloat(refundTotal);
 	const formattedRefundTotal = format(refundTotalNum);
 	const isValid = !refundDetailsLoading && refundTotalNum > 0 && refundTotalNum <= maxRefundable;
@@ -531,6 +533,7 @@ export function RefundOrderForm({ order }: Props) {
 		setConfirmOpen(false);
 		setLoading(true);
 		const values = form.getValues();
+		let freshRefundTotal = '';
 
 		try {
 			const freshLineItemRefunds = values.line_items.map((item) =>
@@ -543,7 +546,7 @@ export function RefundOrderForm({ order }: Props) {
 				})
 			);
 
-			const freshRefundTotal = computeRefundAmount({
+			freshRefundTotal = computeRefundAmount({
 				lineItems: values.line_items,
 				lineItemRefunds: freshLineItemRefunds,
 				customAmount: values.custom_amount || '',
@@ -601,6 +604,7 @@ export function RefundOrderForm({ order }: Props) {
 					title: report.title,
 					customAmount: values.custom_amount || '',
 					quantities: values.line_items.map((item) => item.refund_qty).join(','),
+					amount: freshRefundTotal,
 				});
 			const options = {
 				showToast: true,
