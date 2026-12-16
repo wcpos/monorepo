@@ -9,7 +9,7 @@ import {
 describe('stores schema', () => {
 	it('defaults scale to auto', () => {
 		expect(storesLiteral.properties.scale.default).toBe('auto');
-		expect(storesLiteral.version).toBe(2);
+		expect(storesLiteral.version).toBe(3);
 	});
 
 	it('reads an unset icon family as auto', () => {
@@ -20,7 +20,7 @@ describe('stores schema', () => {
 			'phosphor',
 		]);
 		expect(storesLiteral.properties.icons.default).toBe('auto');
-		expect(storesLiteral.version).toBe(2);
+		expect(storesLiteral.version).toBe(3);
 	});
 
 	// The type set beside the icon family: version 1 added it with a pass-through migration (#3205).
@@ -34,7 +34,7 @@ describe('stores schema', () => {
 			'manrope',
 		]);
 		expect(storesLiteral.properties.fonts.default).toBe('auto');
-		expect(storesLiteral.version).toBe(2);
+		expect(storesLiteral.version).toBe(3);
 	});
 
 	it('defaults decimal quantities off and syncs the server setting', () => {
@@ -45,7 +45,7 @@ describe('stores schema', () => {
 			default: false,
 		});
 		expect(AUTO_SYNCED_STORE_FIELDS).toContain('decimal_qty');
-		expect(storesLiteral.version).toBe(2);
+		expect(storesLiteral.version).toBe(3);
 	});
 
 	// Settings > Tax lets the till pick how tax is based and how prices and tax

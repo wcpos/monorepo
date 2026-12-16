@@ -19,20 +19,25 @@ type Props = {
 };
 
 /**
- * The Quick Discounts setting is the price keypad's own key row (Paul 2026-10-29, board B): one
+ * The Quick Discounts setting uses the price keypad's own keys (Paul 2026-10-29, board B): one
  * slot per quick key, each reading the key as the cashier sees it and growing into the percent
  * keypad (native: the typed field, decision 16). Slot order is key order; a typed 0 empties a
  * slot, and the blanks are dropped from what is written.
  */
 export function QuickDiscountKeys({ value, onChange, label, testID }: Props) {
 	const t = useT();
-	const [refused, setRefused] = React.useState(false);
-	const slots = ensureNumberArray(value ?? []).slice(0, QUICK_KEYS);
-	const description = refused
-		? t('pos_cart.discount_percent_invalid')
-		: slots.length
-			? t('pos_cart.quick_discounts_help')
-			: t('pos_cart.quick_discounts_none');
+	const [refused, setRefused] = React.useState<'range' | 'duplicate'>();
+	const slots = [...new Set(ensureNumberArray(value ?? []))]
+		.sort((left, right) => left - right)
+		.slice(0, QUICK_KEYS);
+	let description =
+		slots.length === QUICK_KEYS
+			? t('pos_cart.quick_discounts_full')
+			: slots.length
+				? t('pos_cart.quick_discounts_help')
+				: t('pos_cart.quick_discounts_none');
+	if (refused === 'range') description = t('pos_cart.discount_percent_invalid');
+	if (refused === 'duplicate') description = t('pos_cart.quick_discount_duplicate');
 	const first = React.useRef<AmountFieldHandle>(null);
 	const toggle = () => (first.current?.isFocused() ? first.current.blur() : first.current?.focus());
 	const { itemNativeID, labelNativeID, ariaProps } = useFormControlAria({
@@ -42,14 +47,19 @@ export function QuickDiscountKeys({ value, onChange, label, testID }: Props) {
 	});
 
 	const write = (index: number, next: number | undefined) => {
-		const keys = Array.from({ length: QUICK_KEYS }, (_, i) => (i === index ? next : slots[i]));
-		setRefused(false);
-		onChange(keys.filter((key): key is number => key !== undefined));
+		const keys = slots.filter((_, position) => position !== index);
+		if (next !== undefined) keys.push(next);
+		setRefused(undefined);
+		onChange(keys.sort((left, right) => left - right));
 	};
 	// The keypad types no minus, but native's typed field can.
 	const commit = (index: number) => (next: number) => {
 		if (next < 0 || next > 100) {
-			setRefused(true);
+			setRefused('range');
+			return false;
+		}
+		if (slots.some((key, position) => position !== index && key === next)) {
+			setRefused('duplicate');
 			return false;
 		}
 		write(index, next);
@@ -60,19 +70,27 @@ export function QuickDiscountKeys({ value, onChange, label, testID }: Props) {
 			<FormLabel nativeID={labelNativeID} onPress={toggle}>
 				{label}
 			</FormLabel>
-			<View className="border-border bg-card h-12 flex-row overflow-hidden rounded-lg border">
-				{Array.from({ length: QUICK_KEYS }, (_, i) => (
-					<View key={i} className={cn('flex-1', i > 0 && 'border-border border-l')}>
+			<View className="border-border bg-card flex-row flex-wrap overflow-hidden rounded-lg border">
+				{Array.from({ length: Math.min(slots.length + 1, QUICK_KEYS) }, (_, i) => (
+					<View
+						key={i}
+						className={cn(
+							'border-border h-12 w-1/4',
+							i % 4 !== 0 && 'border-l',
+							i >= 4 && 'border-t'
+						)}
+					>
 						<AmountField
 							ref={i === 0 ? first : undefined}
 							{...ariaProps}
-							aria-invalid={refused}
+							aria-invalid={!!refused}
 							kind="percent"
 							look="key"
 							value={slots[i]}
+							placeholder={i === slots.length ? '+' : undefined}
 							onCommit={commit(i)}
 							onRemove={() => write(i, undefined)}
-							testID={testID && `${testID}-${i}`}
+							testID={testID && `${testID}-${i === slots.length ? 'add' : i}`}
 						/>
 					</View>
 				))}

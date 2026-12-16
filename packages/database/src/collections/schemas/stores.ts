@@ -1,6 +1,6 @@
 export const storesLiteral = {
 	title: 'WCPOS Store schema',
-	version: 2,
+	version: 3,
 	description: 'WooCommerce POS Store',
 	type: 'object',
 	primaryKey: 'localID',
@@ -690,7 +690,8 @@ export const storesLiteral = {
 			description: "The store's quick discount keys, in percent.",
 			type: 'array',
 			items: { type: 'number' },
-			maxItems: 3,
+			// Matches the Free plugin's Checkout_Section::MAX_QUICK_DISCOUNTS.
+			maxItems: 8,
 		},
 		till_locks: {
 			description: 'Till settings the store has locked: true means the store value wins.',

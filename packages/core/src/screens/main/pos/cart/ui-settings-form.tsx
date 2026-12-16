@@ -17,6 +17,7 @@ import { PropertyRow } from '@wcpos/components/property-row';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import { useDocField } from '@wcpos/query';
+import { MAX_QUICK_DISCOUNTS } from '@wcpos/query/user-db';
 
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
@@ -39,7 +40,7 @@ export const schema = z.object({
 	autoShowReceipt: z.boolean(),
 	sortLines: z.enum(['newest_bottom', 'newest_top', 'name', 'price']).optional(),
 	autoPrintReceipt: z.boolean(),
-	quickDiscounts: z.array(z.number()).max(3).optional(),
+	quickDiscounts: z.array(z.number()).max(MAX_QUICK_DISCOUNTS).optional(),
 	...columnsFormSchema.shape,
 });
 

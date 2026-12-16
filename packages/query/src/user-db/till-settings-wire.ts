@@ -26,16 +26,19 @@ export const WIRE_TILL_LOCK_KEYS = {
 } as const;
 
 export type TillSettingLockGroup = keyof typeof WIRE_TILL_LOCK_KEYS;
+/** At most this many quick keys; the components package's QUICK_KEYS and the Free plugin's
+ * Checkout_Section::MAX_QUICK_DISCOUNTS hold the same number. */
+export const MAX_QUICK_DISCOUNTS = 8;
 export interface StoreTillSettings {
 	auto_show_receipt?: boolean;
 	auto_print_receipt?: boolean;
-	quick_discounts?: number[]; // at most 3 finite numbers, 0 < n ≤ 100
+	quick_discounts?: number[]; // at most 8 finite numbers, 0 < n ≤ 100
 }
 export type TillSettingLocks = Partial<Record<TillSettingLockGroup, boolean>>;
 
 const isQuickDiscounts = (value: unknown): value is number[] =>
 	Array.isArray(value) &&
-	value.length <= 3 &&
+	value.length <= MAX_QUICK_DISCOUNTS &&
 	value.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 100);
 
 /**

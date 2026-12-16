@@ -122,9 +122,40 @@ it('seven rows: display, quick keys, three of digits, separator 0 ⌫, ✓; no q
 	expect(screen.queryByTestId('cart-price-discount-5')).toBeNull();
 });
 
-it('draws three quick keys at most', async () => {
+it('draws eight quick keys at most', async () => {
+	await open({ discounts: [5, 10, 15, 20, 25, 30, 35, 40, 45] });
+	expect(screen.queryByTestId('cart-price-discount-45')).toBeNull();
+	expect(screen.getByTestId('cart-price-discount-40')).toBeInTheDocument();
+});
+
+it('four keys or fewer stay one row', async () => {
 	await open({ discounts: [5, 10, 15, 20] });
-	expect(screen.queryByTestId('cart-price-discount-20')).toBeNull();
+	expect(panelNode()!.children).toHaveLength(7);
+	for (const percent of [5, 10, 15, 20]) {
+		expect(screen.getByTestId(`cart-price-discount-${percent}`)).toHaveStyle({ width: '48px' });
+	}
+});
+
+it.each([
+	{ discounts: [5, 10, 15, 20, 25], rows: 8 },
+	{ discounts: [5, 10, 15, 20, 25, 30, 40, 50], rows: 9 },
+])('five to eight keys sit on the digit columns', async ({ discounts, rows }) => {
+	await open({ discounts });
+	expect(panelNode()!.children).toHaveLength(rows);
+	for (const [index, percent] of discounts.entries()) {
+		const key = screen.getByTestId(`cart-price-discount-${percent}`);
+		expect(key).toHaveStyle({ width: index < discounts.length - 2 ? '64px' : '96px' });
+		expect(key.parentElement!.children[index % 3]).toBe(key);
+	}
+	expect(screen.getByTestId('keypad-key-done')).toHaveStyle({ width: '192px' });
+});
+
+it('the seventh key applies its own percent', async () => {
+	await open({ discounts: [5, 10, 15, 20, 25, 30, 40, 50], value: 10 });
+	await press('cart-price-discount-40');
+	expect(shown()).toBe('£6.00');
+	await press('keypad-key-done');
+	expect(onChange).toHaveBeenCalledWith(6);
 });
 
 it('fewer quick keys stretch to fill the row, as ✓ fills its own', async () => {
