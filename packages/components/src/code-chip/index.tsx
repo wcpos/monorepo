@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
-import { cn } from '../lib/utils';
+import { PressableSurface } from '../pressable-surface';
 import { Text } from '../text';
 
 /**
@@ -29,14 +29,15 @@ export function CodeChip({
 	}
 
 	return (
-		<Pressable
+		// A button by its code; the surface washes it a step deeper on press and fine-pointer hover.
+		<PressableSurface
 			testID={testID}
-			accessibilityRole="button"
 			accessibilityLabel={code}
 			onPress={onPress}
-			className={cn(chipClass, 'web:hover:bg-bad/20')}
+			wash="bad"
+			className={chipClass}
 		>
 			{text}
-		</Pressable>
+		</PressableSurface>
 	);
 }

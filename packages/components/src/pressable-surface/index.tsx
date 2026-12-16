@@ -30,6 +30,7 @@ const WASH = {
 	rail: ['active:bg-rail-accent', 'web:hover:bg-rail-accent'],
 	card: ['active:bg-card', 'web:hover:bg-card'],
 	destructive: ['active:bg-destructive/10', 'web:hover:bg-destructive/10'],
+	bad: ['active:bg-bad/20', 'web:hover:bg-bad/20'],
 } as const;
 export type SurfaceWash = keyof typeof WASH | 'none';
 

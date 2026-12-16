@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
 import { cn } from '../lib/utils';
 import { HStack } from '../hstack';
+import { PressableSurface } from '../pressable-surface';
 import { Text } from '../text';
 
 export type StatTone = 'default' | 'good' | 'bad';
@@ -44,15 +45,15 @@ export function Stat({
 	}
 
 	return (
-		<Pressable
+		// A button by its label; the surface gives the accent press wash and its fine-pointer hover.
+		<PressableSurface
 			testID={testID}
-			accessibilityRole="button"
 			accessibilityLabel={label}
 			onPress={onPress}
-			className="web:hover:bg-accent/50 -m-1 rounded-md p-1"
+			className="-m-1 rounded-md p-1"
 		>
 			{body}
-		</Pressable>
+		</PressableSurface>
 	);
 }
 

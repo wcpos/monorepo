@@ -1,15 +1,9 @@
 import * as React from 'react';
-import {
-	type KeyDownEvent,
-	Platform,
-	Pressable,
-	View,
-	type ViewInstance,
-	type ViewProps,
-} from 'react-native';
+import { type KeyDownEvent, Platform, View, type ViewInstance, type ViewProps } from 'react-native';
 
 import { Icon, type IconName } from '../icon';
 import { cn } from '../lib/utils';
+import { PressableSurface } from '../pressable-surface';
 import { Text } from '../text';
 import { TextClassContext } from '../text/context';
 
@@ -98,13 +92,18 @@ export function SegmentedControl({
 			)}
 		>
 			{segments.map((segment, index) => (
-				<Pressable
+				// The surface gives the radio its `aria-checked`, the press wash and its fine-pointer
+				// hover, the disabled dim and Space; the selected segment washes on its own step.
+				<PressableSurface
 					key={segment.value}
 					ref={(node) => {
 						refs.current[segment.value] = node;
 					}}
 					role="radio"
-					aria-checked={segment.value === value}
+					selected={segment.value === value}
+					wash={segment.value === value ? 'selected' : 'accent'}
+					// The haptic confirms a change; pressing the selected segment changes nothing.
+					haptic={segment.value !== value}
 					disabled={!!segment.disabled}
 					tabIndex={segment.value === tabStop ? 0 : -1}
 					testID={segment.testID ?? id(`segment-${segment.value}`)}
@@ -114,14 +113,13 @@ export function SegmentedControl({
 							onKeyDown(event, segment.value),
 					}}
 					className={cn(
-						'min-w-ctl web:hover:bg-accent flex-row items-center justify-center gap-1.5 px-3 py-1.5 active:opacity-70',
+						'min-w-ctl flex-row items-center justify-center gap-1.5 px-3 py-1.5',
 						// Equal shares of a definite width; `hug`: content width on native (basis auto,
 						// shrinking to truncate), where growing segments would take the whole row.
 						hug ? 'web:flex-1 native:shrink native:grow-0' : 'flex-1',
 						index > 0 && 'border-border border-l',
 						// The selected choice is the tinted block (the `--selected` pair, as a Chip's `on`).
-						segment.value === value && 'bg-selected web:hover:bg-selected',
-						segment.disabled && 'opacity-45'
+						segment.value === value && 'bg-selected'
 					)}
 				>
 					<TextClassContext.Provider
@@ -135,7 +133,7 @@ export function SegmentedControl({
 						{segment.icon && <Icon name={segment.icon} />}
 						<Text className="shrink text-center text-base">{segment.label}</Text>
 					</TextClassContext.Provider>
-				</Pressable>
+				</PressableSurface>
 			))}
 		</View>
 	);
