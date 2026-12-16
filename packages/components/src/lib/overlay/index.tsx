@@ -4,6 +4,7 @@ import {
 	BackHandler,
 	findNodeHandle,
 	type GestureResponderEvent,
+	type LayoutChangeEvent,
 	Platform,
 	ScrollView,
 	type StyleProp,
@@ -797,6 +798,31 @@ export type AnchoredOverlayProps = {
 	 */
 	searched?: boolean;
 };
+type Held = { open: boolean; height: number };
+/**
+ * A searched anchored panel's height while it is open: never under the tallest it has been
+ * (owner, 2026-12-16: the panel never jumps mid-search). It used to shrink with its list as the
+ * cashier typed and the primitive re-placed the smaller box: on web Radix flipped a panel that had
+ * opened above its field back below once the short list fitted there, natively the collision
+ * clamp slid it down; the search field moved under the typing either way. Held, a short list
+ * leaves room under its rows. Growth past the room on its side (a longer list, a smaller window)
+ * is still the primitive's to re-place. It closes at that size and opens again at its own.
+ */
+function useHeldHeight(open: boolean, active: boolean, onLayout?: unknown) {
+	const [held, setHeld] = React.useState<Held>({ open, height: 0 });
+	if (held.open !== open) setHeld({ open, height: open ? 0 : held.height });
+	const callerLayout = onLayout as ((event: LayoutChangeEvent) => void) | undefined;
+	const onPanelLayout = React.useCallback(
+		(event: LayoutChangeEvent) => {
+			const { height } = event.nativeEvent.layout;
+			setHeld((now) => (now.open && height > now.height ? { ...now, height } : now));
+			callerLayout?.(event);
+		},
+		[callerLayout]
+	);
+	if (!active) return { onLayout: callerLayout, style: undefined };
+	return { onLayout: onPanelLayout, style: held.height ? { minHeight: held.height } : undefined };
+}
 /**
  * Every menu, select and popover on a trigger: on a phone the bottom sheet, else the primitive's
  * positioned panel (the standards' rule, decided once), with both panels' skin, motion and dismiss.
@@ -817,9 +843,11 @@ export function AnchoredOverlay({
 	const fitted = useTriggerFit(fit);
 	const { height: windowHeight } = useWindowDimensions();
 	const style = position.style as StyleProp<ViewStyle>;
-	const own = searched ? capNativePanel(style) : style;
-	const panelStyle = fitted.style && own ? [fitted.style, own] : (fitted.style ?? own);
 	const phone = useIsPhone();
+	const held = useHeldHeight(open, Boolean(searched) && !phone, position.onLayout);
+	const own = searched ? capNativePanel(style) : style;
+	const sized = [fitted.style, held.style, own].filter(Boolean);
+	const panelStyle = sized.length > 1 ? sized : sized[0];
 	const { height: stripHeight } = useTitleBarStrip();
 	// The primitives' name for Radix's collisionPadding: a menu never slides over the title bar,
 	// whatever else its caller keeps it clear of.
@@ -864,6 +892,7 @@ export function AnchoredOverlay({
 					<anchor.Content
 						{...(collision ? { insets: collision } : null)}
 						{...position}
+						onLayout={held.onLayout}
 						{...(panelStyle ? { style: panelStyle } : null)}
 						testID={testID}
 						className={cn(
