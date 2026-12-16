@@ -3,7 +3,7 @@ import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { act, render } from '@testing-library/react';
-import { useForm, useWatch } from 'react-hook-form';
+import { useController, useForm, useWatch } from 'react-hook-form';
 
 import { useFormChangeHandler } from './use-form-change-handler';
 
@@ -41,6 +41,42 @@ beforeEach(() => {
 
 afterEach(() => {
 	jest.useRealTimers();
+});
+
+type TillValues = { quickDiscounts: number[]; autoShowReceipt: boolean };
+
+function TillHarness({
+	values,
+	onChange,
+	ignoreEcho,
+}: {
+	values: TillValues;
+	onChange: (changes: Partial<TillValues>) => void;
+	ignoreEcho: boolean;
+}) {
+	const form = useForm({ values });
+	const { field } = useController({ control: form.control, name: 'quickDiscounts' });
+	useController({ control: form.control, name: 'autoShowReceipt' });
+	useFormChangeHandler({ form, onChange, debounceMs: 0, ...(ignoreEcho && { values }) });
+	return <button data-testid="edit" onClick={() => field.onChange([5, 10])} />;
+}
+
+it('ignores stored array and boolean echoes only when given the reactive values', async () => {
+	for (const ignoreEcho of [false, true]) {
+		const onChange = jest.fn();
+		const harness = (values: TillValues) => <TillHarness {...{ values, onChange, ignoreEcho }} />;
+		const view = render(harness({ quickDiscounts: [5, 10, 15], autoShowReceipt: false }));
+		const quickDiscounts = [5, 10, 15, 20];
+		await act(async () => view.rerender(harness({ quickDiscounts, autoShowReceipt: false })));
+		await act(async () => view.rerender(harness({ quickDiscounts, autoShowReceipt: true })));
+		expect(onChange).toHaveBeenCalledTimes(ignoreEcho ? 0 : 2);
+		if (ignoreEcho) {
+			await act(async () => view.getByTestId('edit').click());
+			expect(onChange).toHaveBeenCalledTimes(1);
+			expect(onChange).toHaveBeenCalledWith({ quickDiscounts: [5, 10] });
+		}
+		view.unmount();
+	}
 });
 
 it('persists a debounced string change even when the change re-renders the form', async () => {

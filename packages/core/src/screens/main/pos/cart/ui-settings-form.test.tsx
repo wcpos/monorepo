@@ -33,10 +33,14 @@ let mockFormData: Record<string, unknown> = {};
 const mockStore: { till_locks?: Record<string, boolean> } = {};
 const mockPatchUI = jest.fn(async (_changes: Record<string, unknown>) => {});
 let mockOnChange: (changes: Record<string, unknown>) => void = () => {};
+let mockHandlerValues: unknown;
+const mockUseForm = jest.fn((_options: { values: unknown }) => ({ control: {} }));
 
 jest.mock('react-native', () => ({ View: MockPassThrough }));
 jest.mock('@hookform/resolvers/zod', () => ({ zodResolver: () => undefined }));
-jest.mock('react-hook-form', () => ({ useForm: () => ({ control: {} }) }));
+jest.mock('react-hook-form', () => ({
+	useForm: (options: { values: unknown }) => mockUseForm(options),
+}));
 jest.mock('@wcpos/components/form', () => ({
 	Form: MockPassThrough,
 	FormField: ({
@@ -49,8 +53,15 @@ jest.mock('@wcpos/components/form', () => ({
 	FormSegmentedControl: MockLabelled,
 	FormSelect: MockLabelled,
 	FormSwitch: MockSwitch,
-	useFormChangeHandler: ({ onChange }: { onChange: typeof mockOnChange }) => {
+	useFormChangeHandler: ({
+		onChange,
+		values,
+	}: {
+		onChange: typeof mockOnChange;
+		values?: unknown;
+	}) => {
 		mockOnChange = onChange;
+		mockHandlerValues = values;
 		return { flush: async () => true };
 	},
 }));
@@ -161,6 +172,13 @@ describe('store-wide till settings (roadmap#630)', () => {
 			'ownTillSettings.autoShowReceipt': false,
 			autoShowReceipt: false,
 		});
+	});
+
+	it('passes the reactive form values to the change handler', () => {
+		mockFormData = { quickDiscounts: [5, 10, 15] };
+		render(<UISettingsForm />);
+		expect(mockUseForm).toHaveBeenLastCalledWith(expect.objectContaining({ values: mockFormData }));
+		expect(mockHandlerValues).toBe(mockUseForm.mock.lastCall![0].values);
 	});
 
 	it('unlocked rows keep their testIDs', () => {

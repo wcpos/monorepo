@@ -11,6 +11,11 @@ import type { DebouncedFunc } from 'lodash';
 
 interface UseFormChangeHandlerOptions<T extends FieldValues> {
 	form: UseFormReturn<T>;
+	/**
+	 * The object passed to `useForm({ values })`. A named event whose value equals that field in it is the
+	 * reset's echo of the stored value, not an edit: it updates what was last seen and is not written.
+	 */
+	values?: T;
 	/** The write. A returned promise is what `flush()` waits for. */
 	onChange: (changes: Partial<T>) => void | Promise<unknown>;
 	/**
@@ -74,9 +79,15 @@ function isSameValue(a: unknown, b: unknown): boolean {
  */
 export function useFormChangeHandler<T extends FieldValues>({
 	form,
+	values: storedValues,
 	onChange,
 	debounceMs = 300,
 }: UseFormChangeHandlerOptions<T>): { flush: () => Promise<boolean> } {
+	const valuesRef = React.useRef(storedValues);
+	React.useLayoutEffect(() => {
+		valuesRef.current = storedValues;
+	}, [storedValues]);
+
 	const onChangeRef = React.useRef(onChange);
 	React.useEffect(() => {
 		onChangeRef.current = onChange;
@@ -159,6 +170,10 @@ export function useFormChangeHandler<T extends FieldValues>({
 			}
 
 			const value = get(values, name);
+			if (valuesRef.current !== undefined && isSameValue(value, get(valuesRef.current, name))) {
+				set(lastSeen, name, cloneDeep(value));
+				return;
+			}
 			if (isSameValue(value, get(lastSeen, name))) return;
 			set(lastSeen, name, cloneDeep(value));
 			const changes = { [name]: value } as unknown as Partial<T>;
