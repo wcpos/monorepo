@@ -35,12 +35,13 @@ import { VStack } from '@wcpos/components/vstack';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { hasUnverifiedMoney, readLedger } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
+import { roundingFeeAmount } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import {
 	calculateLineItemRefund,
-	calculateRefundTotal,
 	computeMaxRefundable,
+	computeRefundAmount,
 	computeRemainingRefundQuantity,
 	formatLineItemRefundWithTax,
 	formatRefundUnitPrice,
@@ -290,12 +291,18 @@ export function RefundOrderForm({ order }: Props) {
 		return refundDetails.reduce((sum, r) => sum + Math.abs(parseFloat(r.total || '0')), 0);
 	}, [refundDetails]);
 
-	const maxRefundable = computeMaxRefundable(
-		orderData.total || '0',
-		refundDetails,
-		dp,
-		readLedger(orderData.meta_data)
+	const maxRefundable = React.useMemo(
+		() =>
+			computeMaxRefundable(
+				orderData.total || '0',
+				refundDetails,
+				dp,
+				readLedger(orderData.meta_data)
+			),
+		[orderData.total, orderData.meta_data, refundDetails, dp]
 	);
+	// A full refund returns the cash-rounding fee with the goods (computeRefundAmount).
+	const roundingFee = React.useMemo(() => roundingFeeAmount(orderData), [orderData]);
 
 	const initialLineItems = React.useMemo(() => {
 		const quantitiesUnknown = refundDetailsLoading || linesLocked;
@@ -466,13 +473,14 @@ export function RefundOrderForm({ order }: Props) {
 		);
 	}, [watchedLineItems, dp]);
 
-	const refundTotal = React.useMemo(() => {
-		return calculateRefundTotal({
-			lineItemRefunds,
-			customAmount: watchedCustomAmount || '',
-			dp,
-		});
-	}, [lineItemRefunds, watchedCustomAmount, dp]);
+	const refundTotal = computeRefundAmount({
+		lineItems: watchedLineItems,
+		lineItemRefunds,
+		customAmount: watchedCustomAmount || '',
+		maxRefundable,
+		roundingFee,
+		dp,
+	});
 
 	const refundTotalNum = parseFloat(refundTotal);
 	const formattedRefundTotal = format(refundTotalNum);
@@ -535,9 +543,12 @@ export function RefundOrderForm({ order }: Props) {
 				})
 			);
 
-			const freshRefundTotal = calculateRefundTotal({
+			const freshRefundTotal = computeRefundAmount({
+				lineItems: values.line_items,
 				lineItemRefunds: freshLineItemRefunds,
 				customAmount: values.custom_amount || '',
+				maxRefundable,
+				roundingFee,
 				dp,
 			});
 
@@ -631,6 +642,8 @@ export function RefundOrderForm({ order }: Props) {
 		t,
 		dp,
 		format,
+		maxRefundable,
+		roundingFee,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),

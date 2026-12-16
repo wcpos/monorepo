@@ -1128,6 +1128,134 @@ describe('RefundOrderForm', () => {
 			});
 		});
 
+		describe('cash rounding', () => {
+			// The checkout's rounding fee: a posData `rounding` naming the cash row it rounds.
+			const fee = (total: string, rounding: object | null = { payment_ref: 'cash-row' }) => ({
+				id: 90,
+				name: 'Rounding',
+				total,
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify({ rounding }) }],
+			});
+			const line = (id: number, total: string) => ({
+				id,
+				name: `Item ${id}`,
+				quantity: 1,
+				total,
+				total_tax: '0.00',
+				taxes: [],
+			});
+			const sale = (total: string, lines: object[], fees: object[], extra: object = {}) =>
+				({
+					...order,
+					payment_method: 'pos_cash',
+					total,
+					refunds: [],
+					line_items: lines,
+					fee_lines: fees,
+					...extra,
+				}) as never;
+			const history = (data: object[] = []) =>
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			async function select(index: number) {
+				const qty = await screen.findByTestId(`line_items.${index}.refund_qty`);
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '1' } });
+			}
+			async function refunds(amount: string, lineItems: object[]) {
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ amount, lineItems })
+					)
+				);
+			}
+			const posted = (id: number, refund_total: string) =>
+				expect.objectContaining({ id, quantity: 1, refund_total });
+
+			beforeEach(() => history());
+
+			it('order 377537: every item of a rounded-up sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03')]);
+			});
+
+			it('order 377543: every item of a rounded-down sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.00', [line(81, '10.02')], [fee('-0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.00');
+				expect(processButton()).toBeEnabled();
+				await refunds('10.00', [posted(81, '10.02')]);
+			});
+
+			it('a partial refund of a rounded sale stays the item amount', async () => {
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '5.01'), line(82, '5.02')], [fee('0.02')])}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€5.01');
+			});
+
+			it('the last item of a partly refunded rounded sale carries the rounding', async () => {
+				const earlier = [{ id: 7, total: '-5.01', line_items: [{ id: 81, quantity: -1 }] }];
+				history(earlier);
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '5.01'), line(82, '5.02')], [fee('0.02')], {
+							refunds: [{ id: 7, total: '-5.01' }],
+						})}
+					/>
+				);
+				await select(1);
+				await labelReads('orders.submit_refund_cash:€5.04');
+				await refunds('5.04', [posted(82, '5.02')]);
+			});
+
+			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
+				// prettier-ignore
+				const leg = (id: string, method_id: string, kind: string, amount: string) => ({
+					id, source: 'app', order_id: order.id, method_id, provider: null, kind,
+					capture_mode: 'manual', transport: null, recorded_offline: false, amount,
+					currency: 'EUR', tendered: null, change: null, tip: null, status: 'captured',
+					failure_reason: null, refunded_amount: '0.00', refunds: [], provider_refs: {},
+					receipt: {}, cashier_id: 1, store_id: null, events: [], created_at_gmt: '',
+					captured_at_gmt: '', updated_at_gmt: '',
+				});
+				const payments = [
+					leg('card-row', 'pos_card', 'card', '5.00'),
+					leg('cash-row', 'pos_cash', 'cash', '5.05'),
+				];
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+							meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03')]);
+			});
+
+			it('another fee is not rounding: every item refunds the item amount, as before', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02', null)])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
+		});
+
 		describe('record only', () => {
 			const cardOrder = { ...order, payment_method: 'pos_card', payment_method_title: 'Card' };
 			const cardGateways = {
