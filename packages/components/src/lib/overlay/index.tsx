@@ -846,7 +846,8 @@ export function AnchoredOverlay({
 	const phone = useIsPhone();
 	const held = useHeldHeight(open, Boolean(searched) && !phone, position.onLayout);
 	const own = searched ? capNativePanel(style) : style;
-	const sized = [fitted.style, held.style, own].filter(Boolean);
+	// The held height last: it is a measured height, so never under a caller's own minHeight.
+	const sized = [fitted.style, own, held.style].filter(Boolean);
 	const panelStyle = sized.length > 1 ? sized : sized[0];
 	const { height: stripHeight } = useTitleBarStrip();
 	// The primitives' name for Radix's collisionPadding: a menu never slides over the title bar,

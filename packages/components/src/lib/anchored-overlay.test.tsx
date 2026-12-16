@@ -395,7 +395,8 @@ describe('searched', () => {
 			},
 		};
 		const callerLayout = jest.fn();
-		function picker(open: boolean, props: { phone?: boolean; searched?: boolean } = {}) {
+		type Props = { phone?: boolean; searched?: boolean; style?: object };
+		function picker(open: boolean, props: Props = {}) {
 			return (
 				<DeviceScope phone={props.phone ?? false}>
 					<AnchoredOverlay
@@ -405,7 +406,12 @@ describe('searched', () => {
 						size="max-h-75 w-80"
 						searched={props.searched ?? true}
 						// Portalled, not inline: a closing panel still renders, so its exit size is seen.
-						content={{ testID: 'panel', onLayout: callerLayout, children: null }}
+						content={{
+							testID: 'panel',
+							style: props.style,
+							onLayout: callerLayout,
+							children: null,
+						}}
 					/>
 				</DeviceScope>
 			);
@@ -432,6 +438,14 @@ describe('searched', () => {
 			expect(minHeight()).toBeUndefined();
 			laidOut(140);
 			expect(minHeight()).toBe(140);
+		});
+
+		it("wins over a caller's own minHeight, which it is never under", () => {
+			render(picker(true, { style: { minHeight: 100 } }));
+			expect(minHeight()).toBe(100);
+			laidOut(300);
+			laidOut(120);
+			expect(minHeight()).toBe(300);
 		});
 
 		it('leaves a panel that is not searched to its own height', () => {
