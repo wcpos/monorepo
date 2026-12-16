@@ -404,7 +404,8 @@ describe('searched', () => {
 						onOpenChange={onOpenChange}
 						size="max-h-75 w-80"
 						searched={props.searched ?? true}
-						content={{ testID: 'panel', inline: true, onLayout: callerLayout, children: null }}
+						// Portalled, not inline: a closing panel still renders, so its exit size is seen.
+						content={{ testID: 'panel', onLayout: callerLayout, children: null }}
 					/>
 				</DeviceScope>
 			);
