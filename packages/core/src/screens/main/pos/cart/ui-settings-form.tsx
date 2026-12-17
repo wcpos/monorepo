@@ -242,7 +242,7 @@ export function UISettingsForm() {
 										label={t('pos_cart.drawer')}
 										testID={`cart-setting-drawer-${drawer ? 'printer' : 'none'}`}
 										verb={
-											<PropertyVerb onPress={goToPrinting}>
+											<PropertyVerb testID="cart-setting-drawer-verb" onPress={goToPrinting}>
 												{drawer ? t('pos_cart.change') : t('pos_cart.set_up')}
 											</PropertyVerb>
 										}

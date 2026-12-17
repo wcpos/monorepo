@@ -188,7 +188,9 @@ describe('drawer for cash movements', () => {
 		expect(screen.queryByTestId('cart-setting-drawer-printer')).toBeNull();
 	});
 	function navigate(row: HTMLElement, label: string) {
-		fireEvent.click(within(row).getByText(label));
+		const verb = within(row).getByTestId('cart-setting-drawer-verb');
+		expect(verb.textContent).toBe(label);
+		fireEvent.click(verb);
 		expect(mockPush).toHaveBeenCalledWith('/settings/printing');
 		expect(mockClose.mock.invocationCallOrder[0]).toBeLessThan(
 			mockPush.mock.invocationCallOrder[0]
