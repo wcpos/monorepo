@@ -172,6 +172,10 @@ export function useFormChangeHandler<T extends FieldValues>({
 			const value = get(values, name);
 			if (valuesRef.current !== undefined && isSameValue(value, get(valuesRef.current, name))) {
 				set(lastSeen, name, cloneDeep(value));
+				if (pendingNameRef.current === name) {
+					debouncedRef.current?.cancel();
+					pendingNameRef.current = null;
+				}
 				return;
 			}
 			if (isSameValue(value, get(lastSeen, name))) return;

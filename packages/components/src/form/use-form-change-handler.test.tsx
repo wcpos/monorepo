@@ -79,6 +79,62 @@ it('ignores stored array and boolean echoes only when given the reactive values'
 	}
 });
 
+function TextEchoHarness({
+	onChange,
+	ignoreEcho,
+}: {
+	onChange: (changes: object) => void;
+	ignoreEcho: boolean;
+}) {
+	const values = { name: 'a', city: 'Perth' };
+	const form = useForm({ values });
+	const { field: name } = useController({ control: form.control, name: 'name' });
+	const { field: city } = useController({ control: form.control, name: 'city' });
+	useFormChangeHandler({ form, onChange, ...(ignoreEcho && { values }) });
+	return (
+		<>
+			<button data-testid="edit" onClick={() => name.onChange('b')} />
+			<button data-testid="revert" onClick={() => name.onChange(values.name)} />
+			<button data-testid="echo" onClick={() => city.onChange(values.city)} />
+		</>
+	);
+}
+
+it('writes nothing when a pending string edit reverts to the stored value', async () => {
+	const onChange = jest.fn();
+	const view = render(<TextEchoHarness onChange={onChange} ignoreEcho />);
+	await act(async () => {
+		view.getByTestId('edit').click();
+		view.getByTestId('revert').click();
+		jest.advanceTimersByTime(301);
+	});
+	expect(onChange).toHaveBeenCalledTimes(0);
+});
+
+it('preserves a pending string edit when another field echoes its stored value', async () => {
+	const onChange = jest.fn();
+	const view = render(<TextEchoHarness onChange={onChange} ignoreEcho />);
+	await act(async () => {
+		view.getByTestId('edit').click();
+		view.getByTestId('echo').click();
+		jest.advanceTimersByTime(301);
+	});
+	expect(onChange).toHaveBeenCalledTimes(1);
+	expect(onChange).toHaveBeenCalledWith({ name: 'b' });
+});
+
+it('writes the reverted string once when the handler is not given stored values', async () => {
+	const onChange = jest.fn();
+	const view = render(<TextEchoHarness onChange={onChange} ignoreEcho={false} />);
+	await act(async () => {
+		view.getByTestId('edit').click();
+		view.getByTestId('revert').click();
+		jest.advanceTimersByTime(301);
+	});
+	expect(onChange).toHaveBeenCalledTimes(1);
+	expect(onChange).toHaveBeenCalledWith({ name: 'a' });
+});
+
 it('persists a debounced string change even when the change re-renders the form', async () => {
 	const onChange = jest.fn();
 	const onRender = jest.fn();
