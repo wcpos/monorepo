@@ -100,7 +100,7 @@ function TextEchoHarness({
 	);
 }
 
-it('writes nothing when a pending string edit reverts to the stored value', async () => {
+it('writes the stored value once when a pending string edit reverts to it', async () => {
 	const onChange = jest.fn();
 	const view = render(<TextEchoHarness onChange={onChange} ignoreEcho />);
 	await act(async () => {
@@ -108,7 +108,28 @@ it('writes nothing when a pending string edit reverts to the stored value', asyn
 		view.getByTestId('revert').click();
 		jest.advanceTimersByTime(301);
 	});
-	expect(onChange).toHaveBeenCalledTimes(0);
+	expect(onChange).toHaveBeenCalledTimes(1);
+	expect(onChange).toHaveBeenCalledWith({ name: 'a' });
+});
+
+it('writes both boolean changes when toggled back while the first write is in flight', async () => {
+	const values = { x: false };
+	const onChange = jest.fn(() => new Promise<void>(() => {}));
+	function BooleanHarness() {
+		const form = useForm({ values });
+		const { field } = useController({ control: form.control, name: 'x' });
+		useFormChangeHandler({ form, values, onChange });
+		return (
+			<>
+				<button data-testid="on" onClick={() => field.onChange(true)} />
+				<button data-testid="off" onClick={() => field.onChange(false)} />
+			</>
+		);
+	}
+	const view = render(<BooleanHarness />);
+	await act(async () => view.getByTestId('on').click());
+	await act(async () => view.getByTestId('off').click());
+	expect(onChange.mock.calls).toEqual([[{ x: true }], [{ x: false }]]);
 });
 
 it('preserves a pending string edit when another field echoes its stored value', async () => {

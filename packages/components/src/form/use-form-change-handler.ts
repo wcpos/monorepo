@@ -12,8 +12,8 @@ import type { DebouncedFunc } from 'lodash';
 interface UseFormChangeHandlerOptions<T extends FieldValues> {
 	form: UseFormReturn<T>;
 	/**
-	 * The object passed to `useForm({ values })`. A named event whose value equals that field in it is the
-	 * reset's echo of the stored value, not an edit: it updates what was last seen and is not written.
+	 * Only an untagged named event (reset runs `setValue` per field) matching the stored value is an
+	 * echo. A user's change is always compared with the last value seen for that field.
 	 */
 	values?: T;
 	/** The write. A returned promise is what `flush()` waits for. */
@@ -159,7 +159,7 @@ export function useFormChangeHandler<T extends FieldValues>({
 		const lastSeen: Record<string, unknown> = cloneDeep(
 			form.getValues() as Record<string, unknown>
 		);
-		const subscription = form.watch((values, { name }) => {
+		const subscription = form.watch((values, { name, type }) => {
 			const debounced = debouncedRef.current;
 			// Only handle changes when a specific field is changed by the user.
 			// When `name` is undefined, it means the entire form was reset/set programmatically
@@ -170,12 +170,9 @@ export function useFormChangeHandler<T extends FieldValues>({
 			}
 
 			const value = get(values, name);
-			if (valuesRef.current !== undefined && isSameValue(value, get(valuesRef.current, name))) {
+			const stored = valuesRef.current;
+			if (type === undefined && stored !== undefined && isSameValue(value, get(stored, name))) {
 				set(lastSeen, name, cloneDeep(value));
-				if (pendingNameRef.current === name) {
-					debouncedRef.current?.cancel();
-					pendingNameRef.current = null;
-				}
 				return;
 			}
 			if (isSameValue(value, get(lastSeen, name))) return;
