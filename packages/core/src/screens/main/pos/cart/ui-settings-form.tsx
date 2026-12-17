@@ -2,9 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useRouter } from 'expo-router';
 import { useForm } from 'react-hook-form';
 import * as z from 'zod';
 
+import { useDialog } from '@wcpos/components/dialog';
+import { Icon } from '@wcpos/components/icon';
 import {
 	Form,
 	FormField,
@@ -13,13 +16,17 @@ import {
 	FormSwitch,
 	useFormChangeHandler,
 } from '@wcpos/components/form';
-import { PropertyRow } from '@wcpos/components/property-row';
+import { useIsPhone } from '@wcpos/components/lib/device';
+import { PropertyRow, PropertyVerb } from '@wcpos/components/property-row';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import { useDocField } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
+import { REPORT_TEMPLATE } from '../../../../services/register-session/use-session-report';
+import { useResolvedPrinter } from '../../receipt/hooks/use-resolved-printer';
+import { usePrinterOptions } from '../../settings/printer/options';
 import {
 	columnsFormSchema,
 	UISettingsColumnsForm,
@@ -39,6 +46,7 @@ export const schema = z.object({
 	autoShowReceipt: z.boolean(),
 	sortLines: z.enum(['newest_bottom', 'newest_top', 'name', 'price']).optional(),
 	autoPrintReceipt: z.boolean(),
+	openDrawerOnMovement: z.boolean(),
 	quickDiscounts: z.array(z.number()).max(3).optional(),
 	...columnsFormSchema.shape,
 });
@@ -48,6 +56,17 @@ export const schema = z.object({
  */
 export function UISettingsForm() {
 	const t = useT();
+	const phone = useIsPhone();
+	const router = useRouter();
+	const { close } = useDialog();
+	const { resolvedPrinter } = useResolvedPrinter({ template: REPORT_TEMPLATE });
+	const drawer = resolvedPrinter?.autoOpenDrawer ? resolvedPrinter : null;
+	const { drawerConnectors } = usePrinterOptions();
+	const pinLabel = drawerConnectors.find((pin) => pin.value === drawer?.drawerConnector)?.label;
+	const goToPrinting = () => {
+		close();
+		router.push('/settings/printing');
+	};
 	const sortOptions = [
 		{ value: 'newest_bottom', label: t('pos_cart.sort_newest_bottom') },
 		{ value: 'newest_top', label: t('pos_cart.sort_newest_top') },
@@ -206,6 +225,45 @@ export function UISettingsForm() {
 								{...field}
 							/>
 						))}
+					/>
+					<FormField
+						control={form.control}
+						name="openDrawerOnMovement"
+						render={({ field }) => (
+							<>
+								<FormSwitch
+									{...field}
+									label={getUILabel('openDrawerOnMovement')}
+									description={t('pos_cart.open_drawer_on_movement_help')}
+									testID="cart-setting-open-drawer-on-movement"
+								/>
+								{field.value && (
+									<PropertyRow
+										indent={!phone}
+										label={t('pos_cart.drawer')}
+										testID={`cart-setting-drawer-${drawer ? 'printer' : 'none'}`}
+										verb={
+											<PropertyVerb testID="cart-setting-drawer-verb" onPress={goToPrinting}>
+												{drawer ? t('pos_cart.change') : t('pos_cart.set_up')}
+											</PropertyVerb>
+										}
+									>
+										{drawer ? (
+											`${drawer.name}${pinLabel ? ` · ${pinLabel}` : ''}`
+										) : (
+											<Text className="text-warning-text">
+												<Icon
+													name="alert"
+													size="sm"
+													className="web:inline-flex text-warning-text"
+												/>{' '}
+												{t('pos_cart.drawer_nothing_opens')}
+											</Text>
+										)}
+									</PropertyRow>
+								)}
+							</>
+						)}
 					/>
 					<UISettingsColumnsForm getUILabel={getUILabel} getDisplayLabel={getUIDisplayLabel} />
 				</VStack>

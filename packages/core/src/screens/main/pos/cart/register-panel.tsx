@@ -85,6 +85,7 @@ export function RegisterPanel({
 	} = useRegisterSession();
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
+	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
 	// This device's own count, or a close awaiting its closure write, opens on the count pane;
 	// so does a close the store refused (#2016), whose count mark the close already cleared.
 	const landing = allowed.countPane ? 'count' : 'register';
@@ -110,7 +111,11 @@ export function RegisterPanel({
 	}
 	const [countBusy, setCountBusy] = React.useState(false);
 	const { format } = useCurrencyFormat();
-	const { print, doc } = useSessionReport();
+	const { print, doc, openDrawer } = useSessionReport();
+	const retryDrawer = () =>
+		void openDrawer()
+			.then(() => setDrawerFailure(undefined))
+			.catch(() => undefined);
 	const [sheetOpen, setSheetOpen] = React.useState(false);
 	// The sheet shows only its own print failure, never a panel action's leftover message.
 	const [printError, setPrintError] = React.useState('');
@@ -366,6 +371,24 @@ export function RegisterPanel({
 						actions={retryRefused}
 					/>
 				)}
+				{drawerFailure && (
+					<Notice
+						tone="warning"
+						testID="register-panel-drawer-failed"
+						className="mx-4"
+						title={t('register.movement_drawer_failed', { movement: drawerFailure.title })}
+						actions={[
+							{ label: t('settings.open_drawer'), primary: true, onPress: retryDrawer },
+							{
+								label: t('register.undo'),
+								onPress: () => {
+									void attempt(() => actions.voidMovement(drawerFailure.id));
+									setDrawerFailure(undefined);
+								},
+							},
+						]}
+					/>
+				)}
 				{session && (
 					<View className="gap-1 px-4">
 						{!blind && (
@@ -413,7 +436,10 @@ export function RegisterPanel({
 									testID={`register-panel-${type.replace('_', '-')}`}
 									className="flex-1"
 									disabled={session?.status !== 'open'}
-									onPress={() => setMovement(type)}
+									onPress={() => {
+										setDrawerFailure(undefined);
+										setMovement(type);
+									}}
 								>
 									<Icon
 										name={
@@ -681,9 +707,11 @@ export function RegisterPanel({
 						onOpenChange={(value) => {
 							if (!value) setMovement(null);
 						}}
-						onDone={(id, type, amount) => {
+						onDone={(id, type, amount, drawer) => {
+							const title = `${movementNames[type]}${blind || type === 'no_sale' ? '' : ` ${format(Number(amount))}`}`;
+							if (drawer === 'failed') return setDrawerFailure({ id, title });
 							Toast.show({
-								title: `${movementNames[type]}${blind || type === 'no_sale' ? '' : ` ${format(Number(amount))}`}`,
+								title: drawer ? t('register.movement_drawer_opened', { movement: title }) : title,
 								action: (
 									<Button
 										testID="toast-undo"
