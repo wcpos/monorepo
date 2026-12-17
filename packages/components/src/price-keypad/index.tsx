@@ -9,16 +9,13 @@ import { useOverlayPresentation } from '../lib/overlay';
 import { cn } from '../lib/utils';
 import { PressableSurface } from '../pressable-surface';
 import { Text } from '../text';
+import { quickKeys } from './quick-keys';
 import { draftPrice, EMPTY_PRICE, priceEntryReducer } from './reducer';
+
+export { QUICK_KEYS, quickKeys } from './quick-keys';
 
 /** 3 × 64: the display fits `£1,234.50`; the rows stay Material's 48 tall. */
 const CELL = 64;
-/**
- * Paul's yes of 16 Dec 2026 (front desk, v2.1.0 customer request, wcpos/monorepo#4193) replaces
- * 24 Oct's “three is enough”. Four or fewer fill one row; more use the digit grid's three columns.
- * Free's Checkout_Section::MAX_QUICK_DISCOUNTS and query's MAX_QUICK_DISCOUNTS hold the same 8.
- */
-export const QUICK_KEYS = 8;
 const ANIMATION = { down: 'web:animate-price-grow', up: 'web:animate-price-grow-up' };
 
 export type PriceKeypadLabels = {
@@ -40,7 +37,7 @@ export type PriceKeypadProps = {
 	format: (value: number) => string;
 	/** A changed price, 0 included (a free line); a refusal is the write's own toast. */
 	onChange: (price: number) => void | boolean | Promise<void | boolean>;
-	/** Quick discounts in percent; the first eight become keys, filling their rows. */
+	/** Quick discounts in percent; the eight smallest distinct values become keys. */
 	discounts?: number[];
 	/**
 	 * The currency's decimal places: typing stops there and a discount rounds to them; with
@@ -130,7 +127,7 @@ export function PriceKeypad({
 		else dispatch({ type: 'key', key: name, places: decimals });
 	};
 
-	const percents = discounts.slice(0, QUICK_KEYS);
+	const percents = quickKeys(discounts);
 	const rowSize = percents.length <= 4 ? 4 : 3;
 	const quickRows: GrowCell[][] = [];
 	for (let start = 0; start < percents.length; start += rowSize) {

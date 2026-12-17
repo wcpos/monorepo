@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { useFormControlAria } from '@wcpos/components/form/aria';
 import { FormDescription, FormItem, FormLabel } from '@wcpos/components/form/common';
 import { cn } from '@wcpos/components/lib/utils';
-import { QUICK_KEYS } from '@wcpos/components/price-keypad';
+import { QUICK_KEYS, quickKeys } from '@wcpos/components/price-keypad/quick-keys';
 
 import { useT } from '../../../../contexts/translations';
 import { AmountField, type AmountFieldHandle } from '../../components/amount-field';
@@ -27,9 +27,7 @@ type Props = {
 export function QuickDiscountKeys({ value, onChange, label, testID }: Props) {
 	const t = useT();
 	const [refused, setRefused] = React.useState<'range' | 'duplicate'>();
-	const slots = [...new Set(ensureNumberArray(value ?? []))]
-		.sort((left, right) => left - right)
-		.slice(0, QUICK_KEYS);
+	const slots = quickKeys(ensureNumberArray(value ?? []));
 	let description =
 		slots.length === QUICK_KEYS
 			? t('pos_cart.quick_discounts_full')

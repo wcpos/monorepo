@@ -16,7 +16,6 @@ jest.mock('../../components/amount-field', () => ({
 		return <span data-testid={props.testID}>{props.value ?? props.placeholder}</span>;
 	},
 }));
-jest.mock('@wcpos/components/price-keypad', () => ({ QUICK_KEYS: 8 }));
 jest.mock('react-native', () => ({
 	View: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 }));

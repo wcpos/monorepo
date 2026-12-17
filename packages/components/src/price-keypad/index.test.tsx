@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import { DeviceScope } from '../lib/device';
 import { PriceKeypad, type PriceKeypadHandle, type PriceKeypadProps } from './index';
@@ -126,6 +126,18 @@ it('draws eight quick keys at most', async () => {
 	await open({ discounts: [5, 10, 15, 20, 25, 30, 35, 40, 45] });
 	expect(screen.queryByTestId('cart-price-discount-45')).toBeNull();
 	expect(screen.getByTestId('cart-price-discount-40')).toBeInTheDocument();
+});
+
+it('draws quick keys in ascending order without duplicates', async () => {
+	await open({ discounts: [20, 10, 5] });
+	expect(screen.getAllByTestId(/^cart-price-discount-/).map((key) => key.dataset.testid)).toEqual([
+		'cart-price-discount-5',
+		'cart-price-discount-10',
+		'cart-price-discount-20',
+	]);
+	cleanup();
+	await open({ discounts: [10, 10] });
+	expect(screen.getAllByTestId('cart-price-discount-10')).toHaveLength(1);
 });
 
 it('four keys or fewer stay one row', async () => {
