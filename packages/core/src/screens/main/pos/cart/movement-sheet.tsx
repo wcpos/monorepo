@@ -86,7 +86,7 @@ export function MovementSheet({
 	const tag = (kicks || locked) && (
 		<Text
 			testID={kicks ? 'movement-drawer-tag' : 'movement-drawer-locked'}
-			className={`web:whitespace-nowrap text-sm ${tagTone}`}
+			className={`text-sm ${tagTone}`}
 		>
 			<Icon name={kicks ? 'register' : 'lock'} size="sm" className={`web:inline-flex ${tagTone}`} />{' '}
 			{kicks ? t('register.opens_the_drawer') : t('register.role_cant_open_drawer')}

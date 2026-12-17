@@ -90,11 +90,6 @@ function prepare(type: 'paid_in' | 'paid_out' = 'paid_in') {
 const confirm = (button: HTMLElement) => act(async () => void fireEvent.click(button));
 const icon = () => screen.getByTestId('footer').getAttribute('data-icon');
 
-it('keeps the drawer tag together on the web', () => {
-	render(<MovementSheet type="paid_in" onDone={done} onOpenChange={close} />);
-	expect(screen.getByTestId('movement-drawer-tag').classList).toContain('web:whitespace-nowrap');
-});
-
 it('puts the drawer tag on its own line, with no separator before it', () => {
 	prepare();
 	const text = screen.getByTestId('movement-after').textContent ?? '';

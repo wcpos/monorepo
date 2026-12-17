@@ -26,6 +26,7 @@ import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { REPORT_TEMPLATE } from '../../../../services/register-session/use-session-report';
 import { useResolvedPrinter } from '../../receipt/hooks/use-resolved-printer';
+import { usePrinterOptions } from '../../settings/printer/options';
 import {
 	columnsFormSchema,
 	UISettingsColumnsForm,
@@ -60,6 +61,8 @@ export function UISettingsForm() {
 	const { close } = useDialog();
 	const { resolvedPrinter } = useResolvedPrinter({ template: REPORT_TEMPLATE });
 	const drawer = resolvedPrinter?.autoOpenDrawer ? resolvedPrinter : null;
+	const { drawerConnectors } = usePrinterOptions();
+	const pinLabel = drawerConnectors.find((pin) => pin.value === drawer?.drawerConnector)?.label;
 	const goToPrinting = () => {
 		close();
 		router.push('/settings/printing');
@@ -245,7 +248,7 @@ export function UISettingsForm() {
 										}
 									>
 										{drawer ? (
-											`${drawer.name} · ${t(`settings.drawer_${drawer.drawerConnector}`)}`
+											`${drawer.name}${pinLabel ? ` · ${pinLabel}` : ''}`
 										) : (
 											<Text className="text-warning-text">
 												<Icon
