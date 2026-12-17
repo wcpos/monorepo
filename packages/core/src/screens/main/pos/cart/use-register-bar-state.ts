@@ -1,3 +1,5 @@
+import { decode } from 'html-entities';
+
 import { useDocField } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../contexts/app-state';
@@ -23,7 +25,8 @@ export function useRegisterBarState(): {
 	const { store } = useStoreSession();
 	const t = useT();
 	const binding = useRegisterBinding();
-	const storeName = useDocField(store, (value) => value.name) as string;
+	// The store name is the HTML-encoded WordPress site title; decode it as the store pill does.
+	const storeName = decode(useDocField(store, (value) => value.name) ?? '');
 	// The store being unreachable reads as offline to a cashier: one pill, one place.
 	const online = useOnlineBadge() === undefined;
 	const awaitingStore = useAwaitingStoreCount();

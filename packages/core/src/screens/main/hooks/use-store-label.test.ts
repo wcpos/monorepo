@@ -40,6 +40,17 @@ describe('useStoreLabel', () => {
 		expect(result.current.document).toEqual({ id: 7, name: 'Downtown' });
 	});
 
+	it('decodes an HTML-encoded store name in the label', async () => {
+		const store$ = new Subject<unknown>();
+		mockFindOne.mockReturnValue({ $: store$.asObservable() });
+		const { result } = renderHook(() => useStoreLabel('7'));
+		act(() => {
+			store$.next({ id: 7, name: 'Tom &amp; Jerry&#039;s' });
+		});
+		await waitFor(() => expect(result.current.label).toBe("Tom & Jerry's"));
+		expect(result.current.document).toEqual({ id: 7, name: 'Tom &amp; Jerry&#039;s' });
+	});
+
 	it('keeps the id as the label when the store does not exist', () => {
 		mockFindOne.mockReturnValue({ $: new Subject<unknown>().asObservable() });
 

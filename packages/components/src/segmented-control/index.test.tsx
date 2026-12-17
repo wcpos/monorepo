@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
+import { DeviceScope } from '../lib/device';
 import { type Segment, SegmentedControl } from './index';
 
 // Keep RNW press/focus behavior; expose classes because Jest does not compile Uniwind.
@@ -27,6 +29,11 @@ jest.mock('react-native', () => {
 	};
 });
 jest.mock('@rn-primitives/slot', () => ({ Slot: 'span' }));
+const mockImpact = jest.fn();
+jest.mock('expo-haptics', () => ({
+	impactAsync: (...args: unknown[]) => mockImpact(...args),
+	ImpactFeedbackStyle: { Light: 'light' },
+}));
 jest.mock('../icon', () => ({
 	Icon: ({ name, className }: { name: string; className?: string }) => {
 		const { TextClassContext } = jest.requireActual('../text');
@@ -171,7 +178,9 @@ it('one ink: selected and unselected segments give every glyph and word the same
 // changes weight (2026-10-30), so both states are `font-medium`.
 it('the selected segment is the tinted block, at the one weight both states share', () => {
 	render(
-		<SegmentedControl segments={segments} value="a" onValueChange={jest.fn()} testID="picker" />
+		<DeviceScope pointer="fine">
+			<SegmentedControl segments={segments} value="a" onValueChange={jest.fn()} testID="picker" />
+		</DeviceScope>
 	);
 	const [selected, ...rest] = screen.getAllByRole('radio');
 	expect(selected.dataset.classes?.split(' ')).toEqual(
@@ -207,4 +216,65 @@ it.each([
 		for (const token of absent) expect(classes).not.toContain(token);
 		expect(classes).not.toContain('native:grow');
 	}
+});
+
+// Owner ruling 2026-12-13 ("A"): a segment presses on the accent wash every control uses, not a
+// fade, and its hover is drawn on a fine pointer only (a coarse pointer keeps it after the tap).
+it.each(['fine', 'coarse'] as const)(
+	'washes the press, and hovers on a fine pointer only (%s)',
+	(pointer) => {
+		render(
+			<DeviceScope pointer={pointer}>
+				<SegmentedControl segments={segments} value="a" onValueChange={jest.fn()} testID="picker" />
+			</DeviceScope>
+		);
+		const [selected, unselected, disabled] = screen.getAllByRole('radio');
+		const classes = (node: HTMLElement) => node.dataset.classes?.split(' ') ?? [];
+		expect(classes(selected)).toContain('active:bg-selected');
+		expect(classes(unselected)).toContain('active:bg-accent');
+		for (const radio of screen.getAllByRole('radio')) {
+			expect(classes(radio)).not.toContain('active:opacity-70');
+		}
+		if (pointer === 'fine') {
+			expect(classes(selected)).toContain('web:hover:bg-selected');
+			expect(classes(unselected)).toContain('web:hover:bg-accent');
+		} else {
+			for (const radio of screen.getAllByRole('radio'))
+				expect(radio.dataset.classes).not.toContain('hover:');
+		}
+		expect(classes(disabled)).toEqual(
+			expect.arrayContaining(['opacity-45', 'web:pointer-events-none'])
+		);
+		expect(classes(selected)).not.toContain('opacity-45');
+	}
+);
+
+it('one haptic per change: none for the selected or a disabled segment', () => {
+	const os = Platform.OS;
+	(Platform as { OS: string }).OS = 'ios';
+	try {
+		mockImpact.mockClear();
+		render(
+			<SegmentedControl segments={segments} value="a" onValueChange={jest.fn()} testID="picker" />
+		);
+		fireEvent.click(screen.getByTestId('picker-segment-a'));
+		fireEvent.click(screen.getByTestId('picker-segment-c'));
+		expect(mockImpact).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByTestId('picker-segment-b'));
+		expect(mockImpact).toHaveBeenCalledTimes(1);
+	} finally {
+		(Platform as { OS: string }).OS = os;
+	}
+});
+
+it('Space on the selected segment is a no-op; on another it picks that one', () => {
+	const onValueChange = jest.fn();
+	render(
+		<SegmentedControl segments={segments} value="a" onValueChange={onValueChange} testID="picker" />
+	);
+	fireEvent.keyDown(screen.getByTestId('picker-segment-a'), { key: ' ' });
+	expect(onValueChange).not.toHaveBeenCalled();
+	fireEvent.keyDown(screen.getByTestId('picker-segment-b'), { key: ' ' });
+	expect(onValueChange).toHaveBeenCalledTimes(1);
+	expect(onValueChange).toHaveBeenCalledWith('b');
 });
