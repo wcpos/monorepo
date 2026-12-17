@@ -13,6 +13,7 @@ import {
 	FormSwitch,
 	useFormChangeHandler,
 } from '@wcpos/components/form';
+import { quickKeys } from '@wcpos/components/price-keypad/quick-keys';
 import { PropertyRow } from '@wcpos/components/property-row';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
@@ -32,6 +33,7 @@ import {
 	type CartTillSettingKey,
 	withOwnTillSettings,
 } from '../../contexts/ui-settings/till-settings';
+import { ensureNumberArray } from './cells/ensure-number-array';
 import { QuickDiscountKeys } from './quick-discount-keys';
 
 export const schema = z.object({
@@ -109,7 +111,11 @@ export function UISettingsForm() {
 					locked={{ where: t('settings.set_by_your_store') }}
 					testID={`${control.props.testID}-locked`}
 				>
-					{Array.isArray(value) ? value.map((n) => `${n}%`).join(' · ') : !!value}
+					{Array.isArray(value)
+						? quickKeys(ensureNumberArray(value))
+								.map((n) => `${n}%`)
+								.join(' · ')
+						: !!value}
 				</PropertyRow>
 			);
 		};
