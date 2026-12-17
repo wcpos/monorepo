@@ -29,7 +29,7 @@ it('drops wrong types and unknown keys', () => {
 		readTillSettings({
 			auto_show_receipt: 'yes',
 			auto_print_receipt: false,
-			quick_discounts: [5, 10, 15, 20],
+			quick_discounts: [5, 10, 15, 20, 25, 30, 40, 50, 60],
 			till_locks: { ...allLocks, currency_format: 'true', unknown_group: true },
 		})
 	).toEqual({
@@ -47,6 +47,11 @@ it('drops wrong types and unknown keys', () => {
 	}
 	expect(readTillSettings({ till_locks: [true] }).locks).toBeUndefined();
 	expect(readTillSettings({ till_locks: null }).locks).toBeUndefined();
+});
+
+it('keeps eight quick discounts', () => {
+	const quick_discounts = [5, 10, 15, 20, 25, 30, 40, 50];
+	expect(readTillSettings({ quick_discounts }).values).toEqual({ quick_discounts });
 });
 
 it("an older plugin's payload is 'not sent', not 'unlocked'", () => {

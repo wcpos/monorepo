@@ -9,15 +9,13 @@ import { useOverlayPresentation } from '../lib/overlay';
 import { cn } from '../lib/utils';
 import { PressableSurface } from '../pressable-surface';
 import { Text } from '../text';
+import { quickKeys } from './quick-keys';
 import { draftPrice, EMPTY_PRICE, priceEntryReducer } from './reducer';
+
+export { QUICK_KEYS, quickKeys } from './quick-keys';
 
 /** 3 × 64: the display fits `£1,234.50`; the rows stay Material's 48 tall. */
 const CELL = 64;
-/**
- * Three quick keys is enough (Paul 2026-10-24): one row of the panel's three cells, the one
- * place the cap lives. Fewer stretch to fill the row, as ✓ fills its own.
- */
-export const QUICK_KEYS = 3;
 const ANIMATION = { down: 'web:animate-price-grow', up: 'web:animate-price-grow-up' };
 
 export type PriceKeypadLabels = {
@@ -39,7 +37,7 @@ export type PriceKeypadProps = {
 	format: (value: number) => string;
 	/** A changed price, 0 included (a free line); a refusal is the write's own toast. */
 	onChange: (price: number) => void | boolean | Promise<void | boolean>;
-	/** Quick discounts in percent; the first three become keys, filling their row. */
+	/** Quick discounts in percent; the eight smallest distinct values become keys. */
 	discounts?: number[];
 	/**
 	 * The currency's decimal places: typing stops there and a discount rounds to them; with
@@ -129,15 +127,22 @@ export function PriceKeypad({
 		else dispatch({ type: 'key', key: name, places: decimals });
 	};
 
-	const percents = discounts.slice(0, QUICK_KEYS);
-	const quick: GrowCell[] = percents.map((percent) => ({
-		name: `discount-${percent}`,
-		span: QUICK_KEYS / percents.length,
-		label: labels.discount(percent),
-		text: labels.discountKey(percent),
-		on: entry.discount === percent,
-		testID: testID && `${testID}-discount-${percent}`,
-	}));
+	const percents = quickKeys(discounts);
+	const rowSize = percents.length <= 4 ? 4 : 3;
+	const quickRows: GrowCell[][] = [];
+	for (let start = 0; start < percents.length; start += rowSize) {
+		const row = percents.slice(start, start + rowSize);
+		quickRows.push(
+			row.map((percent) => ({
+				name: `discount-${percent}`,
+				span: 3 / row.length,
+				label: labels.discount(percent),
+				text: labels.discountKey(percent),
+				on: entry.discount === percent,
+				testID: testID && `${testID}-discount-${percent}`,
+			}))
+		);
+	}
 	const shown = entry.buffer
 		? entry.buffer.replace('.', decimalSeparator)
 		: format(draft ?? stored);
@@ -164,11 +169,11 @@ export function PriceKeypad({
 			className={rest === 'key' ? 'flex-1' : undefined}
 			rows={[
 				display,
-				...(quick.length ? [quick] : []),
+				...quickRows,
 				...DIGIT_ROWS,
 				...closingRows(decimals > 0 ? decimalSeparator : undefined, labels),
 			]}
-			ruled={quick.length ? 2 : 1}
+			ruled={1 + quickRows.length}
 			cell={CELL}
 			align="end"
 			animation={ANIMATION}

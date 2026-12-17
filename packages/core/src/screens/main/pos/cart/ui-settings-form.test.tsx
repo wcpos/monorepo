@@ -246,6 +246,15 @@ describe('store-wide till settings (roadmap#630)', () => {
 		expect(screen.getByTestId('cart-setting-auto-show-receipt')).toBeTruthy();
 	});
 
+	it('shows locked quick discounts once each in ascending order', () => {
+		mockFormData = { quickDiscounts: [20, 10, 10] };
+		mockStore.till_locks = { quick_discounts: true };
+		render(<UISettingsForm />);
+		const text = screen.getByTestId('cart-setting-quick-discount-locked').textContent;
+		expect(text).toContain('10% · 20%');
+		expect(text).not.toContain('20% · 10%');
+	});
+
 	it('an unlocked change writes the top-level key and ownTillSettings', () => {
 		render(<UISettingsForm />);
 		mockOnChange({ autoShowReceipt: false });

@@ -35,6 +35,7 @@ export {
 	type ServerStorePayload,
 } from './stores';
 export { getTillSettingLockPatch } from './till-setting-locks';
+export { MAX_QUICK_DISCOUNTS } from './till-settings-wire';
 export type { StoreTillSettings, TillSettingLocks } from './till-settings-wire';
 export { SERVER_OWNED_STORE_FIELDS } from '@wcpos/database/collections/schemas/stores';
 export type {

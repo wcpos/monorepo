@@ -103,7 +103,9 @@ describe('stores schema — till settings and locks (roadmap#630)', () => {
 			till_setting_stash: { currency: 'EUR', price_num_decimals: 3 },
 		};
 		expect(() => validateStore(store)).not.toThrow();
-		expect(() => validateStore({ ...store, quick_discounts: [5, 10, 15, 20] })).toThrow();
+		const eight = [5, 10, 15, 20, 25, 30, 40, 50];
+		expect(() => validateStore({ ...store, quick_discounts: eight })).not.toThrow();
+		expect(() => validateStore({ ...store, quick_discounts: [...eight, 60] })).toThrow();
 		expect(() =>
 			validateStore({ ...store, till_locks: { ...store.till_locks, unknown_group: true } })
 		).toThrow();

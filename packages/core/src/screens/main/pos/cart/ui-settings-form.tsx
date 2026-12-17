@@ -17,10 +17,12 @@ import {
 	useFormChangeHandler,
 } from '@wcpos/components/form';
 import { useIsPhone } from '@wcpos/components/lib/device';
+import { quickKeys } from '@wcpos/components/price-keypad/quick-keys';
 import { PropertyRow, PropertyVerb } from '@wcpos/components/property-row';
 import { Text } from '@wcpos/components/text';
 import { VStack } from '@wcpos/components/vstack';
 import { useDocField } from '@wcpos/query';
+import { MAX_QUICK_DISCOUNTS } from '@wcpos/query/user-db';
 
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
@@ -38,6 +40,7 @@ import {
 	type CartTillSettingKey,
 	withOwnTillSettings,
 } from '../../contexts/ui-settings/till-settings';
+import { ensureNumberArray } from './cells/ensure-number-array';
 import { QuickDiscountKeys } from './quick-discount-keys';
 
 export const schema = z.object({
@@ -47,7 +50,7 @@ export const schema = z.object({
 	sortLines: z.enum(['newest_bottom', 'newest_top', 'name', 'price']).optional(),
 	autoPrintReceipt: z.boolean(),
 	openDrawerOnMovement: z.boolean(),
-	quickDiscounts: z.array(z.number()).max(3).optional(),
+	quickDiscounts: z.array(z.number()).max(MAX_QUICK_DISCOUNTS).optional(),
 	...columnsFormSchema.shape,
 });
 
@@ -127,7 +130,11 @@ export function UISettingsForm() {
 					locked={{ where: t('settings.set_by_your_store') }}
 					testID={`${control.props.testID}-locked`}
 				>
-					{Array.isArray(value) ? value.map((n) => `${n}%`).join(' · ') : !!value}
+					{Array.isArray(value)
+						? quickKeys(ensureNumberArray(value))
+								.map((n) => `${n}%`)
+								.join(' · ')
+						: !!value}
 				</PropertyRow>
 			);
 		};
