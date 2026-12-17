@@ -95,6 +95,17 @@ it('keeps the drawer tag together on the web', () => {
 	expect(screen.getByTestId('movement-drawer-tag').classList).toContain('web:whitespace-nowrap');
 });
 
+it('puts the drawer tag on its own line, with no separator before it', () => {
+	prepare();
+	const text = screen.getByTestId('movement-after').textContent ?? '';
+	const figure = screen.getByTestId('movement-after-figure').textContent ?? '';
+	const tag = screen.getByTestId('movement-drawer-tag').textContent ?? '';
+	const tagAt = text.lastIndexOf(tag);
+	expect(tag).not.toBe('');
+	expect(text.slice(0, tagAt).endsWith('\n')).toBe(true);
+	expect(text.slice(text.lastIndexOf(figure) + figure.length, tagAt)).not.toContain('·');
+});
+
 it('paid in with the drawer setting off records and never kicks', async () => {
 	mockSetting = false;
 	const button = prepare();

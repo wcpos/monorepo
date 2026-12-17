@@ -212,7 +212,7 @@ export function MovementSheet({
 							) : (
 								t('register.drawer_holds', { drawer: holds })
 							)}
-							{tag && !blind && (phone ? '\n' : ' · ')}
+							{tag && !blind && '\n'}
 							{tag}
 						</DialogDescription>
 					)}
