@@ -14,6 +14,7 @@ const close = jest.fn();
 let mockSetting = true;
 let mockPermission = true;
 let mockPrinter = true;
+let mockPhone = false;
 jest.mock('../../contexts/ui-settings', () => ({
 	useUISettings: () => ({ uiSettings: { openDrawerOnMovement: mockSetting } }),
 }));
@@ -40,7 +41,7 @@ jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string
 jest.mock('../../hooks/use-currency-format', () => ({
 	useCurrencyFormat: () => ({ format: String }),
 }));
-jest.mock('@wcpos/components/lib/device', () => ({ useIsPhone: () => false }));
+jest.mock('@wcpos/components/lib/device', () => ({ useIsPhone: () => mockPhone }));
 jest.mock('@wcpos/components/input', () => ({
 	Input: jest.requireActual('react-native').TextInput,
 }));
@@ -69,6 +70,15 @@ jest.mock('@wcpos/components/dialog', () => {
 	const dialog = jest.requireActual('@wcpos/components/dialog/testing');
 	return {
 		...dialog,
+		DialogDescription: ({
+			testID,
+			className,
+			children,
+		}: React.ComponentProps<typeof import('@wcpos/components/dialog').DialogDescription>) => (
+			<p data-testid={testID} className={className}>
+				{children}
+			</p>
+		),
 		DialogFooter: (props: DialogFooterProps) => (
 			<div data-testid="footer" data-icon={props.intent && props.intent.icon}>
 				<dialog.DialogFooter {...props} />
@@ -79,6 +89,7 @@ jest.mock('@wcpos/components/dialog', () => {
 
 beforeEach(() => {
 	jest.clearAllMocks();
+	mockPhone = false;
 	mockSetting = mockPermission = mockPrinter = true;
 });
 function prepare(type: 'paid_in' | 'paid_out' = 'paid_in') {
@@ -99,6 +110,14 @@ it('puts the drawer tag on its own line, with no separator before it', () => {
 	expect(tag).not.toBe('');
 	expect(text.slice(0, tagAt).endsWith('\n')).toBe(true);
 	expect(text.slice(text.lastIndexOf(figure) + figure.length, tagAt)).not.toContain('·');
+});
+
+it('keeps the subtitle left-aligned on phones with the drawer tag inside it', () => {
+	mockPhone = true;
+	prepare();
+	const subtitle = screen.getByTestId('movement-after');
+	expect(subtitle.className).not.toContain('text-center');
+	expect(subtitle.contains(screen.getByTestId('movement-drawer-tag'))).toBe(true);
 });
 
 it('paid in with the drawer setting off records and never kicks', async () => {

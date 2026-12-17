@@ -193,10 +193,7 @@ export function MovementSheet({
 					<DialogTitle>{type ? words[`title_${type}`] : ''}</DialogTitle>
 					{/* The consequence, said once: what the drawer holds, and what it will after. */}
 					{(!blind || tag) && (
-						<DialogDescription
-							testID="movement-after"
-							className={phone && tag ? 'text-center' : undefined}
-						>
+						<DialogDescription testID="movement-after">
 							{!blind && <>{binding.registerName} · </>}
 							{blind ? null : hasAmount ? (
 								<>
