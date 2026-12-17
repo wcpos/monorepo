@@ -1,6 +1,46 @@
-import { cartPositionFromProductsPosition, mergeWithInitalValues } from './utils';
+import { addRxPlugin, createRxDatabase } from 'rxdb';
+import { RxDBStatePlugin } from 'rxdb/plugins/state';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { combineLatest } from 'rxjs';
+
+import { withOwnTillSettings } from './till-settings';
+import {
+	cartPositionFromProductsPosition,
+	mergeWithInitalValues,
+	patchState,
+	type UISettingSchema,
+} from './utils';
 
 jest.mock('uuid', () => ({ v4: () => 'quick-filter-id' }));
+
+it('patches own and effective quick discounts in one ops document', async () => {
+	addRxPlugin(RxDBStatePlugin);
+	const db = await createRxDatabase({
+		name: 'cart_patch',
+		storage: getRxStorageMemory(),
+		multiInstance: false,
+	});
+	try {
+		const state = await db.addState<UISettingSchema<'pos-cart'>>('pos-cart_v2');
+		const before = [5, 10, 15];
+		const after = [...before, 20];
+		await state.set('', () => ({ quickDiscounts: before, ownTillSettings: {} }));
+		const count = await state.collection.count().exec();
+		const seen: unknown[] = [];
+		const subscription = combineLatest([
+			state.get$('quickDiscounts'),
+			state.get$('ownTillSettings'),
+		]).subscribe((pair) => seen.push(pair));
+		await patchState<'pos-cart'>(state, withOwnTillSettings({ quickDiscounts: after }));
+		subscription.unsubscribe();
+		expect((await state.collection.count().exec()) - count).toBe(1);
+		expect(state.get('quickDiscounts')).toEqual(after);
+		expect(state.get('ownTillSettings').quickDiscounts).toEqual(after);
+		expect(seen).not.toContainEqual([before, { quickDiscounts: after }]);
+	} finally {
+		await db.close();
+	}
+});
 
 describe('mergeWithInitalValues', () => {
 	it('appends missing pos-cart columns for existing settings state', async () => {
