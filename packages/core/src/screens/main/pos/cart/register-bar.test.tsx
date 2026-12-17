@@ -37,6 +37,7 @@ jest.mock('./user-sheet', () => ({
 		) : null,
 }));
 let mockStores: string[] = [];
+let mockStoreName = 'Shop';
 let mockIsPhone = true;
 jest.mock('@wcpos/components/lib/device', () => ({
 	useIsPhone: () => mockIsPhone,
@@ -50,7 +51,7 @@ jest.mock('expo-router', () => ({ useNavigation: () => ({}) }));
 jest.mock('../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		site: { wcpos_login_url: 'https://shop.test/login' },
-		store: { name: 'Shop' },
+		store: { name: mockStoreName },
 		wpCredentials: { display_name: 'Cashier', stores: mockStores },
 	}),
 }));
@@ -116,6 +117,7 @@ jest.mock('@wcpos/components/status-badge', () => ({
 jest.mock('../../components/user-avatar', () => ({ UserAvatar: () => null }));
 
 beforeEach(() => {
+	mockStoreName = 'Shop';
 	mockIsPhone = true;
 	mockBinding = {
 		status: 'bound',
@@ -160,6 +162,12 @@ it.each([
 	render(<RegisterBar panelOpen={false} onPanelOpenChange={jest.fn()} />);
 	expect(screen.getByTestId('register-bar-pill').textContent).toBe(pill);
 });
+it('decodes an HTML-encoded store name in the place', () => {
+	mockStoreName = 'Tom &amp; Jerry&#039;s';
+	render(<RegisterBar panelOpen={false} onPanelOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-bar-place').textContent).toBe("Tom & Jerry's");
+});
+
 it('opens the user sheet from the bar avatar', () => {
 	render(<RegisterBar panelOpen={false} onPanelOpenChange={jest.fn()} />);
 	expect(screen.queryByTestId('user-sheet')).toBeNull();

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { format as formatDate } from 'date-fns/format';
+import { decode } from 'html-entities';
 import { useObservableSuspense } from 'observable-hooks';
 
 import {
@@ -129,7 +130,7 @@ export function SwitchConfirm({
 	const reportDescription = (nowMs: number) =>
 		[
 			binding.registerName,
-			store.name,
+			store.name && decode(store.name),
 			openedDate && t('register.open_since', { time: time(openedDate) }),
 			openedDate && ageLabel(t, openedDate.getTime(), nowMs),
 			credentials.find((row) => row.id === session?.opened_by)?.display_name ??
@@ -181,7 +182,7 @@ export function SwitchConfirm({
 			break;
 		}
 		case 'store': {
-			const name = request.store.name;
+			const name = decode(request.store.name ?? '');
 			const target =
 				y.registers.find((r) => r.id === y.registerId) ??
 				(y.registers.length === 1 ? y.registers[0] : undefined);
@@ -199,7 +200,7 @@ export function SwitchConfirm({
 			if (offered) {
 				if (!reason && choice === 'take')
 					carry = {
-						store: { id: request.store.id!, name: name ?? '' },
+						store: { id: request.store.id!, name: request.store.name ?? '' },
 						register: { id: target.id, name: target.name },
 					};
 				const back =

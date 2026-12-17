@@ -382,4 +382,78 @@ describe('searched', () => {
 		searched(phone, { rows });
 		expect(frame.mock.calls.at(-1)![0]).toEqual(expected);
 	});
+
+	// Owner, 2026-12-16: a searched panel never jumps mid-search. Its height holds at the tallest it
+	// has been while open, so the primitive has no smaller box to re-place on the other side.
+	describe('while open', () => {
+		const panel: { layout?: (e: LayoutChangeEvent) => void; style?: StyleProp<ViewStyle> } = {};
+		const LAYOUT: OverlayAnchor = {
+			...ANCHOR,
+			Content: ({ style, onLayout }) => {
+				Object.assign(panel, { style, layout: onLayout });
+				return null;
+			},
+		};
+		const callerLayout = jest.fn();
+		type Props = { phone?: boolean; searched?: boolean; style?: object };
+		function picker(open: boolean, props: Props = {}) {
+			return (
+				<DeviceScope phone={props.phone ?? false}>
+					<AnchoredOverlay
+						anchor={LAYOUT}
+						open={open}
+						onOpenChange={onOpenChange}
+						size="max-h-75 w-80"
+						searched={props.searched ?? true}
+						// Portalled, not inline: a closing panel still renders, so its exit size is seen.
+						content={{
+							testID: 'panel',
+							style: props.style,
+							onLayout: callerLayout,
+							children: null,
+						}}
+					/>
+				</DeviceScope>
+			);
+		}
+		const laidOut = (height: number) =>
+			act(() => panel.layout!({ nativeEvent: { layout: { height } } } as LayoutChangeEvent));
+		const minHeight = () => StyleSheet.flatten(panel.style)?.minHeight;
+		beforeEach(() => callerLayout.mockClear());
+
+		it.each(['ios', 'web'])('on %s holds the tallest height until it closes', (OS) => {
+			app.OS = OS;
+			const { rerender } = render(picker(true));
+			laidOut(300);
+			laidOut(120);
+			expect(minHeight()).toBe(300);
+			laidOut(320);
+			expect(minHeight()).toBe(320);
+			// A caller's own onLayout still runs.
+			expect(callerLayout).toHaveBeenCalledTimes(3);
+			// It closes at the same size, and opens again at its own.
+			rerender(picker(false));
+			expect(minHeight()).toBe(320);
+			rerender(picker(true));
+			expect(minHeight()).toBeUndefined();
+			laidOut(140);
+			expect(minHeight()).toBe(140);
+		});
+
+		it("wins over a caller's own minHeight, which it is never under", () => {
+			render(picker(true, { style: { minHeight: 100 } }));
+			expect(minHeight()).toBe(100);
+			laidOut(300);
+			laidOut(120);
+			expect(minHeight()).toBe(300);
+		});
+
+		it('leaves a panel that is not searched to its own height', () => {
+			render(picker(true, { searched: false }));
+			laidOut(300);
+			laidOut(120);
+			expect(minHeight()).toBeUndefined();
+			expect(callerLayout).toHaveBeenCalledTimes(2);
+		});
+	});
 });
