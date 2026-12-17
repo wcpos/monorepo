@@ -156,6 +156,7 @@ export const patchState = async <T extends UISettingID>(
 	state: UISettingState<T>,
 	data: Partial<UISettingSchema<T>>
 ) => {
+	const writes = [];
 	for (const key of Object.keys(data)) {
 		const value = (data as Record<string, unknown>)[key];
 
@@ -168,14 +169,16 @@ export const patchState = async <T extends UISettingID>(
 		const root = path.shift()!;
 		const typedKey = root as keyof UISettingSchema<T>;
 		// @ts-expect-error: RxState.set path type is too narrow for dynamic keys
-		await state.set(typedKey, (old: Record<string, unknown>) => {
+		const write = state.set(typedKey, (old: Record<string, unknown>) => {
 			if (path.length > 0) {
 				return set(old, path, value);
 			} else {
 				return value;
 			}
 		});
+		writes.push(write);
 	}
+	await Promise.all(writes);
 	return state;
 };
 

@@ -212,9 +212,10 @@ export function UISettingsProvider({ children }: UISettingsProviderProps) {
 						storeTill$,
 						state.get$('ownTillSettings'),
 						...Object.keys(CART_TILL_SETTING_KEYS).map((key) => state.get$(key)),
-					]).pipe(map(([till, own]) => ({ state, till, own: own as OwnTillSettings | undefined })))
+					]).pipe(map(([till]) => ({ state, till })))
 				),
-				concatMap(async ({ state, till, own }) => {
+				concatMap(async ({ state, till }) => {
+					const own = state.get('ownTillSettings') as OwnTillSettings | undefined;
 					if (own === undefined) return; // not seeded yet: the resource merge writes it
 					const resolved = resolveCartTillSettings({ own, ...till });
 					const patch = getCartTillSettingsPatch(state.get() as Record<string, unknown>, resolved);

@@ -84,6 +84,7 @@ export function UISettingsForm() {
 	 */
 	useFormChangeHandler({
 		form: form as never,
+		values: formData,
 		// A cashier's change to a till setting is also recorded as their own (roadmap#630).
 		onChange: (changes) => void patchUI(withOwnTillSettings(changes) as never),
 	});
