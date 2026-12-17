@@ -55,6 +55,7 @@ describe('mergeWithInitalValues', () => {
 			sortDirection: 'asc',
 			autoShowReceipt: true,
 			autoPrintReceipt: false,
+			openDrawerOnMovement: false,
 			receiptOutputType: 'html',
 			openCashDrawer: false,
 			quickDiscounts: [5, 10, 15, 20],
