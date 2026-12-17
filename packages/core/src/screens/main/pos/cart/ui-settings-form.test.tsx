@@ -3,9 +3,10 @@
  */
 import * as React from 'react';
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import { UISettingsForm } from './ui-settings-form';
+import initialSettings from '../../contexts/ui-settings/initial-settings.json';
 
 type MockProps = { label?: string; description?: string; testID?: string };
 function MockLabelled({ label, testID, children }: React.PropsWithChildren<MockProps>) {
@@ -19,10 +20,14 @@ function MockLabelled({ label, testID, children }: React.PropsWithChildren<MockP
 function MockPassThrough({ children }: React.PropsWithChildren) {
 	return <>{children}</>;
 }
-function MockSwitch({ label, description, testID }: MockProps) {
+function MockSwitch({ label, description, testID, value }: MockProps & { value?: boolean }) {
 	return (
 		<>
-			{label ? <span data-testid={testID}>{label}</span> : null}
+			{label ? (
+				<span data-testid={testID} data-checked={value}>
+					{label}
+				</span>
+			) : null}
 			{description ? <span>{description}</span> : null}
 		</>
 	);
@@ -37,6 +42,20 @@ let mockHandlerValues: unknown;
 const mockUseForm = jest.fn((_options: { values: unknown }) => ({ control: {} }));
 
 jest.mock('react-native', () => ({ View: MockPassThrough }));
+const mockPush = jest.fn();
+const mockClose = jest.fn();
+let mockPrinter: { name: string; drawerConnector: string; autoOpenDrawer: boolean } | null = null;
+let mockPhone = false;
+jest.mock('@wcpos/components/lib/device', () => ({ useIsPhone: () => mockPhone }));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock('@wcpos/components/dialog', () => ({ useDialog: () => ({ close: mockClose }) }));
+jest.mock('@wcpos/components/icon', () => ({ Icon: () => null }));
+jest.mock('../../../../services/register-session/use-session-report', () => ({
+	REPORT_TEMPLATE: { id: 'register-session' },
+}));
+jest.mock('../../receipt/hooks/use-resolved-printer', () => ({
+	useResolvedPrinter: () => ({ resolvedPrinter: mockPrinter }),
+}));
 jest.mock('@hookform/resolvers/zod', () => ({ zodResolver: () => undefined }));
 jest.mock('react-hook-form', () => ({
 	useForm: (options: { values: unknown }) => mockUseForm(options),
@@ -81,14 +100,23 @@ jest.mock('../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({ store: mockStore }),
 }));
 jest.mock('@wcpos/components/property-row', () => ({
+	PropertyVerb: jest.requireActual('@wcpos/components/property-row').PropertyVerb,
 	PropertyRow: ({
 		label,
+		indent,
 		locked,
+		verb,
 		testID,
 		children,
-	}: React.PropsWithChildren<{ label: string; locked: { where: string }; testID: string }>) => (
-		<span data-testid={testID}>{`${label}: ${String(children)} (${locked.where})`}</span>
-	),
+	}: React.ComponentProps<typeof import('@wcpos/components/property-row').PropertyRow>) =>
+		locked ? (
+			<span data-testid={testID}>{`${label}: ${String(children)} (${locked.where})`}</span>
+		) : (
+			<div data-testid={testID} data-indent={indent}>
+				{children}
+				{verb}
+			</div>
+		),
 }));
 jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
@@ -141,6 +169,59 @@ it.each([
 	} finally {
 		mockFormData = {};
 	}
+});
+
+describe('drawer for cash movements', () => {
+	afterEach(() => {
+		mockFormData = {};
+		mockPrinter = null;
+		mockPhone = false;
+		jest.clearAllMocks();
+	});
+	it.each([
+		{ phone: false, indent: true },
+		{ phone: true, indent: false },
+	])('passes indent=$indent to the drawer row when phone=$phone', ({ phone, indent }) => {
+		mockPhone = phone;
+		mockFormData = { openDrawerOnMovement: true };
+		render(<UISettingsForm />);
+		expect(screen.getByTestId('cart-setting-drawer-none').getAttribute('data-indent')).toBe(
+			String(indent)
+		);
+	});
+	it('the drawer switch is off by default', () => {
+		mockFormData = initialSettings['pos-cart'];
+		render(<UISettingsForm />);
+		const toggle = screen.getByTestId('cart-setting-open-drawer-on-movement');
+		expect(toggle.getAttribute('data-checked')).toBe('false');
+		expect(toggle.textContent).toBe('pos_cart.open_drawer_on_movement');
+		expect(screen.queryByTestId('cart-setting-drawer-none')).toBeNull();
+		expect(screen.queryByTestId('cart-setting-drawer-printer')).toBeNull();
+	});
+	function navigate(row: HTMLElement, label: string) {
+		const verb = within(row).getByTestId('cart-setting-drawer-verb');
+		expect(verb.textContent).toBe(label);
+		fireEvent.click(verb);
+		expect(mockPush).toHaveBeenCalledWith('/settings/printing');
+		expect(mockClose.mock.invocationCallOrder[0]).toBeLessThan(
+			mockPush.mock.invocationCallOrder[0]
+		);
+	}
+	it('on, it names the printer that opens the drawer', () => {
+		mockFormData = { openDrawerOnMovement: true };
+		mockPrinter = { name: 'Counter', autoOpenDrawer: true, drawerConnector: 'pin5' };
+		render(<UISettingsForm />);
+		const row = screen.getByTestId('cart-setting-drawer-printer');
+		expect(row.textContent).toContain('Counter · settings.drawer_pin5');
+		navigate(row, 'pos_cart.change');
+	});
+	it('on, with no printer, it says nothing opens and offers Set up', () => {
+		mockFormData = { openDrawerOnMovement: true };
+		render(<UISettingsForm />);
+		const row = screen.getByTestId('cart-setting-drawer-none');
+		expect(row.textContent).toContain('pos_cart.drawer_nothing_opens');
+		navigate(row, 'pos_cart.set_up');
+	});
 });
 
 describe('store-wide till settings (roadmap#630)', () => {

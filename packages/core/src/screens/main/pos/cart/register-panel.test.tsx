@@ -65,6 +65,10 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 let mockOverdue = false;
 let mockCanManageCash = true;
 let mockCanOpenDrawer = true;
+let mockOpenOnMovement = false;
+jest.mock('../../contexts/ui-settings', () => ({
+	useUISettings: () => ({ uiSettings: { openDrawerOnMovement: mockOpenOnMovement } }),
+}));
 let mockRefusedClose = false;
 let mockUnreachable = false;
 const mockSetAside = jest.fn(async () => undefined);
@@ -206,8 +210,11 @@ jest.mock('observable-hooks', () => ({
 	useObservableSuspense: () => [{ id: 7, display_name: 'Alex' }],
 }));
 jest.mock('../../../../contexts/translations', () => ({
-	useT: () => (key: string, values?: Record<string, unknown>) =>
-		`${key}${values ? ` ${Object.values(values).join(' ')}` : ''}`,
+	useT: () =>
+		mockOpenOnMovement
+			? jest.requireActual('../../../../../jest/translate').createTestT()
+			: (key: string, values?: Record<string, unknown>) =>
+					`${key}${values ? ` ${Object.values(values).join(' ')}` : ''}`,
 }));
 jest.mock('../../hooks/use-currency-format', () => ({
 	useCurrencyFormat: () => ({ currencySymbol: '£', format: (v: number) => `£${v.toFixed(2)}` }),
@@ -461,6 +468,7 @@ beforeEach(() => {
 	mockUnreachable = false;
 	mockCanManageCash = true;
 	mockCanOpenDrawer = true;
+	mockOpenOnMovement = false;
 	currentFiguresPending = false;
 	blind = false;
 	expected = { cash: '155', card: '30' };
@@ -588,6 +596,34 @@ it('records paid out and Undo inserts a void', async () => {
 	render(showToast.mock.calls[0][0].action);
 	fireEvent.click(screen.getByTestId('toast-undo'));
 	await waitFor(() => expect(voidMovement).toHaveBeenCalledWith('movement'));
+});
+async function payInWithDrawer() {
+	mockOpenOnMovement = true;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	fireEvent.click(screen.getByTestId('register-panel-paid-in'));
+	fireEvent.change(screen.getByTestId('movement-amount'), { target: { value: '10' } });
+	fireEvent.change(screen.getByTestId('movement-reason'), { target: { value: 'Change' } });
+	await act(async () => {
+		fireEvent.click(screen.getByTestId('movement-confirm'));
+	});
+}
+it('a movement whose drawer opened says so in the toast', async () => {
+	await payInWithDrawer();
+	expect(showToast.mock.calls[0][0].title).toBe('Paid in £10.00 · drawer opened');
+	render(showToast.mock.calls[0][0].action);
+	fireEvent.click(screen.getByTestId('toast-undo'));
+	expect(voidMovement).toHaveBeenCalledWith('movement');
+});
+it('a movement whose drawer did not open shows a warning with Open drawer and Undo', async () => {
+	openDrawer.mockRejectedValueOnce(new Error('jammed'));
+	await payInWithDrawer();
+	const notice = screen.getByTestId('register-panel-drawer-failed');
+	expect(notice.textContent).toContain('Paid in £10.00 · the drawer did not open');
+	expect(showToast).not.toHaveBeenCalled();
+	expect(within(notice).getByText('Undo')).toBeTruthy();
+	fireEvent.click(within(notice).getByText('Open drawer'));
+	expect(openDrawer).toHaveBeenCalledTimes(2);
+	await waitFor(() => expect(screen.queryByTestId('register-panel-drawer-failed')).toBeNull());
 });
 // Paul's decision 1A (payout-over-drawer): warn, then ask once more; nothing is refused.
 describe('a paid out larger than the drawer', () => {
