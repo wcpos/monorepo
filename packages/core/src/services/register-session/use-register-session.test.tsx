@@ -184,6 +184,10 @@ jest.mock('@wcpos/query/user-db', () => ({
 jest.mock('../register/use-register-binding', () => ({
 	useRegisterBinding: () => mockBinding,
 }));
+const mockHttp = { get: jest.fn(), post: jest.fn() };
+jest.mock('../../screens/main/hooks/use-rest-http-client', () => ({
+	useRestHttpClient: () => mockHttp,
+}));
 jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => mockStoreSession,
 	useAppState: () => ({
@@ -516,6 +520,7 @@ it('hands the close to closeRegister with the till’s context and returns its c
 			siteUuid: 'site',
 			actor: { id: '7', name: 'Pat' },
 			engine: mockRuntime.engine,
+			http: mockHttp,
 			site: mockStoreSession.site,
 			credentials: mockStoreSession.wpCredentials,
 			timezone: 'America/Los_Angeles',

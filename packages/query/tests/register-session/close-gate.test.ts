@@ -76,7 +76,7 @@ const site = {
 
 beforeEach(async () => {
 	http.post.mockReset();
-	http.get.mockReset();
+	http.get.mockReset().mockResolvedValue({ data: {} });
 	storeDB = (await createRxDatabase({
 		name: `gate${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
@@ -102,6 +102,7 @@ beforeEach(async () => {
 		siteUuid: 'site',
 		actor: { id: '7', name: 'Pat' },
 		engine,
+		http,
 		site,
 		credentials: { id: 7, display_name: 'Pat' },
 		timezone: 'device',

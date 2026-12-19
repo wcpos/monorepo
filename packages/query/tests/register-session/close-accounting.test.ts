@@ -202,6 +202,7 @@ beforeEach(async () => {
 		siteUuid: 'site',
 		actor: { id: '7', name: 'Pat' },
 		engine: engine as CloseContext['engine'],
+		http: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn() },
 		site: {
 			populate$: () =>
 				new BehaviorSubject([

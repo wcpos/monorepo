@@ -8,6 +8,7 @@ import { recordRegisterFact } from './audit';
 import { countRecorded } from './drawer-rules';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
+import { fetchSessionRecords } from './session-records';
 import {
 	closeSession,
 	RegisterSessionRequiredError,
@@ -18,10 +19,12 @@ import { registerCollections } from './store-database';
 import { observeSiteCredentials, PENDING_USER_DB_READ } from '../user-db/reads';
 
 import type { CountContext } from './count';
+import type { SessionHttp } from './queue';
 import type { ReadonlySiteRecord } from '../user-db/records';
 
 export type CloseContext = CountContext & {
 	engine: RxdbSyncEngine;
+	http: SessionHttp;
 	/** Its credentials name the closure's cashiers; the signed-in user's own record names the closer. */
 	site: ReadonlySiteRecord | SiteDocument;
 	credentials: { id?: number; display_name?: string };
@@ -111,6 +114,7 @@ async function closeOnce(
 	const actorName = (id: number | null | undefined) =>
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
+	await fetchSessionRecords(ctx.engine, ctx.http, closed);
 	const accounting = await settleSessionAccounting(ctx.engine, closed);
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)

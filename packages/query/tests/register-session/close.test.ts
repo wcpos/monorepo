@@ -153,6 +153,7 @@ beforeEach(async () => {
 		siteUuid: 'site',
 		actor,
 		engine,
+		http: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn() },
 		site,
 		credentials: { id: 7, display_name: 'Pat' },
 		timezone: 'device',

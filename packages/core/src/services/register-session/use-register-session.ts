@@ -30,6 +30,7 @@ import { convertUTCStringToLocalDate } from '../../hooks/use-local-date';
 import { recordRegisterFact, useRegisterActor } from './audit';
 import { deriveRegisterAllowed, deriveRegisterState } from './register-state';
 import { useStoreSession } from '../../contexts/app-state';
+import { useRestHttpClient } from '../../screens/main/hooks/use-rest-http-client';
 import { useUserCapabilities } from '../../screens/main/hooks/use-user-capabilities';
 import { useRegisterBinding } from '../register/use-register-binding';
 
@@ -96,6 +97,7 @@ export function useRegisterSession() {
 	const cashiers = useObservableState(cashiers$, PENDING_USER_DB_READ);
 	const { today, timezone } = useStoreDay();
 	const runtime = useQueryRuntime();
+	const http = useRestHttpClient();
 	const binding = useRegisterBinding();
 	const sessionsOn = !!useDocField(store, (value) => value.register_sessions);
 	const varianceThreshold = useDocField(store, (value) => value.variance_threshold);
@@ -265,6 +267,7 @@ export function useRegisterSession() {
 						siteUuid: site.uuid!,
 						actor,
 						engine: runtime.engine,
+						http,
 						site,
 						credentials: wpCredentials,
 						timezone,
