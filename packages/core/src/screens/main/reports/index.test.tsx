@@ -811,6 +811,7 @@ jest.mock('../components/management-bar', () => ({
 }));
 // Revert: ignore the register-panel route selector and mount Sales instead of the requested closure.
 it('opens the requested closure room and business day for Pro', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockPro = true;
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = { closureId: 'c', businessDay: '2026-09-16', registerId: 'r' };
@@ -829,6 +830,7 @@ it('opens the requested closure room and business day for Pro', () => {
 
 // Revert: derive an unstamped closure route from closedAt instead of openedAt.
 it('opens an unstamped last closure on the day used by the local list', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockPro = true;
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = {
@@ -876,6 +878,7 @@ it('denies reports when capabilities are unknown', () => {
 
 // Revert: retain the consumed closureId, or remount the shell when it is cleared.
 it('clears a closed deep link without leaving Closures or reopening it after Sales', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = { closureId: 'c', businessDay: '2026-09-16', registerId: 'r' };
 	const view = render(<ReportsScreen />);
