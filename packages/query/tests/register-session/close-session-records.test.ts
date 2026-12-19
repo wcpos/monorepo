@@ -435,6 +435,22 @@ it('S13: 101 missing refunds require parent lookups of 100 and 1', async () => {
 	]);
 });
 
+it('S14: a refund held here pulls the parent whose ledger does not allocate it', async () => {
+	await engineDB.collections.orders.bulkInsert([
+		orders.get(101)!,
+		orders.get(102)!,
+		order(1, [old], { refunds: [{ id: 20 }] }),
+	]);
+	await engineDB.collections.refunds.bulkInsert([...refunds.values()]);
+	const closure = await close();
+	expect(closure).toMatchObject(figures);
+	expect(closure.till_expected).toEqual(expected);
+	expect(engine.requireCalls).toMatchObject([
+		{ kind: 'targeted-records', collection: 'orders', remoteIds: ['1'] },
+	]);
+	expect(http.get).toHaveBeenCalledTimes(1);
+});
+
 it.each([
 	['2026-10-28T15:00:00+00:00', '2026-10-28T14:00:00', true],
 	['2026-10-28T15:00:00Z', '2026-10-28T14:00:00+00:00', true],
