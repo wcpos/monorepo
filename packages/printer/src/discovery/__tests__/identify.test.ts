@@ -25,6 +25,82 @@ function probes(overrides: Partial<IdentifyProbes> = {}): IdentifyProbes {
 describe('identifyPrinter', () => {
 	afterEach(() => vi.useRealTimers());
 
+	it('uses the typed browser port when it answers ePOS', async () => {
+		const identity = await identifyPrinter(
+			'192.168.1.30',
+			{},
+			probes({
+				connectTcp: undefined,
+				postEpos: async (_host, port) => {
+					if (port === 8019) return { status: 200, body: EPOS_RESPONSE };
+					throw new Error('closed');
+				},
+			}),
+			{ port: 8019 }
+		);
+		expect(identity.lane).toEqual({ port: 8019, protocol: 'epos-print', encrypted: false });
+	});
+
+	it('uses the typed browser port when it answers WebPRNT', async () => {
+		const identity = await identifyPrinter(
+			'192.168.1.30',
+			{},
+			probes({
+				connectTcp: undefined,
+				fetchStar: async (_host, port) => (port === 8019 ? { port, protocol: 'http' } : null),
+			}),
+			{ port: 8019 }
+		);
+		expect(identity.lane).toEqual({ port: 8019, protocol: 'webprnt', encrypted: false });
+	});
+
+	it('never sends HTTP to the browser default 9100', async () => {
+		const postEpos = vi.fn(probes().postEpos);
+		const fetchStar = vi.fn(probes().fetchStar);
+		await identifyPrinter(
+			'192.168.1.30',
+			{},
+			probes({ connectTcp: undefined, postEpos, fetchStar }),
+			{ port: 9100 }
+		);
+		expect(postEpos.mock.calls.map(([, port]) => port)).toEqual([443, 8043, 80, 8008]);
+		expect(fetchStar).toHaveBeenCalledWith('192.168.1.30');
+	});
+
+	it('connects to typed raw 9101 instead of 9100 and keeps HTTP off it', async () => {
+		const connectTcp = vi.fn<NonNullable<IdentifyProbes['connectTcp']>>().mockResolvedValue('open');
+		const postEpos = vi.fn(probes().postEpos);
+		const fetchStar = vi.fn(probes().fetchStar);
+		const identity = await identifyPrinter(
+			'192.168.1.30',
+			{},
+			probes({ connectTcp, postEpos, fetchStar }),
+			{ port: 9101 }
+		);
+		expect(identity.lane).toEqual({ port: 9101, protocol: 'raw', encrypted: false });
+		expect(connectTcp.mock.calls.map(([, port]) => port)).toEqual([9101, 631]);
+		expect(postEpos.mock.calls.map(([, port]) => port)).toEqual([443, 8043, 80, 8008]);
+		expect(fetchStar).toHaveBeenCalledWith('192.168.1.30');
+	});
+
+	it('skips the typed raw port on a named Epson and logs the skipped port', async () => {
+		const connectTcp = vi.fn(async () => 'open' as const);
+		await identifyPrinter('192.168.1.30', { name: 'Epson' }, probes({ connectTcp }), {
+			port: 9101,
+		});
+		expect(connectTcp).not.toHaveBeenCalled();
+		expect(debug).toHaveBeenCalledWith('Raw probe skipped', {
+			context: expect.objectContaining({ ports: [9101, 631] }),
+		});
+	});
+
+	it.each([8008, 631, 9143])('keeps raw 9100 when the typed port is %i', async (port) => {
+		const connectTcp = vi.fn<NonNullable<IdentifyProbes['connectTcp']>>().mockResolvedValue('open');
+		const identity = await identifyPrinter('192.168.1.30', {}, probes({ connectTcp }), { port });
+		expect(connectTcp.mock.calls.map(([, tried]) => tried)).toEqual([9100, 631]);
+		expect(identity.lane).toEqual({ port: 9100, protocol: 'raw', encrypted: false });
+	});
+
 	it('records the HTTP status that decided the ePOS lane', async () => {
 		const identity = await identifyPrinter(
 			'192.168.1.30',

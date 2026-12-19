@@ -79,13 +79,14 @@ export async function probeVendorEndpoint(
 /** The Star half of {@link probeVendorEndpoint} alone, for callers that probe Epson themselves. */
 export async function probeStarEndpoint(
 	host: string,
-	timeoutMs = VENDOR_PROBE_TIMEOUT_MS
+	timeoutMs = VENDOR_PROBE_TIMEOUT_MS,
+	typedPort?: number
 ): Promise<ProbedEndpoint | null> {
 	const controller = new AbortController();
 	const id = setTimeout(() => controller.abort(), timeoutMs);
 	const statusesSeen: string[] = [];
 	try {
-		const endpoint = await probeStarWith(host, controller.signal, statusesSeen);
+		const endpoint = await probeStarWith(host, controller.signal, statusesSeen, typedPort);
 		logProbeResult(host, endpoint, statusesSeen);
 		return endpoint;
 	} finally {
@@ -96,8 +97,13 @@ export async function probeStarEndpoint(
 async function probeStarWith(
 	host: string,
 	signal: AbortSignal,
-	statusesSeen: string[]
+	statusesSeen: string[],
+	typedPort?: number
 ): Promise<ProbedEndpoint | null> {
+	if (typedPort !== undefined && ![443, 80, 8008].includes(typedPort)) {
+		const endpoint = await probeHttp([typedPort]);
+		if (endpoint || signal.aborted) return endpoint;
+	}
 	// The HTTPS attempt has its own, shorter abort (still tied to the shared one), so a host that
 	// silently drops 443 leaves time for the http fallback inside the same overall deadline.
 	const https = new AbortController();
@@ -118,7 +124,14 @@ async function probeStarWith(
 		// browsers due to certificate rejection. Try HTTP as fallback —
 		// port 80 is the WebPRNT default; 8008 covers the dev virtual
 		// printer (VP_VENDOR=star VP_HTTP_PORT=8008).
-		for (const port of [80, 8008]) {
+		return await probeHttp([80, 8008]);
+	} finally {
+		clearTimeout(httpsTimer);
+		signal.removeEventListener('abort', abortHttps);
+	}
+
+	async function probeHttp(ports: number[]): Promise<ProbedEndpoint | null> {
+		for (const port of ports) {
 			if (signal.aborted) return null;
 			const httpUrl = `http://${host}:${port}/StarWebPRNT/SendMessage`;
 			try {
@@ -135,9 +148,6 @@ async function probeStarWith(
 			}
 		}
 		return null;
-	} finally {
-		clearTimeout(httpsTimer);
-		signal.removeEventListener('abort', abortHttps);
 	}
 }
 

@@ -12,8 +12,16 @@ const EPOS_PATH = '/cgi-bin/epos/service.cgi?devid=local_printer&timeout=4000';
 const PROBE_TIMEOUT_MS = 4_000;
 export const EPOS_HTTP_PORTS: readonly number[] = [443, 8043, 80, 8008];
 
-export async function probeEposEndpoint(host: string, postFn: EposPostFn): Promise<number | null> {
-	for (const port of EPOS_HTTP_PORTS) {
+export async function probeEposEndpoint(
+	host: string,
+	postFn: EposPostFn,
+	typedPort?: number
+): Promise<number | null> {
+	const ports =
+		typedPort !== undefined && !EPOS_HTTP_PORTS.includes(typedPort)
+			? [typedPort, ...EPOS_HTTP_PORTS]
+			: EPOS_HTTP_PORTS;
+	for (const port of ports) {
 		const startedAt = Date.now();
 		try {
 			const response = await postFn(port, EPOS_PATH, buildEposXml(''), PROBE_TIMEOUT_MS);
