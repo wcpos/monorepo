@@ -12,6 +12,7 @@ import type { EngineRequirement } from '@wcpos/sync-engine';
 import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
+import { afterBaseline } from '../../src/register-session/baseline';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { remintRegister } from '../../src/register-session/register-document';
 import {
@@ -74,7 +75,7 @@ const detail = {
 	ledger_row_ids: ['cash-101', 'cash-102', 'stripe-102'],
 	ledger_rows: ['cash-101', 'cash-102', 'stripe-102'].map((id) => ({
 		id,
-		updated_at_gmt: updated,
+		updated_at_gmt: `${updated}+00:00`,
 	})),
 };
 
@@ -100,8 +101,8 @@ const taxed = (total: string, tax: string) => ({
 const payment = (id: string, amount: string) => ({
 	id,
 	amount,
-	created_at_gmt: '2026-10-28T14:00:00',
-	updated_at_gmt: updated,
+	created_at_gmt: '2026-10-28T14:00:00+00:00',
+	updated_at_gmt: `${updated}+00:00`,
 	session_id: 's1',
 	kind: 'cash',
 	method_id: 'cash',
@@ -117,7 +118,7 @@ const stripe = {
 };
 const old = {
 	...payment('stripe-1', '100'),
-	created_at_gmt: '2026-10-01T10:00:00',
+	created_at_gmt: '2026-10-01T10:00:00+00:00',
 	session_id: 'old',
 	kind: 'card',
 	method_id: 'stripe',
@@ -128,22 +129,27 @@ const order = (id: number, payments: Record<string, unknown>[], lines = {}) =>
 		id,
 		date_modified_gmt: id === 1 ? old.created_at_gmt : updated,
 		meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+		refunds: [],
 		...lines,
 	});
-const split = (leg = stripe) =>
-	order(102, [payment('cash-102', '5.00'), leg], taxed('21.96', '2.20'));
+const split = (leg = stripe, refunds = [{ id: 30 }]) =>
+	order(102, [payment('cash-102', '5.00'), leg], { ...taxed('21.96', '2.20'), refunds });
 const orders = new Map([
 	[101, order(101, [payment('cash-101', '12.08')], taxed('10.98', '1.10'))],
 	[102, split()],
 	[
 		1,
-		order(1, [
-			{
-				...old,
-				refunded_amount: '20',
-				refunds: [{ id: 20, amount: '20', status: 'succeeded' }],
-			},
-		]),
+		order(
+			1,
+			[
+				{
+					...old,
+					refunded_amount: '20',
+					refunds: [{ id: 20, amount: '20', status: 'succeeded' }],
+				},
+			],
+			{ refunds: [{ id: 20 }] }
+		),
 	],
 ]);
 const refund = (id: number, parent_id: number, amount: string, lines = {}) => ({
@@ -179,6 +185,11 @@ async function serve(request: EngineRequirement) {
 		for (const record of refunds.values()) {
 			const at = Date.parse(`${record.payload.date_created_gmt}Z`) / 1000;
 			if (request.after <= at && at <= request.before) {
+				const parent = await engineDB.collections.orders
+					.findOne(`order-${record.payload.parent_id}`)
+					.exec();
+				const listed = parent?.payload.refunds;
+				if (Array.isArray(listed) && !listed.some(({ id }) => id === record.payload.id)) continue;
 				await engineDB.collections.refunds.incrementalUpsert(record);
 			}
 		}
@@ -211,7 +222,18 @@ beforeEach(async () => {
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
 	engine = createFakeEngine(engineDB);
 	failRefunds = false;
-	http.get.mockReset().mockResolvedValue({ data: detail });
+	http.get.mockReset().mockImplementation(async (url, options) => {
+		if (url === 'sessions/s1') return { data: detail };
+		if (url === 'refunds') {
+			const ids = options.params.include.split(',').map(Number);
+			return {
+				data: [...refunds.values()]
+					.map(({ payload }) => payload)
+					.filter(({ id }) => ids.includes(id)),
+			};
+		}
+		throw new Error(`Unexpected request: ${url}`);
+	});
 	const require = engine.require;
 	engine.require = (request) => {
 		const handle = require(request);
@@ -250,6 +272,13 @@ it('S1: a second till pulls both sales, both refunds and the stale old sale', as
 	expect(http.get).toHaveBeenCalledWith('sessions/s1');
 	expect(engine.requireCalls).toMatchObject([
 		{
+			id: 'register-session:session-orders',
+			kind: 'targeted-records',
+			collection: 'orders',
+			remoteIds: expect.arrayContaining(['101', '102', '1']),
+			forceRefresh: true,
+		},
+		{
 			id: 'register-session:session-refunds',
 			kind: 'refunds-browse',
 			collection: 'refunds',
@@ -257,14 +286,8 @@ it('S1: a second till pulls both sales, both refunds and the stale old sale', as
 			limit: 'all',
 			forceRefresh: true,
 		},
-		{
-			id: 'register-session:session-orders',
-			kind: 'targeted-records',
-			collection: 'orders',
-			remoteIds: ['101', '102', '1'],
-			forceRefresh: true,
-		},
 	]);
+	expect(engine.requireCalls[0]).toMatchObject({ remoteIds: { length: 3 } });
 });
 
 it('S2: the server snapshot already counts the fetched payments and refunds', async () => {
@@ -285,7 +308,7 @@ it('S3: an older pending stripe leg is captured on the server', async () => {
 	await engineDB.collections.orders.bulkInsert([
 		orders.get(1)!,
 		orders.get(101)!,
-		split({ ...stripe, status: 'pending', updated_at_gmt: '2026-10-28T14:00:00' }),
+		split({ ...stripe, status: 'pending', updated_at_gmt: '2026-10-28T14:00:00+00:00' }, []),
 	]);
 	await engineDB.collections.refunds.bulkInsert([...refunds.values()]);
 	expect(await close()).toMatchObject(figures);
@@ -359,4 +382,69 @@ it('S9: the order and sale lists contribute each order once', async () => {
 	expect(engine.requireCalls).toMatchObject([
 		{ kind: 'targeted-records', collection: 'orders', remoteIds: ['101', '102'] },
 	]);
+});
+
+it('S10: another till refunded two orders already held here', async () => {
+	await engineDB.collections.orders.bulkInsert([
+		orders.get(101)!,
+		split({ ...stripe, refunded_amount: '0', refunds: [] }, []),
+		order(1, [old]),
+	]);
+	const closure = await close();
+	expect(closure).toMatchObject(figures);
+	expect(closure.till_expected).toEqual(expected);
+	expect(engine.requireCalls).toMatchObject([
+		{ kind: 'targeted-records', remoteIds: ['102', '1'] },
+		{ kind: 'refunds-browse' },
+	]);
+});
+
+it('S11: a store switch before the records step prevents requests and demands', async () => {
+	ctx.site = {
+		populate$: () => {
+			const scope = engine.active()!;
+			engine.active = () => ({ ...scope, scopeId: 'other-scope' });
+			return of([]);
+		},
+	} as unknown as CloseContext['site'];
+	await expect(close()).rejects.toThrow('The store changed while the close was settling');
+	expect(http.get).not.toHaveBeenCalled();
+	expect(engine.requireCalls).toEqual([]);
+});
+
+it('S12: a failed parent lookup still pulls the sales and requests refunds', async () => {
+	http.get
+		.mockResolvedValueOnce({ data: detail })
+		.mockRejectedValueOnce(new Error('lookup failed'));
+	expect(await close()).toMatchObject({ period_sales_total: '36.2400' });
+	expect(engine.requireCalls).toContainEqual(expect.objectContaining({ kind: 'refunds-browse' }));
+	expect(logger.warn).toHaveBeenCalledWith(
+		'Session records unavailable; closing with available accounting',
+		{ context: { sessionId: 's1', error: 'lookup failed' } }
+	);
+});
+
+it('S13: 101 missing refunds require parent lookups of 100 and 1', async () => {
+	const ids = Array.from({ length: 101 }, (_, i) => i + 1);
+	http.get.mockResolvedValueOnce({ data: { ...detail, refund_ids: ids } });
+	await close();
+	expect(http.get.mock.calls).toEqual([
+		['sessions/s1'],
+		['refunds', { params: { include: ids.slice(0, 100).join(','), per_page: 100 } }],
+		['refunds', { params: { include: '101', per_page: 100 } }],
+	]);
+});
+
+it.each([
+	['2026-10-28T15:00:00+00:00', '2026-10-28T14:00:00', true],
+	['2026-10-28T15:00:00Z', '2026-10-28T14:00:00+00:00', true],
+	['2026-10-28T10:00:00-05:00', '2026-10-28T14:00:00Z', true],
+	['2026-10-28T10:00:00-0500', '2026-10-28T14:00:00Z', true],
+	['2026-10-28T10:00:00-05:00', '2026-10-28T15:00:00Z', false],
+	[undefined, updated, false],
+	[updated, null, false],
+	['malformed', updated, false],
+	[updated, 'malformed', false],
+] as const)('afterBaseline(%s, %s) returns %s', (at, baselineAt, result) => {
+	expect(afterBaseline(at, baselineAt)).toBe(result);
 });

@@ -18,7 +18,8 @@ const SESSION_RECORDS_WAIT_MS = 15_000;
 export async function fetchSessionRecords(
 	engine: RxdbSyncEngine,
 	http: SessionHttp,
-	session: Pick<RegisterSessionRow, 'id' | 'opened_at_gmt'>
+	session: Pick<RegisterSessionRow, 'id' | 'opened_at_gmt'>,
+	scope: string | null
 ): Promise<void> {
 	const sessionId = session.id;
 	const warn = (error: unknown) =>
@@ -38,8 +39,8 @@ export async function fetchSessionRecords(
 	});
 
 	async function load() {
-		const scope = engine.active()?.scopeId;
-		const current = () => !timedOut && engine.active()?.scopeId === scope;
+		const current = () => !timedOut && (engine.active()?.scopeId ?? null) === scope;
+		if (!current()) return;
 		const { data } = await http.get(`sessions/${sessionId}`);
 		const detail = data as {
 			order_ids?: number[];
@@ -63,31 +64,24 @@ export async function fetchSessionRecords(
 			);
 			return hits.map(({ record }) => record.payload);
 		};
-		let refunds: RefundDocumentType[] = await held('refunds', refundIds);
+		const refunds: RefundDocumentType[] = await held('refunds', refundIds);
 		const heldRefunds = new Set(refunds.map(({ id }) => id));
-		if (refundIds.some((id) => !heldRefunds.has(id))) {
+		const missing = refundIds.filter((id) => !heldRefunds.has(id));
+		const parents: number[] = [];
+		for (let i = 0; i < missing.length; i += 100) {
 			if (!current()) return;
 			try {
-				// Allow an hour of clock skew on either side of the session.
-				const opened = Date.parse(session.opened_at_gmt.replace(/Z?$/, 'Z'));
-				const handle = engine.require({
-					id: 'register-session:session-refunds',
-					collection: 'refunds',
-					kind: 'refunds-browse',
-					after: Math.floor(opened / 1000) - 3600,
-					before: Math.floor(Date.now() / 1000) + 3600,
-					limit: 'all',
-					forceRefresh: true,
+				const { data } = await http.get('refunds', {
+					params: { include: missing.slice(i, i + 100).join(','), per_page: 100 },
 				});
-				await handle.ready.finally(() => handle.release());
+				for (const row of data as { parent_id: number }[]) parents.push(row.parent_id);
 			} catch (error) {
 				warn(error);
 			}
-			if (!current()) return;
-			refunds = await held('refunds', refundIds);
 		}
 
-		const ids = new Set([...orderIds, ...refunds.map((refund) => refund.parent_id)]);
+		if (!current()) return;
+		const ids = new Set([...orderIds, ...parents, ...refunds.map((refund) => refund.parent_id)]);
 		const orders = await held('orders', [...ids]);
 		const heldOrders = new Set(orders.map((order) => order.id));
 		const rows = orders.flatMap((order) => readLedger(order.meta_data));
@@ -105,14 +99,32 @@ export async function fetchSessionRecords(
 				return !local || afterBaseline(updated_at_gmt, local.updated_at_gmt);
 			});
 		const allocated = new Set(rows.flatMap((row) => (row.refunds ?? []).map(({ id }) => id)));
-		const wooIds = new Set(short ? orderIds : []);
+		const wooIds = new Set(short ? [...orderIds, ...parents] : parents);
 		for (const refund of refunds) {
 			if (!allocated.has(refund.id)) wooIds.add(refund.parent_id);
 		}
+		// Refresh orders first because the engine rejects a refund absent from its held parent's list.
 		if (wooIds.size && current()) {
 			await fetchFreshRecords(engine, [
 				{ id: 'register-session:session-orders', collection: 'orders', wooIds: [...wooIds] },
 			]);
+		}
+		if (missing.length && current()) {
+			try {
+				const opened = Date.parse(session.opened_at_gmt.replace(/Z?$/, 'Z'));
+				const handle = engine.require({
+					id: 'register-session:session-refunds',
+					collection: 'refunds',
+					kind: 'refunds-browse',
+					after: Math.floor(opened / 1000) - 3600,
+					before: Math.floor(Date.now() / 1000) + 3600,
+					limit: 'all',
+					forceRefresh: true,
+				});
+				await handle.ready.finally(() => handle.release());
+			} catch (error) {
+				warn(error);
+			}
 		}
 	}
 

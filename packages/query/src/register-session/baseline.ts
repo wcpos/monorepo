@@ -4,10 +4,9 @@ import { readLedger } from '@wcpos/order-math';
 import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 
 export function afterBaseline(at?: string | null, baselineAt?: string | null) {
-	baselineAt = baselineAt?.replace(/Z?$/, 'Z');
-	return (
-		!!at && !!baselineAt && Date.parse(at.endsWith('Z') ? at : `${at}Z`) > Date.parse(baselineAt)
-	);
+	const parse = (time: string) =>
+		Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(time) ? time : `${time}Z`);
+	return !!at && !!baselineAt && parse(at) > parse(baselineAt);
 }
 export function outsideBaseline(
 	record: {

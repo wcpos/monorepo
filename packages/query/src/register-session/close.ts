@@ -114,7 +114,7 @@ async function closeOnce(
 	const actorName = (id: number | null | undefined) =>
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
-	await fetchSessionRecords(ctx.engine, ctx.http, closed);
+	await fetchSessionRecords(ctx.engine, ctx.http, closed, scope);
 	const accounting = await settleSessionAccounting(ctx.engine, closed);
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
