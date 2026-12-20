@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
-import { becomesVisible, authenticatedTest as test } from './fixtures';
+import { becomesVisible, ensureRegisterOpen, authenticatedTest as test } from './fixtures';
 
 /**
  * THE PICKER PAGES (#1553).
@@ -92,6 +92,8 @@ async function listIsScrolledToEnd(page: Page): Promise<boolean> {
 
 test.describe('POS customer picker', () => {
 	test('reaches past the first page as the list scrolls', async ({ posPage: page }) => {
+		// The customer chip is part of the cart, which renders only behind an open till (#4230).
+		await ensureRegisterOpen(page);
 		// The cart opens on the guest chip; a tap swaps in the picker, and the header opens the
 		// popover itself on the next frame. Clicking the trigger as well would TOGGLE it shut,
 		// so the click is a fallback for the frame never arriving.
