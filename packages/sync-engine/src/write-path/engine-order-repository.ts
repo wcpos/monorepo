@@ -262,8 +262,36 @@ export function stashPrintCounts(
 	});
 }
 
+// An absent contact key means the store withheld it from this reader, never that it is empty.
+// We compare billing emails to link the order to a new customer. Losing the email would
+// also drop that link.
+function keepWithheldContactDetails(
+	resident: Record<string, unknown> | undefined,
+	incoming: Record<string, unknown>
+): Record<string, unknown> {
+	const isAddress = (value: unknown): value is Record<string, unknown> =>
+		typeof value === 'object' && value !== null && !Array.isArray(value);
+	let result = incoming;
+	for (const key of ['billing', 'shipping']) {
+		const previous = resident?.[key];
+		const next = incoming[key];
+		if (!isAddress(previous) || !isAddress(next)) {
+			continue;
+		}
+		if (
+			(previous.first_name ?? '') === (next.first_name ?? '') &&
+			(previous.last_name ?? '') === (next.last_name ?? '')
+		) {
+			result = { ...result, [key]: { ...previous, ...next } };
+		}
+	}
+	return result;
+}
+
 export type OrderIngestionContext =
 	| { source: 'ack'; mutationId: string; recordId: string }
+	/** An order handed over by a page or an answer, which may leave out contact keys. */
+	| { source: 'snapshot' }
 	/** `requestedAt`: when the pull's request went out, read before the fetch. */
 	| { source: 'pull'; requestedAt: number };
 
@@ -343,6 +371,12 @@ export class EngineOrderRepository {
 					receiptPrintCount,
 				};
 				entry.storedDocument = { ...entry.storedDocument, local };
+			}
+			if (context?.source === 'snapshot' && resident) {
+				entry.storedDocument = {
+					...entry.storedDocument,
+					payload: keepWithheldContactDetails(resident.payload, entry.storedDocument.payload),
+				};
 			}
 			const localMeta = Array.isArray(resident?.payload?.meta_data)
 				? resident.payload.meta_data
