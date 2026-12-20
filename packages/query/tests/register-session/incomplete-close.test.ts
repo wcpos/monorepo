@@ -673,3 +673,47 @@ describe('two closures held with zero figures', () => {
 		await expectTotals(both, first, both, both);
 	});
 });
+
+it('N22: a stop after completing the latest held closure counts its period once when 2 follows', async () => {
+	secondSale = true;
+	failOrders = true;
+	failRefunds = true;
+	await close();
+	failOrders = false;
+	failRefunds = false;
+	let stopped = false;
+	storeDB.closures.preSave((next) => {
+		if (stopped || next.id !== 's1') return;
+		stopped = true;
+		throw new Error('disk');
+	}, false);
+	await expect(close()).rejects.toThrow('disk');
+	await storeDB.register_sessions.insert({ ...row, id: 's2' });
+	await close('s2');
+	await close();
+	const both = { perpetual_sales_total: '33.0000', perpetual_refunds_total: '8.0000' };
+	expect((await readRegister(userDB))!.sites.site.registers!.A).toMatchObject(both);
+	expect((await storeDB.closures.findOne('s1').exec())!.toJSON()).toMatchObject({
+		perpetual_sales_total: '22.0000',
+		perpetual_refunds_total: '8.0000',
+	});
+	expect((await storeDB.closures.findOne('s2').exec())!.toJSON()).toMatchObject(both);
+});
+
+it('N23: a held closure whose reservation a re-mint dropped completes and goes out before 2', async () => {
+	secondSale = true;
+	failOrders = true;
+	failRefunds = true;
+	await close();
+	await remintRegister(userDB);
+	failOrders = false;
+	failRefunds = false;
+	await close();
+	await storeDB.register_sessions.insert({ ...row, id: 's2' });
+	await close('s2');
+	await drain();
+	expect(posts()).toMatchObject([
+		{ number: 1, perpetual_sales_total: '22.0000', perpetual_refunds_total: '8.0000' },
+		{ number: 2, perpetual_sales_total: '33.0000', perpetual_refunds_total: '8.0000' },
+	]);
+});
