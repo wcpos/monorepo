@@ -14,6 +14,7 @@ import {
 	isCloseInFlight,
 	observeRegisterSessionAvailability,
 	runRegisterSessionCycle,
+	sessionAlreadyOpen,
 	sessionRefreshRequests,
 	sessionRestored,
 } from '@wcpos/query/register-session';
@@ -22,7 +23,9 @@ import { recordRegisterFact, useRegisterActor } from './audit';
 import { useStoreSession } from '../../contexts/app-state';
 import { useT } from '../../contexts/translations';
 import { useStoreDay } from '../../hooks/use-store-day';
+import { useCurrencyFormat } from '../../screens/main/hooks/use-currency-format';
 import { useRestHttpClient } from '../../screens/main/hooks/use-rest-http-client';
+import { useUserCapabilities } from '../../screens/main/hooks/use-user-capabilities';
 import { useRegisterBinding } from '../register/use-register-binding';
 
 /**
@@ -32,6 +35,7 @@ import { useRegisterBinding } from '../register/use-register-binding';
  */
 const RECOVERY_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000];
 const recovering = new Map<string, { attempt: number; dueAt: number }>();
+const ALREADY_OPEN_DURATION = 10_000;
 const log = getLogger(['wcpos', 'registerSession']);
 
 export function RegisterSessionBridge() {
@@ -41,6 +45,8 @@ export function RegisterSessionBridge() {
 	const { registerId, registerName } = useRegisterBinding();
 	const { timezone } = useStoreDay();
 	const t = useT();
+	const { format } = useCurrencyFormat();
+	const { caps } = useUserCapabilities();
 	// A set-aside session the store serves again is undone (#3753): one plain line for this till.
 	React.useEffect(() => {
 		const restored = sessionRestored
@@ -48,6 +54,19 @@ export function RegisterSessionBridge() {
 			.subscribe(() => Toast.show({ title: t('register.session_restored') }));
 		return () => restored.unsubscribe();
 	}, [registerId, t]);
+	// The id replaces the typed float message and the duration restarts its time on screen.
+	React.useEffect(() => {
+		const alreadyOpen = sessionAlreadyOpen
+			.pipe(filter((event) => event.registerId === registerId))
+			.subscribe(({ countedFloat }) => {
+				const title =
+					countedFloat === null || !caps.canViewExpectedCash
+						? t('register.already_open_toast_no_amount')
+						: t('register.already_open_toast', { amount: format(Number(countedFloat)) });
+				Toast.show({ id: 'register-open', type: 'info', duration: ALREADY_OPEN_DURATION, title });
+			});
+		return () => alreadyOpen.unsubscribe();
+	}, [registerId, caps.canViewExpectedCash, format, t]);
 	// What a manual close passes `closeRegister`; a recovered close needs no cashier input.
 	const closeRef = React.useRef({ site, credentials: wpCredentials, timezone, registerName });
 	React.useEffect(() => {

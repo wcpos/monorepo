@@ -190,6 +190,12 @@ export const synced = {
 const pending = { ...synced, sync_status: 'pending' } as const;
 /** A set-aside session the store served again as open or counting was undone (#3753). */
 export const sessionRestored = new Subject<{ sessionId: string; registerId: string }>();
+/** This till's open lost to a session another till had already opened (#4223). */
+export const sessionAlreadyOpen = new Subject<{
+	sessionId: string;
+	registerId: string;
+	countedFloat: string | null;
+}>();
 const due = (row: { sync_status: string; sync_next_at?: number | null }) =>
 	row.sync_status === 'pending' && (!row.sync_next_at || row.sync_next_at <= Date.now());
 /**
@@ -400,6 +406,13 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 					sessionId: server.id,
 					registerId: server.register_id,
 				});
+				if (server.status !== 'closed') {
+					sessionAlreadyOpen.next({
+						sessionId: server.id,
+						registerId: server.register_id,
+						countedFloat: server.counted_float ?? null,
+					});
+				}
 			}
 		}
 	}

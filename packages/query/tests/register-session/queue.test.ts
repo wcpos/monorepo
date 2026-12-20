@@ -37,6 +37,7 @@ import {
 	adoptSessionRow,
 	drainRegisterSessionQueue,
 	type ServerMovementRow,
+	sessionAlreadyOpen,
 	sessionRestored,
 } from '../../src/register-session/queue';
 import { observeRegisterDrawer } from '../../src/register-session/drawer';
@@ -76,11 +77,11 @@ afterEach(async () => {
 	await db.remove();
 	await userDB.remove();
 });
-const open = () =>
+const open = (countedFloat = '100') =>
 	openSession(db, {
 		registerId: 'register',
 		expectedFloat: null,
-		countedFloat: '100',
+		countedFloat,
 		openedBy: 7,
 		businessDay: { year: 2026, month: 9, day: 16 },
 	});
@@ -108,6 +109,8 @@ const drain = (storeDB = { collections: db.collections }) =>
 		http,
 	});
 it('acknowledges a create, never resends it, and shares the in-flight drain', async () => {
+	const alreadyOpen = jest.fn();
+	const subscription = sessionAlreadyOpen.subscribe(alreadyOpen);
 	const row = await open();
 	http.post.mockResolvedValue({ status: 201, data: { ...row.toJSON(), status: 'open' } });
 	const { replacement } = await db.addCollections({
@@ -124,6 +127,8 @@ it('acknowledges a create, never resends it, and shares the in-flight drain', as
 	await Promise.all([first, next]);
 	expect(row.getLatest().sync_status).toBe('synced');
 	await drain();
+	subscription.unsubscribe();
+	expect(alreadyOpen).not.toHaveBeenCalled();
 	expect(http.post).toHaveBeenCalledTimes(1);
 	expect(http.post).toHaveBeenCalledWith(
 		'sessions',
@@ -151,7 +156,9 @@ it('stores the ISO opening time when a create is acknowledged with the server fo
 	expect(row.getLatest().opened_at_gmt).toBe('2026-09-16T09:05:07.000Z');
 });
 it('marks a losing create failed and adopts the server session', async () => {
-	const row = await open();
+	const alreadyOpen = jest.fn();
+	const subscription = sessionAlreadyOpen.subscribe(alreadyOpen);
+	const row = await open('50');
 	http.post.mockRejectedValue({
 		response: {
 			status: 409,
@@ -163,12 +170,20 @@ it('marks a losing create failed and adopts the server session', async () => {
 			...row.toJSON(),
 			id: 'winner',
 			status: 'open',
+			counted_float: '100.0000',
 			created_at_gmt: '2026-09-18 10:31:06',
 			movements: [],
 			sales_count: 0,
 		},
 	});
 	await drain();
+	subscription.unsubscribe();
+	expect(alreadyOpen).toHaveBeenCalledTimes(1);
+	expect(alreadyOpen).toHaveBeenCalledWith({
+		sessionId: 'winner',
+		registerId: 'register',
+		countedFloat: '100.0000',
+	});
 	expect(row.getLatest().sync_status).toBe('failed');
 	const adopted = (await db.register_sessions.findOne('winner').exec())?.toJSON();
 	expect(adopted).toMatchObject({ sync_status: 'synced', server_status: 'open' });
@@ -191,6 +206,22 @@ it('marks a losing create failed and adopts the server session', async () => {
 	expect(failures).toHaveLength(1);
 	expect(failures[0][1]?.terminal).toMatchObject({ outcome: 'recovered' });
 	expect(failures[0][1]?.context).not.toHaveProperty('type');
+});
+it('does not announce a winning session that closed before it was fetched', async () => {
+	const row = await open();
+	http.post.mockRejectedValue({
+		response: {
+			status: 409,
+			data: { code: 'wcpos_session_already_open', data: { session_id: 'winner' } },
+		},
+	});
+	http.get.mockResolvedValue({ data: { ...row.toJSON(), id: 'winner', status: 'closed' } });
+	const alreadyOpen = jest.fn();
+	const subscription = sessionAlreadyOpen.subscribe(alreadyOpen);
+	await drain();
+	subscription.unsubscribe();
+	expect(http.get).toHaveBeenCalledWith('sessions/winner');
+	expect(alreadyOpen).not.toHaveBeenCalled();
 });
 it('backs off a 5xx without posting dependent movements', async () => {
 	const row = await open();
