@@ -123,7 +123,7 @@ export async function fetchSessionRecords(
 				kind: 'targeted-records',
 				remoteIds: [...wooIds].map(remoteIdOrNull).filter((remoteId) => remoteId !== null),
 				forceRefresh: true,
-			});
+			}).catch(warn);
 		}
 		if (missing.length && current()) {
 			try {

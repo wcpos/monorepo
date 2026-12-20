@@ -173,6 +173,7 @@ const refunds = new Map([
 	[20, refund(20, 1, '20')],
 ]);
 
+let failOrders: boolean;
 let failRefunds: boolean;
 let stalled: EngineRequirement['kind'] | undefined;
 async function serve(request: EngineRequirement) {
@@ -180,6 +181,7 @@ async function serve(request: EngineRequirement) {
 		for (const id of request.remoteIds) {
 			await engineDB.collections.orders.incrementalUpsert(orders.get(Number(id))!);
 		}
+		if (failOrders) throw new Error('1 required order(s) remain absent');
 	}
 	if (request.kind === 'refunds-browse') {
 		if (failRefunds) throw new Error('refunds unavailable');
@@ -222,6 +224,7 @@ beforeEach(async () => {
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
 	engine = createFakeEngine(engineDB);
+	failOrders = false;
 	failRefunds = false;
 	stalled = undefined;
 	http.get.mockReset().mockImplementation(async (url, options) => {
@@ -502,6 +505,23 @@ it('S16: the deadline releases stalled refunds once after orders arrive', async 
 	} finally {
 		jest.useRealTimers();
 	}
+});
+
+it('S17: one absent order does not prevent refunds for the orders that arrived', async () => {
+	failOrders = true;
+	await engineDB.collections.orders.insert(order(1, [old]));
+	const closure = await close();
+	expect(engine.requireCalls).toMatchObject([
+		{ kind: 'targeted-records' },
+		{ kind: 'refunds-browse' },
+	]);
+	expect(closure).toMatchObject(figures);
+	expect(closure.till_expected).toEqual(expected);
+	expect(logger.warn).toHaveBeenCalledTimes(1);
+	expect(logger.warn).toHaveBeenCalledWith(
+		'Session records unavailable; closing with available accounting',
+		{ context: { sessionId: 's1', error: '1 required order(s) remain absent' } }
+	);
 });
 
 it.each([
