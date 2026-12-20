@@ -23,6 +23,7 @@ export { sessionRefreshRequests } from './refresh';
 export {
 	findOpenSession,
 	findUnwrittenCloses,
+	findHeldCloses,
 	isRegisterCounting,
 	readCurrentSession,
 	openSession,
@@ -51,7 +52,14 @@ export {
 export { runRegisterSessionCycle } from './cycle';
 export { sessionRestored } from './queue';
 export { observeRegisterDrawer, observeRegisterStatus } from './drawer';
-export { countRecorded, isLiveMovement, SESSION_SET_ASIDE } from './drawer-rules';
+export {
+	closureHeld,
+	closureIncomplete,
+	type ClosureIncomplete,
+	countRecorded,
+	isLiveMovement,
+	SESSION_SET_ASIDE,
+} from './drawer-rules';
 export { abandonCount, beginCount } from './count';
 export { type CloseResult, closeRegister, isCloseInFlight, type RegisterCount } from './close';
 

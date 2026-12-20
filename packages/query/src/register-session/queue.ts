@@ -32,7 +32,7 @@ import {
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
-import { SESSION_SET_ASIDE } from './drawer-rules';
+import { closureHeld, SESSION_SET_ASIDE } from './drawer-rules';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -537,6 +537,7 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
+		if (closureHeld(row)) continue;
 		if (
 			closureRows.some(
 				(previous) =>

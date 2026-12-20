@@ -6,6 +6,7 @@ import { remoteIdOrNull } from '@wcpos/sync-core';
 import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
+import { failureFacts } from './failure-facts';
 import { afterBaseline } from './baseline';
 import { observeEngineQuery } from '../engine-query';
 
@@ -15,12 +16,55 @@ const logger = getLogger(['wcpos', 'registerSession']);
 // A close never blocks on the network beyond this one deadline.
 const SESSION_RECORDS_WAIT_MS = 15_000;
 
+export type SessionListing = {
+	orderIds: number[];
+	refundIds: number[];
+	ledgerRows: { id: string; updated_at_gmt?: string | null }[];
+};
+
+async function held(engine: RxdbSyncEngine, collection: 'orders' | 'refunds', ids: number[]) {
+	if (!ids.length) return [];
+	const { hits } = await firstValueFrom(
+		observeEngineQuery(engine, {
+			collection,
+			selector: { id: { $in: ids } },
+			limit: Number.MAX_SAFE_INTEGER,
+		})
+	);
+	return hits.map(({ record }) => record.payload);
+}
+
+function missingRow(rows: ReturnType<typeof readLedger>) {
+	const ledger = new Map(rows.map((row) => [row.id, row]));
+	return ({ id, updated_at_gmt }: SessionListing['ledgerRows'][number]) => {
+		const local = ledger.get(id);
+		return !local || afterBaseline(updated_at_gmt, local.updated_at_gmt);
+	};
+}
+
+export async function missingSessionRecords(engine: RxdbSyncEngine, listing: SessionListing) {
+	const { orderIds, refundIds, ledgerRows } = listing;
+	const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);
+	const ids = [...new Set([...orderIds, ...refunds.map((refund) => refund.parent_id)])];
+	const orders = await held(engine, 'orders', ids);
+	const heldOrders = new Set(orders.map((order) => order.id));
+	const heldRefunds = new Set(refunds.map((refund) => refund.id));
+	const rows = orders.flatMap((order) => readLedger(order.meta_data));
+	const order_ids = ids.filter((id) => !heldOrders.has(id));
+	const refund_ids = refundIds.filter((id) => !heldRefunds.has(id));
+	const ledger_row_ids = ledgerRows.filter(missingRow(rows)).map((row) => row.id);
+	return order_ids.length || refund_ids.length || ledger_row_ids.length
+		? { order_ids, refund_ids, ledger_row_ids }
+		: null;
+}
+
 export async function fetchSessionRecords(
 	engine: RxdbSyncEngine,
 	http: SessionHttp,
 	session: Pick<RegisterSessionRow, 'id' | 'opened_at_gmt'>,
 	scope: string | null
-): Promise<void> {
+): Promise<SessionListing | null> {
+	let listing: SessionListing | null = null;
 	const sessionId = session.id;
 	const warn = (error: unknown) =>
 		logger.warn('Session records unavailable; closing with available accounting', {
@@ -53,30 +97,30 @@ export async function fetchSessionRecords(
 	async function load() {
 		const current = () => !timedOut && (engine.active()?.scopeId ?? null) === scope;
 		if (!current()) return;
-		const { data } = await http.get(`sessions/${sessionId}`);
+		const { data } = await http.get(`sessions/${sessionId}`).catch((error) => {
+			if (!error || failureFacts(error).status !== 404) throw error;
+			warn(error);
+			return { data: {} };
+		});
 		const detail = data as {
 			order_ids?: number[];
 			sale_order_ids?: number[];
 			refund_ids?: number[];
 			ledger_row_ids?: string[];
-			ledger_rows?: { id: string; updated_at_gmt?: string | null }[];
+			ledger_rows?: SessionListing['ledgerRows'];
 		};
 		const orderIds = [...new Set([...(detail.order_ids ?? []), ...(detail.sale_order_ids ?? [])])];
 		const refundIds = detail.refund_ids ?? [];
+		const ledgerRows =
+			detail.ledger_rows ??
+			(detail.ledger_row_ids ?? []).map((id) => ({
+				id,
+				updated_at_gmt: null,
+			}));
+		listing = { orderIds, refundIds: [...new Set(refundIds)], ledgerRows };
 		if ((!orderIds.length && !refundIds.length) || !current()) return;
 
-		const held = async (collection: 'orders' | 'refunds', ids: number[]) => {
-			if (!ids.length) return [];
-			const { hits } = await firstValueFrom(
-				observeEngineQuery(engine, {
-					collection,
-					selector: { id: { $in: ids } },
-					limit: Number.MAX_SAFE_INTEGER,
-				})
-			);
-			return hits.map(({ record }) => record.payload);
-		};
-		const refunds: RefundDocumentType[] = await held('refunds', refundIds);
+		const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);
 		const heldRefunds = new Set(refunds.map(({ id }) => id));
 		const missing = refundIds.filter((id) => !heldRefunds.has(id));
 		const parents: number[] = [];
@@ -94,22 +138,10 @@ export async function fetchSessionRecords(
 
 		if (!current()) return;
 		const ids = new Set([...orderIds, ...parents, ...refunds.map((refund) => refund.parent_id)]);
-		const orders = await held('orders', [...ids]);
+		const orders = await held(engine, 'orders', [...ids]);
 		const heldOrders = new Set(orders.map((order) => order.id));
 		const rows = orders.flatMap((order) => readLedger(order.meta_data));
-		const ledger = new Map(rows.map((row) => [row.id, row]));
-		const serverRows =
-			detail.ledger_rows ??
-			(detail.ledger_row_ids ?? []).map((id) => ({
-				id,
-				updated_at_gmt: null,
-			}));
-		const short =
-			orderIds.some((id) => !heldOrders.has(id)) ||
-			serverRows.some(({ id, updated_at_gmt }) => {
-				const local = ledger.get(id);
-				return !local || afterBaseline(updated_at_gmt, local.updated_at_gmt);
-			});
+		const short = orderIds.some((id) => !heldOrders.has(id)) || ledgerRows.some(missingRow(rows));
 		const allocated = new Set(rows.flatMap((row) => (row.refunds ?? []).map(({ id }) => id)));
 		const wooIds = new Set(short ? [...orderIds, ...parents] : parents);
 		for (const refund of refunds) {
@@ -145,6 +177,7 @@ export async function fetchSessionRecords(
 
 	try {
 		await Promise.race([load().catch(warn), deadline]);
+		return listing;
 	} finally {
 		clearTimeout(timer!);
 	}

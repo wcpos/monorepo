@@ -1,0 +1,480 @@
+import { of } from 'rxjs';
+import { addRxPlugin, createRxDatabase, type RxDatabase } from 'rxdb';
+import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+
+import type { StoreDatabase, UserDatabase } from '@wcpos/database';
+import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
+import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
+import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
+import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
+import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { getLogger } from '@wcpos/utils/logger';
+
+import { closureHeld, closureIncomplete } from '../../src/register-session/drawer-rules';
+import { drainRegisterSessionQueue } from '../../src/register-session/queue';
+import * as reads from '../../src/register-session/reads';
+import { findHeldCloses } from '../../src/register-session/session-store';
+import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import {
+	readLiveSession,
+	readRegister,
+	recordLiveSession,
+	remintRegister,
+} from '../../src/register-session/register-document';
+import {
+	createEngineDatabase,
+	createFakeEngine,
+	engineOrder,
+	type FakeEngine,
+} from '../../src/testing';
+
+// The fake site answers populate$; the live read's get$/find path needs a real site document.
+jest.mock('../../src/user-db/reads', () => ({
+	...jest.requireActual('../../src/user-db/reads'),
+	observeSiteCredentials: (site: { populate$: (key: string) => never }) =>
+		jest.requireActual('rxjs').defer(() => site.populate$('wp_credentials')),
+}));
+jest.mock('@wcpos/utils/logger', () => {
+	const categories = new Map();
+	return {
+		...jest.requireActual('@wcpos/utils/logger'),
+		getLogger: jest.fn((category: string[]) => {
+			const key = category.join('.');
+			if (!categories.has(key))
+				categories.set(key, {
+					info: jest.fn(),
+					warn: jest.fn(),
+					debug: jest.fn(),
+					error: jest.fn(),
+				});
+			return categories.get(key);
+		}),
+	};
+});
+const logger = jest.mocked(getLogger(['wcpos', 'registerSession']));
+
+addRxPlugin(RxDBLocalDocumentsPlugin);
+let storeDB: StoreDatabase;
+let userDB: UserDatabase;
+let engineDB: RxDatabase;
+let engine: FakeEngine;
+let ctx: CloseContext;
+const actor = { id: '7', name: 'Pat' };
+const row = {
+	id: 's1',
+	register_id: 'A',
+	status: 'counting' as const,
+	server_status: 'counting' as const,
+	opened_at_gmt: '2026-10-28T13:05:00.000Z',
+	opened_by: 8,
+	expected_float: '100.0000',
+	counted_float: '100.0000',
+	business_day: '2026-10-28',
+	sync_status: 'synced' as const,
+	sync_attempts: 0,
+};
+
+const http = { get: jest.fn(), post: jest.fn() };
+const updated = '2026-10-28T15:00:00';
+const detail = { order_ids: [101], ledger_row_ids: ['cash-101', 'card-101'] };
+const cash = {
+	id: 'cash-101',
+	amount: '5.10',
+	created_at_gmt: updated,
+	updated_at_gmt: updated,
+	session_id: 's1',
+	kind: 'cash',
+	method_id: 'cash',
+	status: 'captured',
+	refunded_amount: '0',
+};
+const card = { ...cash, id: 'card-101', amount: '16.90', kind: 'card', method_id: 'stripe' };
+const sale = engineOrder({
+	id: 101,
+	uuid: 'order-101',
+	date_modified_gmt: updated,
+	payment_method: 'stripe',
+	payment_method_title: 'Card',
+	meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [cash, card] } }],
+	line_items: [{ product_id: 7, quantity: 2, total: '20', taxes: [{ id: 1, total: '2' }] }],
+	tax_lines: [{ rate_id: 1, rate_percent: 10, label: 'VAT', tax_total: '2' }],
+});
+const old = {
+	...card,
+	id: 'old-card',
+	session_id: 'old',
+	refunded_amount: '8',
+	refunds: [{ id: 20, amount: '8', status: 'succeeded' }],
+};
+const parent = engineOrder({
+	id: 1,
+	uuid: 'order-1',
+	date_modified_gmt: '2026-10-01T10:00:00',
+	meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [old] } }],
+	refunds: [{ id: 20 }],
+});
+const refund = {
+	uuid: 'refund-20',
+	remoteId: remoteIdOrNull(20),
+	remoteKey: remoteKeyFor(remoteIdOrNull(20)),
+	sessionId: 's1',
+	payload: {
+		id: 20,
+		parent_id: 1,
+		amount: '8',
+		date_created_gmt: updated,
+		meta_data: [{ key: '_wcpos_session', value: 's1' }],
+	},
+	sync: { revision: '1', partial: false, source: 'woo-rest' },
+	local: { dirty: false, pendingMutationIds: [] },
+};
+
+let failOrders: boolean;
+let failRefunds: boolean;
+let stalled: string | undefined;
+async function serve(request: EngineRequirement) {
+	if (request.kind === 'targeted-records' && request.collection === 'orders') {
+		if (failOrders) throw new Error('orders unavailable');
+		for (const id of request.remoteIds) {
+			await engineDB.collections.orders.incrementalUpsert(Number(id) === 1 ? parent : sale);
+		}
+	}
+	if (request.kind === 'refunds-browse') {
+		if (failRefunds) throw new Error('refunds unavailable');
+		await engineDB.collections.refunds.incrementalUpsert(refund);
+	}
+}
+
+const site = {
+	populate$: () => of([{ id: 8, display_name: 'Alex' }]),
+} as unknown as CloseContext['site'];
+
+beforeEach(async () => {
+	jest.clearAllMocks();
+	storeDB = await createRxDatabase({
+		name: `close${Math.random().toString(36).slice(2)}`,
+		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		multiInstance: false,
+	});
+	userDB = await createRxDatabase({
+		name: `closeuser${Math.random().toString(36).slice(2)}`,
+		storage: getRxStorageMemory(),
+		localDocuments: true,
+		multiInstance: false,
+	});
+	await storeDB.addCollections({
+		register_sessions: { schema: registerSessionsLiteral, autoMigrate: false },
+		cash_movements: { schema: cashMovementsLiteral, autoMigrate: false },
+		closures: { schema: closuresLiteral, autoMigrate: false },
+	});
+	await remintRegister(userDB);
+	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	engine = createFakeEngine(engineDB);
+	failOrders = false;
+	failRefunds = false;
+	stalled = undefined;
+	await storeDB.register_sessions.insert(row);
+	http.get.mockReset().mockImplementation(async (url) => {
+		if (url === 'sessions/s1') return { data: detail };
+		if (url === 'sessions/s2') return { data: {} };
+		if (url === 'refunds') return { data: [refund.payload] };
+		throw new Error(`Unexpected request: ${url}`);
+	});
+	http.post.mockReset().mockImplementation(async (url, body) => {
+		if (url === 'closures') return { data: body };
+		const session = await storeDB.register_sessions.findOne(url.split('/')[1]).exec();
+		return { data: { ...session!.toJSON(), closed_at_gmt: '2026-10-28 17:00:00' } };
+	});
+	const require = engine.require;
+	engine.require = (request) => {
+		const handle = require(request);
+		if (request.id === stalled) {
+			let release!: () => void;
+			const ready = new Promise<CoverageOutcome>((resolve) => {
+				release = () => {
+					handle.release();
+					resolve({ action: 'released', missingRecordIds: [], reason: 'released' });
+				};
+			});
+			return { ...handle, ready, release };
+		}
+		return { ...handle, ready: serve(request).then(() => handle.ready) };
+	};
+	ctx = {
+		storeDB,
+		userDB,
+		siteUuid: 'site',
+		actor,
+		engine,
+		http,
+		site,
+		credentials: { id: 7, display_name: 'Pat' },
+		timezone: 'device',
+		registerName: 'Front',
+	};
+});
+afterEach(async () => {
+	jest.useRealTimers();
+	jest.restoreAllMocks();
+	await storeDB.remove();
+	await userDB.remove();
+	await engineDB.close();
+});
+
+const close = async (id = 's1') =>
+	(await closeRegister(ctx, id, { counted: { cash: '105.10' } })).closure;
+const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+const posts = () =>
+	http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
+const due = async (now?: number) =>
+	(await findHeldCloses(storeDB, 'A', now)).map((session) => session.id);
+
+it('N1: all listed records held, the closure goes out without a mark or a demand', async () => {
+	await engineDB.collections.orders.bulkInsert([sale, parent]);
+	await engineDB.collections.refunds.insert(refund);
+	http.get.mockResolvedValueOnce({ data: { ...detail, refund_ids: [20] } });
+	const closure = await close();
+	expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	expect(closure.till_expected).toEqual({ cash: '105.1000', stripe: '8.9000' });
+	expect(engine.requireCalls).toEqual([]);
+	await drain();
+	expect(posts()).toMatchObject([
+		{ number: 1, period_sales_total: '22.0000', period_refunds_total: '8.0000' },
+	]);
+});
+
+it('N2: no session answer holds the closure but sends the session status', async () => {
+	http.get.mockRejectedValueOnce(new Error('offline'));
+	const closure = await close();
+	expect(closureIncomplete(closure)).toEqual({
+		reason: 'no_answer',
+		order_ids: [],
+		refund_ids: [],
+		ledger_row_ids: [],
+		tries: 0,
+		next_try_at: null,
+		final: false,
+	});
+	await drain();
+	expect(http.post.mock.calls.map(([url]) => url)).toEqual(['sessions/s1/status']);
+	expect(closureHeld(closure.getLatest())).toBe(true);
+	expect(await due()).toEqual(['s1']);
+});
+
+it('N3: a 404 detail lists nothing and lets the closure through', async () => {
+	http.get.mockRejectedValueOnce({ response: { status: 404 } });
+	expect((await close()).breakdowns).not.toHaveProperty('incomplete');
+	await drain();
+	expect(posts()).toHaveLength(1);
+});
+
+it('N4: a timed out order leaves its id and both missing ledger rows on hold', async () => {
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+	stalled = 'register-session:session-orders';
+	const closing = close();
+	await jest.advanceTimersByTimeAsync(15_000);
+	const closure = await closing;
+	jest.useRealTimers();
+	expect(closureIncomplete(closure)).toEqual({
+		reason: 'missing',
+		...detail,
+		refund_ids: [],
+		tries: 0,
+		next_try_at: null,
+		final: false,
+	});
+	await drain();
+	expect(posts()).toEqual([]);
+});
+
+it('N5: the fetched split sale completes the original number and time, sent and recorded once', async () => {
+	failOrders = true;
+	const first = await close();
+	expect(closureHeld(first)).toBe(true);
+	await drain();
+	expect(posts()).toEqual([]);
+	expect((await storeDB.register_sessions.findOne('s1').exec())!.closed_at_gmt).not.toBe(
+		first.closed_at
+	);
+	failOrders = false;
+	const closure = await close();
+	expect(closure.number).toBe(first.number);
+	expect(closure.closed_at).toBe(first.closed_at);
+	expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	expect(closure.breakdowns.payment_methods).toEqual({
+		cash: { method: 'cash', name: '', sales: '5.1000', refunds: '0.0000' },
+		stripe: { method: 'stripe', name: 'Card', sales: '16.9000', refunds: '0.0000' },
+	});
+	expect(closure.breakdowns.tax_rates).toEqual({
+		'1': { rate: 10, name: 'VAT 10%', net: '20.0000', tax: '2.0000', gross: '22.0000' },
+	});
+	expect(closure.breakdowns.transaction_count).toBe(1);
+	expect(closure.breakdowns.items_sold).toBe('2');
+	expect(closure.period_sales_total).toBe('22.0000');
+	expect(closure.till_expected).toEqual({ cash: '105.1000', stripe: '16.9000' });
+	await drain();
+	await drain();
+	expect(posts()).toHaveLength(1);
+	expect(posts()[0]).toMatchObject({
+		number: first.number,
+		breakdowns: closure.toJSON().breakdowns,
+	});
+	expect(
+		logger.info.mock.calls.filter(([message]) => message === 'Register session closed')
+	).toHaveLength(1);
+});
+
+it('N6: a missing older refund parent holds the closure until its card ledger arrives', async () => {
+	await engineDB.collections.refunds.insert(refund);
+	http.get.mockResolvedValue({ data: { refund_ids: [20] } });
+	failOrders = true;
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+	const closing = close();
+	await jest.advanceTimersByTimeAsync(15_000);
+	const first = await closing;
+	jest.useRealTimers();
+	expect(closureIncomplete(first)).toMatchObject({
+		reason: 'missing',
+		order_ids: [1],
+		refund_ids: [],
+	});
+	await drain();
+	expect(posts()).toEqual([]);
+	failOrders = false;
+	const closure = await close();
+	expect(closureIncomplete(closure)).toBeNull();
+	expect(closure.number).toBe(first.number);
+	expect(closure.till_expected).toEqual({ cash: '100.0000', stripe: '-8.0000' });
+	await drain();
+	expect(posts()).toHaveLength(1);
+});
+
+it('N7: the parent wait succeeds after the first fetch stalls and accounting includes the late sale', async () => {
+	await engineDB.collections.refunds.insert(refund);
+	http.get.mockResolvedValueOnce({ data: { ...detail, refund_ids: [20] } });
+	stalled = 'register-session:session-orders';
+	const settle = reads.settleSessionAccounting;
+	// The stalled sale lands between the first accounting snapshot and the check for missing records.
+	jest.spyOn(reads, 'settleSessionAccounting').mockImplementationOnce(async (...args) => {
+		const accounting = await settle(...args);
+		await engineDB.collections.orders.insert(sale);
+		return accounting;
+	});
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+	const closing = close();
+	await jest.advanceTimersByTimeAsync(15_000);
+	const closure = await closing;
+	expect(engine.requireCalls).toMatchObject([
+		{ id: 'register-session:session-orders', remoteIds: ['101', '1'] },
+		{ id: 'register-session:refund-parents', remoteIds: ['1'], ownTasksOnly: true },
+	]);
+	expect(closureIncomplete(closure)).toBeNull();
+	expect(closure.till_expected).toEqual({ cash: '105.1000', stripe: '8.9000' });
+});
+
+it('N8: after five tries the closure goes out with a final mark and one error naming the ids', async () => {
+	await engineDB.collections.orders.insert(sale);
+	const ids = { order_ids: [102], refund_ids: [20], ledger_row_ids: ['card-101'] };
+	const listing = {
+		order_ids: [101, 102],
+		refund_ids: [20],
+		ledger_rows: [
+			{ id: 'cash-101', updated_at_gmt: updated },
+			{ id: 'card-101', updated_at_gmt: '2026-10-28T15:00:01Z' },
+		],
+	};
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'refunds' ? [refund.payload] : listing,
+	}));
+	failOrders = true;
+	failRefunds = true;
+	const first = await close();
+	expect(await due()).toEqual(['s1']);
+	await drain();
+	for (const [index, wait] of [60_000, 120_000, 300_000, 600_000].entries()) {
+		const before = Date.now();
+		const mark = closureIncomplete(await close())!;
+		expect(mark).toMatchObject({ tries: index + 1, final: false, ...ids });
+		const next = Date.parse(mark.next_try_at!);
+		expect(next).toBeGreaterThanOrEqual(before + wait);
+		expect(next).toBeLessThanOrEqual(Date.now() + wait);
+		expect(await due(next - 1)).toEqual([]);
+		expect(await due(next)).toEqual(['s1']);
+		await drain();
+		expect(posts()).toEqual([]);
+	}
+	expect(logger.error).not.toHaveBeenCalled();
+	const final = await close();
+	const mark = { reason: 'missing', ...ids, tries: 5, final: true, next_try_at: null };
+	expect(closureIncomplete(final)).toEqual(mark);
+	expect(await due()).toEqual([]);
+	expect(logger.error).toHaveBeenCalledTimes(1);
+	expect(logger.error).toHaveBeenCalledWith('Closure sent with incomplete figures', {
+		code: expect.any(String),
+		context: {
+			sessionId: 's1',
+			closureId: first.id,
+			number: first.number,
+			reason: 'missing',
+			...ids,
+		},
+	});
+	await drain();
+	expect(posts()).toMatchObject([{ number: first.number, breakdowns: { incomplete: mark } }]);
+});
+
+it('N9: completing an earlier number moves later totals and leaves the open session live', async () => {
+	const listing = { ...detail, refund_ids: [20] };
+	http.get.mockResolvedValueOnce({ data: listing });
+	failOrders = true;
+	failRefunds = true;
+	const first = await close();
+	await first.incrementalPatch({ number_retried: true });
+	await storeDB.register_sessions.insert({ ...row, id: 's2' });
+	const second = await close('s2');
+	expect(second.perpetual_sales_total).toBe('0.0000');
+	expect(second.perpetual_refunds_total).toBe('0.0000');
+	await storeDB.register_sessions.insert({
+		...row,
+		id: 's3',
+		status: 'open',
+		server_status: 'open',
+	});
+	await recordLiveSession(userDB, 'site', 'A', {
+		session_id: 's3',
+		status: 'open',
+		opened_at_gmt: row.opened_at_gmt,
+		opened_by: { id: 7, name: actor.name },
+		acknowledged: true,
+		expected_float: row.expected_float,
+		counted_float: row.counted_float,
+		business_day: row.business_day,
+	});
+	const register = (await readRegister(userDB))!.sites.site.registers!.A;
+	http.get.mockResolvedValueOnce({ data: listing });
+	failOrders = false;
+	failRefunds = false;
+	const completed = await close();
+	expect(readLiveSession('site', 'A')?.session_id).toBe('s3');
+	expect((await readRegister(userDB))!.sites.site.registers!.A).toEqual(register);
+	const totals = { perpetual_sales_total: '22.0000', perpetual_refunds_total: '8.0000' };
+	expect(completed.toJSON()).toMatchObject({ number: 1, number_retried: true, ...totals });
+	expect(second.getLatest().toJSON()).toMatchObject({ number: 2, ...totals });
+});
+
+it('N10: two held numbers go out in order even when the second completes first', async () => {
+	http.get.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+	await close();
+	await storeDB.register_sessions.insert({ ...row, id: 's2' });
+	await close('s2');
+	expect(await due()).toEqual(['s1', 's2']);
+	expect(await findHeldCloses(storeDB, 'B')).toEqual([]);
+	await close('s2');
+	await drain();
+	expect(posts()).toEqual([]);
+	await close();
+	await drain();
+	expect(posts().map(({ number }) => number)).toEqual([1, 2]);
+});

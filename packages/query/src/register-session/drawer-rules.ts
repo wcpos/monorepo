@@ -10,6 +10,30 @@ type SessionRef = {
 };
 type ClosureRef = { id: string; sync_status: string };
 
+export type ClosureIncomplete = {
+	reason: 'no_answer' | 'missing';
+	order_ids: number[];
+	refund_ids: number[];
+	ledger_row_ids: string[];
+	/** Tries made to complete it since the close. */
+	tries: number;
+	/** ISO time of the next try; null is due at once. */
+	next_try_at: string | null;
+	/** Out of tries: sent as it stands, and it keeps this mark. */
+	final: boolean;
+};
+
+/** The closure's mark, or null when its figures are complete. */
+export const closureIncomplete = (
+	closure: { breakdowns?: Record<string, unknown> } | null | undefined
+): ClosureIncomplete | null =>
+	(closure?.breakdowns?.incomplete as ClosureIncomplete | undefined) ?? null;
+
+/** An unsent closure still waiting for records. */
+export const closureHeld = (
+	closure: { sync_status: string; breakdowns?: Record<string, unknown> } | null | undefined
+): boolean => closure?.sync_status === 'pending' && closureIncomplete(closure)?.final === false;
+
 /** A closure the store has not taken: neither accepted (`synced`) nor already on file there. */
 export const unaccepted = (closure: { sync_status: string } | null | undefined) =>
 	!!closure && !['synced', 'superseded'].includes(closure.sync_status);
