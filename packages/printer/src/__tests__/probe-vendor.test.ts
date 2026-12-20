@@ -244,7 +244,7 @@ describe('probeStarEndpoint', () => {
 			'http://192.168.1.150:80/StarWebPRNT/SendMessage',
 			'http://192.168.1.150:8008/StarWebPRNT/SendMessage',
 		]);
-		expect(request.mock.calls[0]?.[1]?.signal).toBe(request.mock.calls[2]?.[1]?.signal);
+		expect(request.mock.calls[2]?.[1]?.signal).toBe(request.mock.calls[3]?.[1]?.signal);
 	});
 
 	it.each([

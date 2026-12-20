@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { identifyDiscoveredPrinters, identifyPrinter } from '../identify';
+import { createIdentifyProbes } from '../identify-probes.web';
 
 import type { IdentifyProbes } from '../identify';
 import type { DiscoveredPrinter } from '../../types';
@@ -23,7 +24,15 @@ function probes(overrides: Partial<IdentifyProbes> = {}): IdentifyProbes {
 }
 
 describe('identifyPrinter', () => {
-	afterEach(() => vi.useRealTimers());
+	const hang = (init?: RequestInit) =>
+		new Promise<Response>((_, reject) => {
+			init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+		});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
 
 	it('uses the typed browser port when it answers ePOS', async () => {
 		const identity = await identifyPrinter(
@@ -52,6 +61,42 @@ describe('identifyPrinter', () => {
 			{ port: 8019 }
 		);
 		expect(identity.lane).toEqual({ port: 8019, protocol: 'webprnt', encrypted: false });
+	});
+
+	it('finds the default ePOS port when the typed port accepts and never answers', async () => {
+		vi.useFakeTimers();
+		const host = '192.168.1.30';
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.includes(':8019/')) return hang(init);
+			if (url.startsWith(`https://${host}:443/cgi-bin/epos/`)) {
+				return new Response(EPOS_RESPONSE, { status: 200 });
+			}
+			throw new Error('refused');
+		});
+		const result = identifyPrinter(host, {}, createIdentifyProbes(), { port: 8019 });
+
+		await vi.advanceTimersByTimeAsync(2_800);
+		expect((await result).lane).toEqual({ port: 443, protocol: 'epos-print', encrypted: true });
+	});
+
+	it('finds the default WebPRNT port when the typed port accepts and never answers', async () => {
+		vi.useFakeTimers();
+		const host = '192.168.1.30';
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.includes(':8019/') || url === `https://${host}/StarWebPRNT/SendMessage`) {
+				return hang(init);
+			}
+			if (url === `http://${host}:80/StarWebPRNT/SendMessage`) {
+				return new Response('', { status: 405 });
+			}
+			throw new Error('refused');
+		});
+		const result = identifyPrinter(host, {}, createIdentifyProbes(), { port: 8019 });
+
+		await vi.advanceTimersByTimeAsync(2_800);
+		expect((await result).lane).toEqual({ port: 80, protocol: 'webprnt', encrypted: false });
 	});
 
 	it('never sends HTTP to the browser default 9100', async () => {

@@ -1,4 +1,5 @@
 import { printerLogger } from '../logger';
+import { TYPED_PORT_ATTEMPT_MS } from '../transport/epos-endpoint';
 import { withTargetAddressSpace } from './local-fetch';
 
 // Manual vendor detection allows slower printers three seconds to answer.
@@ -101,8 +102,17 @@ async function probeStarWith(
 	typedPort?: number
 ): Promise<ProbedEndpoint | null> {
 	if (typedPort !== undefined && ![443, 80, 8008].includes(typedPort)) {
-		const endpoint = await probeHttp([typedPort]);
-		if (endpoint || signal.aborted) return endpoint;
+		const typed = new AbortController();
+		const abortTyped = () => typed.abort();
+		signal.addEventListener('abort', abortTyped);
+		const typedTimer = setTimeout(abortTyped, TYPED_PORT_ATTEMPT_MS);
+		try {
+			const endpoint = await probeHttp([typedPort], typed.signal);
+			if (endpoint || signal.aborted) return endpoint;
+		} finally {
+			clearTimeout(typedTimer);
+			signal.removeEventListener('abort', abortTyped);
+		}
 	}
 	// The HTTPS attempt has its own, shorter abort (still tied to the shared one), so a host that
 	// silently drops 443 leaves time for the http fallback inside the same overall deadline.
@@ -124,20 +134,23 @@ async function probeStarWith(
 		// browsers due to certificate rejection. Try HTTP as fallback —
 		// port 80 is the WebPRNT default; 8008 covers the dev virtual
 		// printer (VP_VENDOR=star VP_HTTP_PORT=8008).
-		return await probeHttp([80, 8008]);
+		return await probeHttp([80, 8008], signal);
 	} finally {
 		clearTimeout(httpsTimer);
 		signal.removeEventListener('abort', abortHttps);
 	}
 
-	async function probeHttp(ports: number[]): Promise<ProbedEndpoint | null> {
+	async function probeHttp(
+		ports: number[],
+		httpSignal: AbortSignal
+	): Promise<ProbedEndpoint | null> {
 		for (const port of ports) {
-			if (signal.aborted) return null;
+			if (httpSignal.aborted) return null;
 			const httpUrl = `http://${host}:${port}/StarWebPRNT/SendMessage`;
 			try {
 				const response = await fetch(
 					httpUrl,
-					withTargetAddressSpace(httpUrl, { method: 'GET', signal })
+					withTargetAddressSpace(httpUrl, { method: 'GET', signal: httpSignal })
 				);
 				statusesSeen.push(`webprnt:${port}=${response.status}`);
 				if (isEndpointPresent(response)) {

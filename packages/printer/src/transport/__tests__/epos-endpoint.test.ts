@@ -18,7 +18,7 @@ describe('probeEposEndpoint', () => {
 
 		await expect(probeEposEndpoint('192.168.1.30', post, 8019)).resolves.toBe(8019);
 		expect(post).toHaveBeenCalledTimes(1);
-		expect(post).toHaveBeenCalledWith(8019, expect.any(String), expect.any(String), 4000);
+		expect(post).toHaveBeenCalledWith(8019, expect.any(String), expect.any(String), 1000);
 	});
 
 	it('falls back to the fixed list in order when the typed port refuses', async () => {
