@@ -52,6 +52,14 @@ afterEach(() => {
 });
 const flush = () => act(() => jest.runOnlyPendingTimers());
 
+it('keeps the history state the router finds its place by', () => {
+	window.history.replaceState({ id: 'router-entry' }, '', '/');
+	renderHook(usePosUrlMirror);
+	flush();
+	expect(window.location.pathname).toBe('/cart/u');
+	expect(window.history.state).toEqual({ id: 'router-entry' });
+});
+
 it('mirrors cart, checkout, method, leave, and receipt state', () => {
 	renderHook(usePosUrlMirror);
 	flush();
