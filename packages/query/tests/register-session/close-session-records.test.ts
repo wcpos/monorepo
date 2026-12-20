@@ -8,7 +8,7 @@ import type { RegisterSessionRow, StoreDatabase, UserDatabase } from '@wcpos/dat
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
-import type { EngineRequirement } from '@wcpos/sync-engine';
+import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
 import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -174,6 +174,7 @@ const refunds = new Map([
 ]);
 
 let failRefunds: boolean;
+let stalled: EngineRequirement['kind'] | undefined;
 async function serve(request: EngineRequirement) {
 	if (request.kind === 'targeted-records' && request.collection === 'orders') {
 		for (const id of request.remoteIds) {
@@ -222,6 +223,7 @@ beforeEach(async () => {
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
 	engine = createFakeEngine(engineDB);
 	failRefunds = false;
+	stalled = undefined;
 	http.get.mockReset().mockImplementation(async (url, options) => {
 		if (url === 'sessions/s1') return { data: detail };
 		if (url === 'refunds') {
@@ -237,6 +239,16 @@ beforeEach(async () => {
 	const require = engine.require;
 	engine.require = (request) => {
 		const handle = require(request);
+		if (request.kind === stalled) {
+			let release!: () => void;
+			const ready = new Promise<CoverageOutcome>((resolve) => {
+				release = () => {
+					handle.release();
+					resolve({ action: 'released', missingRecordIds: [], reason: 'released' });
+				};
+			});
+			return { ...handle, ready, release };
+		}
 		return { ...handle, ready: serve(request).then(() => handle.ready) };
 	};
 	ctx = {
@@ -449,6 +461,47 @@ it('S14: a refund held here pulls the parent whose ledger does not allocate it',
 		{ kind: 'targeted-records', collection: 'orders', remoteIds: ['1'] },
 	]);
 	expect(http.get).toHaveBeenCalledTimes(1);
+});
+
+it('S15: the deadline releases stalled orders once and skips refunds', async () => {
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+	try {
+		stalled = 'targeted-records';
+		const closing = close();
+		await jest.advanceTimersByTimeAsync(14_999);
+		expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
+		expect(engine.demandEvents).toEqual(['require:targeted-records']);
+		await jest.advanceTimersByTimeAsync(1);
+		expect(await closing).toMatchObject({ period_sales_total: '0.0000' });
+		expect(engine.demandEvents).toEqual(['require:targeted-records', 'release:targeted-records']);
+		expect(logger.warn).toHaveBeenCalledWith(
+			'Session records wait timed out; closing with available accounting',
+			{ context: { sessionId: 's1' } }
+		);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+it('S16: the deadline releases stalled refunds once after orders arrive', async () => {
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+	try {
+		stalled = 'refunds-browse';
+		const closing = close();
+		await jest.advanceTimersByTimeAsync(14_999);
+		expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
+		const events = [
+			'require:targeted-records',
+			'release:targeted-records',
+			'require:refunds-browse',
+		];
+		expect(engine.demandEvents).toEqual(events);
+		await jest.advanceTimersByTimeAsync(1);
+		expect(await closing).toMatchObject({ period_sales_total: '36.2400' });
+		expect(engine.demandEvents).toEqual([...events, 'release:refunds-browse']);
+	} finally {
+		jest.useRealTimers();
+	}
 });
 
 it.each([

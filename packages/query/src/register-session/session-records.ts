@@ -2,12 +2,12 @@ import { firstValueFrom } from 'rxjs';
 
 import type { RefundDocumentType, RegisterSessionRow } from '@wcpos/database';
 import { readLedger } from '@wcpos/order-math';
-import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+import { remoteIdOrNull } from '@wcpos/sync-core';
+import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { afterBaseline } from './baseline';
 import { observeEngineQuery } from '../engine-query';
-import { fetchFreshRecords } from '../reads/refresh-demands';
 
 import type { SessionHttp } from './queue';
 
@@ -28,9 +28,21 @@ export async function fetchSessionRecords(
 		});
 	let timer: ReturnType<typeof setTimeout>;
 	let timedOut = false;
+	let pending: RequirementHandle | undefined;
+	const release = () => {
+		const handle = pending;
+		pending = undefined;
+		handle?.release();
+	};
+	const demand = (request: EngineRequirement) => {
+		pending = engine.require(request);
+		return pending.ready.finally(release);
+	};
 	const deadline = new Promise<void>((resolve) => {
 		timer = setTimeout(() => {
 			timedOut = true;
+			// The next accounting step shares this serial lane.
+			release();
 			logger.warn('Session records wait timed out; closing with available accounting', {
 				context: { sessionId },
 			});
@@ -105,14 +117,18 @@ export async function fetchSessionRecords(
 		}
 		// Refresh orders first because the engine rejects a refund absent from its held parent's list.
 		if (wooIds.size && current()) {
-			await fetchFreshRecords(engine, [
-				{ id: 'register-session:session-orders', collection: 'orders', wooIds: [...wooIds] },
-			]);
+			await demand({
+				id: 'register-session:session-orders',
+				collection: 'orders',
+				kind: 'targeted-records',
+				remoteIds: [...wooIds].map(remoteIdOrNull).filter((remoteId) => remoteId !== null),
+				forceRefresh: true,
+			});
 		}
 		if (missing.length && current()) {
 			try {
 				const opened = Date.parse(session.opened_at_gmt.replace(/Z?$/, 'Z'));
-				const handle = engine.require({
+				await demand({
 					id: 'register-session:session-refunds',
 					collection: 'refunds',
 					kind: 'refunds-browse',
@@ -121,7 +137,6 @@ export async function fetchSessionRecords(
 					limit: 'all',
 					forceRefresh: true,
 				});
-				await handle.ready.finally(() => handle.release());
 			} catch (error) {
 				warn(error);
 			}
