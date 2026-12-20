@@ -36,12 +36,9 @@ type CarriedFrom = {
 type ClosureReservation = { row: DeepReadonly<ClosureRow>; applied: boolean; delivered?: boolean };
 
 type PerpetualTotals = Pick<ClosureRow, 'perpetual_sales_total' | 'perpetual_refunds_total'>;
-/** An earlier closure's correction, kept so a write that stops between the rows is not counted twice. */
-type ClosureCorrection = {
-	id: string;
+type ClosureCorrection = PerpetualTotals & {
 	period_sales_total: string;
 	period_refunds_total: string;
-	totals: Record<string, PerpetualTotals>;
 };
 
 export interface RegisterDocument {
@@ -67,7 +64,8 @@ export interface RegisterDocument {
 					/** The session another till closed while this device held it live; cleared by the next open. */
 					closed_elsewhere?: { session_id: string; at: string };
 					closure_reservation?: ClosureReservation;
-					closure_correction?: ClosureCorrection;
+					/** Keep each closure's latest figures so a stopped write cannot restore stale totals. */
+					closure_corrections?: Record<string, ClosureCorrection>;
 				}
 			>;
 			register_id?: string | null;
@@ -508,6 +506,16 @@ export function readCounters(input: unknown): RegisterCounters | null {
 			typeof value.counters_started_at === 'string' ? value.counters_started_at : null,
 	};
 }
+
+function closureFigures(row: ClosureCorrection): ClosureCorrection {
+	return {
+		period_sales_total: row.period_sales_total,
+		period_refunds_total: row.period_refunds_total,
+		perpetual_sales_total: row.perpetual_sales_total,
+		perpetual_refunds_total: row.perpetual_refunds_total,
+	};
+}
+
 export async function mintClosureNumber(
 	userDB: UserDatabase,
 	siteUuid: string,
@@ -565,12 +573,17 @@ export async function mintClosureNumber(
 					applied: !!applied || !!closure.number_retried,
 				}
 			: register.closure_reservation;
+		const previous = register.closure_reservation?.row;
+		const corrections = register.closure_corrections;
 		const registers = {
 			...bucket.registers,
 			[registerId]: {
 				...register,
 				last_closure_number: number,
 				...(reservation ? { closure_reservation: reservation } : {}),
+				...(closure && previous && previous.id !== closure.id && corrections?.[previous.id]
+					? { closure_corrections: { ...corrections, [previous.id]: closureFigures(previous) } }
+					: {}),
 				// An applied period follows the closure row it came from.
 				...(applied
 					? {
@@ -650,17 +663,15 @@ export async function correctEarlierClosure(
 	if (!doc) throw new Error('Register is not initialized');
 	const { id, period_sales_total, period_refunds_total } = closure;
 	const [present] = rows;
+	const totals: Record<string, PerpetualTotals> = {};
 	const updated = await doc.incrementalModify((data) => {
 		const bucket = data.sites[siteUuid];
 		const register = bucket.registers![registerId];
-		const correction = register.closure_correction;
-		const saved =
-			correction?.id === id &&
-			(correction.period_sales_total !== present.period_sales_total ||
-				correction.period_refunds_total !== present.period_refunds_total)
-				? correction
-				: null;
-		const old = saved ?? present;
+		const reservation = register.closure_reservation;
+		const corrections = { ...register.closure_corrections };
+		const known = (row: DeepReadonly<ClosureRow>) =>
+			reservation?.row.id === row.id ? reservation.row : (corrections[row.id] ?? row);
+		const old = known(present);
 		const sales = toMinor(period_sales_total, 4) - toMinor(old.period_sales_total, 4);
 		const refunds = toMinor(period_refunds_total, 4) - toMinor(old.period_refunds_total, 4);
 		const adjust = (base: Partial<PerpetualTotals>) => ({
@@ -670,13 +681,19 @@ export async function correctEarlierClosure(
 				4
 			),
 		});
-		const totals: Record<string, PerpetualTotals> = {};
-		for (const row of rows) totals[row.id] = adjust(saved?.totals[row.id] ?? row);
-		const reservation = register.closure_reservation;
+		for (const row of rows) {
+			const base = closureFigures(known(row));
+			totals[row.id] = adjust(base);
+			corrections[row.id] = {
+				...base,
+				...totals[row.id],
+				...(row.id === id ? { period_sales_total, period_refunds_total } : {}),
+			};
+		}
 		const next = {
 			...register,
 			...adjust(register),
-			closure_correction: { id, period_sales_total, period_refunds_total, totals },
+			closure_corrections: corrections,
 		};
 		if (reservation)
 			next.closure_reservation = {
@@ -687,7 +704,7 @@ export async function correctEarlierClosure(
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
 	});
 	currentRegister = updated.toJSON(true).data;
-	return currentRegister.sites[siteUuid].registers![registerId].closure_correction!.totals;
+	return totals;
 }
 export async function advancePerpetual(
 	userDB: UserDatabase,

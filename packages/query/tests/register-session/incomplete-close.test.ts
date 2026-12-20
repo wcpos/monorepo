@@ -484,11 +484,9 @@ it('N9: completing an earlier number moves later totals and leaves the open sess
 		...register,
 		...totals,
 		closure_reservation: { ...reservation, row: { ...reservation.row, ...totals } },
-		closure_correction: {
-			id: 's1',
-			period_sales_total: '22.0000',
-			period_refunds_total: '8.0000',
-			totals: { s1: totals, s2: totals },
+		closure_corrections: {
+			s1: { period_sales_total: '22.0000', period_refunds_total: '8.0000', ...totals },
+			s2: { period_sales_total: '0.0000', period_refunds_total: '0.0000', ...totals },
 		},
 	});
 	expect(completed.toJSON()).toMatchObject({ number: 1, number_retried: true, ...totals });
@@ -584,10 +582,7 @@ describe('two closures held with zero figures', () => {
 		await expectTotals(both, first, both);
 	});
 
-	it.each([
-		['N15a', 's2'],
-		['N15b', 's1'],
-	])('%s: a stop writing %s leaves 1 due and its correction counted once', async (_, id) => {
+	async function stopCorrectingFirstAt(id: string) {
 		let stopped = false;
 		storeDB.closures.preSave((next) => {
 			if (stopped || next.id !== id) return;
@@ -595,6 +590,13 @@ describe('two closures held with zero figures', () => {
 			throw new Error('disk');
 		}, false);
 		await expect(close()).rejects.toThrow('disk');
+	}
+
+	it.each([
+		['N15a', 's2'],
+		['N15b', 's1'],
+	])('%s: a stop writing %s leaves 1 due and its correction counted once', async (_, id) => {
+		await stopCorrectingFirstAt(id);
 		expect(closureHeld(await storeDB.closures.findOne('s1').exec())).toBe(true);
 		expect(await due()).toEqual(['s1', 's2']);
 		await expectTotals(first, zero, id === 's2' ? zero : first);
@@ -629,5 +631,36 @@ describe('two closures held with zero figures', () => {
 			'synced',
 		]);
 		await expectTotals(both, first, both);
+	});
+
+	it.each([
+		['N17a', 's2'],
+		['N17b', 's1'],
+	])('%s: retrying 1 after a stop at %s keeps the totals from completing 2', async (_, id) => {
+		await stopCorrectingFirstAt(id);
+		await close('s2');
+		await close();
+		await expectTotals(both, first, both);
+	});
+
+	it('N18: numbering 3 after a stop at 2 carries both periods through the retries', async () => {
+		await stopCorrectingFirstAt('s2');
+		await storeDB.register_sessions.insert({ ...row, id: 's3' });
+		await close('s3');
+		await close();
+		await close('s2');
+		await expectTotals(both, first, both, both);
+	});
+
+	it.each([
+		['N19', 's1'],
+		['N20', 's2'],
+	])('%s: with 3 numbered, a stop at %s lets 2 finish before 1 is retried', async (_, id) => {
+		await storeDB.register_sessions.insert({ ...row, id: 's3' });
+		await close('s3');
+		await stopCorrectingFirstAt(id);
+		await close('s2');
+		await close();
+		await expectTotals(both, first, both, both);
 	});
 });
