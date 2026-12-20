@@ -2,15 +2,18 @@ import { firstValueFrom } from 'rxjs';
 
 import type { RefundDocumentType, RegisterSessionRow } from '@wcpos/database';
 import { readLedger } from '@wcpos/order-math';
-import { remoteIdOrNull } from '@wcpos/sync-core';
+import { RECORD_UUID_META_KEY, remoteIdOrNull } from '@wcpos/sync-core';
 import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { failureFacts } from './failure-facts';
-import { afterBaseline } from './baseline';
+import { afterBaseline, type ClosureRefund } from './baseline';
 import { observeEngineQuery } from '../engine-query';
 
 import type { SessionHttp } from './queue';
+import type { settleSessionAccounting } from './reads';
+import type { ClosureOrder } from './session-store';
+import type { PayloadOf } from '../records/engine-record';
 
 const logger = getLogger(['wcpos', 'registerSession']);
 // A close never blocks on the network beyond this one deadline.
@@ -20,7 +23,25 @@ export type SessionListing = {
 	orderIds: number[];
 	refundIds: number[];
 	ledgerRows: { id: string; updated_at_gmt?: string | null }[];
+	trashed: { orders: ClosureOrder[]; refunds: ClosureRefund[] };
 };
+
+export function withTrashed(
+	accounting: Awaited<ReturnType<typeof settleSessionAccounting>>,
+	listing: SessionListing | null
+) {
+	const trash = listing?.trashed;
+	if (!trash || (!trash.orders.length && !trash.refunds.length)) return accounting;
+	const orderIds = new Set(accounting.orders.map(({ payload }) => payload.id));
+	const refundIds = new Set(accounting.refundRecords.map(({ id }) => id));
+	const orders = trash.orders.filter(({ payload }) => !orderIds.has(payload.id!));
+	const refunds = trash.refunds.filter(({ payload }) => !refundIds.has(payload.id));
+	return {
+		orders: [...accounting.orders, ...orders],
+		refundRecords: [...accounting.refundRecords, ...refunds.map(({ payload }) => payload)],
+		refundSources: [...accounting.refundSources, ...refunds],
+	};
+}
 
 async function held(engine: RxdbSyncEngine, collection: 'orders' | 'refunds', ids: number[]) {
 	if (!ids.length) return [];
@@ -43,10 +64,12 @@ function missingRow(rows: ReturnType<typeof readLedger>) {
 }
 
 export async function missingSessionRecords(engine: RxdbSyncEngine, listing: SessionListing) {
-	const { orderIds, refundIds, ledgerRows } = listing;
+	const { orderIds, refundIds, ledgerRows, trashed } = listing;
 	const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);
+	refunds.push(...trashed.refunds.map(({ payload }) => payload));
 	const ids = [...new Set([...orderIds, ...refunds.map((refund) => refund.parent_id)])];
-	const orders = await held(engine, 'orders', ids);
+	const orders: ClosureOrder['payload'][] = await held(engine, 'orders', ids);
+	orders.push(...trashed.orders.map(({ payload }) => payload));
 	const heldOrders = new Set(orders.map((order) => order.id));
 	const heldRefunds = new Set(refunds.map((refund) => refund.id));
 	const rows = orders.flatMap((order) => readLedger(order.meta_data));
@@ -117,8 +140,10 @@ export async function fetchSessionRecords(
 				id,
 				updated_at_gmt: null,
 			}));
-		listing = { orderIds, refundIds: [...new Set(refundIds)], ledgerRows };
-		if ((!orderIds.length && !refundIds.length) || !current()) return;
+		if (!current()) return;
+		const trashed: SessionListing['trashed'] = { orders: [], refunds: [] };
+		listing = { orderIds, refundIds: [...new Set(refundIds)], ledgerRows, trashed };
+		if (!orderIds.length && !refundIds.length) return;
 
 		const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);
 		const heldRefunds = new Set(refunds.map(({ id }) => id));
@@ -156,6 +181,37 @@ export async function fetchSessionRecords(
 				remoteIds: [...wooIds].map(remoteIdOrNull).filter((remoteId) => remoteId !== null),
 				forceRefresh: true,
 			}).catch(warn);
+		}
+		if (!current()) return;
+		const nowHeld = new Set((await held(engine, 'orders', [...ids])).map(({ id }) => id));
+		const absent = [...ids].filter((id) => !nowHeld.has(id));
+		for (let i = 0; i < absent.length; i += 100) {
+			if (!current()) return;
+			try {
+				const { data } = await http.get('orders', {
+					params: { include: absent.slice(i, i + 100).join(','), per_page: 100, status: 'trash' },
+				});
+				const group = data as PayloadOf<'orders'>[];
+				// Even an unlisted allocation needs its refund's session stamp.
+				const children = group.flatMap((order) => (order.refunds ?? []).map(({ id }) => id));
+				const fetched: ClosureRefund[] = [];
+				for (let j = 0; j < children.length; j += 100) {
+					if (!current()) return;
+					const { data } = await http.get('refunds', {
+						params: { include: children.slice(j, j + 100).join(','), per_page: 100 },
+					});
+					for (const payload of data as RefundDocumentType[])
+						fetched.push({ remoteId: remoteIdOrNull(payload.id), payload });
+				}
+				if (!current()) return;
+				for (const payload of group) {
+					const uuid = payload.meta_data?.find(({ key }) => key === RECORD_UUID_META_KEY)?.value;
+					trashed.orders.push({ uuid: String(uuid ?? ''), payload });
+				}
+				trashed.refunds.push(...fetched);
+			} catch (error) {
+				warn(error);
+			}
 		}
 		if (missing.length && current()) {
 			try {

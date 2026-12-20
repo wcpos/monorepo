@@ -569,7 +569,9 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 			row.movement_ids.every((id) =>
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
-			dependencies.every((order) => order && !hasPendingLocalWork(order));
+			// A trashed order can disappear from the till, but an inactive database tells us nothing.
+			(orders !== null || !row.order_ids.length) &&
+			dependencies.every((order) => !order || !hasPendingLocalWork(order));
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);
