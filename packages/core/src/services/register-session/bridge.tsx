@@ -35,6 +35,7 @@ import { useRegisterBinding } from '../register/use-register-binding';
  */
 const RECOVERY_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000];
 const recovering = new Map<string, { attempt: number; dueAt: number }>();
+const ALREADY_OPEN_DURATION = 10_000;
 const log = getLogger(['wcpos', 'registerSession']);
 
 export function RegisterSessionBridge() {
@@ -62,7 +63,7 @@ export function RegisterSessionBridge() {
 					countedFloat === null || !caps.canViewExpectedCash
 						? t('register.already_open_toast_no_amount')
 						: t('register.already_open_toast', { amount: format(Number(countedFloat)) });
-				Toast.show({ id: 'register-open', type: 'info', duration: 10_000, title });
+				Toast.show({ id: 'register-open', type: 'info', duration: ALREADY_OPEN_DURATION, title });
 			});
 		return () => alreadyOpen.unsubscribe();
 	}, [registerId, caps.canViewExpectedCash, format, t]);
