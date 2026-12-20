@@ -601,6 +601,8 @@ export async function mintClosureNumber(
  * Rewrite this closure's reservation with a refused close's revised figures (#3304), keeping
  * its number. An applied period comes out of the register's totals and the revised one goes
  * in, in the same write, so a crash before the row is rewritten leaves the period counted once.
+ * The correction entry preserves these figures when a later closure is numbered after a
+ * lost row write.
  */
 export async function reviseClosureReservation(
 	userDB: UserDatabase,
@@ -638,6 +640,7 @@ export async function reviseClosureReservation(
 			[registerId]: {
 				...register,
 				closure_reservation: { row, applied: reservation.applied },
+				closure_corrections: { ...register.closure_corrections, [row.id]: closureFigures(row) },
 				// An unapplied reservation leaves the totals to `advancePerpetual`, which applies it once.
 				...(reservation.applied
 					? {

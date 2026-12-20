@@ -751,7 +751,8 @@ export async function writeClosure({
 			print_count: existing.print_count,
 			printed_number: existing.printed_number,
 		};
-		if (reservation && reservation.row.id !== existing.id) {
+		// A re-mint drops a held closure's reservation but keeps it in the totals, so correct it like an earlier one.
+		if (reservation ? reservation.row.id !== existing.id : closureHeld(existing)) {
 			// Save the correction first and leave this closure held until every later row has it.
 			const selector = {
 				register_id: registerId,
