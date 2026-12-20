@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 
-import { authenticatedTest, navigateToPage } from './fixtures';
+import { authenticatedTest, ensureRegisterOpen, navigateToPage } from './fixtures';
 
 authenticatedTest.describe('Authenticated Navigation', () => {
 	authenticatedTest('should show the POS screen after login', async ({ posPage: page }) => {
@@ -15,6 +15,8 @@ authenticatedTest.describe('Authenticated Navigation', () => {
 	authenticatedTest('should be responsive on desktop viewport', async ({ posPage: page }) => {
 		await page.setViewportSize({ width: 1920, height: 1080 });
 		await expect(page.getByTestId('search-products')).toBeVisible();
+		// The customer chip is part of the cart, which renders only behind an open till (#4230).
+		await ensureRegisterOpen(page);
 		await expect(page.getByTestId('cart-customer-name')).toBeVisible();
 	});
 });
