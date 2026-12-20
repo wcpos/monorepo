@@ -524,12 +524,14 @@ export function usePrinterSetupFlow(
 			const identity = await identifyPrinter(
 				values.address,
 				{ name: values.name, vendor: values.vendor },
-				createIdentifyProbes()
+				createIdentifyProbes(),
+				{ port: values.port }
 			);
 			if (!active.current) return false;
 			const manual: DiscoveredPrinter = {
 				id: values.address,
 				address: values.address,
+				port: values.port,
 				name: values.name,
 				connectionType: 'network',
 				identity,

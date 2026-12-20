@@ -268,7 +268,8 @@ describe('usePrinterDialogForm', () => {
 		expect(identifyPrinter).toHaveBeenCalledWith(
 			'192.168.1.23',
 			expect.anything(),
-			expect.anything()
+			expect.anything(),
+			{ port: 9100 }
 		);
 		expect(canOpenDrawer).toHaveBeenLastCalledWith(
 			expect.objectContaining({ connectionType: 'network' })
@@ -332,6 +333,18 @@ describe('usePrinterDialogForm detection and port rewrites', () => {
 	afterEach(() => {
 		act(() => renderer?.unmount());
 		jest.useRealTimers();
+	});
+
+	it('probes the current form port after the cashier edits it', async () => {
+		const latest = mount();
+		act(() => latest().form.setValue('port', 9101));
+		await runProbe();
+		expect(identifyPrinter).toHaveBeenCalledWith(
+			'192.168.1.23',
+			expect.anything(),
+			expect.anything(),
+			{ port: 9101 }
+		);
 	});
 
 	it('does not claim a detection from a vendor the probe only guessed (#20)', async () => {

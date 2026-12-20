@@ -10,13 +10,25 @@ type EposPostFn = (
 
 const EPOS_PATH = '/cgi-bin/epos/service.cgi?devid=local_printer&timeout=4000';
 const PROBE_TIMEOUT_MS = 4_000;
+// For Star, 1,000 ms on the typed port leaves room for 1,200 ms on HTTPS and a try
+// on HTTP port 80 within identify's 2,800 ms HTTP budget.
+export const TYPED_PORT_ATTEMPT_MS = 1_000;
 export const EPOS_HTTP_PORTS: readonly number[] = [443, 8043, 80, 8008];
 
-export async function probeEposEndpoint(host: string, postFn: EposPostFn): Promise<number | null> {
-	for (const port of EPOS_HTTP_PORTS) {
+export async function probeEposEndpoint(
+	host: string,
+	postFn: EposPostFn,
+	typedPort?: number
+): Promise<number | null> {
+	const ports =
+		typedPort !== undefined && !EPOS_HTTP_PORTS.includes(typedPort)
+			? [typedPort, ...EPOS_HTTP_PORTS]
+			: EPOS_HTTP_PORTS;
+	for (const port of ports) {
 		const startedAt = Date.now();
 		try {
-			const response = await postFn(port, EPOS_PATH, buildEposXml(''), PROBE_TIMEOUT_MS);
+			const timeoutMs = EPOS_HTTP_PORTS.includes(port) ? PROBE_TIMEOUT_MS : TYPED_PORT_ATTEMPT_MS;
+			const response = await postFn(port, EPOS_PATH, buildEposXml(''), timeoutMs);
 			if (response.status < 200 || response.status >= 300) {
 				printerLogger.debug('ePOS port probe', {
 					context: { host, port, outcome: response.status, elapsedMs: Date.now() - startedAt },

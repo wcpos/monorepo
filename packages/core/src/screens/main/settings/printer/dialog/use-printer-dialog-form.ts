@@ -291,7 +291,9 @@ export function usePrinterDialogForm({
 		const timer = setTimeout(() => {
 			setProbing(true);
 			const probes = createIdentifyProbes();
-			identifyPrinter(trimmed, { name: form.getValues('name') }, probes)
+			identifyPrinter(trimmed, { name: form.getValues('name') }, probes, {
+				port: form.getValues('port'),
+			})
 				.then((identity) => {
 					if (probeRequestIdRef.current !== requestId) return;
 					// #20: a vendor guessed from the name is not a detection. Only a lane the probe
