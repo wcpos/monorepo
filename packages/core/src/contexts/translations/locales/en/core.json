@@ -240,6 +240,8 @@
 	"register.float_last_chip": "{amount} last count",
 	"register.opening_variance": "Opening variance {amount}",
 	"register.register_open_toast": "✓ Register open · float {amount}",
+	"register.already_open_toast": "This register was already open on another till · float {amount}",
+	"register.already_open_toast_no_amount": "This register was already open on another till",
 	"register.paid_in": "Paid in",
 	"register.paid_out": "Paid out",
 	"register.no_sale": "No sale",
