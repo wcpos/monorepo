@@ -119,6 +119,7 @@ export function RegisterSessionBridge() {
 							siteUuid: site.uuid!,
 							actor: actorRef.current,
 							engine: runtime.engine,
+							http,
 							registerName: name ?? '',
 						},
 						session.id,

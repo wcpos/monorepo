@@ -174,6 +174,7 @@ const manualClose = (storeDB: StoreDatabase, id: string) =>
 			siteUuid: 'site',
 			actor: { id: '7', name: 'Pat' },
 			engine: mockApp.engine as never,
+			http,
 			site: (mockApp.session as { site: never }).site,
 			credentials: { id: 7, display_name: 'Pat' },
 			timezone: 'device',

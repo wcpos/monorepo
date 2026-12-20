@@ -1,0 +1,151 @@
+import { firstValueFrom } from 'rxjs';
+
+import type { RefundDocumentType, RegisterSessionRow } from '@wcpos/database';
+import { readLedger } from '@wcpos/order-math';
+import { remoteIdOrNull } from '@wcpos/sync-core';
+import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
+import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
+
+import { afterBaseline } from './baseline';
+import { observeEngineQuery } from '../engine-query';
+
+import type { SessionHttp } from './queue';
+
+const logger = getLogger(['wcpos', 'registerSession']);
+// A close never blocks on the network beyond this one deadline.
+const SESSION_RECORDS_WAIT_MS = 15_000;
+
+export async function fetchSessionRecords(
+	engine: RxdbSyncEngine,
+	http: SessionHttp,
+	session: Pick<RegisterSessionRow, 'id' | 'opened_at_gmt'>,
+	scope: string | null
+): Promise<void> {
+	const sessionId = session.id;
+	const warn = (error: unknown) =>
+		logger.warn('Session records unavailable; closing with available accounting', {
+			context: { sessionId, error: getErrorMessage(error) },
+		});
+	let timer: ReturnType<typeof setTimeout>;
+	let timedOut = false;
+	let pending: RequirementHandle | undefined;
+	const release = () => {
+		const handle = pending;
+		pending = undefined;
+		handle?.release();
+	};
+	const demand = (request: EngineRequirement) => {
+		pending = engine.require(request);
+		return pending.ready.finally(release);
+	};
+	const deadline = new Promise<void>((resolve) => {
+		timer = setTimeout(() => {
+			timedOut = true;
+			// The next accounting step shares this serial lane.
+			release();
+			logger.warn('Session records wait timed out; closing with available accounting', {
+				context: { sessionId },
+			});
+			resolve();
+		}, SESSION_RECORDS_WAIT_MS);
+	});
+
+	async function load() {
+		const current = () => !timedOut && (engine.active()?.scopeId ?? null) === scope;
+		if (!current()) return;
+		const { data } = await http.get(`sessions/${sessionId}`);
+		const detail = data as {
+			order_ids?: number[];
+			sale_order_ids?: number[];
+			refund_ids?: number[];
+			ledger_row_ids?: string[];
+			ledger_rows?: { id: string; updated_at_gmt?: string | null }[];
+		};
+		const orderIds = [...new Set([...(detail.order_ids ?? []), ...(detail.sale_order_ids ?? [])])];
+		const refundIds = detail.refund_ids ?? [];
+		if ((!orderIds.length && !refundIds.length) || !current()) return;
+
+		const held = async (collection: 'orders' | 'refunds', ids: number[]) => {
+			if (!ids.length) return [];
+			const { hits } = await firstValueFrom(
+				observeEngineQuery(engine, {
+					collection,
+					selector: { id: { $in: ids } },
+					limit: Number.MAX_SAFE_INTEGER,
+				})
+			);
+			return hits.map(({ record }) => record.payload);
+		};
+		const refunds: RefundDocumentType[] = await held('refunds', refundIds);
+		const heldRefunds = new Set(refunds.map(({ id }) => id));
+		const missing = refundIds.filter((id) => !heldRefunds.has(id));
+		const parents: number[] = [];
+		for (let i = 0; i < missing.length; i += 100) {
+			if (!current()) return;
+			try {
+				const { data } = await http.get('refunds', {
+					params: { include: missing.slice(i, i + 100).join(','), per_page: 100 },
+				});
+				for (const row of data as { parent_id: number }[]) parents.push(row.parent_id);
+			} catch (error) {
+				warn(error);
+			}
+		}
+
+		if (!current()) return;
+		const ids = new Set([...orderIds, ...parents, ...refunds.map((refund) => refund.parent_id)]);
+		const orders = await held('orders', [...ids]);
+		const heldOrders = new Set(orders.map((order) => order.id));
+		const rows = orders.flatMap((order) => readLedger(order.meta_data));
+		const ledger = new Map(rows.map((row) => [row.id, row]));
+		const serverRows =
+			detail.ledger_rows ??
+			(detail.ledger_row_ids ?? []).map((id) => ({
+				id,
+				updated_at_gmt: null,
+			}));
+		const short =
+			orderIds.some((id) => !heldOrders.has(id)) ||
+			serverRows.some(({ id, updated_at_gmt }) => {
+				const local = ledger.get(id);
+				return !local || afterBaseline(updated_at_gmt, local.updated_at_gmt);
+			});
+		const allocated = new Set(rows.flatMap((row) => (row.refunds ?? []).map(({ id }) => id)));
+		const wooIds = new Set(short ? [...orderIds, ...parents] : parents);
+		for (const refund of refunds) {
+			if (!allocated.has(refund.id)) wooIds.add(refund.parent_id);
+		}
+		// Refresh orders first because the engine rejects a refund absent from its held parent's list.
+		if (wooIds.size && current()) {
+			await demand({
+				id: 'register-session:session-orders',
+				collection: 'orders',
+				kind: 'targeted-records',
+				remoteIds: [...wooIds].map(remoteIdOrNull).filter((remoteId) => remoteId !== null),
+				forceRefresh: true,
+			}).catch(warn);
+		}
+		if (missing.length && current()) {
+			try {
+				const opened = Date.parse(session.opened_at_gmt.replace(/Z?$/, 'Z'));
+				await demand({
+					id: 'register-session:session-refunds',
+					collection: 'refunds',
+					kind: 'refunds-browse',
+					after: Math.floor(opened / 1000) - 3600,
+					before: Math.floor(Date.now() / 1000) + 3600,
+					limit: 'all',
+					forceRefresh: true,
+				});
+			} catch (error) {
+				warn(error);
+			}
+		}
+	}
+
+	try {
+		await Promise.race([load().catch(warn), deadline]);
+	} finally {
+		clearTimeout(timer!);
+	}
+}
