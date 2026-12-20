@@ -663,4 +663,13 @@ describe('two closures held with zero figures', () => {
 		await close();
 		await expectTotals(both, first, both, both);
 	});
+
+	it('N21: retrying 1 keeps the totals from 2 after 3 takes the reservation', async () => {
+		await stopCorrectingFirstAt('s1');
+		await close('s2');
+		await storeDB.register_sessions.insert({ ...row, id: 's3' });
+		await close('s3');
+		await close();
+		await expectTotals(both, first, both, both);
+	});
 });
