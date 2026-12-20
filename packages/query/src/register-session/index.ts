@@ -55,7 +55,6 @@ export { observeRegisterDrawer, observeRegisterStatus } from './drawer';
 export {
 	closureHeld,
 	closureIncomplete,
-	type ClosureIncomplete,
 	countRecorded,
 	isLiveMovement,
 	SESSION_SET_ASIDE,

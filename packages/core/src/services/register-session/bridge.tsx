@@ -132,7 +132,7 @@ export function RegisterSessionBridge() {
 						context: {
 							stage: 'close-recovery',
 							sessionId: session.id,
-							registerId,
+							registerId: session.register_id,
 							...(attempt !== undefined && { attempt: attempt + 1 }),
 							...failureFacts(error),
 						},
@@ -151,7 +151,7 @@ export function RegisterSessionBridge() {
 				await finish(session, attempt);
 			}
 			if (answered && registerId && !gone()) {
-				for (const session of await findHeldCloses(storeDB, registerId)) {
+				for (const session of await findHeldCloses(storeDB)) {
 					if (gone()) break;
 					if (isCloseInFlight(session.id)) continue;
 					await finish(session);

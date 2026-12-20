@@ -28,6 +28,7 @@ import type {
 
 import {
 	advancePerpetual,
+	correctEarlierClosure,
 	isoGmt,
 	mintClosureNumber,
 	mintUuid,
@@ -751,30 +752,24 @@ export async function writeClosure({
 			printed_number: existing.printed_number,
 		};
 		if (reservation && reservation.row.id !== existing.id) {
-			// The store's answer corrects the register counters when a later closure owns the reservation.
-			const sales = toMinor(draft.period_sales_total, 4) - toMinor(existing.period_sales_total, 4);
-			const refunds =
-				toMinor(draft.period_refunds_total, 4) - toMinor(existing.period_refunds_total, 4);
-			const totals = (previous: ClosureRow) => ({
-				perpetual_sales_total: fromMinor(toMinor(previous.perpetual_sales_total, 4) + sales, 4),
-				perpetual_refunds_total: fromMinor(
-					toMinor(previous.perpetual_refunds_total, 4) + refunds,
-					4
-				),
-			});
+			// Save the correction first and leave this closure held until every later row has it.
+			const selector = {
+				register_id: registerId,
+				number: { $gt: existing.number },
+				sync_status: 'pending',
+			} as const;
+			const later = await closures.find({ selector }).exec();
+			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
+				existing,
+				...later,
+			]);
+			for (const pendingRow of later) await pendingRow.incrementalPatch(totals[pendingRow.id]);
 			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 				...previous,
 				...revision,
 				number: previous.number,
-				...totals(previous),
+				...totals[existing.id],
 			}));
-			const selector = {
-				register_id: registerId,
-				number: { $gt: row.number },
-				sync_status: 'pending',
-			} as const;
-			for (const later of await closures.find({ selector }).exec())
-				await later.incrementalModify((previous) => ({ ...previous, ...totals(previous) }));
 			return row;
 		}
 		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
@@ -857,15 +852,9 @@ export async function findUnwrittenCloses(storeDB: RegisterStoreDatabase, regist
 	return unwritten;
 }
 
-export async function findHeldCloses(
-	storeDB: RegisterStoreDatabase,
-	registerId: string,
-	now = Date.now()
-) {
+export async function findHeldCloses(storeDB: RegisterStoreDatabase, now = Date.now()) {
 	const { register_sessions: sessions, closures } = registerCollections(storeDB);
-	const rows = await closures
-		.find({ selector: { register_id: registerId, sync_status: 'pending' } })
-		.exec();
+	const rows = await closures.find({ selector: { sync_status: 'pending' } }).exec();
 	const held = [];
 	for (const row of rows.sort((a, b) => a.number - b.number)) {
 		if (!closureHeld(row)) continue;

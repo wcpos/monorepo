@@ -110,6 +110,7 @@ async function closeOnce(
 	const reused = countRecorded(current);
 	const written = await registerCollections(storeDB).closures.findOne(sessionId).exec();
 	const completing = reused && closureHeld(written);
+	const savedName = completing && written?.breakdowns.register_name;
 	const closed = reused
 		? current
 		: await closeSession(storeDB, sessionId, {
@@ -162,7 +163,7 @@ async function closeOnce(
 		resolveCashierName: actorName,
 		timezone: ctx.timezone,
 		labels: {
-			register_name: ctx.registerName,
+			register_name: typeof savedName === 'string' && savedName ? savedName : ctx.registerName,
 			closed_by_name: actorName(closed.closed_by),
 			opened_by_name: actorName(closed.opened_by),
 			approved_by_name: actorName(closed.approved_by),

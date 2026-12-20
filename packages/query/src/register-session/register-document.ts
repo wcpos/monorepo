@@ -35,6 +35,15 @@ type CarriedFrom = {
 /** `delivered`: the server has the closure, so its counters carry the period (#3307). */
 type ClosureReservation = { row: DeepReadonly<ClosureRow>; applied: boolean; delivered?: boolean };
 
+type PerpetualTotals = Pick<ClosureRow, 'perpetual_sales_total' | 'perpetual_refunds_total'>;
+/** An earlier closure's correction, kept so a write that stops between the rows is not counted twice. */
+type ClosureCorrection = {
+	id: string;
+	period_sales_total: string;
+	period_refunds_total: string;
+	totals: Record<string, PerpetualTotals>;
+};
+
 export interface RegisterDocument {
 	id: string;
 	name: string;
@@ -58,6 +67,7 @@ export interface RegisterDocument {
 					/** The session another till closed while this device held it live; cleared by the next open. */
 					closed_elsewhere?: { session_id: string; at: string };
 					closure_reservation?: ClosureReservation;
+					closure_correction?: ClosureCorrection;
 				}
 			>;
 			register_id?: string | null;
@@ -628,6 +638,56 @@ export async function reviseClosureReservation(
 	});
 	currentRegister = updated.toJSON(true).data;
 	return row;
+}
+export async function correctEarlierClosure(
+	userDB: UserDatabase,
+	siteUuid: string,
+	registerId: string,
+	closure: Pick<ClosureRow, 'id' | 'period_sales_total' | 'period_refunds_total'>,
+	rows: readonly DeepReadonly<ClosureRow>[]
+): Promise<Record<string, PerpetualTotals>> {
+	const doc = await userDB.getLocal<RegisterDocument>('register');
+	if (!doc) throw new Error('Register is not initialized');
+	const { id, period_sales_total, period_refunds_total } = closure;
+	const [present] = rows;
+	const updated = await doc.incrementalModify((data) => {
+		const bucket = data.sites[siteUuid];
+		const register = bucket.registers![registerId];
+		const correction = register.closure_correction;
+		const saved =
+			correction?.id === id &&
+			(correction.period_sales_total !== present.period_sales_total ||
+				correction.period_refunds_total !== present.period_refunds_total)
+				? correction
+				: null;
+		const old = saved ?? present;
+		const sales = toMinor(period_sales_total, 4) - toMinor(old.period_sales_total, 4);
+		const refunds = toMinor(period_refunds_total, 4) - toMinor(old.period_refunds_total, 4);
+		const adjust = (base: Partial<PerpetualTotals>) => ({
+			perpetual_sales_total: fromMinor(toMinor(base.perpetual_sales_total ?? '0', 4) + sales, 4),
+			perpetual_refunds_total: fromMinor(
+				toMinor(base.perpetual_refunds_total ?? '0', 4) + refunds,
+				4
+			),
+		});
+		const totals: Record<string, PerpetualTotals> = {};
+		for (const row of rows) totals[row.id] = adjust(saved?.totals[row.id] ?? row);
+		const reservation = register.closure_reservation;
+		const next = {
+			...register,
+			...adjust(register),
+			closure_correction: { id, period_sales_total, period_refunds_total, totals },
+		};
+		if (reservation)
+			next.closure_reservation = {
+				...reservation,
+				row: { ...reservation.row, ...adjust(reservation.row) },
+			};
+		const registers = { ...bucket.registers, [registerId]: next };
+		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
+	});
+	currentRegister = updated.toJSON(true).data;
+	return currentRegister.sites[siteUuid].registers![registerId].closure_correction!.totals;
 }
 export async function advancePerpetual(
 	userDB: UserDatabase,

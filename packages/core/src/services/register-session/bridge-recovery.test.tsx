@@ -565,6 +565,29 @@ it('B9: a store switch during the cycle completes no closure in either store', a
 	expect(closurePosts()).toEqual([]);
 });
 
+it('B10: bound to Back in the same store, completes and sends the Front closure once', async () => {
+	const { id, closure } = await heldClose();
+	mockApp.binding = { registerId: 'register-b', registerName: 'Back' };
+	await engineDB.collections.orders.insert(sale(id));
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { order_ids: [41] },
+	}));
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(closure.getLatest().sync_status).toBe('synced'), { timeout: 3000 });
+	await waitFor(() => expect(sessionReads('register-b')).toHaveLength(2));
+	view.unmount();
+	expect(http.get.mock.calls.filter(([url]) => url === `sessions/${id}`)).toHaveLength(1);
+	const figures = {
+		session_id: id,
+		period_sales_total: '25.0000',
+		breakdowns: { register_name: 'Front' },
+	};
+	expect(closure.getLatest().toJSON()).toMatchObject({ ...figures, register_id: 'register' });
+	expect(closureIncomplete(closure.getLatest())).toBeNull();
+	expect(closurePosts()).toMatchObject([figures]);
+	expect(closurePosts()[0].breakdowns).not.toHaveProperty('incomplete');
+});
+
 /**
  * The cashier switches to store B on the same site: the engine's scope moves first
  * (`commitStoreSession` awaits it), then the session and the register binding, then React renders.

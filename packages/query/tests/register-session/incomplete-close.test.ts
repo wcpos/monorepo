@@ -101,6 +101,17 @@ const sale = engineOrder({
 	line_items: [{ product_id: 7, quantity: 2, total: '20', taxes: [{ id: 1, total: '2' }] }],
 	tax_lines: [{ rate_id: 1, rate_percent: 10, label: 'VAT', tax_total: '2' }],
 });
+const cash102 = { ...cash, id: 'cash-102', amount: '11.00', session_id: 's2' };
+const sale102 = engineOrder({
+	id: 102,
+	uuid: 'order-102',
+	date_modified_gmt: updated,
+	payment_method: 'cash',
+	payment_method_title: 'Cash',
+	meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [cash102] } }],
+	line_items: [{ product_id: 8, quantity: 1, total: '10', taxes: [{ id: 1, total: '1' }] }],
+	tax_lines: [{ rate_id: 1, rate_percent: 10, label: 'VAT', tax_total: '1' }],
+});
 const old = {
 	...card,
 	id: 'old-card',
@@ -133,12 +144,14 @@ const refund = {
 
 let failOrders: boolean;
 let failRefunds: boolean;
+let secondSale: boolean;
 let stalled: string | undefined;
 async function serve(request: EngineRequirement) {
 	if (request.kind === 'targeted-records' && request.collection === 'orders') {
 		if (failOrders) throw new Error('orders unavailable');
 		for (const id of request.remoteIds) {
-			await engineDB.collections.orders.incrementalUpsert(Number(id) === 1 ? parent : sale);
+			const order = secondSale && Number(id) === 102 ? sale102 : sale;
+			await engineDB.collections.orders.incrementalUpsert(Number(id) === 1 ? parent : order);
 		}
 	}
 	if (request.kind === 'refunds-browse') {
@@ -174,9 +187,16 @@ beforeEach(async () => {
 	engine = createFakeEngine(engineDB);
 	failOrders = false;
 	failRefunds = false;
+	secondSale = false;
 	stalled = undefined;
 	await storeDB.register_sessions.insert(row);
 	http.get.mockReset().mockImplementation(async (url) => {
+		if (secondSale) {
+			if (url === 'sessions/s1') return { data: { ...detail, refund_ids: [20] } };
+			if (url === 'sessions/s2')
+				return { data: { order_ids: [102], ledger_row_ids: ['cash-102'] } };
+			if (url === 'sessions/s3') return { data: {} };
+		}
 		if (url === 'sessions/s1') return { data: detail };
 		if (url === 'sessions/s2') return { data: {} };
 		if (url === 'refunds') return { data: [refund.payload] };
@@ -229,7 +249,7 @@ const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site
 const posts = () =>
 	http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
 const due = async (now?: number) =>
-	(await findHeldCloses(storeDB, 'A', now)).map((session) => session.id);
+	(await findHeldCloses(storeDB, now)).map((session) => session.id);
 
 it('N1: all listed records held, the closure goes out without a mark or a demand', async () => {
 	await engineDB.collections.orders.bulkInsert([sale, parent]);
@@ -458,8 +478,19 @@ it('N9: completing an earlier number moves later totals and leaves the open sess
 	failRefunds = false;
 	const completed = await close();
 	expect(readLiveSession('site', 'A')?.session_id).toBe('s3');
-	expect((await readRegister(userDB))!.sites.site.registers!.A).toEqual(register);
 	const totals = { perpetual_sales_total: '22.0000', perpetual_refunds_total: '8.0000' };
+	const reservation = register.closure_reservation!;
+	expect((await readRegister(userDB))!.sites.site.registers!.A).toEqual({
+		...register,
+		...totals,
+		closure_reservation: { ...reservation, row: { ...reservation.row, ...totals } },
+		closure_correction: {
+			id: 's1',
+			period_sales_total: '22.0000',
+			period_refunds_total: '8.0000',
+			totals: { s1: totals, s2: totals },
+		},
+	});
 	expect(completed.toJSON()).toMatchObject({ number: 1, number_retried: true, ...totals });
 	expect(second.getLatest().toJSON()).toMatchObject({ number: 2, ...totals });
 });
@@ -470,11 +501,133 @@ it('N10: two held numbers go out in order even when the second completes first',
 	await storeDB.register_sessions.insert({ ...row, id: 's2' });
 	await close('s2');
 	expect(await due()).toEqual(['s1', 's2']);
-	expect(await findHeldCloses(storeDB, 'B')).toEqual([]);
+	await storeDB.register_sessions.insert({ ...row, id: 'other', register_id: 'B' });
+	http.get.mockRejectedValueOnce(new Error('offline'));
+	await close('other');
+	expect(await due()).toContain('other');
 	await close('s2');
 	await drain();
 	expect(posts()).toEqual([]);
 	await close();
 	await drain();
 	expect(posts().map(({ number }) => number)).toEqual([1, 2]);
+});
+
+describe('two closures held with zero figures', () => {
+	const zero = { perpetual_sales_total: '0.0000', perpetual_refunds_total: '0.0000' };
+	const first = { perpetual_sales_total: '22.0000', perpetual_refunds_total: '8.0000' };
+	const both = { perpetual_sales_total: '33.0000', perpetual_refunds_total: '8.0000' };
+
+	async function expectTotals(registerTotals: typeof zero, ...rows: (typeof zero)[]) {
+		const register = (await readRegister(userDB))!.sites.site.registers!.A;
+		expect(register).toMatchObject(registerTotals);
+		expect(register.closure_reservation!.row).toMatchObject({
+			id: `s${rows.length}`,
+			number: rows.length,
+			...registerTotals,
+		});
+		const closures = await storeDB.closures.find().exec();
+		expect(closures.sort((a, b) => a.number - b.number).map((doc) => doc.toJSON())).toMatchObject(
+			rows.map((totals, i) => ({ id: `s${i + 1}`, number: i + 1, ...totals }))
+		);
+	}
+
+	beforeEach(async () => {
+		secondSale = true;
+		failOrders = true;
+		failRefunds = true;
+		await close();
+		await storeDB.register_sessions.insert({ ...row, id: 's2' });
+		await close('s2');
+		expect(await due()).toEqual(['s1', 's2']);
+		await expectTotals(zero, zero, zero);
+		failOrders = false;
+		failRefunds = false;
+	});
+
+	it('N11: completing 1 then 2 carries the first period into the second', async () => {
+		await close();
+		await expectTotals(first, first, first);
+		await close('s2');
+		await expectTotals(both, first, both);
+	});
+
+	it('N12: completing 2 then 1 corrects the already completed second row', async () => {
+		await close('s2');
+		const second = { ...zero, perpetual_sales_total: '11.0000' };
+		await expectTotals(second, zero, second);
+		await close();
+		await expectTotals(both, first, both);
+	});
+
+	it('N13: a third number starts with period 1 and gains period 2 when it completes', async () => {
+		await close();
+		expect(await due()).toEqual(['s2']);
+		await storeDB.register_sessions.insert({ ...row, id: 's3' });
+		await close('s3');
+		await expectTotals(first, first, first, first);
+		await close('s2');
+		await expectTotals(both, first, both, both);
+	});
+
+	it('N14: a partial retry counts the sale once and adds the refund when it arrives', async () => {
+		failRefunds = true;
+		const partial = await close();
+		expect(closureHeld(partial)).toBe(true);
+		expect(closureIncomplete(partial)).toMatchObject({ order_ids: [], refund_ids: [20] });
+		const sales = { ...first, perpetual_refunds_total: '0.0000' };
+		await expectTotals(sales, sales, sales);
+		failRefunds = false;
+		expect(closureIncomplete(await close())).toBeNull();
+		await expectTotals(first, first, first);
+		await close('s2');
+		await expectTotals(both, first, both);
+	});
+
+	it.each([
+		['N15a', 's2'],
+		['N15b', 's1'],
+	])('%s: a stop writing %s leaves 1 due and its correction counted once', async (_, id) => {
+		let stopped = false;
+		storeDB.closures.preSave((next) => {
+			if (stopped || next.id !== id) return;
+			stopped = true;
+			throw new Error('disk');
+		}, false);
+		await expect(close()).rejects.toThrow('disk');
+		expect(closureHeld(await storeDB.closures.findOne('s1').exec())).toBe(true);
+		expect(await due()).toEqual(['s1', 's2']);
+		await expectTotals(first, zero, id === 's2' ? zero : first);
+		await close();
+		await expectTotals(first, first, first);
+		await close('s2');
+		await expectTotals(both, first, both);
+	});
+
+	it('N16: adopting each posted total as store counters counts both periods once', async () => {
+		await close();
+		await close('s2');
+		await expectTotals(both, first, both);
+		const post = http.post.getMockImplementation()!;
+		http.post.mockImplementation(async (url, body) => {
+			if (url !== 'closures') return post(url, body);
+			const { number, perpetual_sales_total, perpetual_refunds_total } = body;
+			const counters = {
+				last_closure_number: number,
+				perpetual_sales_total,
+				perpetual_refunds_total,
+			};
+			return { data: { ...body, counters } };
+		});
+		await drain();
+		expect(posts()).toMatchObject([
+			{ number: 1, ...first },
+			{ number: 2, ...both },
+		]);
+		expect((await storeDB.closures.find().exec()).map((doc) => doc.sync_status)).toEqual([
+			'synced',
+			'synced',
+		]);
+		await expectTotals(both, first, both);
+	});
 });
