@@ -30,8 +30,9 @@ export function usePosUrlMirror() {
 		if (!Platform.isWeb || !ownsAddressBar) return;
 		const frame = requestAnimationFrame(() => {
 			// Compare path AND query: expo-router's own write may leave `?orderId=` behind.
+			// The router keeps its place in history.state, so keep it.
 			if (window.location.pathname + window.location.search !== path) {
-				window.history.replaceState(null, '', path);
+				window.history.replaceState(window.history.state, '', path);
 			}
 		});
 		return () => cancelAnimationFrame(frame);
