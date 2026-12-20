@@ -20,6 +20,7 @@ jest.mock('@wcpos/query/register-session', () => {
 		observeRegisterSessionAvailability: () => of(true),
 		sessionRefreshRequests: new Subject(),
 		findUnwrittenCloses: async () => [{ id: 's1', counted: { cash: '96' } }],
+		findHeldCloses: async () => [],
 		closeRegister: (...args: unknown[]) => mockClose(...args),
 	};
 });

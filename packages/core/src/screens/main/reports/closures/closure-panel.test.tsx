@@ -336,6 +336,24 @@ beforeEach(() => {
 	jest.clearAllMocks();
 	mockGet.mockImplementation(async () => ({ data: { data: mockRemote } }));
 });
+it('P1: the closure view supplies the marked row’s notice for preview and print', () => {
+	const breakdowns = { incomplete: { reason: 'missing', final: false } };
+	render(<ClosurePanel row={{ ...row, breakdowns, sync_status: 'pending' }} onClose={jest.fn()} />);
+	expect(mockDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			document: 'closure:c',
+			documentLine: 'Some sales are still loading, so these figures are incomplete.',
+		})
+	);
+});
+
+it('P2: a complete closure has no notice in preview or print', () => {
+	render(<ClosurePanel row={row} onClose={jest.fn()} />);
+	expect(mockDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({ document: 'closure:c', documentLine: undefined })
+	);
+});
+
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {
 	const close = jest.fn();

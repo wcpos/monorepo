@@ -56,6 +56,7 @@ export function useReceiptDocument({
 	getLocalClosure,
 	isReprint,
 	document,
+	documentLine,
 	documentReady,
 	localReport,
 	formatReport,
@@ -78,6 +79,7 @@ export function useReceiptDocument({
 	storedValueBalances?: Readonly<Record<string, string>>;
 	autoPrintAllowed: boolean;
 	document?: string;
+	documentLine?: string;
 	documentReady?: boolean;
 	localReport?: Record<string, unknown>;
 	formatReport?: (data: Record<string, unknown>) => Record<string, unknown>;
@@ -113,7 +115,7 @@ export function useReceiptDocument({
 		? t('receipt.awaiting_store_line')
 		: unsaved
 			? t('receipt.not_saved_line')
-			: undefined;
+			: documentLine;
 	// Legacy receipt URL from order links
 	const baseReceiptURL = localOnly ? undefined : orderData?.links?.receipt?.[0]?.href;
 

@@ -16,6 +16,7 @@ import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useT } from '../../../../contexts/translations';
 import { useStoreDay, useViewedStore, zoneOptions } from '../../../../hooks/use-store-day';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import { useSessionReport } from '../../../../services/register-session/use-session-report';
 import { useReceiptDocument } from '../../receipt/use-receipt-document';
 import { PrintSheet } from '../../receipt/print-sheet';
@@ -255,6 +256,7 @@ export function RemoteSessionCard({
 	const [sheetOpen, setSheetOpen] = React.useState(false);
 	const report = useReceiptDocument({
 		document,
+		documentLine: incompleteLine(data.closure, t),
 		getLocalClosure,
 		previewEnabled: sheetOpen || !summary,
 		documentReady: !!document && online,

@@ -27,6 +27,7 @@ import {
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { closureResult, resultWord } from '../../../../services/register-session/closure-result';
+import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import {
 	countDecimals,
 	varianceAmount,
@@ -131,6 +132,7 @@ export function ClosureBody({
 	paperOpen = false,
 }: BodyProps) {
 	const t = useT();
+	const incomplete = incompleteLine(row, t);
 	const [preview, setPreview] = React.useState(!!paperOpen && !blind);
 	const format = (value: number) => context.formatMoney(String(value));
 	const counted = settled.counted.cash ?? '0',
@@ -236,6 +238,7 @@ export function ClosureBody({
 					{t('closures.note')} · {String(breakdowns.variance_note)}
 				</Text>
 			)}
+			{incomplete && <Notice tone="warning" testID="closure-incomplete" title={incomplete} />}
 			{/* The notice names the recorded result, which is money: never for a blind cashier. */}
 			{touched.size > 0 && !blind && (
 				<Notice

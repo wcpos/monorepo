@@ -277,6 +277,22 @@ it('keeps remote session figures blind when capabilities are unknown', async () 
 	expect(screen.queryByTestId('session-expected')).toBeNull();
 });
 
+it('P4: the remote session card passes the last closure’s notice to the document', async () => {
+	const breakdowns = { incomplete: { reason: 'no_answer', final: true } };
+	get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { id: 'remote', number: 5, breakdowns },
+	}));
+	render(<RemoteSessionCard register={{ id: 'back', name: 'Back' }} storeId={2} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				document: 'closure:remote',
+				documentLine: 'The store did not confirm these figures.',
+			})
+		)
+	);
+});
+
 // Revert: read the local last closure for a remote closed register.
 it.each([0, 2])(
 	'uses the remote last closure for a closed register in store %s',
