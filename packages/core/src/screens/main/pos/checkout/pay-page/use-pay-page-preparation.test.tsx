@@ -635,7 +635,9 @@ describe('pay-page session gate', () => {
 			exec: async () => ({ id: 'session-42', incrementalPatch: async () => undefined }),
 			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
 		});
-		const { result } = renderPreparation({ order: makeOrder() });
+		const { result } = renderPreparation({
+			order: makeOrder(undefined, [{ key: '_wcpos_sale_counter', value: '7' }]),
+		});
 		await waitFor(() => expect(result.current.prepared).toBe('ready'));
 		const url = new URL(result.current.paymentURL!);
 		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
@@ -645,7 +647,9 @@ describe('pay-page session gate', () => {
 	it('with sessions off the prepared pay link names the register and no session', async () => {
 		mockSessionsOn = false;
 		mockRegisterId = 'register-A';
-		const { result } = renderPreparation({ order: makeOrder() });
+		const { result } = renderPreparation({
+			order: makeOrder(undefined, [{ key: '_wcpos_sale_counter', value: '7' }]),
+		});
 		await waitFor(() => expect(result.current.prepared).toBe('ready'));
 		const url = new URL(result.current.paymentURL!);
 		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
@@ -665,7 +669,9 @@ describe('pay-page session gate', () => {
 			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
 		});
 		const { result } = renderPreparation({
-			order: makeOrder('https://shop.example.com/wcpos-checkout/order-pay/42?wcpos_session=stale'),
+			order: makeOrder('https://shop.example.com/wcpos-checkout/order-pay/42?wcpos_session=stale', [
+				{ key: '_wcpos_sale_counter', value: '7' },
+			]),
 		});
 		await waitFor(() => expect(result.current.prepared).toBe('ready'));
 		const url = new URL(result.current.paymentURL!);
