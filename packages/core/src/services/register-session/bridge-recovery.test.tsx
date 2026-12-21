@@ -148,8 +148,11 @@ async function crashAfterCloseSession(acknowledged: Record<string, unknown> = {}
 		? await closeSession(before, opened.id, { counted, note: 'Till short' })
 		: opened;
 	if (Object.keys(acknowledged).length) await closed.incrementalPatch(acknowledged);
+	const persisted = closed.getLatest().toMutableJSON();
+	// The dead tab's database goes with it; RxDB also caps the open collections in one test.
+	await before.close();
 	const after = await storeDatabase();
-	await after.register_sessions.insert(closed.getLatest().toMutableJSON());
+	await after.register_sessions.insert(persisted);
 	mockApp.session = {
 		userDB,
 		storeDB: after,
