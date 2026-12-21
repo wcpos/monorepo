@@ -13,8 +13,9 @@ export async function readOrderWaits(
 	database: Parameters<typeof ordersWithQueuedWrite>[0],
 	storeDB: RegisterStoreDatabase
 ) {
-	const [queued, awaiting, repulls] = await Promise.all([
-		ordersWithQueuedWrite(database),
+	// Read the queue first because discard records the repull task before removing the queued write.
+	const queued = await ordersWithQueuedWrite(database);
+	const [awaiting, repulls] = await Promise.all([
 		readOrdersAwaitingAnswer(storeDB),
 		ordersAwaitingRepull(database),
 	]);

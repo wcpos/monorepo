@@ -1,3 +1,4 @@
+/** @jest-environment node */
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
@@ -387,6 +388,7 @@ it('H11: a 503 leaves the write pending and the order marked until retry succeed
 	harness.clock.advance(120_000);
 	await ctx.engine.sync('write-drain');
 	expect(server.applied.has(uuid)).toBe(true);
+	await copy(true);
 	await sent('right');
 });
 
