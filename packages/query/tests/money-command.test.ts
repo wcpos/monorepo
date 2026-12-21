@@ -1555,6 +1555,100 @@ describe('defer: a record journaled offline (ADR 0040 Decided 1)', () => {
 		expect(await recover()).toEqual([]);
 	});
 
+	it('refreshes a refused offline record once and never posts or reports it again', async () => {
+		await poster().defer('orders/5/payments', { payment: cash() });
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { status: 409 }));
+		expect(await recover()).toMatchObject([{ refused: { code: 'wcpos_invalid_transition' } }]);
+		expect(await entries()).toEqual([]);
+		expect(await recover()).toEqual([]);
+		expect(store.post).toHaveBeenCalledTimes(1);
+		expect(requires).toHaveLength(1);
+	});
+
+	it.each([false, true])(
+		'a refusal holds the closure until refresh, with no second post or report (row returned: %s)',
+		async (withRow) => {
+			await poster().defer('orders/5/payments', { payment: cash() });
+			refreshWorks = false;
+			const payment = withRow ? { ...cash(), status: 'failed' } : undefined;
+			store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { payment }));
+			expect(await recover()).toMatchObject([
+				{ refused: { code: 'wcpos_invalid_transition', row: payment ?? cash() } },
+			]);
+			expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
+			expect(await journal.readAwaitingAnswer(storeDB, 'order')).toEqual([]);
+			expect(await journal.readOrdersAwaitingAnswer(storeDB)).toEqual([
+				{ orderUuid: 'order', sessionId: null },
+			]);
+			expect(await answerAdopted(runtime, storeDB, 'order')).toBe(true);
+			expect(await recover()).toEqual([]);
+			expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
+			expect(requires).toHaveLength(2);
+			refreshWorks = true;
+			expect(await recover()).toEqual([]);
+			expect(await entries()).toEqual([]);
+			expect(store.post).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it('drops a refused record when the order has left the till', async () => {
+		await poster().defer('orders/5/payments', { payment: cash() });
+		refreshWorks = false;
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { status: 409 }));
+		await recover();
+		expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
+		await (await resident()).remove();
+		expect(await recover()).toEqual([]);
+		expect(await entries()).toEqual([]);
+		expect(store.post).toHaveBeenCalledTimes(1);
+	});
+
+	it('re-sends another unanswered command even when the refused record cannot refresh', async () => {
+		await poster().defer('orders/5/payments', { payment: cash() });
+		refreshWorks = false;
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { status: 409 }));
+		await recover();
+		store.modes = ['drop'];
+		await expect(poster()('orders/5/payments', { payment: cash('row-2') })).rejects.toThrow(
+			'Network Error'
+		);
+		jest.spyOn(residents, 'findEngineResident').mockRejectedValueOnce(new Error('read failed'));
+		expect(await restart()).toMatchObject([{ data: { payment: { id: 'row-2' } } }]);
+		expect(sentBodies().map(({ payment }) => (payment as PaymentRow).id)).toEqual([
+			'row-1',
+			'row-2',
+			'row-2',
+		]);
+		expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
+	});
+
+	it('a new record with the refused row id replaces it and posts the new body', async () => {
+		await poster({ approval: { ...approval, total: '90.00' } }).defer('orders/5/payments', {
+			payment: cash(),
+		});
+		store.modes = ['drop'];
+		expect(await recover()).toEqual([]);
+		expect((await entries()).map(journal.phaseOf)).toEqual(['unanswered']);
+		refreshWorks = false;
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { status: 409 }));
+		await recover();
+		expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
+		const payment = cash('row-1', '12.00');
+		await poster({ approval: undefined })('orders/5/payments', { payment });
+		expect(sentBodies()).toMatchObject([{ payment: cash() }, { payment: cash() }, { payment }]);
+		expect((await entries()).map(journal.phaseOf)).toEqual(['unanswered']);
+		expect((await entries())[0].approval).toEqual(approval);
+	});
+
+	it('deletes an online record immediately on refusal even without a refresh', async () => {
+		refreshWorks = false;
+		store.post.mockRejectedValueOnce(httpError(409, 'wcpos_invalid_transition', { status: 409 }));
+		await expect(poster()('orders/5/payments', { payment: cash() })).rejects.toThrow(
+			'wcpos_invalid_transition'
+		);
+		expect(await entries()).toEqual([]);
+	});
+
 	// POS-338 review: the row comes from the refused re-send only, never from a record the same
 	// recovery answered before it.
 	it('a close refused after its deferred record was answered is returned as refused with no row', async () => {

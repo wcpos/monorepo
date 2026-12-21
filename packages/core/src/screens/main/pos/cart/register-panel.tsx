@@ -26,6 +26,7 @@ import { ToneDisc } from '@wcpos/components/tone-disc';
 import { Text } from '@wcpos/components/text';
 import { Toast } from '@wcpos/components/toast';
 import { getErrorCodeDocURL } from '@wcpos/utils/logger/constants';
+import { useDocField } from '@wcpos/query';
 import { isLiveMovement, readCarriedFrom, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
@@ -34,6 +35,7 @@ import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { useRefusedOrderIds } from '../../../../services/register-session/use-refused-order-ids';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { useUnansweredOrderIds } from '../../../../services/register-session/use-unanswered-order-ids';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { ClosurePanel } from '../../reports/closures/closure-panel';
@@ -86,8 +88,12 @@ export function RegisterPanel({
 		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
+	const closureRow = useDocField(lastClosure, (row) => row);
 	const refusedOrderIds = useRefusedOrderIds();
+	const unansweredOrderIds = useUnansweredOrderIds();
 	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
+	const refusedPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.get(id) === 'refused');
+	const waitsForPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
 	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
@@ -309,12 +315,12 @@ export function RegisterPanel({
 				</DialogContent>
 			</Dialog>
 		);
-	if (pane === 'closure' && lastClosure)
+	if (pane === 'closure' && closureRow)
 		return (
 			<Dialog open={open} onOpenChange={close}>
 				<DialogContent side={side} size="lg" testID="register-panel">
 					<ClosurePanel
-						row={lastClosure}
+						row={closureRow}
 						onBack={() => setPane('register')}
 						onClose={() => close(false)}
 					/>
@@ -648,13 +654,17 @@ export function RegisterPanel({
 										: lastClosure.sync_error}
 								</Text>
 							)}
-							{waitsForSale && (
+							{(waitsForSale || waitsForPayment) && (
 								<Text
 									testID="register-panel-closure-waiting"
 									variant="key"
 									className="text-warning-text px-2.5 py-1"
 								>
-									{t('register.closure_waits_for_sale')}
+									{waitsForSale
+										? t('register.closure_waits_for_sale')
+										: refusedPayment
+											? t('register.closure_waits_for_refused_payment')
+											: t('register.closure_waits_for_payment')}
 								</Text>
 							)}
 						</View>

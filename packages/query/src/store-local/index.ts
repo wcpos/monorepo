@@ -11,7 +11,12 @@ export {
 	resolveCompletionAttempt,
 	retainCompletionAttempt,
 } from './completion-journal';
-export { observeTenderGate, readAwaitingAnswer, readJournaledRecordIds } from './money-commands';
+export {
+	observeOrdersAwaitingAnswer,
+	observeTenderGate,
+	readAwaitingAnswer,
+	readJournaledRecordIds,
+} from './money-commands';
 export {
 	observePaymentAttention,
 	recordPaymentAttention,

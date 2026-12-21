@@ -24,6 +24,8 @@ import {
 	sessionRefreshRequests,
 	setClosureReceiptSnapshot,
 } from '@wcpos/query/register-session';
+import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { getLogger } from '@wcpos/utils/logger';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
@@ -89,6 +91,7 @@ async function storeDatabase() {
 	const db = await createRxDatabase({
 		name: `b3289${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	await db.addCollections({
@@ -114,6 +117,10 @@ beforeEach(async () => {
 	dbs.push(userDB);
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	mockApp.engine = createFakeEngine(engineDB);
 	delete mockApp.binding;
 	delete mockApp.offline;
@@ -141,8 +148,11 @@ async function crashAfterCloseSession(acknowledged: Record<string, unknown> = {}
 		? await closeSession(before, opened.id, { counted, note: 'Till short' })
 		: opened;
 	if (Object.keys(acknowledged).length) await closed.incrementalPatch(acknowledged);
+	const persisted = closed.getLatest().toMutableJSON();
+	// The dead tab's database goes with it; RxDB also caps the open collections in one test.
+	await before.close();
 	const after = await storeDatabase();
-	await after.register_sessions.insert(closed.getLatest().toMutableJSON());
+	await after.register_sessions.insert(persisted);
 	mockApp.session = {
 		userDB,
 		storeDB: after,

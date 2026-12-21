@@ -89,7 +89,18 @@ addRxPlugin(RxDBLocalDocumentsPlugin);
 let storeDB: StoreDatabase;
 let userDB: UserDatabase;
 let ctx: CloseContext;
-const engine = { active: () => ({ scopeId: 'test-scope' }) };
+const engine = {
+	active: () => ({
+		scopeId: 'test-scope',
+		database: {
+			collections: {
+				recordMutations: { find: () => ({ exec: async () => [] }) },
+				schedulerTaskStates: { find: () => ({ exec: async () => [] }) },
+				orders: { findOne: () => ({ exec: async () => null }) },
+			},
+		},
+	}),
+};
 const session = {
 	id: 'session',
 	register_id: 'register',
@@ -182,6 +193,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `closeaccounting${Math.random().toString(36).slice(2)}`,
 		storage: getRxStorageMemory(),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -201,7 +213,7 @@ beforeEach(async () => {
 		userDB,
 		siteUuid: 'site',
 		actor: { id: '7', name: 'Pat' },
-		engine: engine as CloseContext['engine'],
+		engine: engine as unknown as CloseContext['engine'],
 		http: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn() },
 		site: {
 			populate$: () =>

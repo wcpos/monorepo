@@ -50,6 +50,7 @@ import {
 	enterReceipt,
 	getCheckoutModeSnapshot,
 	markOrderQueuedOffline,
+	markOrderSaveRejected,
 	markOrderSaving,
 	pickUnits,
 	resetCheckoutMode,
@@ -1555,6 +1556,46 @@ describe('useTenderFlow', () => {
 		);
 		await act(async () => result.current.commands.takeTender());
 		expect(mockRecordManualPayment).not.toHaveBeenCalled();
+	});
+
+	it.each(['offline', 'queued offline'])(
+		'blocks cash without a server order id when %s',
+		async (status) => {
+			delete mockPayload.id;
+			if (status === 'offline') mockOnlineStatus = 'offline';
+			else {
+				markOrderSaving(order.uuid);
+				markOrderQueuedOffline(order.uuid, 'm');
+			}
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			expect(result.current.tiles.find((tile) => tile.method.id === 'pos_cash')).toMatchObject({
+				disabled: true,
+				reason: 'offline',
+			});
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => result.current.commands.takeTender());
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(mockManualPost).not.toHaveBeenCalled();
+		}
+	);
+
+	it('blocks method selection and recording after the store refuses the save', async () => {
+		markOrderSaveRejected(order.uuid, { status: 400, reason: 'refused', message: 'Invalid order' });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.saveState?.kind).toBe('rejected');
+		act(() => result.current.commands.pickMethod('pos_card'));
+		expect(result.current.state.methodId).toBe('pos_cash');
+		act(() =>
+			result.current.commands.dispatch({
+				type: 'pick-method',
+				methodId: 'pos_cash',
+				prefillMinor: 9295,
+				readerId: null,
+			})
+		);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		expect(mockManualPost).not.toHaveBeenCalled();
 	});
 
 	it('treats a save queued offline as offline for tender, even once connectivity is back: only a record tile takes it, settling later', async () => {

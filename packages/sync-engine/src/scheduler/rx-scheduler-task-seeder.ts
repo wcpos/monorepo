@@ -39,6 +39,7 @@ export type SeedPersistedSchedulerTasksInput = {
 	coalesceInFlight?: boolean;
 	/** Explicit refresh can retry failed work immediately instead of waiting for backoff. */
 	wakeFailed?: boolean;
+	raisePriority?: boolean;
 };
 
 export type SeedPersistedSchedulerTasksResult = {
@@ -197,6 +198,16 @@ export async function seedPersistedSchedulerTasks(
 			continue;
 		}
 
+		if (input.raisePriority && task.priority > existing.priority) {
+			const raised = await input.repository.claim(existing, {
+				...existing,
+				priority: task.priority,
+			});
+			if (!raised) {
+				result.claimLost += 1;
+				continue;
+			}
+		}
 		result.skippedRunnable += 1;
 	}
 

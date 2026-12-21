@@ -2,6 +2,8 @@ import { createTestT } from '../../../jest/translate';
 import { incompleteLine } from './incomplete-line';
 
 it.each([
+	['payment', false, 'These figures are not final: the store has not confirmed a payment yet.'],
+	['sale', false, 'These figures are not final: the store has not accepted a sale yet.'],
 	['missing', false, 'Some sales are still loading, so these figures are incomplete.'],
 	['no_answer', false, 'The store has not confirmed these figures yet.'],
 	['missing', true, 'Some sales of this session are missing, so these figures are incomplete.'],

@@ -446,6 +446,7 @@ export async function writeClosure({
 	otherTenders,
 	movements,
 	orders,
+	awaitingOrderIds = [],
 	baseline,
 	refundRecords = [],
 	labels,
@@ -487,6 +488,7 @@ export async function writeClosure({
 	otherTenders: Record<string, string>;
 	movements: readonly CashMovementRow[];
 	orders: readonly ClosureOrder[];
+	awaitingOrderIds?: string[];
 	/** The session as it stands now and its refunds: what the server's snapshot already counts. */
 	baseline?: {
 		session: RegisterSessionRow;
@@ -512,6 +514,9 @@ export async function writeClosure({
 		return existing;
 	}
 	const bound = orders.filter((order) => isSessionOrder(order, session.id));
+	const orderIds = bound.map((order) => order.uuid);
+	const extraOrderIds = new Set(awaitingOrderIds);
+	for (const id of orderIds) extraOrderIds.delete(id);
 	const sold = bound.filter((order) =>
 		readLedger(order.payload.meta_data).some(
 			(row) => row.session_id === session.id && row.status === 'captured'
@@ -735,7 +740,7 @@ export async function writeClosure({
 				),
 			].map((id) => ({ id: Number(id), name: resolveCashierName?.(Number(id)) || id })),
 		},
-		order_ids: bound.map((order) => order.uuid),
+		order_ids: [...orderIds, ...extraOrderIds],
 		movement_ids: entries.map((row) => row.id),
 		...pending,
 	};

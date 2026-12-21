@@ -7,10 +7,7 @@ import { observeDescribedQueueRows, TERMINAL_QUEUE_STATUSES, useQueryRuntime } f
 
 const EMPTY: ReadonlySet<string> = new Set();
 
-/**
- * Orders whose refused write holds a closure. A rejected write holds one only when its order is no
- * longer on the till: the rejection clears the order's pending mark.
- */
+/** Orders whose refused write holds a closure. */
 export function useRefusedOrderIds(): ReadonlySet<string> {
 	const runtime = useQueryRuntime();
 	const source = React.useMemo(
@@ -19,14 +16,7 @@ export function useRefusedOrderIds(): ReadonlySet<string> {
 				statuses: TERMINAL_QUEUE_STATUSES,
 				collectionName: 'orders',
 			}).pipe(
-				map(
-					(rows) =>
-						new Set(
-							rows
-								.filter((row) => row.status !== 'rejected' || row.residentRead === 'missing')
-								.map((row) => row.recordId)
-						)
-				),
+				map((rows) => new Set(rows.map((row) => row.recordId))),
 				catchError(() => of(EMPTY))
 			),
 		[runtime.engine]

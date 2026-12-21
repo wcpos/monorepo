@@ -125,6 +125,10 @@ const mockRefusedOrderIds = new Set<string>();
 jest.mock('../../../../services/register-session/use-refused-order-ids', () => ({
 	useRefusedOrderIds: () => mockRefusedOrderIds,
 }));
+const mockUnansweredOrderIds = new Map<string, 'unanswered' | 'refused'>();
+jest.mock('../../../../services/register-session/use-unanswered-order-ids', () => ({
+	useUnansweredOrderIds: () => mockUnansweredOrderIds,
+}));
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => ({
 		blind,
@@ -491,6 +495,7 @@ beforeEach(() => {
 	serverNumber = null;
 	syncStatus = 'pending';
 	mockRefusedOrderIds.clear();
+	mockUnansweredOrderIds.clear();
 	jest.clearAllMocks();
 });
 it('lists a non-cash tender only while it holds money; cash is the derivation, not a tender', () => {
@@ -1024,6 +1029,47 @@ it('P4: a blind cashier sees the waiting line and no money', () => {
 		'register.closure_waits_for_sale'
 	);
 	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
+});
+
+it('P5: an unanswered payment on a held closure explains the wait', () => {
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_payment'
+	);
+});
+
+it('P6: a refused sale takes the only waiting line ahead of an unanswered payment', () => {
+	mockRefusedOrderIds.add('b');
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	mockUnansweredOrderIds.set('b', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const lines = screen.getAllByTestId('register-panel-closure-waiting');
+	expect(lines).toHaveLength(1);
+	expect(lines[0].textContent).toBe('register.closure_waits_for_sale');
+});
+
+it('P7: an unanswered payment on another order shows no waiting line', () => {
+	mockUnansweredOrderIds.set('other', 'unanswered');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P8: a refused payment shows only the refusal line', () => {
+	mockUnansweredOrderIds.set('a', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_refused_payment'
+	);
+});
+
+it('P9: a refused payment takes precedence over an unanswered payment', () => {
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	mockUnansweredOrderIds.set('b', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_refused_payment'
+	);
 });
 
 it('shows the dead-lettered closure movement error', () => {

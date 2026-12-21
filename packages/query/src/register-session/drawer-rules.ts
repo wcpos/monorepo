@@ -11,7 +11,8 @@ type SessionRef = {
 type ClosureRef = { id: string; sync_status: string };
 
 export type ClosureIncomplete = {
-	reason: 'no_answer' | 'missing';
+	// Waiting reasons (sale and payment) never count a try and are never final.
+	reason: 'no_answer' | 'missing' | 'sale' | 'payment';
 	order_ids: number[];
 	refund_ids: number[];
 	ledger_row_ids: string[];

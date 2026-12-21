@@ -7,11 +7,13 @@ import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { recordRegisterFact } from './audit';
+import { closureWait, readOrderWaits, waitingMark } from './closure-wait';
 import {
 	closureHeld,
 	closureIncomplete,
 	type ClosureIncomplete,
 	countRecorded,
+	isSessionOrder,
 } from './drawer-rules';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
@@ -23,6 +25,7 @@ import {
 	writeClosure,
 } from './session-store';
 import { registerCollections } from './store-database';
+import { engineCollection } from '../records/engine-collection';
 import { observeSiteCredentials, PENDING_USER_DB_READ } from '../user-db/reads';
 
 import type { CountContext } from './count';
@@ -100,7 +103,8 @@ async function closeOnce(
 ): Promise<CloseResult> {
 	const { storeDB, userDB, siteUuid, credentials } = ctx;
 	// The scope whose orders this close reads; a store switch mid-close must not write its closure.
-	const scope = ctx.engine.active()?.scopeId ?? null;
+	const active = ctx.engine.active();
+	const scope = active?.scopeId ?? null;
 	const current = await registerCollections(storeDB).register_sessions.findOne(sessionId).exec();
 	if (!current) throw new RegisterSessionRequiredError();
 	// A retry of a refused close (#3304) closes again, so a corrected count reaches the status
@@ -122,6 +126,25 @@ async function closeOnce(
 	const own = reused ? closed.counted : null;
 	const tenders = own ?? count.counted;
 	const kept = own ? keptTenders(own, count.counted) : null;
+	const orders = engineCollection(active?.database, 'orders');
+	const before = await readOrderWaits(active?.database, storeDB);
+	if (completing && written) {
+		const residents = await Promise.all(
+			written.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
+		);
+		const reason = closureWait(written.order_ids, residents, before);
+		if (reason) {
+			const previous = closureIncomplete(written);
+			const closure =
+				previous?.reason === reason
+					? written
+					: await written.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+							...current,
+							breakdowns: { ...current.breakdowns, incomplete: waitingMark(reason, previous) },
+						}));
+			return { closure, kept };
+		}
+	}
 	const cashiers: { id?: number; display_name?: string }[] = await firstValueFrom(
 		observeSiteCredentials(ctx.site).pipe(filter((value) => value !== PENDING_USER_DB_READ))
 	);
@@ -139,9 +162,30 @@ async function closeOnce(
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
 		throw new Error('The store changed while the close was settling; the closure was not written');
+	const after = await readOrderWaits(active?.database, storeDB);
+	const accounting = withTrashed(settled, listing);
+	const bound = accounting.orders
+		.filter((order) => isSessionOrder(order, sessionId))
+		.map((order) => order.uuid);
+	const awaiting = [...before.awaiting, ...after.awaiting]
+		.filter((entry) => entry.sessionId === sessionId)
+		.map((entry) => entry.orderUuid);
+	const candidates = [...new Set([...bound, ...awaiting])];
+	const residents = new Map(
+		await Promise.all(candidates.map(async (id) => [id, await orders?.findOne(id).exec()] as const))
+	);
+	const awaitingOrderIds = awaiting.filter((id) => residents.get(id));
+	const listed = [...new Set([...bound, ...awaitingOrderIds])];
+	const reason = closureWait(
+		listed,
+		listed.map((id) => residents.get(id) ?? null),
+		before,
+		after
+	);
 	const ids = missing ?? { order_ids: [], refund_ids: [], ledger_row_ids: [] };
 	let incomplete: ClosureIncomplete | null = null;
-	if (!listing || missing) {
+	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
+	else if (!listing || missing) {
 		const tries = completing ? closureIncomplete(written)!.tries + 1 : 0;
 		const final = tries >= COMPLETE_WAITS_MS.length + 1;
 		incomplete = {
@@ -157,7 +201,6 @@ async function closeOnce(
 	const movements = await registerCollections(storeDB)
 		.cash_movements.find({ selector: { session_id: sessionId } })
 		.exec();
-	const accounting = withTrashed(settled, listing);
 	const closure = await writeClosure({
 		storeDB,
 		userDB,
@@ -183,6 +226,7 @@ async function closeOnce(
 		),
 		movements,
 		orders: accounting.orders,
+		awaitingOrderIds,
 		refundRecords: accounting.refundRecords,
 		incomplete,
 		revise: true,

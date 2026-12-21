@@ -11,7 +11,7 @@ import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { readLedger } from '@wcpos/order-math';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
-import { createEngineHarness } from '@wcpos/sync-engine/testing';
+import { createEngineHarness, schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -216,6 +216,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `close${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -231,6 +232,10 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	engine = createFakeEngine(engineDB);
 	failOrders = false;
 	failRefunds = false;
@@ -563,7 +568,6 @@ describe('trashed orders', () => {
 	});
 
 	it('T1: counts and sends a trashed sale without restoring it to the till', async () => {
-		await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
 		http.get.mockResolvedValueOnce({
 			data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] },
 		});
@@ -726,7 +730,7 @@ describe('trashed orders', () => {
 				tax_rates: { '1': { net: '21.9600', tax: '2.2000', gross: '24.1600' } },
 			},
 		});
-		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		expect(closure.breakdowns.incomplete).toMatchObject({ reason: 'sale' });
 	});
 
 	it('K2: applies the trashed card refund to the unsent split sale', async () => {
@@ -762,7 +766,7 @@ describe('trashed orders', () => {
 			unsynced_total: '18.1200',
 			breakdowns: { transaction_count: 1 },
 		});
-		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		expect(closure.breakdowns.incomplete).toMatchObject({ reason: 'sale' });
 	});
 
 	it('D1b: keeps the till’s UUID match when it has a server ID', () => {
@@ -919,7 +923,8 @@ describe('trashed orders', () => {
 				tax_rates: { '1': { net, tax } },
 			},
 		});
-		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		if (id === undefined) expect(closure.breakdowns.incomplete).toMatchObject({ reason: 'sale' });
+		else expect(closure.breakdowns).not.toHaveProperty('incomplete');
 		if (count === 2) {
 			// The queue looks the same local order up twice, which is harmless.
 			expect(closure.order_ids).toEqual([uuid, uuid]);
