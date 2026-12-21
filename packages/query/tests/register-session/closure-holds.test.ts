@@ -610,3 +610,49 @@ it('R15: a listing failure on release spends the first try and keeps the closure
 	await sent('right');
 	postedSale();
 });
+
+it.each(['intent', 'submit'] as const)(
+	'R16: an unanswered %s holds an unstamped order until its payment returns',
+	async (kind) => {
+		await acceptedSale();
+		await copy(false, false);
+		answered = false;
+		const target = kind === 'intent' ? payment.id : 'cod';
+		const route = { orderUuid: uuid, kind, target, rowId: null };
+		await claimRoute(storeDB, route, 'till', {
+			orderUuid: uuid,
+			kind,
+			target,
+			path:
+				kind === 'intent'
+					? `orders/500/payments/${target}/intent`
+					: `orders/500/payment-methods/${target}/submit`,
+			id: 'command-1',
+			body: kind === 'intent' ? { payment } : { provenance: { session_id: 's1' } },
+			approval: { total: '1.09', currency: 'USD' },
+			sentAt: null,
+			sentRevision: null,
+			scope: ctx.engine.active()!.scopeId,
+		});
+		await markSent(storeDB, uuid, 'command-1', 'r1', 'till');
+		const closure = await close();
+		expect(closure.order_ids).toEqual([uuid]);
+		expect(closureIncomplete(closure)?.reason).toBe('payment');
+		await held();
+		await answer('command-1', false);
+		await sent('right');
+		postedSale();
+	}
+);
+
+it('R17: changing the wait from sale to payment drops the earlier receipt', async () => {
+	const id = await refused();
+	const closure = (await storeDB.closures.findOne('s1').exec())!;
+	expect(closureIncomplete(closure)?.reason).toBe('sale');
+	await closure.incrementalPatch({ receipt_snapshot: 'old' });
+	await unanswered();
+	await resend(id);
+	const result = await closeRegister(ctx, 's1', { counted: { cash: closure.counted.cash } });
+	expect(closureIncomplete(result.closure)?.reason).toBe('payment');
+	expect(result.closure.receipt_snapshot).toBeUndefined();
+});

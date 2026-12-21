@@ -466,10 +466,12 @@ export async function readOrdersAwaitingAnswer(
 ): Promise<{ orderUuid: string; sessionId: string | null }[]> {
 	const journal = await readMoneyJournal(storeDB);
 	return Object.values(journal).flatMap(({ entries }) =>
-		entries.filter(awaitsAnswer).map(({ orderUuid, kind, body }) => ({
-			orderUuid,
-			sessionId: kind === 'record' ? ((body.payment as PaymentRow)?.session_id ?? null) : null,
-		}))
+		entries.filter(awaitsAnswer).map(({ orderUuid, body }) => {
+			// Both payment and provenance are written into the entry at the tender.
+			const source = (body.payment ?? body.provenance) as
+				Pick<PaymentRow, 'session_id'> | undefined;
+			return { orderUuid, sessionId: source?.session_id ?? null };
+		})
 	);
 }
 

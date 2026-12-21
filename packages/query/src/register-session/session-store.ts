@@ -514,6 +514,9 @@ export async function writeClosure({
 		return existing;
 	}
 	const bound = orders.filter((order) => isSessionOrder(order, session.id));
+	const orderIds = bound.map((order) => order.uuid);
+	const extraOrderIds = new Set(awaitingOrderIds);
+	for (const id of orderIds) extraOrderIds.delete(id);
 	const sold = bound.filter((order) =>
 		readLedger(order.payload.meta_data).some(
 			(row) => row.session_id === session.id && row.status === 'captured'
@@ -737,7 +740,7 @@ export async function writeClosure({
 				),
 			].map((id) => ({ id: Number(id), name: resolveCashierName?.(Number(id)) || id })),
 		},
-		order_ids: [...new Set([...bound.map((order) => order.uuid), ...awaitingOrderIds])],
+		order_ids: [...orderIds, ...extraOrderIds],
 		movement_ids: entries.map((row) => row.id),
 		...pending,
 	};

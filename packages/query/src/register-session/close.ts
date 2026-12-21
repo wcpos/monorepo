@@ -138,9 +138,10 @@ async function closeOnce(
 			const closure =
 				previous?.reason === reason
 					? written
-					: await written.incrementalPatch({
-							breakdowns: { ...written.breakdowns, incomplete: waitingMark(reason, previous) },
-						});
+					: await written.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+							...current,
+							breakdowns: { ...current.breakdowns, incomplete: waitingMark(reason, previous) },
+						}));
 			return { closure, kept };
 		}
 	}

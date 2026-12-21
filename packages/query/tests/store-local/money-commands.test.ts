@@ -20,8 +20,8 @@ import {
 	claimHeld,
 	claimRoute,
 	classifyMoneyRoute,
-	commandState,
 	type CommandState,
+	commandState,
 	deferEntry,
 	dropUnsent,
 	isDeferred,
@@ -328,6 +328,43 @@ describe('the entry state and the reads over it', () => {
 		await check(true);
 		await settleCommand(db, 'order', 'refund-1');
 		await check(false);
+	});
+
+	it.each([
+		{
+			path: 'orders/5/payments',
+			body: { payment: { ...row, session_id: 's1' }, provenance: { session_id: 's0' } },
+			sessionId: 's1',
+		},
+		{
+			path: 'orders/5/payments',
+			body: { payment: { ...row, session_id: null }, provenance: { session_id: 's0' } },
+			sessionId: null,
+		},
+		{
+			path: 'orders/5/payments/row-1/intent',
+			body: { payment: { ...row, session_id: 's1' } },
+			sessionId: 's1',
+		},
+		{
+			path: 'orders/5/payment-methods/cod/submit',
+			body: { provenance: { session_id: 's1' } },
+			sessionId: 's1',
+		},
+		{ path: 'orders/5/payment-methods/cod/submit', body: {}, sessionId: null },
+	])('M2: $path awaits an answer for session $sessionId', async ({ path, body, sessionId }) => {
+		const db = await open();
+		const { kind, target } = classifyMoneyRoute(path)!;
+		const rowId = kind === 'record' ? row.id : null;
+		await claimRoute(db, { ...route, kind, target, rowId }, 'poster', {
+			...candidate(row.id),
+			kind,
+			target,
+			path,
+			body,
+		});
+		await markSent(db, 'order', row.id, 'r1', 'poster');
+		expect(await readOrdersAwaitingAnswer(db)).toEqual([{ orderUuid: 'order', sessionId }]);
 	});
 
 	it.each<{
