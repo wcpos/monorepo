@@ -56,9 +56,15 @@ export async function scopeHoldsField(
 		selector: { collectionName: collection, status: { $ne: 'internal' } },
 	});
 	const recordIds = new Set(queued.map((row) => row.toJSON().recordId));
-	// These three conditions must match captureLocalWork or a reload resets the kept work again.
+	// The first three conditions match captureLocalWork. The fourth skips a value the till
+	// kept itself. A real loss still clears it.
 	return residents.some((resident) => {
 		const doc = resident.toJSON();
-		return !hasPendingLocalWork(doc) && !recordIds.has(doc.uuid) && doc.remoteId !== null;
+		return (
+			!hasPendingLocalWork(doc) &&
+			!recordIds.has(doc.uuid) &&
+			doc.remoteId !== null &&
+			!doc.sync?.keptFields?.includes(field)
+		);
 	});
 }
