@@ -680,6 +680,85 @@ describe('trashed orders', () => {
 		expect(closure.breakdowns).not.toHaveProperty('incomplete');
 	});
 
+	it.each([
+		{ dirty: true, pendingMutationIds: [] },
+		{ dirty: false, pendingMutationIds: ['mutation-101'] },
+	])('K1: keeps unsent cash and lines when dirty is $dirty', async (local) => {
+		const uuid = 'order-101';
+		const cash = payment('cash-101', '5.00');
+		const payments = [cash, payment('cash-101-2', '19.16')];
+		await engineDB.collections.orders.insert({
+			...engineOrder({
+				uuid,
+				date_modified_gmt: updated,
+				total: '24.16',
+				...taxed('21.96', '2.20'),
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+			}),
+			local,
+		});
+		const trashed = {
+			id: 101,
+			status: 'trash',
+			total: '5.00',
+			...taxed('4.55', '0.45'),
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } },
+			],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] } })
+			.mockResolvedValueOnce({ data: [trashed] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '24.1600',
+			till_expected: { cash: '124.1600' },
+			unsynced_total: '24.1600',
+			breakdowns: {
+				transaction_count: 1,
+				tax_rates: { '1': { net: '21.9600', tax: '2.2000', gross: '24.1600' } },
+			},
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	});
+
+	it('K2: applies the trashed card refund to the unsent split sale', async () => {
+		const uuid = 'order-102';
+		const payments = [
+			payment('cash-102', '5.00'),
+			{ ...stripe, refunded_amount: '0', refunds: [] },
+		];
+		await engineDB.collections.orders.insert({
+			...engineOrder({
+				uuid,
+				date_modified_gmt: updated,
+				...taxed('21.96', '2.20'),
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+			}),
+			local: { dirty: true, pendingMutationIds: [] },
+		});
+		const sale = split().payload as { meta_data: unknown[] };
+		const trashed = {
+			...sale,
+			status: 'trash',
+			meta_data: [...sale.meta_data, { key: '_woocommerce_pos_uuid', value: uuid }],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102], refund_ids: [30] } })
+			.mockResolvedValueOnce({ data: [refunds.get(30)!.payload] })
+			.mockResolvedValueOnce({ data: [trashed] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '24.1600',
+			period_refunds_total: '6.0400',
+			till_expected: { cash: '105.0000', stripe: '13.1200' },
+			unsynced_total: '18.1200',
+			breakdowns: { transaction_count: 1 },
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	});
+
 	it('D1b: keeps the till’s UUID match when it has a server ID', () => {
 		const held = { uuid: 'order-102', payload: { id: 101 } };
 		const trashed = { uuid: held.uuid, payload: { id: 102 } };
@@ -693,6 +772,28 @@ describe('trashed orders', () => {
 			}
 		);
 		expect(merged.orders).toEqual([held]);
+	});
+
+	it('K3: uses the store’s copy when the till’s has nothing unsent', () => {
+		const held = {
+			uuid: 'order-101',
+			local: { dirty: false },
+			payload: taxed('4.55', '0.45'),
+		};
+		const trashed = {
+			uuid: held.uuid,
+			payload: { id: 101, ...taxed('10.98', '1.10') },
+		};
+		const merged = records.withTrashed(
+			{ orders: [held as never], refundRecords: [], refundSources: [] },
+			{
+				orderIds: [101],
+				refundIds: [],
+				ledgerRows: [],
+				trashed: { orders: [trashed], refunds: [] },
+			}
+		);
+		expect(merged.orders).toEqual([trashed]);
 	});
 
 	it('T2: debits the refunded card leg of a trashed split sale', async () => {
