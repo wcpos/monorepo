@@ -3,12 +3,14 @@ import { addRxPlugin, createRxDatabase, type RxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
 import type { RegisterSessionRow, StoreDatabase, UserDatabase } from '@wcpos/database';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
+import { createEngineHarness } from '@wcpos/sync-engine/testing';
 import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -18,6 +20,7 @@ import { closureHeld } from '../../src/register-session/drawer-rules';
 import { drainRegisterSessionQueue } from '../../src/register-session/queue';
 import { remintRegister } from '../../src/register-session/register-document';
 import * as records from '../../src/register-session/session-records';
+import { resetCollectionsAndRefill } from '../../src/requirement-bridge';
 import {
 	createEngineDatabase,
 	createFakeEngine,
@@ -51,6 +54,7 @@ jest.mock('@wcpos/utils/logger', () => {
 const logger = jest.mocked(getLogger(['wcpos', 'registerSession']));
 
 addRxPlugin(RxDBLocalDocumentsPlugin);
+setPremiumFlag();
 let storeDB: StoreDatabase;
 let userDB: UserDatabase;
 let engineDB: RxDatabase;
@@ -889,4 +893,40 @@ it.each([
 	[updated, 'malformed', false],
 ] as const)('afterBaseline(%s, %s) returns %s', (at, baselineAt, result) => {
 	expect(afterBaseline(at, baselineAt)).toBe(result);
+});
+
+it('R1: counts an unsent sale when the orders were cleared before the close', async () => {
+	const site = 'https://clear.example.test';
+	const harness = createEngineHarness({
+		site,
+		identity: { site, storeId: 7, cashierId: 'clear-close' },
+		fetch: async () => {
+			throw new TypeError('offline');
+		},
+		awaitReady: false,
+	});
+	const { engine } = harness;
+	try {
+		await engine.ready;
+		const uuid = crypto.randomUUID();
+		const sale = orders.get(101)!;
+		const payload = { ...(sale.payload as Record<string, unknown>) };
+		delete payload.id;
+		await harness.collection('orders').insert({
+			...sale,
+			uuid,
+			remoteId: null,
+			remoteKey: '',
+			payload,
+			local: { dirty: true, pendingMutationIds: [] },
+		});
+		await engine.write({ collection: 'orders', operation: 'create', recordId: uuid, payload });
+		await resetCollectionsAndRefill(engine, 'orders', { confirmDestroyQueue: true });
+
+		ctx.engine = engine;
+		http.get.mockResolvedValue({ data: {} });
+		expect(await close()).toMatchObject({ period_sales_total: '12.0800', order_ids: [uuid] });
+	} finally {
+		await harness.dispose();
+	}
 });
