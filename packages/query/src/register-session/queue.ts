@@ -17,6 +17,7 @@ import type {
 } from '@wcpos/database';
 import { backoffMs, MAX_SEND_ATTEMPTS } from '@wcpos/utils/outbox-backoff';
 
+import { ordersHaveQueuedWrite } from '../reads/queued-delete';
 import { engineCollection, type EngineCollection } from '../records/engine-collection';
 import { mergeIntoDocument, pruneToSchemaProperties } from '../records/merge-into-document';
 import { reversalsInFlight } from './reversal-claims';
@@ -132,6 +133,7 @@ type Deps = {
 	userDB: UserDatabase;
 	siteUuid: string;
 	orders: Pick<EngineCollection<'orders'>, 'findOne'> | null;
+	hasQueuedOrderWrite: (uuids: string[]) => Promise<boolean>;
 	isOwnScope: () => boolean;
 	sessions: RegisterSessionCollection;
 	movements: CashMovementCollection;
@@ -268,6 +270,7 @@ export function drainRegisterSessionQueue({
 		movements,
 		closures,
 		orders: engineCollection(active?.database, 'orders'),
+		hasQueuedOrderWrite: (uuids) => ordersHaveQueuedWrite(active?.database, uuids),
 		isOwnScope: () => {
 			if (scopeId === null || active?.scopeId !== scopeId) return false;
 			const current = engine.active();
@@ -573,15 +576,20 @@ async function drain(deps: Deps) {
 		const session = await sessions.findOne(row.session_id).exec();
 		const entries = await movements.find({ selector: { session_id: row.session_id } }).exec();
 		const dependencies = await Promise.all(row.order_ids.map((id) => orders?.findOne(id).exec()));
+		const missing = row.order_ids.filter((_, index) => !dependencies[index]);
+		const queued = missing.length ? await deps.hasQueuedOrderWrite(missing) : false;
 		const rowsSynced =
 			session?.sync_status === 'synced' &&
 			session.server_status === 'closed' &&
 			row.movement_ids.every((id) =>
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
-			// A missing order may be trashed. Recheck the store after lookups in case it switched.
+			// Clearing the till can remove an unsent order while its write stays queued.
+			// Recheck the store after both lookups in case it switched.
 			(orders !== null || !row.order_ids.length) &&
-			dependencies.every((order) => (order ? !hasPendingLocalWork(order) : deps.isOwnScope()));
+			dependencies.every((order) =>
+				order ? !hasPendingLocalWork(order) : deps.isOwnScope() && !queued
+			);
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);

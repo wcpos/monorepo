@@ -9,7 +9,7 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
-import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { afterBaseline } from '../../src/register-session/baseline';
@@ -558,6 +558,7 @@ describe('trashed orders', () => {
 	});
 
 	it('T1: counts and sends a trashed sale without restoring it to the till', async () => {
+		await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
 		http.get.mockResolvedValueOnce({
 			data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] },
 		});

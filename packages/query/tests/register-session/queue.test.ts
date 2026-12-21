@@ -1,15 +1,22 @@
 import { filter, firstValueFrom, type Subscription, timeout } from 'rxjs';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
-import { addRxPlugin, createRxDatabase } from 'rxdb';
+import { addRxPlugin, createRxDatabase, type RxCollectionCreator, type RxDatabase } from 'rxdb';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
 
 import { getLogger } from '@wcpos/utils/logger';
-import type { CashMovementRow, StoreDatabase, UserDatabase } from '@wcpos/database';
+import type {
+	CashMovementRow,
+	ClosureDocument,
+	StoreDatabase,
+	UserDatabase,
+} from '@wcpos/database';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { readRegister } from '@wcpos/query/register-session';
+import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import { engineSyncCollectionCreators } from '@wcpos/sync-engine/testing';
 
 import {
 	backToSelling,
@@ -1496,9 +1503,13 @@ it('supersedes a closure that landed as a recount', async () => {
 		synced_rows_at: expect.any(String),
 	});
 });
+const addWriteQueue = (engineDB: RxDatabase) =>
+	engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
+
 it('T10: sends a closure after a named order is removed from the till', async () => {
 	const engineDB = await createEngineDatabase(['orders', 'refunds']);
 	try {
+		await addWriteQueue(engineDB);
 		const order = await engineDB.collections.orders.insert(engineOrder({ uuid: 'order', id: 101 }));
 		const { session, row } = await closure();
 		await session.incrementalPatch({
@@ -1523,6 +1534,102 @@ it('T10: sends a closure after a named order is removed from the till', async ()
 		await engineDB.close();
 	}
 });
+describe('queued writes for missing orders', () => {
+	let engineDB: RxDatabase;
+	let row: ClosureDocument;
+
+	beforeEach(async () => {
+		engineDB = await createEngineDatabase(['orders', 'refunds']);
+		const { session, row: closureRow } = await closure();
+		await session.incrementalPatch({
+			sync_status: 'synced',
+			server_status: 'closed',
+			pending_status: null,
+		});
+		row = await closureRow.incrementalPatch({ order_ids: ['order'] });
+		http.post.mockResolvedValue({ data: row.toJSON() });
+	});
+	afterEach(async () => {
+		await engineDB.close();
+	});
+
+	const queueCreate = (status?: string, recordId = 'order', collectionName = 'orders') =>
+		engineDB.collections.recordMutations.insert({
+			mutationId: `create-${collectionName}-${recordId}`,
+			collectionName,
+			recordId,
+			operation: 'create',
+			origin: 'minted',
+			payload: {},
+			baseRevision: null,
+			queuedAt: new Date().toISOString(),
+			...(status === undefined ? {} : { status }),
+		});
+	const drainWithOrders = () =>
+		drainRegisterSessionQueue({
+			storeDB: db,
+			userDB,
+			siteUuid: 'site',
+			engine: createFakeEngine(engineDB),
+			scopeId: 'test-scope',
+			http,
+		});
+
+	it('Q1: holds a closure whose unsent order was cleared from the till, until the order is sent', async () => {
+		await addWriteQueue(engineDB);
+		await engineDB.collections.orders.insert({
+			...engineOrder({ uuid: 'order' }),
+			local: { dirty: true, pendingMutationIds: ['create-orders-order'] },
+		});
+		const write = await queueCreate('pending');
+		await engineDB.collections.orders.remove();
+		await engineDB.addCollections({
+			orders: engineSyncCollectionCreators().orders as RxCollectionCreator<Record<string, unknown>>,
+		});
+		expect(await engineDB.collections.orders.findOne('order').exec()).toBeNull();
+		await drainWithOrders();
+		expect(http.post).not.toHaveBeenCalled();
+		expect(row.getLatest().sync_status).toBe('pending');
+		await write.remove();
+		await drainWithOrders();
+		expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+		expect(row.getLatest().sync_status).toBe('synced');
+	});
+
+	it.each([undefined, 'pending', 'claimed', 'conflicted', 'needs-revision', 'rejected'])(
+		'Q2: holds a closure for a missing order with a %s queue row',
+		async (status) => {
+			await addWriteQueue(engineDB);
+			await queueCreate(status);
+			await drainWithOrders();
+			expect(http.post).not.toHaveBeenCalled();
+			expect(row.getLatest().sync_status).toBe('pending');
+		}
+	);
+
+	it('Q3: sends a closure for a missing order whose only queue row is internal', async () => {
+		await addWriteQueue(engineDB);
+		await queueCreate('internal');
+		await drainWithOrders();
+		expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+		expect(row.getLatest().sync_status).toBe('synced');
+	});
+
+	it('Q4: sends a closure for a missing order when the queued writes are for other records', async () => {
+		await addWriteQueue(engineDB);
+		await queueCreate('pending', 'another-order');
+		await queueCreate('pending', 'order', 'customers');
+		await drainWithOrders();
+		expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+		expect(row.getLatest().sync_status).toBe('synced');
+	});
+
+	it('Q5: holds a closure for a missing order when the write queue cannot be read', async () => {
+		await drainWithOrders();
+		expect(http.post).not.toHaveBeenCalled();
+		expect(row.getLatest().sync_status).toBe('pending');
+	});
+});
 it.each([
 	['C1: holds a closure when an order is absent from another store', 'other-scope'],
 	['C2: holds a closure when the store switches during the order lookup', 'test-scope'],
@@ -1543,12 +1650,15 @@ it.each([
 			},
 		}),
 	};
+	const recordMutations = { find: () => ({ exec: async () => [] }) };
 	await drainRegisterSessionQueue({
 		storeDB: db,
 		userDB,
 		siteUuid: 'site',
 		scopeId: 'test-scope',
-		engine: { active: () => ({ scopeId, database: { collections: { orders } } }) } as never,
+		engine: {
+			active: () => ({ scopeId, database: { collections: { orders, recordMutations } } }),
+		} as never,
 		http,
 	});
 	expect(http.post).not.toHaveBeenCalled();
@@ -1563,9 +1673,13 @@ it('D2: holds a closure when the lookup started in another store', async () => {
 	});
 	await row.incrementalPatch({ order_ids: ['order'] });
 	const orders = { findOne: () => ({ exec: async () => null }) };
+	const recordMutations = { find: () => ({ exec: async () => [] }) };
 	const active = jest
 		.fn()
-		.mockReturnValueOnce({ scopeId: 'other-scope', database: { collections: { orders } } })
+		.mockReturnValueOnce({
+			scopeId: 'other-scope',
+			database: { collections: { orders, recordMutations } },
+		})
 		.mockReturnValue({ scopeId: 'test-scope', database: { collections: {} } });
 	await drainRegisterSessionQueue({
 		storeDB: db,
@@ -1587,10 +1701,17 @@ it('D2b: holds a closure when the store database is reopened during the drain', 
 	});
 	await row.incrementalPatch({ order_ids: ['order'] });
 	const orders = { findOne: () => ({ exec: async () => null }) };
+	const recordMutations = { find: () => ({ exec: async () => [] }) };
 	const active = jest
 		.fn()
-		.mockReturnValueOnce({ scopeId: 'test-scope', database: { collections: { orders } } })
-		.mockReturnValue({ scopeId: 'test-scope', database: { collections: { orders } } });
+		.mockReturnValueOnce({
+			scopeId: 'test-scope',
+			database: { collections: { orders, recordMutations } },
+		})
+		.mockReturnValue({
+			scopeId: 'test-scope',
+			database: { collections: { orders, recordMutations } },
+		});
 	await drainRegisterSessionQueue({
 		storeDB: db,
 		userDB,
