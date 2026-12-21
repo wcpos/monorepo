@@ -15,7 +15,7 @@ import {
 } from './drawer-rules';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
-import { fetchSessionRecords, missingSessionRecords } from './session-records';
+import { fetchSessionRecords, missingSessionRecords, withTrashed } from './session-records';
 import {
 	closeSession,
 	RegisterSessionRequiredError,
@@ -130,10 +130,10 @@ async function closeOnce(
 		'';
 	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
-	let accounting = await settleSessionAccounting(ctx.engine, closed);
+	let settled = await settleSessionAccounting(ctx.engine, closed);
 	if (listing && missing) {
 		missing = await missingSessionRecords(ctx.engine, listing);
-		if (!missing) accounting = await settleSessionAccounting(ctx.engine, closed);
+		if (!missing) settled = await settleSessionAccounting(ctx.engine, closed);
 	}
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
@@ -156,6 +156,7 @@ async function closeOnce(
 	const movements = await registerCollections(storeDB)
 		.cash_movements.find({ selector: { session_id: sessionId } })
 		.exec();
+	const accounting = withTrashed(settled, listing);
 	const closure = await writeClosure({
 		storeDB,
 		userDB,

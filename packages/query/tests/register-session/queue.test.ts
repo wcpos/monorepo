@@ -41,7 +41,7 @@ import {
 	sessionRestored,
 } from '../../src/register-session/queue';
 import { observeRegisterDrawer } from '../../src/register-session/drawer';
-import { createEngineDatabase, createFakeEngine } from '../../src/testing';
+import { createEngineDatabase, createFakeEngine, engineOrder } from '../../src/testing';
 import { refreshSessions } from '../../src/register-session/refresh';
 import { deriveDrawerTerms } from '../../src/register-session/expected';
 import { reversalsInFlight } from '../../src/register-session/reversal-claims';
@@ -106,6 +106,7 @@ const drain = (storeDB = { collections: db.collections }) =>
 		userDB,
 		siteUuid: 'site',
 		engine: { active: () => null },
+		scopeId: null,
 		http,
 	});
 it('acknowledges a create, never resends it, and shares the in-flight drain', async () => {
@@ -1495,6 +1496,124 @@ it('supersedes a closure that landed as a recount', async () => {
 		synced_rows_at: expect.any(String),
 	});
 });
+it('T10: sends a closure after a named order is removed from the till', async () => {
+	const engineDB = await createEngineDatabase(['orders', 'refunds']);
+	try {
+		const order = await engineDB.collections.orders.insert(engineOrder({ uuid: 'order', id: 101 }));
+		const { session, row } = await closure();
+		await session.incrementalPatch({
+			sync_status: 'synced',
+			server_status: 'closed',
+			pending_status: null,
+		});
+		await row.incrementalPatch({ order_ids: [order.uuid] });
+		await order.remove();
+		http.post.mockResolvedValue({ data: row.getLatest().toJSON() });
+		await drainRegisterSessionQueue({
+			storeDB: db,
+			userDB,
+			siteUuid: 'site',
+			engine: createFakeEngine(engineDB),
+			scopeId: 'test-scope',
+			http,
+		});
+		expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+		expect(row.getLatest().sync_status).toBe('synced');
+	} finally {
+		await engineDB.close();
+	}
+});
+it.each([
+	['C1: holds a closure when an order is absent from another store', 'other-scope'],
+	['C2: holds a closure when the store switches during the order lookup', 'test-scope'],
+])('%s', async (_, initialScope) => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ order_ids: ['order'] });
+	let scopeId = initialScope;
+	const orders = {
+		findOne: () => ({
+			exec: async () => {
+				scopeId = 'other-scope';
+				return null;
+			},
+		}),
+	};
+	await drainRegisterSessionQueue({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		scopeId: 'test-scope',
+		engine: { active: () => ({ scopeId, database: { collections: { orders } } }) } as never,
+		http,
+	});
+	expect(http.post).not.toHaveBeenCalled();
+	expect(row.getLatest().sync_status).toBe('pending');
+});
+it('D2: holds a closure when the lookup started in another store', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ order_ids: ['order'] });
+	const orders = { findOne: () => ({ exec: async () => null }) };
+	const active = jest
+		.fn()
+		.mockReturnValueOnce({ scopeId: 'other-scope', database: { collections: { orders } } })
+		.mockReturnValue({ scopeId: 'test-scope', database: { collections: {} } });
+	await drainRegisterSessionQueue({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		scopeId: 'test-scope',
+		engine: { active } as never,
+		http,
+	});
+	expect(http.post).not.toHaveBeenCalled();
+	expect(row.getLatest().sync_status).toBe('pending');
+});
+it('D2b: holds a closure when the store database is reopened during the drain', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ order_ids: ['order'] });
+	const orders = { findOne: () => ({ exec: async () => null }) };
+	const active = jest
+		.fn()
+		.mockReturnValueOnce({ scopeId: 'test-scope', database: { collections: { orders } } })
+		.mockReturnValue({ scopeId: 'test-scope', database: { collections: { orders } } });
+	await drainRegisterSessionQueue({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		scopeId: 'test-scope',
+		engine: { active } as never,
+		http,
+	});
+	expect(http.post).not.toHaveBeenCalled();
+	expect(row.getLatest().sync_status).toBe('pending');
+});
+it('T12: waits for an active database when the closure names an order', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ order_ids: ['order'] });
+	await drain();
+	expect(http.post).not.toHaveBeenCalled();
+	expect(row.getLatest().sync_status).toBe('pending');
+});
 it('waits for pending movements and dirty named orders before acknowledging a closure', async () => {
 	const { session, row } = await closure();
 	await session.incrementalPatch({
@@ -1518,6 +1637,7 @@ it('waits for pending movements and dirty named orders before acknowledging a cl
 			userDB,
 			siteUuid: 'site',
 			http,
+			scopeId: null,
 			engine: {
 				active: () => ({
 					database: { collections: { orders: { findOne: () => ({ exec: async () => order }) } } },

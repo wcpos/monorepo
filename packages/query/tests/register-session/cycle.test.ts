@@ -79,6 +79,7 @@ const cycle = (registerId = 'A', online = false) =>
 		registerId,
 		online,
 		engine,
+		scopeId: null,
 		http,
 		actor: { id: '7', name: 'Pat' },
 	});

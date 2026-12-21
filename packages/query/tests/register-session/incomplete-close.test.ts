@@ -199,6 +199,7 @@ beforeEach(async () => {
 		}
 		if (url === 'sessions/s1') return { data: detail };
 		if (url === 'sessions/s2') return { data: {} };
+		if (url === 'orders') return { data: [] };
 		if (url === 'refunds') return { data: [refund.payload] };
 		throw new Error(`Unexpected request: ${url}`);
 	});
@@ -245,7 +246,15 @@ afterEach(async () => {
 
 const close = async (id = 's1') =>
 	(await closeRegister(ctx, id, { counted: { cash: '105.10' } })).closure;
-const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+const drain = () =>
+	drainRegisterSessionQueue({
+		storeDB,
+		userDB,
+		siteUuid: 'site',
+		engine,
+		scopeId: 'test-scope',
+		http,
+	});
 const posts = () =>
 	http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
 const due = async (now?: number) =>
@@ -348,7 +357,9 @@ it('N5: the fetched split sale completes the original number and time, sent and 
 
 it('N6: a missing older refund parent holds the closure until its card ledger arrives', async () => {
 	await engineDB.collections.refunds.insert(refund);
-	http.get.mockResolvedValue({ data: { refund_ids: [20] } });
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'orders' ? [] : { refund_ids: [20] },
+	}));
 	failOrders = true;
 	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
 	const closing = close();
@@ -394,6 +405,18 @@ it('N7: the parent wait succeeds after the first fetch stalls and accounting inc
 	expect(closure.till_expected).toEqual({ cash: '105.1000', stripe: '8.9000' });
 });
 
+it('T6: holds a listed order returned neither live nor trashed', async () => {
+	failOrders = true;
+	const closure = await close();
+	expect(http.get).toHaveBeenCalledWith('orders', {
+		params: { include: '101', per_page: 100, status: 'trash' },
+	});
+	expect(closureIncomplete(closure)).toMatchObject({ reason: 'missing', order_ids: [101] });
+	expect(closureHeld(closure)).toBe(true);
+	await drain();
+	expect(posts()).toEqual([]);
+});
+
 it('N8: after five tries the closure goes out with a final mark and one error naming the ids', async () => {
 	await engineDB.collections.orders.insert(sale);
 	const ids = { order_ids: [102], refund_ids: [20], ledger_row_ids: ['card-101'] };
@@ -406,7 +429,7 @@ it('N8: after five tries the closure goes out with a final mark and one error na
 		],
 	};
 	http.get.mockImplementation(async (url) => ({
-		data: url === 'refunds' ? [refund.payload] : listing,
+		data: url === 'orders' ? [] : url === 'refunds' ? [refund.payload] : listing,
 	}));
 	failOrders = true;
 	failRefunds = true;

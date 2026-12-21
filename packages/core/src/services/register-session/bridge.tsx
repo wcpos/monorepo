@@ -197,6 +197,7 @@ export function RegisterSessionBridge() {
 				registerId,
 				online,
 				engine: runtime.engine,
+				scopeId: scope,
 				http,
 				actor: actorRef.current,
 			})

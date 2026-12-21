@@ -14,7 +14,10 @@ import { getLogger } from '@wcpos/utils/logger';
 
 import { afterBaseline } from '../../src/register-session/baseline';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import { closureHeld } from '../../src/register-session/drawer-rules';
+import { drainRegisterSessionQueue } from '../../src/register-session/queue';
 import { remintRegister } from '../../src/register-session/register-document';
+import * as records from '../../src/register-session/session-records';
 import {
 	createEngineDatabase,
 	createFakeEngine,
@@ -229,6 +232,7 @@ beforeEach(async () => {
 	stalled = undefined;
 	http.get.mockReset().mockImplementation(async (url, options) => {
 		if (url === 'sessions/s1') return { data: detail };
+		if (url === 'orders') return { data: [] };
 		if (url === 'refunds') {
 			const ids = options.params.include.split(',').map(Number);
 			return {
@@ -545,6 +549,261 @@ it('S17: one absent order does not prevent refunds for the orders that arrived',
 		'Session records unavailable; closing with available accounting',
 		{ context: { sessionId: 's1', error: '1 required order(s) remain absent' } }
 	);
+});
+
+describe('trashed orders', () => {
+	beforeEach(() => {
+		// Neither the order nor its refunds arrive through the engine.
+		ctx.engine = createFakeEngine(engineDB);
+	});
+
+	it('T1: counts and sends a trashed sale without restoring it to the till', async () => {
+		http.get.mockResolvedValueOnce({
+			data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] },
+		});
+		http.get.mockResolvedValueOnce({
+			data: [
+				{
+					id: 101,
+					status: 'trash',
+					meta_data: [
+						{ key: '_woocommerce_pos_uuid', value: 'order-101' },
+						{
+							key: '_wcpos_payments',
+							value: { schema: 1, payments: [payment('cash-101', '12.08')] },
+						},
+					],
+					...taxed('10.98', '1.10'),
+					line_items: [{ quantity: 2, total: '10.98', taxes: [{ id: 1, total: '1.10' }] }],
+				},
+			],
+		});
+		const closure = await close({ server_status: 'counting' });
+		expect(http.get).toHaveBeenCalledWith('orders', {
+			params: { include: '101', per_page: 100, status: 'trash' },
+		});
+		expect(closure).toMatchObject({
+			order_ids: ['order-101'],
+			period_sales_total: '12.0800',
+			till_expected: { cash: '112.0800' },
+			breakdowns: {
+				transaction_count: 1,
+				items_sold: '2',
+				payment_methods: { cash: { sales: '12.0800', refunds: '0.0000' } },
+				tax_rates: { '1': { net: '10.9800', tax: '1.1000', gross: '12.0800' } },
+			},
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		expect(await engineDB.collections.orders.find().exec()).toEqual([]);
+		http.post
+			.mockResolvedValueOnce({ data: { status: 'closed' } })
+			.mockResolvedValueOnce({ data: closure });
+		await drainRegisterSessionQueue({ ...ctx, scopeId: 'test-scope' });
+		expect(http.post).toHaveBeenCalledWith(
+			'closures',
+			expect.objectContaining({ period_sales_total: '12.0800' })
+		);
+	});
+
+	it('C3: counts a trashed sale once when the till has its UUID but no server ID', async () => {
+		const uuid = 'order-101';
+		const sale = {
+			...taxed('10.98', '1.10'),
+			total: '12.08',
+			date_modified_gmt: updated,
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [payment('cash-101', '12.08')] } },
+			],
+		};
+		await engineDB.collections.orders.insert(engineOrder({ uuid, ...sale }));
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] } })
+			.mockResolvedValueOnce({ data: [{ ...sale, id: 101, status: 'trash' }] });
+		const closure = await close();
+		expect(http.get).toHaveBeenCalledWith('orders', {
+			params: { include: '101', per_page: 100, status: 'trash' },
+		});
+		expect(closure).toMatchObject({
+			period_sales_total: '12.0800',
+			till_expected: { cash: '112.0800' },
+			breakdowns: { transaction_count: 1, payment_methods: { cash: { sales: '12.0800' } } },
+		});
+	});
+
+	it('C3: matches trashed orders with empty UUIDs by ID alone', () => {
+		const held = { uuid: '', payload: { id: 101 } };
+		const other = { uuid: '', payload: { id: 102 } };
+		const merged = records.withTrashed(
+			{ orders: [held as never], refundRecords: [], refundSources: [] },
+			{
+				orderIds: [101, 102],
+				refundIds: [],
+				ledgerRows: [],
+				trashed: { orders: [held, other], refunds: [] },
+			}
+		);
+		expect(merged.orders).toEqual([held, other]);
+	});
+
+	it('D1: uses the trashed card refund over a stale UUID-only sale', async () => {
+		const uuid = 'order-102';
+		const payments = [
+			payment('cash-102', '5.00'),
+			{ ...payment('stripe-102', '19.16'), kind: 'card', method_id: 'stripe' },
+		];
+		await engineDB.collections.orders.insert(
+			engineOrder({
+				uuid,
+				date_modified_gmt: updated,
+				...taxed('21.96', '2.20'),
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+			})
+		);
+		const sale = split().payload as { meta_data: unknown[] };
+		const trashed = {
+			...sale,
+			status: 'trash',
+			meta_data: [...sale.meta_data, { key: '_woocommerce_pos_uuid', value: uuid }],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102], refund_ids: [30] } })
+			.mockResolvedValueOnce({ data: [refunds.get(30)!.payload] })
+			.mockResolvedValueOnce({ data: [trashed] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '24.1600',
+			period_refunds_total: '6.0400',
+			till_expected: { cash: '105.0000', stripe: '13.1200' },
+			breakdowns: { transaction_count: 1 },
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	});
+
+	it('D1b: keeps the till’s UUID match when it has a server ID', () => {
+		const held = { uuid: 'order-102', payload: { id: 101 } };
+		const trashed = { uuid: held.uuid, payload: { id: 102 } };
+		const merged = records.withTrashed(
+			{ orders: [held as never], refundRecords: [], refundSources: [] },
+			{
+				orderIds: [102],
+				refundIds: [],
+				ledgerRows: [],
+				trashed: { orders: [trashed], refunds: [] },
+			}
+		);
+		expect(merged.orders).toEqual([held]);
+	});
+
+	it('T2: debits the refunded card leg of a trashed split sale', async () => {
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102], refund_ids: [30] } })
+			.mockResolvedValueOnce({ data: [refunds.get(30)!.payload] })
+			.mockResolvedValueOnce({ data: [split().payload] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '24.1600',
+			period_refunds_total: '6.0400',
+			till_expected: { cash: '105.0000', stripe: '13.1200' },
+			breakdowns: {
+				payment_methods: {
+					cash: { sales: '5.0000', refunds: '0.0000' },
+					stripe: { sales: '19.1600', refunds: '6.0400' },
+				},
+				tax_rates: { '1': { net: '16.4700', tax: '1.6500', gross: '18.1200' } },
+			},
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		expect(await engineDB.collections.refunds.find().exec()).toEqual([]);
+	});
+
+	it('T3: excludes a trashed sale’s refund stamped with another session', async () => {
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102] } })
+			.mockResolvedValueOnce({ data: [split().payload] })
+			.mockResolvedValueOnce({
+				data: [
+					{ ...refunds.get(30)!.payload, meta_data: [{ key: '_wcpos_session', value: 's2' }] },
+				],
+			});
+		const closure = await close();
+		expect(http.get).toHaveBeenCalledWith('refunds', { params: { include: '30', per_page: 100 } });
+		expect(closure.period_refunds_total).toBe('0.0000');
+		expect(closure.till_expected).toEqual({ cash: '105.0000', stripe: '19.1600' });
+	});
+
+	it('T4: debits the older trashed order’s tender without counting its sale', async () => {
+		http.get
+			.mockResolvedValueOnce({ data: { refund_ids: [20] } })
+			.mockResolvedValueOnce({ data: [refunds.get(20)!.payload] })
+			.mockResolvedValueOnce({ data: [orders.get(1)!.payload] });
+		const closure = await close();
+		expect(http.get).toHaveBeenCalledWith('orders', {
+			params: { include: '1', per_page: 100, status: 'trash' },
+		});
+		expect(closure).toMatchObject({
+			period_sales_total: '0.0000',
+			period_refunds_total: '20.0000',
+			till_expected: { cash: '100.0000', stripe: '-20.0000' },
+			breakdowns: {
+				transaction_count: 0,
+				payment_methods: { stripe: { sales: '0', refunds: '20.0000' } },
+			},
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+	});
+
+	it('T7: holds the whole trashed sale when its refund request fails', async () => {
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102] } })
+			.mockResolvedValueOnce({ data: [split().payload] })
+			.mockRejectedValueOnce(new Error('refund lookup failed'));
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '0.0000',
+			period_refunds_total: '0.0000',
+			breakdowns: { incomplete: { reason: 'missing', order_ids: [102] } },
+		});
+		expect(closureHeld(closure)).toBe(true);
+		expect(logger.warn).toHaveBeenCalledWith(
+			'Session records unavailable; closing with available accounting',
+			{ context: { sessionId: 's1', error: 'refund lookup failed' } }
+		);
+	});
+
+	it('T8: ignores a trash response after the 15 second deadline', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+		const check = jest.spyOn(records, 'missingSessionRecords');
+		try {
+			let arrive!: () => void;
+			http.get
+				.mockResolvedValueOnce({ data: { order_ids: [101] } })
+				.mockReturnValueOnce(
+					new Promise((resolve) => (arrive = () => resolve({ data: [orders.get(101)!.payload] })))
+				);
+			const closing = close();
+			await jest.advanceTimersByTimeAsync(14_999);
+			expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
+			await jest.advanceTimersByTimeAsync(1);
+			const closure = await closing;
+			expect(closure).toMatchObject({
+				period_sales_total: '0.0000',
+				breakdowns: { incomplete: { reason: 'missing', order_ids: [101] } },
+			});
+			arrive();
+			await jest.advanceTimersByTimeAsync(0);
+			expect(check.mock.calls[0][1].trashed).toEqual({ orders: [], refunds: [] });
+			expect((await storeDB.closures.findOne('s1').exec())!.toJSON()).toEqual(closure);
+		} finally {
+			check.mockRestore();
+			jest.useRealTimers();
+		}
+	});
+});
+
+it('T9: makes no orders request when the demand supplied every order', async () => {
+	await close();
+	expect(http.get.mock.calls.map(([url]) => url)).toEqual(['sessions/s1', 'refunds']);
 });
 
 it.each([

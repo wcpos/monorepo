@@ -39,7 +39,7 @@ import {
 import { reversalsInFlight } from './reversal-claims';
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { attributeRefunds, deriveExpected, refundSessionId } from './expected';
-import { baselineContains } from './baseline';
+import { baselineContains, type ClosureRefund } from './baseline';
 import {
 	closureHeld,
 	closureIncomplete,
@@ -54,7 +54,6 @@ import {
 } from './drawer-rules';
 
 import type { DeepReadonly } from 'rxdb';
-import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 import type { ReadonlyClosureDocument } from './reads';
 
 export const pending = {
@@ -492,7 +491,7 @@ export async function writeClosure({
 	/** The session as it stands now and its refunds: what the server's snapshot already counts. */
 	baseline?: {
 		session: RegisterSessionRow;
-		refundSources: readonly ReadonlyEngineRecord<'refunds'>[];
+		refundSources: readonly ClosureRefund[];
 	};
 	refundRecords?: readonly RefundDocumentType[];
 	resolveCashierName?: (id: number) => string;
@@ -867,12 +866,13 @@ export async function findHeldCloses(storeDB: RegisterStoreDatabase, now = Date.
 	return held;
 }
 
-type ClosureOrder = {
+export type ClosureOrder = {
 	uuid: string;
 	local?: { dirty: boolean };
 	payload: Partial<
 		Pick<
 			OrderDocument,
+			| 'id'
 			| 'discount_total'
 			| 'discount_tax'
 			| 'payment_method'
