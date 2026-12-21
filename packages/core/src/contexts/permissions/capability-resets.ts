@@ -1,5 +1,7 @@
 import type { CashierResetCollection } from '@wcpos/query';
 
+import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
+
 /**
  * Which synced collections a change of one capability invalidates. Data pulled under the old
  * permission set is re-pulled under the new one, in either direction: a loss must drop what the
@@ -17,8 +19,15 @@ export interface CapabilityResetRow {
 }
 export type CapabilityResets = Readonly<Record<string, CapabilityResetRow>>;
 
-/** Capability → what a change of it invalidates. Rows land with their server ticket (624b-2: costs). */
-export const CAPABILITY_RESETS: CapabilityResets = Object.freeze({});
+/** Collections to refresh and fields to strip from local work when permission is lost. */
+export const CAPABILITY_RESETS: CapabilityResets = Object.freeze({
+	view_woocommerce_pos_costs: Object.freeze({
+		// The trigger and reset add variations with products. WooCommerce also puts cost on
+		// refunds, and an orders reset keeps POS-stamped refunds.
+		targets: Object.freeze(['products', 'orders', 'refunds'] as const),
+		withheld: Object.freeze([COST_FIELD]),
+	}),
+});
 
 /**
  * Map capability → held, for the map's keys only; undefined when the list is unknown on a

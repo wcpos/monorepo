@@ -6,6 +6,7 @@ import { act, render } from '@testing-library/react';
 import { Toast } from '@wcpos/components/toast';
 import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
 
+import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
 import { CapabilityResetBridge } from './capability-reset-bridge';
 
 import type { CapabilityResets } from '../../contexts/permissions/capability-resets';
@@ -135,4 +136,79 @@ it('bridge: unmount disposes the trigger', async () => {
 	await flush();
 	expect(reset).toHaveBeenCalledTimes(1);
 	expect(toast).toHaveBeenCalledTimes(1);
+});
+
+describe('the shipped cost row', () => {
+	const capability = 'view_woocommerce_pos_costs';
+	const targets = ['products', 'orders', 'refunds'];
+
+	beforeEach(() => {
+		mockResets = jest.requireActual(
+			'../../contexts/permissions/capability-resets'
+		).CAPABILITY_RESETS;
+		mockSession.wpCredentials = { capabilities: [] };
+		holds.mockResolvedValue(false);
+	});
+
+	it('C1: losing the permission resets with the cost withheld', async () => {
+		mockSession.wpCredentials = { capabilities: [capability] };
+		const view = mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		await view.grant(['edit_products']);
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, {
+			scopeId: 'scope-1',
+			withheld: new Set([COST_FIELD]),
+		});
+	});
+
+	it('C2: gaining the permission resets with nothing withheld', async () => {
+		const view = mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		await view.grant([capability]);
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, {
+			scopeId: 'scope-1',
+			withheld: new Set(),
+		});
+	});
+
+	it('C3: a permission lost while the app was closed is reconciled at mount', async () => {
+		holds.mockImplementation(async (_engine, collection) => collection === 'refunds');
+		mount();
+		await flush();
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, {
+			scopeId: 'scope-1',
+			withheld: new Set([COST_FIELD]),
+		});
+		expect(holds).toHaveBeenCalledWith(mockEngine, 'refunds', COST_FIELD, 'scope-1');
+	});
+
+	it('C4: a till whose data carries no cost does nothing at mount', async () => {
+		mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		expect(toast).not.toHaveBeenCalled();
+		for (const collection of ['products', 'variations', 'orders', 'refunds'])
+			expect(holds).toHaveBeenCalledWith(mockEngine, collection, COST_FIELD, 'scope-1');
+	});
+
+	it('C5: a store before the permission registry changes nothing', async () => {
+		const version = mockSession.site.wcpos_version;
+		mockSession.site.wcpos_version = '2.0.5';
+		try {
+			mockSession.wpCredentials = { capabilities: undefined };
+			const view = mount();
+			await flush();
+			await view.grant(['edit_products']);
+			expect(reset).not.toHaveBeenCalled();
+			expect(holds).not.toHaveBeenCalled();
+			expect(toast).not.toHaveBeenCalled();
+		} finally {
+			mockSession.site.wcpos_version = version;
+		}
+	});
 });
