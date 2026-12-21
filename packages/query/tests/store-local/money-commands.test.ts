@@ -8,6 +8,7 @@ import { firstValueFrom } from 'rxjs';
 import type { StoreDatabase } from '@wcpos/database';
 
 import {
+	observeOrdersAwaitingAnswer,
 	observeTenderGate,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
@@ -29,6 +30,7 @@ import {
 	nextClaimExpiry,
 	observeMoneyJournal,
 	observeOrderCommands,
+	ordersAwaitAnswer,
 	owedResend,
 	readMoneyJournal,
 	readOrderCommands,
@@ -296,6 +298,36 @@ describe('the entry state and the reads over it', () => {
 		lapsesAt: T + CLAIM_LEASE_MS,
 	});
 	const awaitedRecord: AwaitedCommand[] = [{ kind: 'record', row }];
+
+	it('M1: both order reads count sent and deferred commands until they settle', async () => {
+		const db = await open();
+		const awaiting = observeOrdersAwaitingAnswer(db);
+		const check = async (expected: boolean) => {
+			expect(await ordersAwaitAnswer(db, ['other', 'order'])).toBe(expected);
+			expect(await ordersAwaitAnswer(db, ['other'])).toBe(false);
+			expect(await firstValueFrom(awaiting)).toEqual(new Set(expected ? ['order'] : []));
+		};
+		await created(db);
+		await check(false);
+		await markSent(db, 'order', 'row-1', 'r1', 'poster');
+		await check(true);
+		await settleCommand(db, 'order', 'row-1');
+		await check(false);
+		await deferred(db);
+		await check(true);
+		await settleCommand(db, 'order', 'row-1');
+		await check(false);
+		await claimRoute(db, { ...route, kind: 'refund', target: 'row-1' }, 'poster', {
+			...candidate('refund-1'),
+			kind: 'refund',
+			target: 'row-1',
+			path: 'orders/5/payments/row-1/refund',
+		});
+		await markSent(db, 'order', 'refund-1', 'r2', 'poster');
+		await check(true);
+		await settleCommand(db, 'order', 'refund-1');
+		await check(false);
+	});
 
 	it.each<{
 		name: string;

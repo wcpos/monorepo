@@ -458,13 +458,34 @@ export interface AwaitedCommand {
 	readonly kind: MoneyCommandKind;
 	readonly row: PaymentRow | null;
 }
+
+const awaitsAnswer = (entry: MoneyCommandEntry) => phaseOf(entry) !== 'unsent';
+
+/** Whether any of these orders has a command the store owes an answer. */
+export async function ordersAwaitAnswer(
+	storeDB: StoreLocalDatabase,
+	orderUuids: readonly string[]
+): Promise<boolean> {
+	const journal = await readMoneyJournal(storeDB);
+	return orderUuids.some((uuid) => journal[uuid]?.entries.some(awaitsAnswer));
+}
+
+/** The orders with a command the store owes an answer, live. */
+export function observeOrdersAwaitingAnswer(
+	storeDB: StoreLocalDatabase
+): Observable<ReadonlySet<string>> {
+	return observeMoneyJournal(storeDB).pipe(
+		map((entries) => new Set(entries.filter(awaitsAnswer).map((entry) => entry.orderUuid)))
+	);
+}
+
 /** What the store owes an answer: deferred or dispatched, held or not; never a never-dispatched entry. */
 export async function readAwaitingAnswer(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string
 ): Promise<readonly AwaitedCommand[]> {
 	return (await readOrderCommands(storeDB, orderUuid)).entries
-		.filter((entry) => phaseOf(entry) !== 'unsent')
+		.filter(awaitsAnswer)
 		.map(({ kind, body }) => ({
 			kind,
 			row: kind === 'record' ? ((body.payment as PaymentRow | undefined) ?? null) : null,

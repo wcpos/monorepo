@@ -34,6 +34,7 @@ import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { useRefusedOrderIds } from '../../../../services/register-session/use-refused-order-ids';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { useUnansweredOrderIds } from '../../../../services/register-session/use-unanswered-order-ids';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { ClosurePanel } from '../../reports/closures/closure-panel';
@@ -87,7 +88,9 @@ export function RegisterPanel({
 		allowed,
 	} = useRegisterSession();
 	const refusedOrderIds = useRefusedOrderIds();
+	const unansweredOrderIds = useUnansweredOrderIds();
 	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
+	const waitsForPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
 	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
@@ -648,13 +651,15 @@ export function RegisterPanel({
 										: lastClosure.sync_error}
 								</Text>
 							)}
-							{waitsForSale && (
+							{(waitsForSale || waitsForPayment) && (
 								<Text
 									testID="register-panel-closure-waiting"
 									variant="key"
 									className="text-warning-text px-2.5 py-1"
 								>
-									{t('register.closure_waits_for_sale')}
+									{waitsForSale
+										? t('register.closure_waits_for_sale')
+										: t('register.closure_waits_for_payment')}
 								</Text>
 							)}
 						</View>

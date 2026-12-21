@@ -69,6 +69,7 @@ beforeEach(async () => {
 	db = await createRxDatabase({
 		name: `queue${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -1805,6 +1806,7 @@ it('waits for pending movements and dirty named orders before acknowledging a cl
 	await movement.incrementalPatch({ sync_next_at: Date.now() + 60000 });
 	await row.incrementalPatch({ movement_ids: [movement.id], order_ids: ['order'] });
 	const order = { local: { dirty: true } };
+	const recordMutations = { find: () => ({ exec: async () => [] }) };
 	const drainWithOrder = () =>
 		drainRegisterSessionQueue({
 			storeDB: db,
@@ -1814,7 +1816,12 @@ it('waits for pending movements and dirty named orders before acknowledging a cl
 			scopeId: null,
 			engine: {
 				active: () => ({
-					database: { collections: { orders: { findOne: () => ({ exec: async () => order }) } } },
+					database: {
+						collections: {
+							orders: { findOne: () => ({ exec: async () => order }) },
+							recordMutations,
+						},
+					},
 				}),
 			} as never,
 		});

@@ -20,6 +20,7 @@ import { backoffMs, MAX_SEND_ATTEMPTS } from '@wcpos/utils/outbox-backoff';
 import { ordersHaveQueuedWrite } from '../reads/queued-delete';
 import { engineCollection, type EngineCollection } from '../records/engine-collection';
 import { mergeIntoDocument, pruneToSchemaProperties } from '../records/merge-into-document';
+import { ordersAwaitAnswer } from '../store-local/money-commands';
 import { reversalsInFlight } from './reversal-claims';
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import {
@@ -134,6 +135,7 @@ type Deps = {
 	siteUuid: string;
 	orders: Pick<EngineCollection<'orders'>, 'findOne'> | null;
 	hasQueuedOrderWrite: (uuids: string[]) => Promise<boolean>;
+	hasUnansweredPayment: (uuids: string[]) => Promise<boolean>;
 	isOwnScope: () => boolean;
 	sessions: RegisterSessionCollection;
 	movements: CashMovementCollection;
@@ -271,6 +273,7 @@ export function drainRegisterSessionQueue({
 		closures,
 		orders: engineCollection(active?.database, 'orders'),
 		hasQueuedOrderWrite: (uuids) => ordersHaveQueuedWrite(active?.database, uuids),
+		hasUnansweredPayment: (uuids) => ordersAwaitAnswer(storeDB, uuids),
 		isOwnScope: () => {
 			if (scopeId === null || active?.scopeId !== scopeId) return false;
 			const current = engine.active();
@@ -576,20 +579,22 @@ async function drain(deps: Deps) {
 		const session = await sessions.findOne(row.session_id).exec();
 		const entries = await movements.find({ selector: { session_id: row.session_id } }).exec();
 		const dependencies = await Promise.all(row.order_ids.map((id) => orders?.findOne(id).exec()));
-		const missing = row.order_ids.filter((_, index) => !dependencies[index]);
-		const queued = missing.length ? await deps.hasQueuedOrderWrite(missing) : false;
+		// A refused write leaves the order unmarked on the till.
+		// A payment without an answer leaves the store's sales short.
+		const resident = row.order_ids.filter((_, index) => dependencies[index]);
+		const queued = row.order_ids.length ? await deps.hasQueuedOrderWrite(row.order_ids) : false;
+		const unanswered = resident.length ? await deps.hasUnansweredPayment(resident) : false;
 		const rowsSynced =
 			session?.sync_status === 'synced' &&
 			session.server_status === 'closed' &&
 			row.movement_ids.every((id) =>
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
-			// Clearing the till can remove an unsent order while its write stays queued.
-			// Recheck the store after both lookups in case it switched.
 			(orders !== null || !row.order_ids.length) &&
-			dependencies.every((order) =>
-				order ? !hasPendingLocalWork(order) : deps.isOwnScope() && !queued
-			);
+			!queued &&
+			!unanswered &&
+			// Recheck the store after both lookups in case it switched.
+			dependencies.every((order) => (order ? !hasPendingLocalWork(order) : deps.isOwnScope()));
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);

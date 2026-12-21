@@ -48,8 +48,8 @@ it.each<[string, string, boolean]>([
 	['conflicted', 'ok', true],
 	['needs-revision', 'ok', true],
 	['conflicted', 'missing', true],
-	['rejected', 'ok', false],
-	['rejected', 'failed', false],
+	['rejected', 'ok', true],
+	['rejected', 'failed', true],
 	['rejected', 'missing', true],
 ])('Q3: a %s row whose order read is %s counts: %s', (status, residentRead, counts) => {
 	const { result } = renderHook(useRefusedOrderIds);

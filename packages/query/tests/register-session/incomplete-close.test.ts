@@ -9,7 +9,7 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
-import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { closureHeld, closureIncomplete } from '../../src/register-session/drawer-rules';
@@ -169,6 +169,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `close${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -184,6 +185,7 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
 	engine = createFakeEngine(engineDB);
 	failOrders = false;
 	failRefunds = false;

@@ -229,6 +229,9 @@ describe('RejectedMutationsPanel', () => {
 		// isn't one.
 		expect(document.body.textContent).toContain('permanently deletes it from this device');
 		expect(document.body.textContent).toContain('never saved to your store');
+		expect(document.body.textContent).toContain(
+			'This cannot be undone. What was taken for this sale will show as over at closure.'
+		);
 		expect(document.body.textContent).toContain('#1042 · 25.00');
 		expect(document.body.textContent).not.toContain('your server’s version is kept');
 		expect(confirm.textContent).toContain('Delete');
@@ -239,6 +242,14 @@ describe('RejectedMutationsPanel', () => {
 		expect(mockToast).toHaveBeenCalledWith(
 			expect.objectContaining({ type: 'success', text1: 'Deleted from this device.' })
 		);
+	});
+
+	it('omits the takings warning when discarding a local product', async () => {
+		rows = [row({ collectionName: 'products', destroysRecord: true })];
+		const { getByTestId } = render(<RejectedMutationsPanel />);
+		await press(getByTestId('db-rejected-discard-m-1'));
+		expect(document.body.textContent).toContain('permanently deletes it from this device');
+		expect(document.body.textContent).not.toContain('will show as over at closure');
 	});
 
 	it('never promises deletion for a create the SERVER may already hold', async () => {
@@ -287,6 +298,7 @@ describe('RejectedMutationsPanel', () => {
 		await press(getByTestId('db-rejected-discard-m-1'));
 
 		expect(document.body.textContent).toContain('your server’s version is kept');
+		expect(document.body.textContent).not.toContain('will show as over at closure');
 		expect(document.body.textContent).not.toContain('permanently deletes it from this device');
 		expect(getByTestId('db-rejected-discard-confirm').textContent).toContain('Discard');
 	});
