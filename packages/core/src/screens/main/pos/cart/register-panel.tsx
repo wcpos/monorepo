@@ -26,6 +26,7 @@ import { ToneDisc } from '@wcpos/components/tone-disc';
 import { Text } from '@wcpos/components/text';
 import { Toast } from '@wcpos/components/toast';
 import { getErrorCodeDocURL } from '@wcpos/utils/logger/constants';
+import { useDocField } from '@wcpos/query';
 import { isLiveMovement, readCarriedFrom, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
@@ -87,6 +88,7 @@ export function RegisterPanel({
 		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
+	const closureRow = useDocField(lastClosure, (row) => row);
 	const refusedOrderIds = useRefusedOrderIds();
 	const unansweredOrderIds = useUnansweredOrderIds();
 	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
@@ -312,12 +314,12 @@ export function RegisterPanel({
 				</DialogContent>
 			</Dialog>
 		);
-	if (pane === 'closure' && lastClosure)
+	if (pane === 'closure' && closureRow)
 		return (
 			<Dialog open={open} onOpenChange={close}>
 				<DialogContent side={side} size="lg" testID="register-panel">
 					<ClosurePanel
-						row={lastClosure}
+						row={closureRow}
 						onBack={() => setPane('register')}
 						onClose={() => close(false)}
 					/>

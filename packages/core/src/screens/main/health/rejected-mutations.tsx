@@ -327,9 +327,6 @@ export function RejectedMutationsPanel() {
 											record: describeRecord(discarding, t),
 										})
 									: t('health.database.rejected.discard_body')}
-							{discarding?.destroysRecord &&
-								discarding.collectionName === 'orders' &&
-								` ${t('health.database.rejected.discard_sale_takings')}`}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					<AlertDialogFooter

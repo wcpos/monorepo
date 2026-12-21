@@ -537,11 +537,15 @@ export async function readAwaitingAnswer(
 		}));
 }
 
-/** Row ids of the order's `record` entries in any state: a journaled record (even mid-pre-flight) keeps its rounding fee. */
+/** A journaled record keeps its rounding fee even mid-pre-flight, except a refused record the journal never re-sends. */
 export async function readJournaledRecordIds(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string
 ): Promise<ReadonlySet<string>> {
 	const { entries } = await readOrderCommands(storeDB, orderUuid);
-	return new Set(entries.filter(({ kind }) => kind === 'record').map(({ id }) => id));
+	return new Set(
+		entries
+			.filter((entry) => entry.kind === 'record' && phaseOf(entry) !== 'refused')
+			.map(({ id }) => id)
+	);
 }

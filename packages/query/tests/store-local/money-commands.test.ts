@@ -537,7 +537,7 @@ describe('the entry state and the reads over it', () => {
 			state: { kind: 'refused' },
 			gate: false,
 			awaiting: [],
-			ids: ['row-1'],
+			ids: [],
 			mark: false,
 			owed: true,
 		},

@@ -2083,7 +2083,6 @@
 	"health.database.rejected.discard_body": "The refused change is dropped and your server’s version is kept. Nothing is sent. This cannot be undone.",
 	"health.database.rejected.discard_destroy_title": "Delete this record from this device?",
 	"health.database.rejected.discard_destroy_body": "{record} was never saved to your store, so discarding permanently deletes it from this device. There is no version on your server to fall back on, and nothing is sent. This cannot be undone.",
-	"health.database.rejected.discard_sale_takings": "What was taken for this sale will show as over at closure.",
 	"health.database.rejected.discard_destroy_confirm": "Delete",
 	"health.database.rejected.discard_maybe_title": "Discard this change?",
 	"health.database.rejected.discard_maybe_body": "The refused change is dropped and your server’s version is kept. If your server no longer has {record}, discarding also deletes it from this device — there would be nothing left to keep. Nothing is sent. This cannot be undone.",
