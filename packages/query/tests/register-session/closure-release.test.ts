@@ -525,7 +525,7 @@ async function unresolvedChange(kind: 'close' | 'cancel') {
 }
 
 it('an unresolved close command is released with no amount', async () => {
-	await seed();
+	await seed([half]);
 	await unresolvedChange('close');
 	const shown = await readClosureRelease(ctx, 's1');
 	expect(shown).toMatchObject([{ kind: 'change', amount: null }]);

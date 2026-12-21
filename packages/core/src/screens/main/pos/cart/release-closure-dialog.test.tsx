@@ -42,6 +42,22 @@ const items: ReleaseItem[] = [
 	{ ...payment, command_id: 'card', payment_id: 'card', amount: '2', counted: true },
 	{ ...payment, command_id: 'void', kind: 'change', order_number: '23' },
 	{ ...payment, command_id: 'close', payment_id: null, kind: 'change', amount: null },
+	{
+		...payment,
+		command_id: 'command-24',
+		payment_id: 'payment-24',
+		order_number: '24',
+		amount: null,
+		counted: false,
+	},
+	{
+		...payment,
+		command_id: 'command-25',
+		payment_id: 'payment-25',
+		order_number: '25',
+		amount: null,
+		counted: true,
+	},
 ];
 
 it('shows what each order will count and lets the manager keep waiting', () => {
@@ -65,6 +81,10 @@ it('shows what each order will count and lets the manager keep waiting', () => {
 	screen.getByText(
 		'Order N: a change has no answer. The figures use the order as the till has it.'
 	);
+	screen.getByText(
+		'Order 24: the store has not confirmed a payment whose amount the till does not have. It is left out.'
+	);
+	screen.getByText('Order 25: the store has the payment. It is counted.');
 	expect(releaseClosure).not.toHaveBeenCalled();
 	const cancel = screen.getByTestId('release-closure-cancel');
 	expect(cancel.textContent).toBe('Keep waiting');
