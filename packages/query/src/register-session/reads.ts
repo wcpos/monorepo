@@ -217,7 +217,8 @@ export function observeSessionAccounting(
 function sessionAccounting(
 	engine: RxdbSyncEngine,
 	current: Observable<RegisterSessionRow | undefined | null>,
-	state: ReturnType<typeof createSessionAccountingState>
+	state: ReturnType<typeof createSessionAccountingState>,
+	trashedOrderIds: number[] = []
 ) {
 	const { missingParentKey, pendingParents, accountingChanges, latestAccounting } = state;
 	const stream: Observable<{
@@ -278,7 +279,7 @@ function sessionAccounting(
 								tap((parents) => {
 									const held = new Set(parents.hits.map(({ record }) => record.payload.id));
 									const missing = [...new Set(parentIds)]
-										.filter((id) => !held.has(id))
+										.filter((id) => !held.has(id) && !trashedOrderIds.includes(id))
 										.sort((a, b) => a - b);
 									const key = missing.join(',');
 									missingParentKey.current = key;
@@ -342,13 +343,17 @@ const REFUND_PARENT_WAIT_MS = 15_000;
  * passed (§ 4.9 invariant 2: a close waits for its accounting). The read is the close's own,
  * so no rebinding of another read can end the wait early.
  */
-export async function settleSessionAccounting(engine: RxdbSyncEngine, session: RegisterSessionRow) {
+export async function settleSessionAccounting(
+	engine: RxdbSyncEngine,
+	session: RegisterSessionRow,
+	trashedOrderIds: number[] = []
+) {
 	const state = createSessionAccountingState();
 	const { missingParentKey, pendingParents, accountingChanges, latestAccounting } = state;
 	let subscription: Subscription | undefined;
 	try {
 		await new Promise<void>((resolve, reject) => {
-			subscription = sessionAccounting(engine, of(session), state).subscribe({
+			subscription = sessionAccounting(engine, of(session), state, trashedOrderIds).subscribe({
 				next: () => resolve(),
 				error: reject,
 			});

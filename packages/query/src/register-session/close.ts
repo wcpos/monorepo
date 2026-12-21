@@ -129,11 +129,12 @@ async function closeOnce(
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
 	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope);
+	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
-	let settled = await settleSessionAccounting(ctx.engine, closed);
+	let settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
 	if (listing && missing) {
 		missing = await missingSessionRecords(ctx.engine, listing);
-		if (!missing) settled = await settleSessionAccounting(ctx.engine, closed);
+		if (!missing) settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
 	}
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
