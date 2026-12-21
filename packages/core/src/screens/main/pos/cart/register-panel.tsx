@@ -92,6 +92,7 @@ export function RegisterPanel({
 	const refusedOrderIds = useRefusedOrderIds();
 	const unansweredOrderIds = useUnansweredOrderIds();
 	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
+	const refusedPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.get(id) === 'refused');
 	const waitsForPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
@@ -661,7 +662,9 @@ export function RegisterPanel({
 								>
 									{waitsForSale
 										? t('register.closure_waits_for_sale')
-										: t('register.closure_waits_for_payment')}
+										: refusedPayment
+											? t('register.closure_waits_for_refused_payment')
+											: t('register.closure_waits_for_payment')}
 								</Text>
 							)}
 						</View>

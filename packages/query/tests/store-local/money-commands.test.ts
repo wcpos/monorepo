@@ -307,7 +307,9 @@ describe('the entry state and the reads over it', () => {
 			expect(await readOrdersAwaitingAnswer(db)).toEqual(
 				expected ? [{ orderUuid: 'order', sessionId: null }] : []
 			);
-			expect(await firstValueFrom(awaiting)).toEqual(new Set(expected ? ['order'] : []));
+			expect(await firstValueFrom(awaiting)).toEqual(
+				new Map(expected ? [['order', 'unanswered']] : [])
+			);
 		};
 		await created(db);
 		await check(false);
@@ -329,6 +331,22 @@ describe('the entry state and the reads over it', () => {
 		await check(true);
 		await settleCommand(db, 'order', 'refund-1');
 		await check(false);
+	});
+
+	it('a refused payment outranks an unanswered payment on the same order', async () => {
+		const db = await open();
+		await resent(db);
+		await refuseEntry(db, 'order', 'row-1', 'resender');
+		await claimRoute(db, { ...recordRoute, rowId: 'row-2' }, 'poster', {
+			...record,
+			id: 'row-2',
+			body: { payment: { ...row, id: 'row-2' } },
+		});
+		await markSent(db, 'order', 'row-2', 'r2', 'poster');
+		expect(await readOrdersAwaitingAnswer(db)).toHaveLength(2);
+		expect(await firstValueFrom(observeOrdersAwaitingAnswer(db))).toEqual(
+			new Map([['order', 'refused']])
+		);
 	});
 
 	it.each([

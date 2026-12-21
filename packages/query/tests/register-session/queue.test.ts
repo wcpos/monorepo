@@ -18,7 +18,11 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { readRegister } from '@wcpos/query/register-session';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
-import { createEngineHarness, engineSyncCollectionCreators } from '@wcpos/sync-engine/testing';
+import {
+	createEngineHarness,
+	engineSyncCollectionCreators,
+	schedulerTaskStateSchema,
+} from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { resetCashierCollections } from '../../src/cashier-reset';
@@ -1511,7 +1515,10 @@ it('supersedes a closure that landed as a recount', async () => {
 	});
 });
 const addWriteQueue = (engineDB: RxDatabase) =>
-	engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
+	engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 
 it('T10: sends a closure after a named order is removed from the till', async () => {
 	const engineDB = await createEngineDatabase(['orders', 'refunds']);
@@ -1731,13 +1738,17 @@ it.each([
 		}),
 	};
 	const recordMutations = { find: () => ({ exec: async () => [] }) };
+	const schedulerTaskStates = { find: () => ({ exec: async () => [] }) };
 	await drainRegisterSessionQueue({
 		storeDB: db,
 		userDB,
 		siteUuid: 'site',
 		scopeId: 'test-scope',
 		engine: {
-			active: () => ({ scopeId, database: { collections: { orders, recordMutations } } }),
+			active: () => ({
+				scopeId,
+				database: { collections: { orders, recordMutations, schedulerTaskStates } },
+			}),
 		} as never,
 		http,
 	});
@@ -1754,11 +1765,12 @@ it('D2: holds a closure when the lookup started in another store', async () => {
 	await row.incrementalPatch({ order_ids: ['order'] });
 	const orders = { findOne: () => ({ exec: async () => null }) };
 	const recordMutations = { find: () => ({ exec: async () => [] }) };
+	const schedulerTaskStates = { find: () => ({ exec: async () => [] }) };
 	const active = jest
 		.fn()
 		.mockReturnValueOnce({
 			scopeId: 'other-scope',
-			database: { collections: { orders, recordMutations } },
+			database: { collections: { orders, recordMutations, schedulerTaskStates } },
 		})
 		.mockReturnValue({ scopeId: 'test-scope', database: { collections: {} } });
 	await drainRegisterSessionQueue({
@@ -1782,15 +1794,16 @@ it('D2b: holds a closure when the store database is reopened during the drain', 
 	await row.incrementalPatch({ order_ids: ['order'] });
 	const orders = { findOne: () => ({ exec: async () => null }) };
 	const recordMutations = { find: () => ({ exec: async () => [] }) };
+	const schedulerTaskStates = { find: () => ({ exec: async () => [] }) };
 	const active = jest
 		.fn()
 		.mockReturnValueOnce({
 			scopeId: 'test-scope',
-			database: { collections: { orders, recordMutations } },
+			database: { collections: { orders, recordMutations, schedulerTaskStates } },
 		})
 		.mockReturnValue({
 			scopeId: 'test-scope',
-			database: { collections: { orders, recordMutations } },
+			database: { collections: { orders, recordMutations, schedulerTaskStates } },
 		});
 	await drainRegisterSessionQueue({
 		storeDB: db,
@@ -1833,6 +1846,7 @@ it('waits for pending movements and dirty named orders before acknowledging a cl
 	await row.incrementalPatch({ movement_ids: [movement.id], order_ids: ['order'] });
 	const order = { local: { dirty: true } };
 	const recordMutations = { find: () => ({ exec: async () => [] }) };
+	const schedulerTaskStates = { find: () => ({ exec: async () => [] }) };
 	const drainWithOrder = () =>
 		drainRegisterSessionQueue({
 			storeDB: db,
@@ -1846,6 +1860,7 @@ it('waits for pending movements and dirty named orders before acknowledging a cl
 						collections: {
 							orders: { findOne: () => ({ exec: async () => order }) },
 							recordMutations,
+							schedulerTaskStates,
 						},
 					},
 				}),

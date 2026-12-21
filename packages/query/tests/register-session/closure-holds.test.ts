@@ -11,7 +11,11 @@ import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
-import { createEngineHarness, type EngineHarness } from '@wcpos/sync-engine/testing';
+import {
+	createEngineHarness,
+	type EngineHarness,
+	schedulerTaskStateKey,
+} from '@wcpos/sync-engine/testing';
 
 import { recoverMoneyCommands } from '../../src/commands/money-command';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
@@ -65,6 +69,7 @@ let posts: string[];
 let bodies: ClosureRow[];
 let answered: boolean;
 let unavailable: boolean;
+let pullFails: boolean;
 
 beforeEach(async () => {
 	storeDB = await createRxDatabase({
@@ -89,13 +94,29 @@ beforeEach(async () => {
 	bodies = [];
 	answered = true;
 	unavailable = false;
+	pullFails = false;
 	server = createFakeWriteServer();
 	harness = await createEngineHarness({
 		connectivity: 'offline',
-		fetch: async (url, init) =>
-			unavailable && url.includes('/push/')
+		fetch: async (url, init) => {
+			const request = new URL(url);
+			if (request.pathname.endsWith('/orders') && request.searchParams.get('include') === '42') {
+				if (pullFails) return new Response('unavailable', { status: 503 });
+				const order = {
+					id: 42,
+					number: '42',
+					date_created_gmt: '2026-10-28T14:00:00',
+					customer_id: 0,
+					...payload,
+				};
+				return new Response(JSON.stringify([order]), {
+					headers: { 'content-type': 'application/json' },
+				});
+			}
+			return unavailable && url.includes('/push/')
 				? new Response('unavailable', { status: 503 })
-				: server.fetch(url, init),
+				: server.fetch(url, init);
+		},
 	});
 	ctx = {
 		storeDB,
@@ -219,6 +240,8 @@ async function held(id = 's1') {
 async function sent(outcome: 'right' | 'over') {
 	await cycle();
 	expect(posts).toEqual(['s1']);
+	expect(bodies[0].till_expected.cash).toBe(outcome === 'right' ? '101.0900' : '100.0000');
+	expect(bodies[0].breakdowns.transaction_count).toBe(outcome === 'right' ? 1 : 0);
 	expect(await storeDB.closures.findOne('s1').exec()).toMatchObject({
 		sync_status: 'synced',
 		period_sales_total: outcome === 'right' ? '1.0900' : '0.0000',
@@ -330,6 +353,7 @@ it('H7: a payment deferred offline holds until it settles', async () => {
 
 it('H8: a definitive payment refusal releases the closure with the drawer over', async () => {
 	await waitingForPayment();
+	await copy(false);
 	await settleCommand(storeDB, uuid, payment.id);
 	await sent('over');
 });
@@ -373,6 +397,8 @@ it('H12: a later empty closure waits and both send once in register order', asyn
 	await resend(id);
 	await cycle();
 	expect(posts).toEqual(['s1', 's2']);
+	expect(bodies[0].till_expected.cash).toBe('101.0900');
+	expect(bodies[1].till_expected.cash).toBe('100.0000');
 });
 
 it('H13: settling just one of two payments on the same order leaves a hold', async () => {
@@ -384,6 +410,67 @@ it('H13: settling just one of two payments on the same order leaves a hold', asy
 	await close();
 	await held();
 	await answer('cash-2');
+	await sent('right');
+});
+
+it('H14: discarding an edit holds the closure until the store copy arrives', async () => {
+	const id = await refused('update');
+	await copy(false);
+	pullFails = true;
+	await ctx.engine.resolveConflict(id, 'discard');
+	const order = await resident();
+	expect(order).not.toBeNull();
+	expect(hasPendingLocalWork(order)).toBe(false);
+	expect(await ctx.engine.conflicts()).toEqual([]);
+	await cycle();
+	expect(posts).toEqual([]);
+	const closure = await storeDB.closures.findOne('s1').exec();
+	expect(closureIncomplete(closure)).toMatchObject({ reason: 'sale', tries: 0 });
+	pullFails = false;
+	harness.clock.advance(60_000);
+	await ctx.engine.sync('scheduler-drain');
+	await sent('right');
+	postedSale();
+});
+
+it.each(['recordMutations', 'schedulerTaskStates'])(
+	'H15: an unreadable %s holds the closure until it can be read',
+	async (name) => {
+		await acceptedSale();
+		const find = jest.spyOn(harness.collection(name), 'find').mockImplementation(() => {
+			throw new Error('unreadable');
+		});
+		const closure = await close();
+		await cycle();
+		expect(posts).toEqual([]);
+		expect(closureIncomplete(closure.getLatest())?.reason).toBe('sale');
+		find.mockRestore();
+		await sent('right');
+	}
+);
+
+it('H16: a pending fetch for another order does not hold this closure', async () => {
+	await acceptedSale();
+	const taskId = 'orders:ids:99';
+	await harness.collection('schedulerTaskStates').insert({
+		stateKey: schedulerTaskStateKey(taskId),
+		taskId,
+		requirementId: taskId,
+		collectionName: 'orders',
+		queryKey: taskId,
+		remoteIds: ['99'],
+		limit: 1,
+		priority: 1000,
+		mode: 'on-demand',
+		status: 'queued',
+		ownerId: null,
+		claimedUntilMs: null,
+		attempt: 0,
+		retryAfterMs: null,
+		updatedAtMs: harness.clock.now(),
+		schemaVersion: 0,
+	});
+	await close();
 	await sent('right');
 });
 
@@ -712,7 +799,7 @@ function refusal() {
 it('R21: a refused payment holds until the refresh takes its row off the till', async () => {
 	await acceptedSale();
 	await unanswered(true);
-	await close();
+	const closure = await close();
 	await held();
 	const readopt = jest.spyOn(ctx.engine.orderRevision, 'readopt').mockResolvedValue(false);
 	const post = jest.fn().mockRejectedValue(refusal());
@@ -720,12 +807,17 @@ it('R21: a refused payment holds until the refresh takes its row off the till', 
 	const recovered = await recoverMoneyCommands(runtime, storeDB, { post });
 	expect(post).toHaveBeenCalledTimes(1);
 	expect(recovered).toMatchObject([{ refused: { code: 'wcpos_invalid_transition' } }]);
-	await cycle();
-	expect({
-		posts,
-		sales: bodies[0]?.breakdowns.transaction_count,
-		till: bodies[0]?.till_expected,
-	}).toEqual({ posts: [], sales: undefined, till: undefined });
+	for (let i = 0; i < 3; i++) {
+		await recoverMoneyCommands(runtime, storeDB, { post });
+		await cycle();
+		expect({
+			posts,
+			sales: bodies[0]?.breakdowns.transaction_count,
+			till: bodies[0]?.till_expected,
+		}).toEqual({ posts: [], sales: undefined, till: undefined });
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(closureIncomplete(closure.getLatest())?.tries).toBe(0);
+	}
 	readopt.mockImplementation(async () => {
 		await copy(false);
 		return true;

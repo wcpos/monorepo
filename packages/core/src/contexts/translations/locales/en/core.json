@@ -3099,6 +3099,7 @@
 	"register.unsynced": "Unsynced",
 	"register.closure_waits_for_sale": "Waiting for a sale the store did not accept. Settle it in Store health → Database.",
 	"register.closure_waits_for_payment": "Waiting for the store to confirm a payment. It sends by itself; there is nothing to do.",
+	"register.closure_waits_for_refused_payment": "The store refused a payment. This sends by itself once the order is updated from the store.",
 	"register.period_sales": "Period sales",
 	"register.period_refunds": "Period refunds",
 	"register.perpetual_sales": "Perpetual sales",

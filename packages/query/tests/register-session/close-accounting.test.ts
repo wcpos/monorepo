@@ -95,6 +95,7 @@ const engine = {
 		database: {
 			collections: {
 				recordMutations: { find: () => ({ exec: async () => [] }) },
+				schedulerTaskStates: { find: () => ({ exec: async () => [] }) },
 				orders: { findOne: () => ({ exec: async () => null }) },
 			},
 		},

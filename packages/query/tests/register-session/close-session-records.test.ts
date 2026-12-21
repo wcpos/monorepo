@@ -11,7 +11,7 @@ import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { readLedger } from '@wcpos/order-math';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
-import { createEngineHarness } from '@wcpos/sync-engine/testing';
+import { createEngineHarness, schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 
@@ -232,7 +232,10 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
-	await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	engine = createFakeEngine(engineDB);
 	failOrders = false;
 	failRefunds = false;

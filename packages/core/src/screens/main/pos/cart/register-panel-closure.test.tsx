@@ -37,7 +37,7 @@ jest.mock('../../../../services/register-session/use-refused-order-ids', () => (
 	useRefusedOrderIds: () => new Set(),
 }));
 jest.mock('../../../../services/register-session/use-unanswered-order-ids', () => ({
-	useUnansweredOrderIds: () => new Set(['order']),
+	useUnansweredOrderIds: () => new Map([['order', 'unanswered']]),
 }));
 jest.mock('../../../../services/register-session/use-session-report', () => ({
 	useSessionReport: () => ({ doc: {} }),

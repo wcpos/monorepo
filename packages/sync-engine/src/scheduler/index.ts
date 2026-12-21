@@ -1,4 +1,5 @@
 // Drain
+export { ordersAwaitingRepull } from './orders-awaiting-repull';
 export {
 	adoptOrderSnapshot,
 	ORDER_SCHEDULER_COVERAGE_FRESH_FOR_MS,

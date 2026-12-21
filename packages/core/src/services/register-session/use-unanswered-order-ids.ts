@@ -7,9 +7,9 @@ import { observeOrdersAwaitingAnswer } from '@wcpos/query/store-local';
 
 import { useStoreSession } from '../../contexts/app-state';
 
-const EMPTY: ReadonlySet<string> = new Set();
+const EMPTY: ReadonlyMap<string, 'unanswered' | 'refused'> = new Map();
 
-export function useUnansweredOrderIds(): ReadonlySet<string> {
+export function useUnansweredOrderIds(): typeof EMPTY {
 	const { storeDB } = useStoreSession();
 	const source = React.useMemo(
 		() =>

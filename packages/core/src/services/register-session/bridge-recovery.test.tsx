@@ -25,6 +25,7 @@ import {
 	setClosureReceiptSnapshot,
 } from '@wcpos/query/register-session';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { getLogger } from '@wcpos/utils/logger';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
@@ -116,7 +117,10 @@ beforeEach(async () => {
 	dbs.push(userDB);
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
-	await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	mockApp.engine = createFakeEngine(engineDB);
 	delete mockApp.binding;
 	delete mockApp.offline;

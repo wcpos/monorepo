@@ -7,7 +7,7 @@ import { observeOrdersAwaitingAnswer } from '@wcpos/query/store-local';
 import { useUnansweredOrderIds } from './use-unanswered-order-ids';
 
 let mockStoreDB: object | null;
-let mockIds: Subject<ReadonlySet<string>>;
+let mockIds: Subject<ReadonlyMap<string, 'unanswered' | 'refused'>>;
 jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => ({ storeDB: mockStoreDB }),
 }));
@@ -25,9 +25,13 @@ it('follows unanswered orders until they clear', () => {
 	const { result } = renderHook(useUnansweredOrderIds);
 	expect(observeOrdersAwaitingAnswer).toHaveBeenCalledWith(mockStoreDB);
 	expect(result.current.size).toBe(0);
-	act(() => mockIds.next(new Set(['a', 'b'])));
-	expect(result.current).toEqual(new Set(['a', 'b']));
-	act(() => mockIds.next(new Set()));
+	const waits = new Map<string, 'unanswered' | 'refused'>([
+		['a', 'unanswered'],
+		['b', 'refused'],
+	]);
+	act(() => mockIds.next(waits));
+	expect(result.current).toEqual(waits);
+	act(() => mockIds.next(new Map()));
 	expect(result.current.size).toBe(0);
 });
 
@@ -40,7 +44,7 @@ it('is empty without a store database', () => {
 
 it('clears the ids after a read error', () => {
 	const { result } = renderHook(useUnansweredOrderIds);
-	act(() => mockIds.next(new Set(['a'])));
+	act(() => mockIds.next(new Map([['a', 'unanswered']])));
 	expect(result.current.has('a')).toBe(true);
 	act(() => mockIds.error(new Error('read failed')));
 	expect(result.current.size).toBe(0);

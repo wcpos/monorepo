@@ -1,4 +1,4 @@
-import { hasPendingLocalWork } from '@wcpos/sync-engine';
+import { hasPendingLocalWork, ordersAwaitingRepull } from '@wcpos/sync-engine';
 
 import { ordersWithQueuedWrite } from '../reads/queued-delete';
 import { readOrdersAwaitingAnswer } from '../store-local/money-commands';
@@ -13,11 +13,12 @@ export async function readOrderWaits(
 	database: Parameters<typeof ordersWithQueuedWrite>[0],
 	storeDB: RegisterStoreDatabase
 ) {
-	const [queued, awaiting] = await Promise.all([
+	const [queued, awaiting, repulls] = await Promise.all([
 		ordersWithQueuedWrite(database),
 		readOrdersAwaitingAnswer(storeDB),
+		ordersAwaitingRepull(database),
 	]);
-	return { queued, awaiting };
+	return { queued, awaiting, repulls };
 }
 
 export function closureWait(
@@ -27,7 +28,16 @@ export function closureWait(
 ): ClosureWait | null {
 	if (
 		residents.some(hasPendingLocalWork) ||
-		orderIds.some((id) => waits.some(({ queued }) => queued === null || queued.has(id)))
+		orderIds.some((id, index) => {
+			const remoteId = residents[index]?.remoteId;
+			return waits.some(
+				({ queued, repulls }) =>
+					queued === null ||
+					queued.has(id) ||
+					repulls === null ||
+					(remoteId != null && repulls.has(remoteId))
+			);
+		})
 	)
 		return 'sale';
 	return orderIds.some(

@@ -515,12 +515,20 @@ export async function readOrdersAwaitingAnswer(
 	);
 }
 
-/** The orders with a command the store owes an answer, live. */
+/** Live payment waits by order, with refusals taking precedence. */
 export function observeOrdersAwaitingAnswer(
 	storeDB: StoreLocalDatabase
-): Observable<ReadonlySet<string>> {
+): Observable<ReadonlyMap<string, 'unanswered' | 'refused'>> {
 	return observeMoneyJournal(storeDB).pipe(
-		map((entries) => new Set(entries.filter(awaitsAnswer).map((entry) => entry.orderUuid)))
+		map((entries) => {
+			const waits = new Map<string, 'unanswered' | 'refused'>();
+			for (const entry of entries.filter(awaitsAnswer)) {
+				if (waits.get(entry.orderUuid) !== 'refused') {
+					waits.set(entry.orderUuid, phaseOf(entry) === 'refused' ? 'refused' : 'unanswered');
+				}
+			}
+			return waits;
+		})
 	);
 }
 
