@@ -433,6 +433,52 @@ describe('sale facts start at completion (#4258)', () => {
 			transaction_count: 2,
 		});
 	});
+
+	it.each([
+		{ id: 'R1', status: 'on-hold', facts: noSale },
+		{ id: 'R2', status: 'awaiting-pickup', facts: noSale },
+		{ id: 'R3', status: 'checkout-draft', facts: noSale },
+		{ id: 'R4', status: 'pending', facts: noSale },
+		{ id: 'R4', status: 'failed', facts: noSale },
+		{ id: 'R4', status: 'cancelled', facts: noSale },
+		{ id: 'R8', status: 'processing', facts: sold },
+		{ id: 'R9', status: 'on-hold', date_paid_gmt: '2026-10-28T14:00:00', facts: sold },
+	])('$id: part-paid $status without history', async ({ status, date_paid_gmt, facts }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status, date_paid_gmt, meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', facts);
+	});
+
+	it.each([
+		{ id: 'R5', status: 'on-hold', facts: sold },
+		{ id: 'R6', status: 'awaiting-pickup', facts: sold },
+		{ id: 'R7', status: 'refunded', facts: sold },
+		{ id: 'R7', status: 'cancelled', facts: sold },
+		{ id: 'R7', status: 'trash', facts: sold },
+		{ id: 'R10', status: 'pos-open', facts: noSale },
+		{ id: 'R10', status: 'pos-partial', facts: noSale },
+		{ id: 'R10', status: 'pending', facts: noSale },
+		{ id: 'R10', status: 'failed', facts: noSale },
+	])('$id: fully paid $status without history', async ({ status, facts }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '1.09'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status, meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '1.0900', facts);
+	});
+
+	it('R11: both sessions count a sale but only the last gets tax, items and discounts', async () => {
+		const first = await seed();
+		const second = await seed();
+		const early = { ...cash(first.session.id, '0.50'), created_at_gmt: '2026-10-28T14:00:00' };
+		const late = { ...cash(second.session.id, '0.59'), created_at_gmt: '2026-10-28T15:00:00' };
+		const meta_data = [payments(early, late)];
+		const orders = [{ uuid: 'split', payload: { ...goods, status: 'completed', meta_data } }];
+		const row1 = await writeClosure({ ...first, movements: [], orders });
+		const row2 = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(row1, '0.5000', { ...noSale, transaction_count: 1 });
+		expectFigures(row2, '0.5900', sold);
+	});
 });
 
 it('U1: a close with nothing unsent stores an unsynced count of 0', async () => {

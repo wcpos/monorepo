@@ -1,5 +1,5 @@
-import { readCompletions, readLedger } from '@wcpos/order-math';
-import { isPaidStatus, POS_META_KEYS } from '@wcpos/sync-core';
+import { readCompletions, readLedger, toMinor } from '@wcpos/order-math';
+import { isClosedOrderStatus, POS_META_KEYS } from '@wcpos/sync-core';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 
 import type { ClosureOrder } from './session-store';
@@ -108,9 +108,18 @@ export function isSessionOrder(
 	);
 }
 
-/** The paid date survives refunds and trash, while offline sales may have only a paid status. */
-const completed = (payload: ClosureOrder['payload']) =>
-	!!payload.date_paid_gmt || isPaidStatus(payload.status);
+const WOO_PAID_STATUSES = ['processing', 'completed'];
+
+/** A held or custom status alone cannot prove payment. Captures covering the total can. */
+const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['payload']) => {
+	if (date_paid_gmt || WOO_PAID_STATUSES.includes(status ?? '')) return true;
+	if (!isClosedOrderStatus(status) && status !== 'trash') return false;
+	const due = toMinor(total, 4);
+	const captured = readLedger(meta_data)
+		.filter((row) => row.status === 'captured')
+		.reduce((sum, row) => sum + toMinor(row.amount, 4), 0);
+	return due > 0 && captured >= due;
+};
 
 /** Count each completion here, or one sale per paying session for completed orders without history. */
 export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {

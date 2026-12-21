@@ -868,6 +868,7 @@ export type ClosureOrder = {
 			| 'id'
 			| 'status'
 			| 'date_paid_gmt'
+			| 'total'
 			| 'discount_total'
 			| 'discount_tax'
 			| 'payment_method'

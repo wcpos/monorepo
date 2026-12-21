@@ -356,13 +356,15 @@ describe('counts sales by the store’s rule', () => {
 		id: number,
 		status: string,
 		meta: { key: string; value: unknown }[],
-		date_paid_gmt?: string
+		date_paid_gmt?: string,
+		total?: string
 	) =>
 		engineOrder({
 			uuid: `order-${id}`,
 			id,
 			status,
 			date_paid_gmt,
+			total,
 			date_modified_gmt: '2026-10-28T14:00:00',
 			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
 		});
@@ -397,6 +399,15 @@ describe('counts sales by the store’s rule', () => {
 		await insert();
 		await engineDB.collections.orders.insert(
 			order(1, 'pos-partial', [payments(leg(1, 'captured'))])
+		);
+		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
+		expect(snapshot.salesCount).toBe(0);
+	});
+
+	it('a part-paid on-hold order adds no sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'on-hold', [payments(leg(1, 'captured'))], undefined, '20')
 		);
 		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
 		expect(snapshot.salesCount).toBe(0);
