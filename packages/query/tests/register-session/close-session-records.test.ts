@@ -598,11 +598,52 @@ describe('trashed orders', () => {
 		http.post
 			.mockResolvedValueOnce({ data: { status: 'closed' } })
 			.mockResolvedValueOnce({ data: closure });
-		await drainRegisterSessionQueue(ctx);
+		await drainRegisterSessionQueue({ ...ctx, scopeId: 'test-scope' });
 		expect(http.post).toHaveBeenCalledWith(
 			'closures',
 			expect.objectContaining({ period_sales_total: '12.0800' })
 		);
+	});
+
+	it('C3: counts a trashed sale once when the till has its UUID but no server ID', async () => {
+		const uuid = 'order-101';
+		const sale = {
+			...taxed('10.98', '1.10'),
+			total: '12.08',
+			date_modified_gmt: updated,
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [payment('cash-101', '12.08')] } },
+			],
+		};
+		await engineDB.collections.orders.insert(engineOrder({ uuid, ...sale }));
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] } })
+			.mockResolvedValueOnce({ data: [{ ...sale, id: 101, status: 'trash' }] });
+		const closure = await close();
+		expect(http.get).toHaveBeenCalledWith('orders', {
+			params: { include: '101', per_page: 100, status: 'trash' },
+		});
+		expect(closure).toMatchObject({
+			period_sales_total: '12.0800',
+			till_expected: { cash: '112.0800' },
+			breakdowns: { transaction_count: 1, payment_methods: { cash: { sales: '12.0800' } } },
+		});
+	});
+
+	it('C3: matches trashed orders with empty UUIDs by ID alone', () => {
+		const held = { uuid: '', payload: { id: 101 } };
+		const other = { uuid: '', payload: { id: 102 } };
+		const merged = records.withTrashed(
+			{ orders: [held as never], refundRecords: [], refundSources: [] },
+			{
+				orderIds: [101, 102],
+				refundIds: [],
+				ledgerRows: [],
+				trashed: { orders: [held, other], refunds: [] },
+			}
+		);
+		expect(merged.orders).toEqual([held, other]);
 	});
 
 	it('T2: debits the refunded card leg of a trashed split sale', async () => {

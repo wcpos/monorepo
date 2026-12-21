@@ -132,6 +132,7 @@ type Deps = {
 	userDB: UserDatabase;
 	siteUuid: string;
 	orders: Pick<EngineCollection<'orders'>, 'findOne'> | null;
+	isOwnScope: () => boolean;
 	sessions: RegisterSessionCollection;
 	movements: CashMovementCollection;
 	http: SessionHttp;
@@ -245,10 +246,12 @@ async function acknowledge(
 export function drainRegisterSessionQueue({
 	storeDB,
 	engine,
+	scopeId,
 	...input
 }: {
 	storeDB: RegisterStoreDatabase;
 	engine: Pick<RxdbSyncEngine, 'active'>;
+	scopeId: string | null;
 	userDB: UserDatabase;
 	siteUuid: string;
 	http: SessionHttp;
@@ -264,6 +267,7 @@ export function drainRegisterSessionQueue({
 		movements,
 		closures,
 		orders: engineCollection(engine.active()?.database, 'orders'),
+		isOwnScope: () => scopeId !== null && engine.active()?.scopeId === scopeId,
 	};
 	const running = inFlight.get(deps.sessions);
 	if (running) return running;
@@ -271,7 +275,8 @@ export function drainRegisterSessionQueue({
 	inFlight.set(deps.sessions, promise);
 	return promise;
 }
-async function drain({ sessions, movements, closures, userDB, siteUuid, orders, http }: Deps) {
+async function drain(deps: Deps) {
+	const { sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -569,9 +574,9 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 			row.movement_ids.every((id) =>
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
-			// A trashed order can disappear from the till, but an inactive database tells us nothing.
+			// A missing order may be trashed. Recheck the store after lookups in case it switched.
 			(orders !== null || !row.order_ids.length) &&
-			dependencies.every((order) => !order || !hasPendingLocalWork(order));
+			dependencies.every((order) => (order ? !hasPendingLocalWork(order) : deps.isOwnScope()));
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);

@@ -424,7 +424,14 @@ describe('a second close while the first is still pending (POS-30F)', () => {
 			data:
 				url === 'closures' ? { ...body, number: 1 } : { ...(await session()), status: 'closed' },
 		}));
-		await drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+		await drainRegisterSessionQueue({
+			storeDB,
+			userDB,
+			siteUuid: 'site',
+			engine,
+			scopeId: 'test-scope',
+			http,
+		});
 		const counted = (path: string) =>
 			http.post.mock.calls.find(([url]) => url === path)?.[1].counted;
 		return { session: counted('sessions/s1/status'), closure: counted('closures') };

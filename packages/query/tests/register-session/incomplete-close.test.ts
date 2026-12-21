@@ -246,7 +246,15 @@ afterEach(async () => {
 
 const close = async (id = 's1') =>
 	(await closeRegister(ctx, id, { counted: { cash: '105.10' } })).closure;
-const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+const drain = () =>
+	drainRegisterSessionQueue({
+		storeDB,
+		userDB,
+		siteUuid: 'site',
+		engine,
+		scopeId: 'test-scope',
+		http,
+	});
 const posts = () =>
 	http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
 const due = async (now?: number) =>

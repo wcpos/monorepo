@@ -123,7 +123,15 @@ afterEach(async () => {
 
 const insert = (patch: Partial<RegisterSessionRow> = {}) =>
 	storeDB.register_sessions.insert({ ...row, ...patch });
-const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+const drain = () =>
+	drainRegisterSessionQueue({
+		storeDB,
+		userDB,
+		siteUuid: 'site',
+		engine,
+		scopeId: 'test-scope',
+		http,
+	});
 const urls = () => http.post.mock.calls.map(([url]) => url);
 const statusPosts = () => http.post.mock.calls.filter(([url]) => url === 'sessions/s1/status');
 

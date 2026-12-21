@@ -33,8 +33,11 @@ export function withTrashed(
 	const trash = listing?.trashed;
 	if (!trash || (!trash.orders.length && !trash.refunds.length)) return accounting;
 	const orderIds = new Set(accounting.orders.map(({ payload }) => payload.id));
+	const orderUuids = new Set<string>(accounting.orders.map(({ uuid }) => uuid));
 	const refundIds = new Set(accounting.refundRecords.map(({ id }) => id));
-	const orders = trash.orders.filter(({ payload }) => !orderIds.has(payload.id!));
+	const orders = trash.orders.filter(
+		({ uuid, payload }) => !orderIds.has(payload.id!) && (!uuid || !orderUuids.has(uuid))
+	);
 	const refunds = trash.refunds.filter(({ payload }) => !refundIds.has(payload.id));
 	return {
 		orders: [...accounting.orders, ...orders],
