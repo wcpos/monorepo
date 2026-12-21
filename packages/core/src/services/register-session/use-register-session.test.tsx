@@ -653,6 +653,7 @@ function parentHit(
 			local: { dirty: false },
 			payload: {
 				id: 1,
+				status: 'completed',
 				date_modified_gmt: modified,
 				date_created_gmt: modified,
 				meta_data: [

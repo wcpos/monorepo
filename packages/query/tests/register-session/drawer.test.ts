@@ -100,6 +100,7 @@ const sale = (
 	...engineOrder({
 		uuid: `order-${id}`,
 		id,
+		status: 'completed',
 		date_modified_gmt: '2026-10-28T14:00:00',
 		meta_data: [
 			{
@@ -337,7 +338,7 @@ it('derives expected from the float, the session’s cash sales and its live mov
 
 // Live, 2026-12-11: three cash sales beside voided and cancelled orders and a checkout draft read
 // "7 sales" where the store's session said 3. The store's rule (Session_Figures::facts): each
-// completion naming the session, or one sale for an order with a captured leg in it and no history.
+// completion here, or one sale for a completed order with a captured leg here and no history.
 describe('counts sales by the store’s rule', () => {
 	const leg = (id: number, status: string) => ({
 		id: `leg-${id}`,
@@ -351,11 +352,19 @@ describe('counts sales by the store’s rule', () => {
 		refunded_amount: '0',
 		refunds: [],
 	});
-	const order = (id: number, status: string, meta: { key: string; value: unknown }[]) =>
+	const order = (
+		id: number,
+		status: string,
+		meta: { key: string; value: unknown }[],
+		date_paid_gmt?: string,
+		total?: string
+	) =>
 		engineOrder({
 			uuid: `order-${id}`,
 			id,
 			status,
+			date_paid_gmt,
+			total,
 			date_modified_gmt: '2026-10-28T14:00:00',
 			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
 		});
@@ -379,8 +388,38 @@ describe('counts sales by the store’s rule', () => {
 			order(7, 'checkout-draft', []),
 			// Reopened and completed again in this session: the store counts it twice.
 			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
+			// Only s2 captured payment, so the voided leg adds no sale to s1.
+			order(9, 'completed', [
+				payments(leg(9, 'voided'), { ...leg(10, 'captured'), session_id: 's2' }),
+			]),
 		]);
 	};
+
+	it('a partial payment adds no sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'pos-partial', [payments(leg(1, 'captured'))])
+		);
+		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
+		expect(snapshot.salesCount).toBe(0);
+	});
+
+	it('a part-paid on-hold order adds no sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'on-hold', [payments(leg(1, 'captured'))], undefined, '20')
+		);
+		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
+		expect(snapshot.salesCount).toBe(0);
+	});
+
+	it('a refunded order with a paid date and no completion history adds one sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'refunded', [payments(leg(1, 'captured'))], '2026-10-28T14:00:00')
+		);
+		expect((await drawer()).salesCount).toBe(1);
+	});
 
 	it('with no store baseline: captured or completed here, never a void or a draft', async () => {
 		await insert();
@@ -506,6 +545,7 @@ describe('merges the store’s sales count by the orders it counted', () => {
 		engineOrder({
 			uuid: `order-${id}`,
 			id,
+			status: 'completed',
 			date_modified_gmt: '2026-10-28T14:00:00',
 			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
 		});

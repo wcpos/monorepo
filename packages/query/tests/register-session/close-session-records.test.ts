@@ -135,6 +135,7 @@ const order = (id: number, payments: Record<string, unknown>[], lines = {}) =>
 	engineOrder({
 		uuid: `order-${id}`,
 		id,
+		status: 'completed',
 		date_modified_gmt: id === 1 ? old.created_at_gmt : updated,
 		meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
 		refunds: [],
@@ -576,6 +577,7 @@ describe('trashed orders', () => {
 				{
 					id: 101,
 					status: 'trash',
+					date_paid_gmt: '2026-10-28T14:00:00',
 					meta_data: [
 						{ key: '_woocommerce_pos_uuid', value: 'order-101' },
 						{
@@ -619,6 +621,7 @@ describe('trashed orders', () => {
 		const uuid = 'order-101';
 		const sale = {
 			...taxed('10.98', '1.10'),
+			status: 'completed',
 			total: '12.08',
 			date_modified_gmt: updated,
 			meta_data: [
@@ -629,7 +632,9 @@ describe('trashed orders', () => {
 		await engineDB.collections.orders.insert(engineOrder({ uuid, ...sale }));
 		http.get
 			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] } })
-			.mockResolvedValueOnce({ data: [{ ...sale, id: 101, status: 'trash' }] });
+			.mockResolvedValueOnce({
+				data: [{ ...sale, id: 101, status: 'trash', date_paid_gmt: '2026-10-28T14:00:00' }],
+			});
 		const closure = await close();
 		expect(http.get).toHaveBeenCalledWith('orders', {
 			params: { include: '101', per_page: 100, status: 'trash' },
@@ -665,6 +670,7 @@ describe('trashed orders', () => {
 		await engineDB.collections.orders.insert(
 			engineOrder({
 				uuid,
+				status: 'completed',
 				date_modified_gmt: updated,
 				...taxed('21.96', '2.20'),
 				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
@@ -674,6 +680,7 @@ describe('trashed orders', () => {
 		const trashed = {
 			...sale,
 			status: 'trash',
+			date_paid_gmt: '2026-10-28T14:00:00',
 			meta_data: [...sale.meta_data, { key: '_woocommerce_pos_uuid', value: uuid }],
 		};
 		http.get
@@ -700,6 +707,7 @@ describe('trashed orders', () => {
 		await engineDB.collections.orders.insert({
 			...engineOrder({
 				uuid,
+				status: 'completed',
 				date_modified_gmt: updated,
 				total: '24.16',
 				...taxed('21.96', '2.20'),
@@ -710,6 +718,7 @@ describe('trashed orders', () => {
 		const trashed = {
 			id: 101,
 			status: 'trash',
+			date_paid_gmt: '2026-10-28T14:00:00',
 			total: '5.00',
 			...taxed('4.55', '0.45'),
 			meta_data: [
@@ -742,6 +751,7 @@ describe('trashed orders', () => {
 		await engineDB.collections.orders.insert({
 			...engineOrder({
 				uuid,
+				status: 'completed',
 				date_modified_gmt: updated,
 				...taxed('21.96', '2.20'),
 				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
@@ -752,6 +762,7 @@ describe('trashed orders', () => {
 		const trashed = {
 			...sale,
 			status: 'trash',
+			date_paid_gmt: '2026-10-28T14:00:00',
 			meta_data: [...sale.meta_data, { key: '_woocommerce_pos_uuid', value: uuid }],
 		};
 		http.get
@@ -876,6 +887,7 @@ describe('trashed orders', () => {
 			...engineOrder({
 				uuid,
 				id,
+				status: payments.length ? 'completed' : undefined,
 				date_modified_gmt: updated,
 				...taxed('21.96', '2.20'),
 				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
@@ -894,6 +906,7 @@ describe('trashed orders', () => {
 		const trashed = {
 			id: 101,
 			status: 'trash',
+			date_paid_gmt: '2026-10-28T14:00:00',
 			...taxed('10.98', '1.10'),
 			meta_data: [
 				{ key: '_woocommerce_pos_uuid', value: uuid },
@@ -952,6 +965,7 @@ describe('trashed orders', () => {
 			engineOrder({
 				uuid,
 				id: 201,
+				status: 'completed',
 				date_modified_gmt: updated,
 				...taxed('21.96', '2.20'),
 				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [newCash] } }],
@@ -1014,6 +1028,7 @@ describe('trashed orders', () => {
 		const sale = { ...taxed('45.45', '4.55'), total: '50.00', date_modified_gmt: updated };
 		const payload = {
 			...sale,
+			status: 'completed',
 			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
 		};
 		await engineDB.collections.orders.insert({
@@ -1025,6 +1040,7 @@ describe('trashed orders', () => {
 			...sale,
 			id: 101,
 			status: 'trash',
+			date_paid_gmt: '2026-10-28T14:00:00',
 			meta_data: [
 				{ key: '_woocommerce_pos_uuid', value: uuid },
 				{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } },
@@ -1048,6 +1064,7 @@ describe('trashed orders', () => {
 		const sale = { ...taxed('21.96', '2.20'), total: '24.16', date_modified_gmt: updated };
 		const payload = {
 			...sale,
+			status: 'completed',
 			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [card] } }],
 		};
 		await engineDB.collections.orders.insert({
@@ -1084,7 +1101,10 @@ describe('trashed orders', () => {
 			const held = {
 				uuid: 'order-102',
 				local: { dirty: true, pendingMutationIds: [] },
-				payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }] },
+				payload: {
+					status: 'completed',
+					meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+				},
 			};
 			const trashed = split({ ...stripe, updated_at_gmt });
 			const merged = records.withTrashed(
@@ -1110,7 +1130,10 @@ describe('trashed orders', () => {
 		const held = {
 			uuid: 'order-101',
 			local: { dirty: true, pendingMutationIds: [] },
-			payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } }] },
+			payload: {
+				status: 'completed',
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } }],
+			},
 		};
 		const trashed = order(101, [{ ...cash, status: 'voided' }]);
 		const merged = records.withTrashed(
@@ -1135,7 +1158,10 @@ describe('trashed orders', () => {
 			const held = {
 				uuid: 'order-101',
 				local: { dirty: true, pendingMutationIds: [] },
-				payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }] },
+				payload: {
+					status: 'completed',
+					meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+				},
 			};
 			const trashed = order(101, [newer === 'store' ? captured : voided]);
 			const merged = records.withTrashed(

@@ -1,6 +1,8 @@
-import { readLedger } from '@wcpos/order-math';
-import { POS_META_KEYS } from '@wcpos/sync-core';
+import { readCompletions, readLedger, toMinor } from '@wcpos/order-math';
+import { isClosedOrderStatus, POS_META_KEYS } from '@wcpos/sync-core';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
+
+import type { ClosureOrder } from './session-store';
 
 type SessionRef = {
 	id: string;
@@ -104,6 +106,42 @@ export function isSessionOrder(
 				key === POS_META_KEYS.session && value === sessionId
 		) || readLedger(order.payload.meta_data).some((row) => row.session_id === sessionId)
 	);
+}
+
+const WOO_PAID_STATUSES = ['processing', 'completed'];
+
+/** A held or custom status alone cannot prove payment. Captures covering the total can. */
+const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['payload']) => {
+	if (date_paid_gmt || WOO_PAID_STATUSES.includes(status ?? '')) return true;
+	if (!isClosedOrderStatus(status) && status !== 'trash') return false;
+	const due = toMinor(total, 4);
+	const captured = readLedger(meta_data)
+		.filter((row) => row.status === 'captured')
+		.reduce((sum, row) => sum + toMinor(row.amount, 4), 0);
+	return due > 0 && captured >= due;
+};
+
+/** Count each completion here, or one sale per paying session for completed orders without history. */
+export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {
+	const history = readCompletions(payload.meta_data);
+	if (history.length) return history.filter(({ session }) => session === sessionId).length;
+	if (!completed(payload)) return 0;
+	const rows = readLedger(payload.meta_data);
+	return rows.some((row) => row.session_id === sessionId && row.status === 'captured') ? 1 : 0;
+}
+
+/** Only the latest completion or, without history, the last capture gets tax, discounts and items. */
+export function saleSession(payload: ClosureOrder['payload']): string | null {
+	const history = readCompletions(payload.meta_data);
+	const completion = history[history.length - 1];
+	if (completion) return typeof completion.session === 'string' ? completion.session : null;
+	if (!completed(payload)) return null;
+	const captured = readLedger(payload.meta_data).filter((row) => row.status === 'captured');
+	if (!captured.length) return null;
+	const latest = captured.reduce((last, row) =>
+		(row.created_at_gmt ?? '') >= (last.created_at_gmt ?? '') ? row : last
+	);
+	return latest.session_id ?? null;
 }
 
 /** A movement still in the drawer: not a reversal row, and no reversal names it. */

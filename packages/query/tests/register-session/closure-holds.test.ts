@@ -353,6 +353,28 @@ it('H7: a payment deferred offline holds until it settles', async () => {
 	await sent('right');
 });
 
+it('D1: the held closure includes cash taken offline before the store answers', async () => {
+	await waitingForPayment(true);
+	const closure = (await storeDB.closures.findOne('s1').exec())!;
+	expect(closure.till_expected).toEqual({ cash: '101.0900' });
+	expect(closure.variance).toEqual({ cash: '0.0000' });
+	await answer();
+	await sent('right');
+});
+
+it('D2: the held closure excludes online cash until the store answers', async () => {
+	await acceptedSale();
+	await copy(false);
+	await unanswered(false);
+	await close();
+	await held();
+	const closure = (await storeDB.closures.findOne('s1').exec())!;
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closure.variance).toEqual({ cash: '1.0900' });
+	await answer();
+	await sent('right');
+});
+
 it('H8: a definitive payment refusal releases the closure with the drawer over', async () => {
 	await waitingForPayment();
 	await copy(false);

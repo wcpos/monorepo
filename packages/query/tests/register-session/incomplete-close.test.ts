@@ -94,6 +94,7 @@ const cash = {
 const card = { ...cash, id: 'card-101', amount: '16.90', kind: 'card', method_id: 'stripe' };
 const sale = engineOrder({
 	id: 101,
+	status: 'completed',
 	uuid: 'order-101',
 	date_modified_gmt: updated,
 	payment_method: 'stripe',
@@ -105,6 +106,7 @@ const sale = engineOrder({
 const cash102 = { ...cash, id: 'cash-102', amount: '11.00', session_id: 's2' };
 const sale102 = engineOrder({
 	id: 102,
+	status: 'completed',
 	uuid: 'order-102',
 	date_modified_gmt: updated,
 	payment_method: 'cash',
@@ -122,6 +124,7 @@ const old = {
 };
 const parent = engineOrder({
 	id: 1,
+	status: 'completed',
 	uuid: 'order-1',
 	date_modified_gmt: '2026-10-01T10:00:00',
 	meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [old] } }],
