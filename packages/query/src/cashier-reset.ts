@@ -1,6 +1,14 @@
-import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+import type { QueuedMutation } from '@wcpos/sync-core';
+import {
+	findAllUncached,
+	hasPendingLocalWork,
+	MUTATION_QUEUE_RXDB_COLLECTION,
+	type RxdbSyncEngine,
+} from '@wcpos/sync-engine';
 
 import { runResetRefill } from './requirement-bridge';
+
+import type { RxCollection } from 'rxdb';
 
 export type CashierResetCollection = 'products' | 'variations' | 'orders' | 'refunds' | 'customers';
 
@@ -33,13 +41,24 @@ export async function scopeHoldsField(
 	engine: RxdbSyncEngine,
 	collection: CashierResetCollection,
 	field: string,
-	scopeId: string
+	scopeId: string,
+	options: { syncedOnly?: boolean } = {}
 ): Promise<boolean> {
 	const active = await engine.whenActive();
 	if (active.scopeId !== scopeId) throw new Error('scopeHoldsField: active scope changed');
-	return (
-		(await active.database.collections[collection]
-			.findOne({ selector: { [`payload.${field}`]: { $exists: true } } })
-			.exec()) !== null
-	);
+	const { collections } = active.database;
+	const query = { selector: { [`payload.${field}`]: { $exists: true } } };
+	if (!options.syncedOnly) return (await collections[collection].findOne(query).exec()) !== null;
+
+	const residents = await findAllUncached(collections[collection], query);
+	const queue = collections[MUTATION_QUEUE_RXDB_COLLECTION] as RxCollection<QueuedMutation>;
+	const queued = await findAllUncached(queue, {
+		selector: { collectionName: collection, status: { $ne: 'internal' } },
+	});
+	const recordIds = new Set(queued.map((row) => row.toJSON().recordId));
+	// These three conditions must match captureLocalWork or a reload resets the kept work again.
+	return residents.some((resident) => {
+		const doc = resident.toJSON();
+		return !hasPendingLocalWork(doc) && !recordIds.has(doc.uuid) && doc.remoteId !== null;
+	});
 }
