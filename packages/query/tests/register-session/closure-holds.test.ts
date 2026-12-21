@@ -656,3 +656,46 @@ it('R17: changing the wait from sale to payment drops the earlier receipt', asyn
 	expect(closureIncomplete(result.closure)?.reason).toBe('payment');
 	expect(result.closure.receipt_snapshot).toBeUndefined();
 });
+
+it.each([true, false])(
+	'R18: a payment becomes unanswered during the session read (stamped %s)',
+	async (stamped) => {
+		await acceptedSale();
+		await copy(false, stamped);
+		jest.spyOn(ctx.http, 'get').mockImplementationOnce(async () => {
+			await unanswered();
+			return { data: {} };
+		});
+		const closure = await close();
+		expect(closure.order_ids).toEqual([uuid]);
+		expect(closureIncomplete(closure)?.reason).toBe('payment');
+		await held();
+		await answer(payment.id, stamped);
+		await sent('right');
+		postedSale();
+	}
+);
+
+it('R19: an answer during the session read keeps an unstamped order listed', async () => {
+	await acceptedSale();
+	await unanswered();
+	await copy(false, false);
+	jest.spyOn(ctx.http, 'get').mockImplementationOnce(async () => {
+		await answer(payment.id, false);
+		return { data: {} };
+	});
+	const closure = await close();
+	expect(closure.order_ids).toEqual([uuid]);
+	expect(closureIncomplete(closure)?.reason).toBe('payment');
+	await sent('right');
+	postedSale();
+});
+
+it('R20: an unanswered payment on an order removed before close does not hold', async () => {
+	await acceptedSale();
+	await unanswered();
+	await (await resident())!.remove();
+	const closure = await close('s1', false);
+	expect(closure.order_ids).toEqual([]);
+	expect(closureIncomplete(closure)).toBeNull();
+});
