@@ -261,13 +261,18 @@ export function drainRegisterSessionQueue({
 		cash_movements: movements,
 		closures,
 	} = registerCollections(storeDB);
+	const active = engine.active();
 	const deps: Deps = {
 		...input,
 		sessions,
 		movements,
 		closures,
-		orders: engineCollection(engine.active()?.database, 'orders'),
-		isOwnScope: () => scopeId !== null && engine.active()?.scopeId === scopeId,
+		orders: engineCollection(active?.database, 'orders'),
+		isOwnScope: () => {
+			if (scopeId === null || active?.scopeId !== scopeId) return false;
+			const current = engine.active();
+			return current?.scopeId === scopeId && current.database === active.database;
+		},
 	};
 	const running = inFlight.get(deps.sessions);
 	if (running) return running;

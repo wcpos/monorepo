@@ -33,14 +33,18 @@ export function withTrashed(
 	const trash = listing?.trashed;
 	if (!trash || (!trash.orders.length && !trash.refunds.length)) return accounting;
 	const orderIds = new Set(accounting.orders.map(({ payload }) => payload.id));
-	const orderUuids = new Set<string>(accounting.orders.map(({ uuid }) => uuid));
+	const byUuid = new Map<string, number>(accounting.orders.map(({ uuid }, i) => [uuid, i]));
 	const refundIds = new Set(accounting.refundRecords.map(({ id }) => id));
-	const orders = trash.orders.filter(
-		({ uuid, payload }) => !orderIds.has(payload.id!) && (!uuid || !orderUuids.has(uuid))
-	);
+	const orders: ClosureOrder[] = [...accounting.orders];
+	for (const order of trash.orders) {
+		if (orderIds.has(order.payload.id!)) continue;
+		const index = order.uuid ? byUuid.get(order.uuid) : undefined;
+		if (index === undefined) orders.push(order);
+		else if (!orders[index].payload.id) orders[index] = order;
+	}
 	const refunds = trash.refunds.filter(({ payload }) => !refundIds.has(payload.id));
 	return {
-		orders: [...accounting.orders, ...orders],
+		orders,
 		refundRecords: [...accounting.refundRecords, ...refunds.map(({ payload }) => payload)],
 		refundSources: [...accounting.refundSources, ...refunds],
 	};
