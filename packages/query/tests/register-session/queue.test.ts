@@ -1578,6 +1578,30 @@ it('D2: holds a closure when the lookup started in another store', async () => {
 	expect(http.post).not.toHaveBeenCalled();
 	expect(row.getLatest().sync_status).toBe('pending');
 });
+it('D2b: holds a closure when the store database is reopened during the drain', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ order_ids: ['order'] });
+	const orders = { findOne: () => ({ exec: async () => null }) };
+	const active = jest
+		.fn()
+		.mockReturnValueOnce({ scopeId: 'test-scope', database: { collections: { orders } } })
+		.mockReturnValue({ scopeId: 'test-scope', database: { collections: { orders } } });
+	await drainRegisterSessionQueue({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		scopeId: 'test-scope',
+		engine: { active } as never,
+		http,
+	});
+	expect(http.post).not.toHaveBeenCalled();
+	expect(row.getLatest().sync_status).toBe('pending');
+});
 it('T12: waits for an active database when the closure names an order', async () => {
 	const { session, row } = await closure();
 	await session.incrementalPatch({
