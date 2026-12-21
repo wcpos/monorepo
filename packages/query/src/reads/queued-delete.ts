@@ -11,3 +11,19 @@ export async function orderHasQueuedDelete(engine: Pick<RxdbSyncEngine, 'active'
 		(row) => row.status !== 'internal' && !row.supersededBy?.startsWith('coalesce:')
 	);
 }
+
+/**
+ * Whether the write queue still holds anything for these orders. Any row that can still be
+ * sent, resolved or discarded counts. A queue that cannot be read counts as holding.
+ */
+export async function ordersHaveQueuedWrite(
+	database: NonNullable<ReturnType<RxdbSyncEngine['active']>>['database'] | undefined,
+	uuids: string[]
+): Promise<boolean> {
+	const queue = database?.collections[MUTATION_QUEUE_RXDB_COLLECTION];
+	if (!queue) return true;
+	const rows = await queue
+		.find({ selector: { collectionName: 'orders', recordId: { $in: uuids } } })
+		.exec();
+	return rows.some((row) => row.status !== 'internal');
+}
