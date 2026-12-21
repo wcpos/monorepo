@@ -127,6 +127,7 @@ export const SYNC_EVENT_TYPES = [
 	'register.approval-granted',
 	'register.approval-refused',
 	'register.bound',
+	'register.closure-released',
 	'register.counting-abandoned',
 	'register.counting-started',
 	'register.directory-unavailable',
@@ -1154,6 +1155,16 @@ export const EVENT_LABELS: Record<SyncEventType, EventLabelEntry> = {
 		description:
 			'This device was linked to a register, so its sales now record where they were taken.',
 		introducedIn: '2.0.0',
+	},
+	'register.closure-released': {
+		type: 'register.closure-released',
+		domain: 'REGISTER',
+		key: 'health.logs.event.register_closure_released',
+		label: 'A manager released a closure',
+		descriptionKey: 'health.logs.event_description.register_closure_released',
+		description:
+			'A closure that was waiting for a payment was sent without it. If your store accepts the payment later, it arrives as a correction.',
+		introducedIn: '2.1.0',
 	},
 	'register.counting-abandoned': {
 		type: 'register.counting-abandoned',

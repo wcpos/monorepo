@@ -56,7 +56,6 @@ export {
 	closureHeld,
 	closureIncomplete,
 	closureReleased,
-	type ReleasedPayment,
 	countRecorded,
 	isLiveMovement,
 	SESSION_SET_ASIDE,
