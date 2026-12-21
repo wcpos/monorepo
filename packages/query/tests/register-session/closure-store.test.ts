@@ -479,6 +479,23 @@ describe('sale facts start at completion (#4258)', () => {
 		expectFigures(row1, '0.5000', { ...noSale, transaction_count: 1 });
 		expectFigures(row2, '0.5900', sold);
 	});
+
+	it('R12: a payment does not complete an on-hold order with no total', async () => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const payload = { ...goods, total: undefined, status: 'on-hold', meta_data };
+		const orders = [{ uuid: 'sale', payload }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', noSale);
+	});
+
+	it('R13: a failed payment for the balance does not complete an on-hold order', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const failed = { ...cash(session, '0.59'), id: 'failed-cash', status: 'failed' };
+		const meta_data = [payments(cash(session, '0.50'), failed)];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status: 'on-hold', meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', noSale);
+	});
 });
 
 it('U1: a close with nothing unsent stores an unsynced count of 0', async () => {
