@@ -1578,7 +1578,7 @@ describe('defer: a record journaled offline (ADR 0040 Decided 1)', () => {
 			expect((await entries()).map(journal.phaseOf)).toEqual(['refused']);
 			expect(await journal.readAwaitingAnswer(storeDB, 'order')).toEqual([]);
 			expect(await journal.readOrdersAwaitingAnswer(storeDB)).toEqual([
-				{ orderUuid: 'order', sessionId: null },
+				{ id: cash().id, entry: (await entries())[0], orderUuid: 'order', sessionId: null },
 			]);
 			expect(await answerAdopted(runtime, storeDB, 'order')).toBe(true);
 			expect(await recover()).toEqual([]);

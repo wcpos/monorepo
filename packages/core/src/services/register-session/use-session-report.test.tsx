@@ -24,6 +24,7 @@ jest.mock('@wcpos/query/user-db', () => ({
 	observeSiteCredentials: () => NEVER,
 }));
 jest.mock('@wcpos/query/register-session', () => ({
+	closureReleased: jest.requireActual('@wcpos/query/register-session').closureReleased,
 	closureIncomplete: jest.requireActual('@wcpos/query/register-session').closureIncomplete,
 	readClosure: jest.fn(),
 	recordRegisterFact: jest.fn(),

@@ -1,10 +1,24 @@
-import { closureIncomplete } from '@wcpos/query/register-session';
+import { closureIncomplete, closureReleased } from '@wcpos/query/register-session';
 
 export function incompleteLine(
 	closure: Parameters<typeof closureIncomplete>[0],
-	t: (key: string) => string
+	t: (key: string, values?: Record<string, string>) => string,
+	format: (amount: string) => string
 ) {
-	const mark = closureIncomplete(closure);
+	const lines = closureReleased(closure)
+		.filter((r) => !r.counted)
+		.map((r) => {
+			const values = { amount: format(r.amount), order: r.order_number };
+			return r.kind === 'payment'
+				? t('register.closure_released_payment', values)
+				: t('register.closure_released_change', values);
+		});
+	const notice = markText(closureIncomplete(closure), t);
+	if (notice) lines.push(notice);
+	return lines.join(' ') || undefined;
+}
+
+function markText(mark: ReturnType<typeof closureIncomplete>, t: (key: string) => string) {
 	if (!mark) return undefined;
 	if (mark.reason === 'payment') return t('register.figures_not_final_payment');
 	if (mark.reason === 'sale') return t('register.figures_not_final_sale');

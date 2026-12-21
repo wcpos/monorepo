@@ -303,24 +303,33 @@ describe('the entry state and the reads over it', () => {
 	it('M1: both order reads count sent and deferred commands until they settle', async () => {
 		const db = await open();
 		const awaiting = observeOrdersAwaitingAnswer(db);
-		const check = async (expected: boolean) => {
+		const check = async (expected: string | null) => {
 			expect(await readOrdersAwaitingAnswer(db)).toEqual(
-				expected ? [{ orderUuid: 'order', sessionId: null }] : []
+				expected !== null
+					? [
+							{
+								id: expected,
+								entry: (await readOrderCommands(db, 'order')).entries[0],
+								orderUuid: 'order',
+								sessionId: null,
+							},
+						]
+					: []
 			);
 			expect(await firstValueFrom(awaiting)).toEqual(
-				new Map(expected ? [['order', 'unanswered']] : [])
+				new Map(expected !== null ? [['order', 'unanswered']] : [])
 			);
 		};
 		await created(db);
-		await check(false);
+		await check(null);
 		await markSent(db, 'order', 'row-1', 'r1', 'poster');
-		await check(true);
+		await check(row.id);
 		await settleCommand(db, 'order', 'row-1');
-		await check(false);
+		await check(null);
 		await deferred(db);
-		await check(true);
+		await check(row.id);
 		await settleCommand(db, 'order', 'row-1');
-		await check(false);
+		await check(null);
 		await claimRoute(db, { ...route, kind: 'refund', target: 'row-1' }, 'poster', {
 			...candidate('refund-1'),
 			kind: 'refund',
@@ -328,9 +337,9 @@ describe('the entry state and the reads over it', () => {
 			path: 'orders/5/payments/row-1/refund',
 		});
 		await markSent(db, 'order', 'refund-1', 'r2', 'poster');
-		await check(true);
+		await check('refund-1');
 		await settleCommand(db, 'order', 'refund-1');
-		await check(false);
+		await check(null);
 	});
 
 	it('a refused payment outranks an unanswered payment on the same order', async () => {
@@ -383,7 +392,14 @@ describe('the entry state and the reads over it', () => {
 			body,
 		});
 		await markSent(db, 'order', row.id, 'r1', 'poster');
-		expect(await readOrdersAwaitingAnswer(db)).toEqual([{ orderUuid: 'order', sessionId }]);
+		expect(await readOrdersAwaitingAnswer(db)).toEqual([
+			{
+				id: row.id,
+				entry: (await readOrderCommands(db, 'order')).entries[0],
+				orderUuid: 'order',
+				sessionId,
+			},
+		]);
 	});
 
 	it('refuseEntry leaves another claimant’s record untouched', async () => {

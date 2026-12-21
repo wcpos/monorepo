@@ -60,7 +60,7 @@ export function useClosureView(
 		isReprint,
 		getLocalClosure,
 		document: `closure:${row.server_closure_id ?? row.id}`,
-		documentLine: incompleteLine(row, t),
+		documentLine: incompleteLine(row, t, context.formatMoney),
 		documentReady: row.sync_status === 'synced' || row.sync_status === 'superseded',
 		templateType: 'closure',
 		storeId: row.store_id ?? 0,

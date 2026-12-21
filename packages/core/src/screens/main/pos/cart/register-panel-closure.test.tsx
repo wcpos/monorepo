@@ -80,6 +80,7 @@ jest.mock('@wcpos/components/select', () => ({}));
 jest.mock('@wcpos/utils/open-external-url', () => ({ openExternalURL: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 jest.mock('./register-count', () => ({ RegisterCount: () => null }));
+jest.mock('./release-closure-dialog', () => ({ ReleaseClosureDialog: () => null }));
 jest.mock('./movement-sheet', () => ({ MovementSheet: () => null }));
 jest.mock('../../reports/closures/recount-sheet', () => ({ RecountSheet: () => null }));
 jest.mock('../../receipt/print-sheet', () => ({ PrintSheet: () => null }));
@@ -148,6 +149,10 @@ it('opens a held closure from the register with its figures on screen and on the
 		);
 		mockLastClosure = documents[0];
 		const { unmount } = render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+			'Waiting for the store to confirm a payment. It sends by itself, or a manager can release it.'
+		);
+		expect(screen.queryByTestId('register-panel-release-closure')).toBeNull();
 		fireEvent.click(screen.getByTestId('register-panel-open-closure'));
 		expect(screen.getByTestId('closure-figure-counted').textContent).toBe('$101.09');
 		expect(screen.getByTestId('closure-figure-expected').textContent).toBe('$101.09');

@@ -32,7 +32,13 @@ import {
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
-import { closureHeld, closureIncomplete, countRecorded, SESSION_SET_ASIDE } from './drawer-rules';
+import {
+	closureHeld,
+	closureIncomplete,
+	closureReleased,
+	countRecorded,
+	SESSION_SET_ASIDE,
+} from './drawer-rules';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -578,7 +584,7 @@ async function drain(deps: Deps) {
 			row.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
 		);
 		const reason = row.order_ids.length
-			? closureWait(row.order_ids, dependencies, await deps.readWaits())
+			? closureWait(row.order_ids, dependencies, closureReleased(row), await deps.readWaits())
 			: null;
 		if (reason && row.sync_status === 'pending' && countRecorded(session) && deps.isOwnScope()) {
 			await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({

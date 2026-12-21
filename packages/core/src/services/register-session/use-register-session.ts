@@ -12,11 +12,14 @@ import {
 	closeRegister,
 	observeRegisterDrawer,
 	openSession,
+	readClosureRelease,
 	readMovement,
 	recordLiveSession,
 	recordMovement,
 	type RegisterCount,
 	RegisterSessionRequiredError,
+	releaseClosure,
+	type ReleaseItem,
 	requireOpenSession,
 	retryMovement,
 	sessionRefreshRequests,
@@ -147,6 +150,18 @@ export function useRegisterSession() {
 					at: session.counting_started_at_gmt ?? null,
 				}
 			: null;
+	const closeContext = {
+		storeDB,
+		userDB,
+		siteUuid: site.uuid!,
+		actor,
+		engine: runtime.engine,
+		http,
+		site,
+		credentials: wpCredentials,
+		timezone,
+		registerName: binding.registerName ?? '',
+	};
 	return {
 		session,
 		/**
@@ -200,6 +215,8 @@ export function useRegisterSession() {
 		countingBy,
 		closedElsewhere: data?.closedElsewhere ?? null,
 		salesCount: data?.salesCount ?? 0,
+		canManageClosures: caps.canManageClosures,
+		releasableClosure: data?.releasableClosure ?? null,
 		lastClosure: data?.lastClosure ?? null,
 		heldClosureOrderIds: data?.heldClosureOrderIds ?? [],
 		lastClosed: data?.lastClosed ?? null,
@@ -257,26 +274,16 @@ export function useRegisterSession() {
 				});
 				return result;
 			},
+			readClosureRelease: (id: string) => readClosureRelease(closeContext, id),
+			releaseClosure: async (id: string, items: ReleaseItem[]) => {
+				const { closure } = await releaseClosure(closeContext, id, items);
+				sessionRefreshRequests.next({ storeDB, registerId: closure.register_id });
+			},
 			closeSession: async (input: RegisterCount) => {
 				if (!session) throw new RegisterSessionRequiredError();
 				// A seeded `counting` row skips `startCounting`; the close is the second door (§ 4.9).
 				if (figuresPending) throw new Error('register_figures_pending');
-				const result = await closeRegister(
-					{
-						storeDB,
-						userDB,
-						siteUuid: site.uuid!,
-						actor,
-						engine: runtime.engine,
-						http,
-						site,
-						credentials: wpCredentials,
-						timezone,
-						registerName: binding.registerName ?? '',
-					},
-					session.id,
-					input
-				);
+				const result = await closeRegister(closeContext, session.id, input);
 				// The close is a local write; send it now, not at the bridge's next minute tick.
 				sessionRefreshRequests.next({ storeDB, registerId: session.register_id });
 				return result;

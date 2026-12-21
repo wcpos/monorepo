@@ -166,6 +166,52 @@ const drawer = (accept: (value: RegisterDrawer) => boolean = () => true) =>
 		)
 	);
 
+it('offers the first held payment closure and omits released orders outside a sale or payment wait', async () => {
+	const payment = { incomplete: { reason: 'payment', final: false } };
+	await storeDB.closures.bulkInsert([
+		{
+			...closure('s0', 'pending', '2026-10-25T18:00:00.000Z'),
+			number: 0,
+			order_ids: ['sale'],
+			breakdowns: { incomplete: { reason: 'sale', final: false } },
+		},
+		{
+			...closure('s2', 'pending'),
+			number: 2,
+			order_ids: ['c'],
+			breakdowns: payment,
+		},
+		{
+			...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'),
+			order_ids: ['b'],
+			breakdowns: payment,
+		},
+		{
+			...closure('s3', 'pending', '2026-10-29T18:00:00.000Z'),
+			number: 3,
+			order_ids: ['a'],
+			breakdowns: { released: [{ order_uuid: 'a', command_id: 'p' }] },
+		},
+	]);
+	const result = await drawer();
+	expect(result.releasableClosure?.session_id).toBe('s1');
+	expect(result.heldClosureOrderIds.sort()).toEqual(['b', 'c', 'sale']);
+});
+
+it('keeps all order ids and offers release when a released closure waits for payment again', async () => {
+	await storeDB.closures.insert({
+		...closure('s1', 'pending'),
+		order_ids: ['a', 'b'],
+		breakdowns: {
+			incomplete: { reason: 'payment', final: false },
+			released: [{ order_uuid: 'a', command_id: 'p' }],
+		},
+	});
+	const result = await drawer();
+	expect(result.heldClosureOrderIds).toEqual(['a', 'b']);
+	expect(result.releasableClosure?.session_id).toBe('s1');
+});
+
 it('H1: a pending closure waits for its own orders and those of earlier pending closures', async () => {
 	await storeDB.closures.bulkInsert([
 		{ ...closure('s0', 'synced', '2026-10-26T18:00:00.000Z'), number: 0, order_ids: ['a'] },
@@ -173,6 +219,7 @@ it('H1: a pending closure waits for its own orders and those of earlier pending 
 		{ ...closure('s2', 'pending'), number: 2, order_ids: ['c', 'd'] },
 	]);
 	expect((await drawer()).heldClosureOrderIds.sort()).toEqual(['b', 'c', 'd']);
+	expect((await drawer()).releasableClosure).toBeNull();
 });
 
 it.each(['synced', 'failed'] as const)(

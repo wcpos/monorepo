@@ -501,16 +501,15 @@ export interface AwaitedCommand {
 // Both closure reads include refused records until the till adopts the store's copy.
 const awaitsAnswer = (entry: MoneyCommandEntry) => phaseOf(entry) !== 'unsent';
 
-export async function readOrdersAwaitingAnswer(
-	storeDB: StoreLocalDatabase
-): Promise<{ orderUuid: string; sessionId: string | null }[]> {
+export async function readOrdersAwaitingAnswer(storeDB: StoreLocalDatabase) {
 	const journal = await readMoneyJournal(storeDB);
 	return Object.values(journal).flatMap(({ entries }) =>
-		entries.filter(awaitsAnswer).map(({ orderUuid, body }) => {
+		entries.filter(awaitsAnswer).map((entry) => {
+			const { id, orderUuid, body } = entry;
 			// Both payment and provenance are written into the entry at the tender.
 			const source = (body.payment ?? body.provenance) as
 				Pick<PaymentRow, 'session_id'> | undefined;
-			return { orderUuid, sessionId: source?.session_id ?? null };
+			return { id, entry, orderUuid, sessionId: source?.session_id ?? null };
 		})
 	);
 }

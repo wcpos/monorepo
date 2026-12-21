@@ -3,7 +3,7 @@ import { hasPendingLocalWork, ordersAwaitingRepull } from '@wcpos/sync-engine';
 import { ordersWithQueuedWrite } from '../reads/queued-delete';
 import { readOrdersAwaitingAnswer } from '../store-local/money-commands';
 
-import type { ClosureIncomplete } from './drawer-rules';
+import type { ClosureIncomplete, ReleasedPayment } from './drawer-rules';
 import type { RegisterStoreDatabase } from './store-database';
 import type { EngineRecord } from '../records/engine-record';
 
@@ -25,6 +25,7 @@ export async function readOrderWaits(
 export function closureWait(
 	orderIds: readonly string[],
 	residents: readonly (EngineRecord<'orders'> | null)[],
+	released: ReleasedPayment[],
 	...waits: Awaited<ReturnType<typeof readOrderWaits>>[]
 ): ClosureWait | null {
 	if (
@@ -44,7 +45,12 @@ export function closureWait(
 	return orderIds.some(
 		(id, index) =>
 			residents[index] &&
-			waits.some(({ awaiting }) => awaiting.some(({ orderUuid }) => orderUuid === id))
+			waits.some(({ awaiting }) =>
+				awaiting.some(
+					(command) =>
+						command.orderUuid === id && !released.some((r) => r.command_id === command.id)
+				)
+			)
 	)
 		? 'payment'
 		: null;

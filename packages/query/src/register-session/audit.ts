@@ -8,6 +8,7 @@ import {
 
 import { mintUuid } from './register-document';
 
+import type { ReleasedPayment } from './drawer-rules';
 import type { failureFacts } from './failure-facts';
 
 const logger = getLogger(['wcpos', 'registerSession']);
@@ -43,6 +44,7 @@ export type RegisterFact =
 				| 'x-report-dispatched'
 				| 'drawer-dispatched';
 	  })
+	| (Human & { kind: 'closure-released'; closureId: string; released: ReleasedPayment[] })
 	| (Human & { kind: 'session-closed'; closureId: string } & Pick<
 				ClosureRow,
 				'counted' | 'variance'
@@ -97,6 +99,7 @@ function identity(fact: RegisterFact): LoggerOptions['terminal'] {
 		case 'session-pruned':
 			id = fact.sessionId;
 			break;
+		case 'closure-released':
 		case 'session-closed':
 			id = fact.closureId;
 			break;
@@ -150,6 +153,21 @@ export function recordRegisterFact(fact: RegisterFact): void {
 				'Register session set aside',
 				'register.session-set-aside',
 				{ unsentMovements: fact.unsentMovements },
+				'warn'
+			);
+		case 'closure-released':
+			return emit(
+				'Register closure released',
+				'register.closure-released',
+				{
+					closureId: fact.closureId,
+					released: fact.released.map(({ order_number, amount, currency, kind }) => ({
+						order_number,
+						amount,
+						currency,
+						kind,
+					})),
+				},
 				'warn'
 			);
 		case 'session-closed':
