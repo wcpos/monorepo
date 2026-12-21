@@ -93,6 +93,7 @@ import {
 	adoptOrderSnapshot as adoptActiveOrderSnapshot,
 	type CensusTotals,
 	exactSkuLegRequired,
+	isOwedOrderFetch,
 	mintSchedulerOwnerId,
 	ORDER_SCHEDULER_COVERAGE_FRESH_FOR_MS,
 	type ProductBrowseWindowOrderby,
@@ -1176,6 +1177,7 @@ export function createRxdbSyncEngine(
 	// scheduler-task, and coverage state. The shared change-signal cursor stays:
 	// later signals targeted-fetch wiped records through normal apply arms, while
 	// an empty existence manifest derives zero reconcile buckets instead of bulk-healing.
+	// Owed order fetches survive reset so a failed drop cannot release a closure early.
 	for (const collection of SYNC_COLLECTION_NAMES) {
 		manager.registerCursorInvalidator(collection, (scopeId) =>
 			removeCheckpoint(scopeId, collection)
@@ -1233,9 +1235,12 @@ export function createRxdbSyncEngine(
 			const taskDocs = await findAllUncached(schedulerTasks, {
 				selector: { collectionName: collection },
 			});
-			if (taskDocs.length > 0)
+			const tasksToRemove = taskDocs.filter(
+				(doc) => collection !== 'orders' || !isOwedOrderFetch(doc.toJSON())
+			);
+			if (tasksToRemove.length > 0)
 				assertBulkSuccess(
-					await schedulerTasks.bulkRemove(taskDocs.map((doc) => doc.primary)),
+					await schedulerTasks.bulkRemove(tasksToRemove.map((doc) => doc.primary)),
 					'create-rxdb-sync-engine remove'
 				);
 			const coverageRecords = db.collections.coverageRecords;
