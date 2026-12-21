@@ -10,7 +10,6 @@ import {
 	isActiveFeeLine,
 	isActiveLineItem,
 	isActiveShippingLine,
-	readCompletions,
 	readLedger,
 	toMinor,
 } from '@wcpos/order-math';
@@ -48,6 +47,8 @@ import {
 	currentSession,
 	isSessionOrder,
 	isUnsyncedMovement,
+	saleCount,
+	saleSession,
 	SESSION_SET_ASIDE,
 	unaccepted,
 } from './drawer-rules';
@@ -517,21 +518,8 @@ export async function writeClosure({
 	const orderIds = bound.map((order) => order.uuid);
 	const extraOrderIds = new Set(awaitingOrderIds);
 	for (const id of orderIds) extraOrderIds.delete(id);
-	const sold = bound.filter((order) =>
-		readLedger(order.payload.meta_data).some(
-			(row) => row.session_id === session.id && row.status === 'captured'
-		)
-	);
 	// Money belongs to each captured leg; sale facts belong only to the completing session.
-	const completedHere = sold.filter((order) => {
-		const completions = readCompletions(order.payload.meta_data);
-		if (completions.length) return completions[completions.length - 1].session === session.id;
-		const captured = readLedger(order.payload.meta_data).filter((row) => row.status === 'captured');
-		const latest = captured.reduce((last, row) =>
-			(row.created_at_gmt ?? '') >= (last.created_at_gmt ?? '') ? row : last
-		);
-		return latest.session_id === session.id;
-	});
+	const completedHere = bound.filter(({ payload }) => saleSession(payload) === session.id);
 	const ledgerRows = orders.flatMap((order) => readLedger(order.payload.meta_data));
 	const refunds = attributeRefunds(session.id, ledgerRows, refundRecords);
 	const rows = ledgerRows.filter(
@@ -622,7 +610,7 @@ export async function writeClosure({
 		)
 		.filter((value) => value > 0);
 	const period_sales_total = sum(rows.map((row) => row.amount));
-	const transaction_count = sold.length;
+	const transaction_count = bound.reduce((n, order) => n + saleCount(order.payload, session.id), 0);
 	const draft: ClosureRow = {
 		id: session.id,
 		session_id: session.id,
@@ -878,6 +866,8 @@ export type ClosureOrder = {
 		Pick<
 			OrderDocument,
 			| 'id'
+			| 'status'
+			| 'date_paid_gmt'
 			| 'discount_total'
 			| 'discount_tax'
 			| 'payment_method'

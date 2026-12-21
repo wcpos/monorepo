@@ -214,6 +214,7 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 			{
 				uuid: 'split-sale',
 				payload: {
+					status: 'completed',
 					meta_data: [
 						{ key: '_wcpos_session', value: sessionA.id },
 						{
@@ -259,6 +260,180 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 		expect(closureB.breakdowns.items_sold).toBe('2');
 	}
 );
+
+describe('sale facts start at completion (#4258)', () => {
+	const goods = {
+		total: '1.09',
+		line_items: [{ quantity: 2, total: '1.00', taxes: [{ id: 1, total: '0.09' }] }],
+		tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 9, tax_total: '0.09' }],
+		coupon_lines: [{ code: 'SAVE' }],
+		discount_total: '0.10',
+		discount_tax: '0.01',
+	};
+	const cash = (session_id: string, amount: string) => ({
+		id: `cash-${session_id}`,
+		session_id,
+		kind: 'cash',
+		method_id: 'cash',
+		status: 'captured',
+		amount,
+		refunded_amount: '0',
+	});
+	const payments = (...rows: ReturnType<typeof cash>[]) => ({
+		key: '_wcpos_payments',
+		value: { schema: 1, payments: rows },
+	});
+	const partial = (session: string) => ({
+		uuid: 'split',
+		payload: { ...goods, status: 'pos-partial', meta_data: [payments(cash(session, '0.50'))] },
+	});
+	const completedSplit = (first: string, second: string) => ({
+		uuid: 'split',
+		payload: {
+			...goods,
+			status: 'completed',
+			meta_data: [
+				payments(cash(first, '0.50'), cash(second, '0.59')),
+				{ key: '_wcpos_completions', value: [{ session: second }] },
+			],
+		},
+	});
+	const noSale = {
+		tax_rates: {},
+		items_sold: '0',
+		discounts: { count: 0, amount: '0.0000' },
+		transaction_count: 0,
+	};
+	const sold = {
+		tax_rates: {
+			'1': { rate: 9, name: 'VAT 9%', net: '1.0000', tax: '0.0900', gross: '1.0900' },
+		},
+		items_sold: '2',
+		discounts: { count: 1, amount: '0.1100' },
+		transaction_count: 1,
+	};
+	function expectFigures(
+		row: Awaited<ReturnType<typeof writeClosure>>,
+		amount: string,
+		facts: typeof noSale
+	) {
+		expect(row.period_sales_total).toBe(amount);
+		expect(row.breakdowns.payment_methods).toEqual(
+			amount === '0.0000'
+				? {}
+				: { cash: { method: 'cash', name: '', sales: amount, refunds: '0.0000' } }
+		);
+		expect(row.breakdowns.tax_rates).toEqual(facts.tax_rates);
+		expect(row.breakdowns.items_sold).toBe(facts.items_sold);
+		expect(row.breakdowns.discounts).toEqual(facts.discounts);
+		expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
+	}
+
+	it('S1: a part-paid order contributes only the captured cash', async () => {
+		const input = await seed();
+		const row = await writeClosure({
+			...input,
+			movements: [],
+			orders: [partial(input.session.id)],
+		});
+		expectFigures(row, '0.5000', noSale);
+		expect(row.breakdowns.average_sale).toBe('0.0000');
+		expect(row.till_expected.cash).toBe('100.5000');
+	});
+
+	it('S2: each session gets its payment and only the second gets the sale', async () => {
+		const first = await seed();
+		const second = await seed();
+		const orders = [completedSplit(first.session.id, second.session.id)];
+		const row1 = await writeClosure({ ...first, movements: [], orders });
+		const row2 = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(row1, '0.5000', noSale);
+		expectFigures(row2, '0.5900', sold);
+	});
+
+	it.each(['synced', 'pending'] as const)(
+		'S3: later completion leaves the first %s closure with only its payment',
+		async (status) => {
+			const first = await seed();
+			const row = await writeClosure({
+				...first,
+				movements: [],
+				orders: [partial(first.session.id)],
+			});
+			expectFigures(row, '0.5000', noSale);
+			if (status === 'synced') await row.incrementalPatch({ sync_status: 'synced' });
+			const before = row.getLatest().toJSON();
+			const second = await seed();
+			const revised = await writeClosure({
+				...first,
+				movements: [],
+				orders: [completedSplit(first.session.id, second.session.id)],
+				revise: true,
+				note: 'Revised count',
+			});
+			if (status === 'synced') expect(revised.toJSON()).toEqual(before);
+			else expect(revised.breakdowns.variance_note).toBe('Revised count');
+			expectFigures(revised, '0.5000', noSale);
+		}
+	);
+
+	it.each([
+		{ name: 'S4: completed offline', fields: { status: 'completed' } },
+		{
+			name: 'S5: paid then refunded',
+			fields: { status: 'refunded', date_paid_gmt: '2026-10-28T14:00:00' },
+		},
+		{
+			name: 'S6: paid then trashed',
+			fields: { status: 'trash', date_paid_gmt: '2026-10-28T14:00:00' },
+		},
+	])('$name without history counts in the last payment session', async ({ fields }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '1.09'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, ...fields, meta_data } }];
+		expectFigures(await writeClosure({ ...input, orders }), '1.0900', sold);
+	});
+
+	it.each([
+		{ name: 'trash', fields: { status: 'trash' } },
+		{ name: 'blank', fields: { status: '' } },
+		{ name: 'missing', fields: {} },
+	])('S7: $name status without history or paid date gives only the payment', async ({ fields }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const orders = [{ uuid: 'unpaid', payload: { ...goods, ...fields, meta_data } }];
+		expectFigures(await writeClosure({ ...input, orders }), '0.5000', noSale);
+	});
+
+	it('S8: a zero-price completion counts its items and sale without a payment', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const payload = {
+			total: '0',
+			line_items: [{ quantity: 2, total: '0' }],
+			meta_data: [
+				{ key: '_wcpos_session', value: session },
+				{ key: '_wcpos_completions', value: [{ session }] },
+			],
+		};
+		const row = await writeClosure({ ...input, orders: [{ uuid: 'free', payload }] });
+		expectFigures(row, '0.0000', { ...noSale, items_sold: '2', transaction_count: 1 });
+	});
+
+	it('S9: two completions here count twice but contribute sale facts once', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const meta_data = [
+			payments(cash(session, '1.09')),
+			{ key: '_wcpos_completions', value: [{ session }, { session }] },
+		];
+		const orders = [{ uuid: 'reopened', payload: { ...goods, status: 'completed', meta_data } }];
+		expectFigures(await writeClosure({ ...input, orders }), '1.0900', {
+			...sold,
+			transaction_count: 2,
+		});
+	});
+});
 
 it('U1: a close with nothing unsent stores an unsynced count of 0', async () => {
 	let session = await openSession(db, {
@@ -365,6 +540,7 @@ it('attributes cross-session split refunds once without importing the parent sal
 		{
 			uuid: 'old-parent',
 			payload: {
+				status: 'completed',
 				meta_data: [
 					{
 						key: '_wcpos_payments',
@@ -429,6 +605,7 @@ it('counts distinct legacy refund identities across tenders', async () => {
 		{
 			uuid: 'sale',
 			payload: {
+				status: 'completed',
 				meta_data: [
 					{
 						key: '_wcpos_payments',
@@ -559,6 +736,7 @@ it('stores closure counters, tender/tax labels and integer denomination amounts'
 		{
 			uuid: 'second',
 			payload: {
+				status: 'completed',
 				payment_method: 'card',
 				payment_method_title: 'Card',
 				line_items: [{ quantity: 3 }],
@@ -802,6 +980,7 @@ it.each([
 				{
 					uuid: 'sale',
 					payload: {
+						status: 'completed',
 						meta_data: [
 							{ key: '_wcpos_session', value: saleSession },
 							{
