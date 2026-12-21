@@ -800,6 +800,76 @@ describe('trashed orders', () => {
 			jest.useRealTimers();
 		}
 	});
+
+	it("P1: does not wait for a refund's parent already read from the trash", async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+		try {
+			await engineDB.collections.refunds.insert(refunds.get(20)!);
+			http.get
+				.mockResolvedValueOnce({ data: { refund_ids: [20] } })
+				.mockResolvedValueOnce({ data: [orders.get(1)!.payload] });
+			const closing = close();
+			await jest.advanceTimersByTimeAsync(1_000);
+			expect(await storeDB.closures.findOne('s1').exec()).not.toBeNull();
+			const closure = await closing;
+			expect(closure.period_refunds_total).toBe('20.0000');
+			expect(closure.till_expected).toEqual({ cash: '100.0000', stripe: '-20.0000' });
+			expect(closure.breakdowns).not.toHaveProperty('incomplete');
+			expect((ctx.engine as FakeEngine).requireCalls).not.toContainEqual(
+				expect.objectContaining({ id: 'register-session:refund-parents' })
+			);
+			expect(logger.warn).not.toHaveBeenCalledWith(
+				'Refund parent wait timed out; closing with available accounting'
+			);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('P1b: does not wait on the second read either, once missing records arrive', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+		const check = jest
+			.spyOn(records, 'missingSessionRecords')
+			.mockResolvedValueOnce({ order_ids: [101], refund_ids: [], ledger_row_ids: [] });
+		try {
+			await engineDB.collections.refunds.insert(refunds.get(20)!);
+			http.get
+				.mockResolvedValueOnce({ data: { refund_ids: [20] } })
+				.mockResolvedValueOnce({ data: [orders.get(1)!.payload] });
+			const closing = close();
+			await jest.advanceTimersByTimeAsync(1_000);
+			expect(await storeDB.closures.findOne('s1').exec()).not.toBeNull();
+			expect(check).toHaveBeenCalledTimes(2);
+			const closure = await closing;
+			expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		} finally {
+			check.mockRestore();
+			jest.useRealTimers();
+		}
+	});
+
+	it('P2: still waits the full time for another parent that is missing', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+		try {
+			await engineDB.collections.refunds.insert(refunds.get(20)!);
+			await engineDB.collections.refunds.insert(refund(40, 900, '5'));
+			http.get
+				.mockResolvedValueOnce({ data: { refund_ids: [20, 40] } })
+				.mockResolvedValueOnce({ data: [orders.get(1)!.payload] });
+			const closing = close();
+			await jest.advanceTimersByTimeAsync(14_999);
+			expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
+			await jest.advanceTimersByTimeAsync(1);
+			expect(await storeDB.closures.findOne('s1').exec()).not.toBeNull();
+			await closing;
+			const { requireCalls } = ctx.engine as FakeEngine;
+			expect(
+				requireCalls.filter(({ id }) => id === 'register-session:refund-parents')
+			).toMatchObject([{ remoteIds: ['900'] }]);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
 });
 
 it('T9: makes no orders request when the demand supplied every order', async () => {
