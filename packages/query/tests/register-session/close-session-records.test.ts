@@ -855,6 +855,17 @@ describe('trashed orders', () => {
 			payments: [],
 			...originalFigures,
 		},
+		{
+			name: 'R8: counts both sales when an unsent copy has its own new payment',
+			id: undefined,
+			payments: [newCash],
+			sales: '36.2400',
+			refunded: '0.0000',
+			cash: '136.2400',
+			count: 2,
+			net: '32.9400',
+			tax: '3.3000',
+		},
 	])('$name', async ({ id, payments, sales, refunded, cash, count, net, tax }) => {
 		const uuid = 'order-101';
 		const held = {
@@ -902,9 +913,17 @@ describe('trashed orders', () => {
 			period_sales_total: sales,
 			period_refunds_total: refunded,
 			till_expected: { cash },
-			breakdowns: { transaction_count: count, tax_rates: { '1': { net, tax } } },
+			breakdowns: {
+				transaction_count: count,
+				payment_methods: { cash: { sales, refunds: refunded } },
+				tax_rates: { '1': { net, tax } },
+			},
 		});
 		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		if (count === 2) {
+			// The queue looks the same local order up twice, which is harmless.
+			expect(closure.order_ids).toEqual([uuid, uuid]);
+		}
 		if (id && !payments.length && !hasRefund) expect(closure.order_ids).toContain(uuid);
 		if (hasRefund && payments.length) {
 			const merged = records.withTrashed(
@@ -920,6 +939,42 @@ describe('trashed orders', () => {
 				readLedger(merged.orders[0].payload.meta_data).find((r) => r.id === 'cash-101')
 			).toMatchObject({ refunded_amount: '6.04', refunds: [{ id: 30 }] });
 		}
+	});
+
+	it("R9: keeps only the till's copy when the trashed original has no payment rows", async () => {
+		const uuid = 'order-101';
+		await engineDB.collections.orders.insert(
+			engineOrder({
+				uuid,
+				id: 201,
+				date_modified_gmt: updated,
+				...taxed('21.96', '2.20'),
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [newCash] } }],
+			})
+		);
+		const trashed = {
+			id: 101,
+			status: 'trash',
+			...taxed('10.98', '1.10'),
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_session', value: 's1' },
+			],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [] } })
+			.mockResolvedValueOnce({ data: [trashed] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '24.1600',
+			till_expected: { cash: '124.1600' },
+			breakdowns: {
+				transaction_count: 1,
+				payment_methods: { cash: { sales: '24.1600', refunds: '0.0000' } },
+				tax_rates: { '1': { net: '21.9600', tax: '2.2000' } },
+			},
+		});
+		expect(closure.order_ids).toEqual([uuid]);
 	});
 
 	it('K3: uses the store’s copy when the till’s has nothing unsent', () => {

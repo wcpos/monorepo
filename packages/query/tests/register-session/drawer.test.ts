@@ -165,6 +165,26 @@ const drawer = (accept: (value: RegisterDrawer) => boolean = () => true) =>
 		)
 	);
 
+it('H1: a pending closure waits for its own orders and those of earlier pending closures', async () => {
+	await storeDB.closures.bulkInsert([
+		{ ...closure('s0', 'synced', '2026-10-26T18:00:00.000Z'), number: 0, order_ids: ['a'] },
+		{ ...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'), order_ids: ['b'] },
+		{ ...closure('s2', 'pending'), number: 2, order_ids: ['c', 'd'] },
+	]);
+	expect((await drawer()).heldClosureOrderIds.sort()).toEqual(['b', 'c', 'd']);
+});
+
+it.each(['synced', 'failed'] as const)(
+	'H2: a %s last closure waits for no orders',
+	async (status) => {
+		await storeDB.closures.bulkInsert([
+			{ ...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'), order_ids: ['a'] },
+			{ ...closure('s2', status), number: 2, order_ids: ['b'] },
+		]);
+		expect((await drawer()).heldClosureOrderIds).toEqual([]);
+	}
+);
+
 describe('the current session', () => {
 	// Moved from bridge.test.tsx with its assertions: the rule is query's now.
 	it('recovers only an interrupted local close; imported history and written closures are never current', () => {
