@@ -780,6 +780,148 @@ describe('trashed orders', () => {
 		expect(merged.orders).toEqual([held]);
 	});
 
+	const originalCash = payment('cash-101', '12.08');
+	const newCash = payment('cash-201', '24.16');
+	const originalFigures = {
+		sales: '12.0800',
+		refunded: '0.0000',
+		cash: '112.0800',
+		count: 1,
+		net: '10.9800',
+		tax: '1.1000',
+	};
+	it.each([
+		{
+			name: 'R1: counts the original when the re-created order is unpaid',
+			id: 201,
+			payments: [],
+			...originalFigures,
+		},
+		{
+			name: 'R2: counts both sales when the re-created order has a new payment',
+			id: 201,
+			payments: [newCash],
+			sales: '36.2400',
+			refunded: '0.0000',
+			cash: '136.2400',
+			count: 2,
+			net: '32.9400',
+			tax: '3.3000',
+		},
+		{
+			name: 'R3: uses the edited lines when the payment is shared',
+			id: 201,
+			payments: [originalCash],
+			...originalFigures,
+			net: '21.9600',
+			tax: '2.2000',
+		},
+		{
+			name: 'R4: counts a shared payment and a new payment as one transaction',
+			id: 201,
+			payments: [originalCash, newCash],
+			sales: '36.2400',
+			refunded: '0.0000',
+			cash: '136.2400',
+			count: 1,
+			net: '21.9600',
+			tax: '2.2000',
+		},
+		{
+			name: 'R5: applies the refund to the original when the re-created order is unpaid',
+			id: 201,
+			payments: [],
+			sales: '12.0800',
+			refunded: '6.0400',
+			cash: '106.0400',
+			count: 1,
+			net: '5.4900',
+			tax: '0.5500',
+		},
+		{
+			name: 'R6: merges the original refund into the shared payment',
+			id: 201,
+			payments: [originalCash],
+			sales: '12.0800',
+			refunded: '6.0400',
+			cash: '106.0400',
+			count: 1,
+			net: '16.4700',
+			tax: '1.6500',
+		},
+		{
+			name: 'R7: an unsent copy without an ID reports the tax of the original, 1.10 (the edited cart’s 2.20 before #4249)',
+			id: undefined,
+			payments: [],
+			...originalFigures,
+		},
+	])('$name', async ({ id, payments, sales, refunded, cash, count, net, tax }) => {
+		const uuid = 'order-101';
+		const held = {
+			...engineOrder({
+				uuid,
+				id,
+				date_modified_gmt: updated,
+				...taxed('21.96', '2.20'),
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+			}),
+			local: { dirty: id === undefined, pendingMutationIds: [] },
+		};
+		await engineDB.collections.orders.insert(held);
+		const hasRefund = refunded === '6.0400';
+		const paid = hasRefund
+			? {
+					...originalCash,
+					refunded_amount: '6.04',
+					refunds: [{ id: 30, amount: '6.04', status: 'succeeded' }],
+				}
+			: originalCash;
+		const trashed = {
+			id: 101,
+			status: 'trash',
+			...taxed('10.98', '1.10'),
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [paid] } },
+			],
+			refunds: hasRefund ? [{ id: 30 }] : [],
+		};
+		const child = refund(30, 101, '6.04', taxed('-5.49', '-0.55'));
+		const ledgerRows = [detail.ledger_rows[0]];
+		http.get.mockImplementation(async (url) => {
+			if (url === 'sessions/s1')
+				return {
+					data: { order_ids: [101], ledger_rows: ledgerRows, refund_ids: hasRefund ? [30] : [] },
+				};
+			if (url === 'orders') return { data: [trashed] };
+			if (url === 'refunds') return { data: [child.payload] };
+			throw new Error(`Unexpected request: ${url}`);
+		});
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: sales,
+			period_refunds_total: refunded,
+			till_expected: { cash },
+			breakdowns: { transaction_count: count, tax_rates: { '1': { net, tax } } },
+		});
+		expect(closure.breakdowns).not.toHaveProperty('incomplete');
+		if (id && !payments.length && !hasRefund) expect(closure.order_ids).toContain(uuid);
+		if (hasRefund && payments.length) {
+			const merged = records.withTrashed(
+				{ orders: [held as never], refundRecords: [], refundSources: [] },
+				{
+					orderIds: [101],
+					refundIds: [30],
+					ledgerRows,
+					trashed: { orders: [{ uuid, payload: trashed }], refunds: [child] },
+				}
+			);
+			expect(
+				readLedger(merged.orders[0].payload.meta_data).find((r) => r.id === 'cash-101')
+			).toMatchObject({ refunded_amount: '6.04', refunds: [{ id: 30 }] });
+		}
+	});
+
 	it('K3: uses the store’s copy when the till’s has nothing unsent', () => {
 		const held = {
 			uuid: 'order-101',
