@@ -320,6 +320,67 @@ describe('seedPersistedSchedulerTasks', () => {
 		});
 	});
 
+	it.each(['queued', 'failed'] as const)('raises only a %s task’s priority', async (status) => {
+		const existing = state({
+			taskId: 'orders:42',
+			requirementId: 'orders.targeted.42',
+			status,
+			priority: 500,
+			attempt: 2,
+			retryAfterMs: status === 'failed' ? 40_000 : null,
+		});
+		const repo = repository([existing]);
+
+		const result = await seedPersistedSchedulerTasks({
+			repository: repo,
+			tasks: [task({ id: 'orders:42', requirementId: 'orders.targeted.42', priority: 1_000 })],
+			nowMs: 10_000,
+			completedDedupeForMs: 0,
+			raisePriority: true,
+		});
+
+		expect(repo.claim).toHaveBeenCalledWith(existing, { ...existing, priority: 1_000 });
+		expect(result).toMatchObject({ skippedRunnable: 1, claimLost: 0 });
+	});
+
+	it.each([
+		{ priority: 1_000, raisePriority: undefined },
+		{ priority: 500, raisePriority: true },
+		{ priority: 100, raisePriority: true },
+	])('leaves priority 500 alone for %o', async ({ priority, raisePriority }) => {
+		const repo = repository([
+			state({ taskId: 'orders:42', requirementId: 'orders.targeted.42', priority: 500 }),
+		]);
+
+		const result = await seedPersistedSchedulerTasks({
+			repository: repo,
+			tasks: [task({ id: 'orders:42', requirementId: 'orders.targeted.42', priority })],
+			nowMs: 10_000,
+			completedDedupeForMs: 0,
+			raisePriority,
+		});
+
+		expect(repo.claim).not.toHaveBeenCalled();
+		expect(result).toMatchObject({ skippedRunnable: 1, claimLost: 0 });
+	});
+
+	it('counts a lost priority raise as claimLost', async () => {
+		const repo = repository([
+			state({ taskId: 'orders:42', requirementId: 'orders.targeted.42', priority: 500 }),
+		]);
+		vi.mocked(repo.claim).mockResolvedValueOnce(false);
+
+		const result = await seedPersistedSchedulerTasks({
+			repository: repo,
+			tasks: [task({ id: 'orders:42', requirementId: 'orders.targeted.42', priority: 1_000 })],
+			nowMs: 10_000,
+			completedDedupeForMs: 0,
+			raisePriority: true,
+		});
+
+		expect(result).toMatchObject({ skippedRunnable: 0, claimLost: 1 });
+	});
+
 	it('flags an in-flight row for coalesced re-run when coalesceInFlight is set, leaving queued/failed runnable', async () => {
 		// Coalescing is an EXPLICIT opt-in (only change-signal refresh lanes set it). An in-flight
 		// row is handed to requestRerunOrReseed so the running fetch re-runs (it may have read

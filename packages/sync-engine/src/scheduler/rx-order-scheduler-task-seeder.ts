@@ -58,6 +58,7 @@ export type SeedOrderSchedulerTasksInput = {
 
 export type SeedTargetedOrderSchedulerTaskInput = {
 	wakeFailed?: boolean;
+	raisePriority?: boolean;
 	remoteIds: RemoteId[];
 	priority?: number;
 	batchSize?: number;
@@ -195,6 +196,7 @@ export async function seedTargetedOrderSchedulerTask(
 ): Promise<SeedPersistedSchedulerTasksResult> {
 	return seedTargetedLane(ORDER_TARGETED_LANE, {
 		wakeFailed: input.wakeFailed,
+		raisePriority: input.raisePriority,
 		remoteIds: input.remoteIds,
 		priority: input.priority,
 		batchSize: input.batchSize,

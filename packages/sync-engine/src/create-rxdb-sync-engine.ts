@@ -1693,6 +1693,7 @@ export function createRxdbSyncEngine(
 			await seedTargetedOrderSchedulerTask({
 				remoteIds,
 				priority: 1_000,
+				raisePriority: true,
 				completedDedupeForMs: 0,
 				...(repullNowMs === undefined ? {} : { nowMs: repullNowMs }),
 				database,

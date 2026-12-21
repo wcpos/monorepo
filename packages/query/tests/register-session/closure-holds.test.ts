@@ -19,6 +19,7 @@ import {
 
 import { recoverMoneyCommands } from '../../src/commands/money-command';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import { readOrderWaits } from '../../src/register-session/closure-wait';
 import { closureIncomplete } from '../../src/register-session/drawer-rules';
 import { findHeldCloses } from '../../src/register-session/session-store';
 import { drainRegisterSessionQueue } from '../../src/register-session/queue';
@@ -413,25 +414,61 @@ it('H13: settling just one of two payments on the same order leaves a hold', asy
 	await sent('right');
 });
 
-it('H14: discarding an edit holds the closure until the store copy arrives', async () => {
-	const id = await refused('update');
-	await copy(false);
-	pullFails = true;
-	await ctx.engine.resolveConflict(id, 'discard');
-	const order = await resident();
-	expect(order).not.toBeNull();
-	expect(hasPendingLocalWork(order)).toBe(false);
-	expect(await ctx.engine.conflicts()).toEqual([]);
-	await cycle();
-	expect(posts).toEqual([]);
-	const closure = await storeDB.closures.findOne('s1').exec();
-	expect(closureIncomplete(closure)).toMatchObject({ reason: 'sale', tries: 0 });
-	pullFails = false;
-	harness.clock.advance(60_000);
-	await ctx.engine.sync('scheduler-drain');
-	await sent('right');
-	postedSale();
-});
+const taskId42 = 'orders:ids:42:on-demand';
+const order42Task = {
+	stateKey: schedulerTaskStateKey(taskId42),
+	taskId: taskId42,
+	requirementId: 'orders.targeted.42',
+	collectionName: 'orders',
+	queryKey: 'orders:ids:42',
+	remoteIds: ['42'],
+	limit: 1,
+	priority: 1000,
+	mode: 'on-demand',
+	status: 'queued',
+	ownerId: null,
+	claimedUntilMs: null,
+	attempt: 0,
+	retryAfterMs: null,
+	schemaVersion: 0,
+};
+
+it.each([
+	{ id: 'H14', failed: false },
+	{ id: 'H17', failed: true },
+])(
+	'$id: discard holds until the store copy arrives (prior failure $failed)',
+	async ({ failed }) => {
+		if (failed) {
+			const now = harness.clock.now();
+			await harness.collection('schedulerTaskStates').insert({
+				...order42Task,
+				status: 'failed',
+				priority: 500,
+				attempt: 1,
+				retryAfterMs: now + 30_000,
+				updatedAtMs: now,
+			});
+		}
+		const id = await refused('update');
+		await copy(false);
+		pullFails = true;
+		await ctx.engine.resolveConflict(id, 'discard');
+		const order = await resident();
+		expect(order).not.toBeNull();
+		expect(hasPendingLocalWork(order)).toBe(false);
+		expect(await ctx.engine.conflicts()).toEqual([]);
+		await cycle();
+		expect(posts).toEqual([]);
+		const closure = await storeDB.closures.findOne('s1').exec();
+		expect(closureIncomplete(closure)).toMatchObject({ reason: 'sale', tries: 0 });
+		pullFails = false;
+		harness.clock.advance(60_000);
+		await ctx.engine.sync('scheduler-drain');
+		await sent('right');
+		postedSale();
+	}
+);
 
 it.each(['recordMutations', 'schedulerTaskStates'])(
 	'H15: an unreadable %s holds the closure until it can be read',
@@ -472,6 +509,26 @@ it('H16: a pending fetch for another order does not hold this closure', async ()
 	});
 	await close();
 	await sent('right');
+});
+
+it('H18: a discard finishing during the queue read leaves a visible repull', async () => {
+	await acceptedSale();
+	const queue = harness.collection('recordMutations');
+	const query = queue.find();
+	jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+		// Let any parallel ledger read finish before the discard seeds its task.
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		await harness.collection('schedulerTaskStates').insert({
+			...order42Task,
+			updatedAtMs: harness.clock.now(),
+		});
+		return [];
+	});
+	jest.spyOn(queue, 'find').mockReturnValueOnce(query);
+
+	const { queued, repulls } = await readOrderWaits(ctx.engine.active()!.database, storeDB);
+	expect(queued).toEqual(new Set());
+	expect(repulls).toContain('42');
 });
 
 async function lostPayment(stamped = true) {
