@@ -267,30 +267,52 @@ describe('clearing orders with the sync engine', () => {
 		await harness.dispose();
 	});
 
-	it('R2: keeps an order with unsent work and its refund', async () => {
+	it('R2: keeps an order with unsent work and downloads its unstamped refund again', async () => {
 		const order = engineOrder({ uuid, id: 101, total: '12.00', cost_of_goods_sold: '3.00' });
 		order.local = { dirty: true, pendingMutationIds: [] };
-		await harness.collection('orders').insert(order);
 		const refund = {
-			uuid: 'refund-30',
+			uuid: 'woo-refund:30',
 			remoteId: '30',
-			sessionId: 's1',
+			sessionId: '',
 			payload: {
 				id: 30,
 				parent_id: 101,
 				date_created_gmt: '2026-07-10T00:00:00',
-				meta_data: [{ key: '_wcpos_session', value: 's1' }],
+				meta_data: [],
 			},
 			sync: { revision: '1', partial: false, source: 'woo-rest' },
 			local: { dirty: false, pendingMutationIds: [] },
 		};
+		await harness.dispose();
+		let removedBeforeRefresh = false;
+		harness = await createEngineHarness({
+			site,
+			identity: harness.identity,
+			fetch: async (url) => {
+				if (!new URL(url).pathname.endsWith('/refunds')) throw new TypeError('offline');
+				removedBeforeRefresh = !(await harness.collection('refunds').findOne(refund.uuid).exec());
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers(),
+					text: async () => JSON.stringify([refund.payload]),
+					json: async () => [refund.payload],
+				} as Response;
+			},
+		});
+		await harness.collection('orders').insert(order);
 		await harness.collection('refunds').insert(refund);
 
+		const requirements = jest.spyOn(harness.engine, 'require');
 		await resetCollectionsAndRefill(harness.engine, 'orders', { confirmDestroyQueue: true });
+		const refresh = requirements.mock.calls.findIndex(([req]) => req.collection === 'refunds');
+		await requirements.mock.results[refresh].value.ready;
+		expect(removedBeforeRefresh).toBe(true);
 		const kept = await harness.collection('orders').findOne(uuid).exec();
 		expect(kept?.toJSON().payload).toEqual(order.payload);
 		expect(kept?.toJSON().local).toEqual(order.local);
-		expect(await harness.collection('refunds').findOne(refund.uuid).exec()).not.toBeNull();
+		const restored = await harness.collection('refunds').findOne(refund.uuid).exec();
+		expect(restored?.toJSON()).toMatchObject({ sessionId: '', payload: refund.payload });
 	});
 
 	it('R3: clears a synced order and downloads it again', async () => {

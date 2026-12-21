@@ -121,6 +121,10 @@ const startCounting = jest.fn(async () => undefined);
 const print = jest.fn(async () => undefined);
 const openDrawer = jest.fn(async () => undefined);
 const showToast = jest.fn();
+const mockRefusedOrderIds = new Set<string>();
+jest.mock('../../../../services/register-session/use-refused-order-ids', () => ({
+	useRefusedOrderIds: () => mockRefusedOrderIds,
+}));
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => ({
 		blind,
@@ -154,6 +158,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		movements,
 		refusedMovements,
 		refusedCash: [],
+		heldClosureOrderIds: mockHasClosure && syncStatus === 'pending' ? ['a', 'b'] : [],
 		lastClosure: mockHasClosure
 			? {
 					id: 'c',
@@ -485,6 +490,7 @@ beforeEach(() => {
 	syncedRowsAt = null;
 	serverNumber = null;
 	syncStatus = 'pending';
+	mockRefusedOrderIds.clear();
 	jest.clearAllMocks();
 });
 it('lists a non-cash tender only while it holds money; cash is the derivation, not a tender', () => {
@@ -985,6 +991,39 @@ it('coalesces same-tick movement taps before React renders saving state', () => 
 		fireEvent.click(screen.getByTestId('movement-confirm'));
 	});
 	expect(recordMovement).toHaveBeenCalledTimes(1);
+});
+
+it('P1: a refused sale explains the wait alongside the Unsynced badge', () => {
+	mockRefusedOrderIds.add('b');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const closure = within(screen.getByTestId('register-panel-last-closure'));
+	expect(closure.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_sale'
+	);
+	expect(closure.getByTestId('register-panel-closure-result').textContent).toBe(
+		'register.unsynced'
+	);
+});
+
+it('P2: a pending closure without a refused order has no waiting line', () => {
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P3: an unrelated refused order does not explain the wait', () => {
+	mockRefusedOrderIds.add('other');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P4: a blind cashier sees the waiting line and no money', () => {
+	blind = true;
+	mockRefusedOrderIds.add('a');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_sale'
+	);
+	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
 });
 
 it('shows the dead-lettered closure movement error', () => {

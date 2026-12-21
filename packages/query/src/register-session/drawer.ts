@@ -186,6 +186,13 @@ function deriveDrawer(
 				? { by: lastClosure.closed_by, at: lastClosure.closed_at }
 				: null,
 		lastClosure,
+		/** The sales the last closure waits for before it can send: its own, and those of the earlier unsent closures ahead of it. */
+		heldClosureOrderIds:
+			lastClosure?.sync_status === 'pending'
+				? closures
+						.filter((row) => row.sync_status === 'pending' && row.number <= lastClosure.number)
+						.flatMap((row) => row.order_ids)
+				: [],
 		lastClosed:
 			[...rows.closed].sort((a, b) =>
 				(b.closed_at_gmt ?? '').localeCompare(a.closed_at_gmt ?? '')

@@ -2226,8 +2226,8 @@ export function createRxdbSyncEngine(
 						}),
 					});
 					if (name === 'orders' && outcome === 'reset') {
-						// No parents survive a reset. Repeating this after a failed cascade
-						// needs no pre-drop ids; independently POS-stamped refunds stay held.
+						// Remove refunds without a POS stamp even when their order was kept.
+						// The refund history refresh below requests them again.
 						const refunds = activeScopeOf(scopeId).database.collections.refunds;
 						const held = await findAllUncached(refunds);
 						const orphanIds = held

@@ -201,6 +201,7 @@ export function useRegisterSession() {
 		closedElsewhere: data?.closedElsewhere ?? null,
 		salesCount: data?.salesCount ?? 0,
 		lastClosure: data?.lastClosure ?? null,
+		heldClosureOrderIds: data?.heldClosureOrderIds ?? [],
 		lastClosed: data?.lastClosed ?? null,
 		actions: {
 			openSession: async (input: { expectedFloat: string | null; countedFloat: string }) => {

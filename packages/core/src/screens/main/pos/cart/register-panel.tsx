@@ -32,6 +32,7 @@ import { fromMinor, toMinor } from '@wcpos/order-math';
 import { credentialsListResource } from '../../../../hooks/user-db-list-resources';
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
+import { useRefusedOrderIds } from '../../../../services/register-session/use-refused-order-ids';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
@@ -79,11 +80,14 @@ export function RegisterPanel({
 		refusedClose,
 		sessionUnreachable,
 		lastClosure,
+		heldClosureOrderIds,
 		actions,
 		canManageCash,
 		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
+	const refusedOrderIds = useRefusedOrderIds();
+	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
 	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
@@ -642,6 +646,15 @@ export function RegisterPanel({
 									{lastClosure.sync_error === SESSION_SET_ASIDE
 										? t('register.set_aside_history')
 										: lastClosure.sync_error}
+								</Text>
+							)}
+							{waitsForSale && (
+								<Text
+									testID="register-panel-closure-waiting"
+									variant="key"
+									className="text-warning-text px-2.5 py-1"
+								>
+									{t('register.closure_waits_for_sale')}
 								</Text>
 							)}
 						</View>
