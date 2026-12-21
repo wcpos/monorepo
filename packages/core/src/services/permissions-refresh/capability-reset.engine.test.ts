@@ -1,9 +1,11 @@
 /** @jest-environment node */
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
+import { resetCashierCollections } from '@wcpos/query';
 import { MUTATION_QUEUE_RXDB_COLLECTION } from '@wcpos/sync-engine';
 import { createEngineHarness, type EngineHarness } from '@wcpos/sync-engine/testing';
 
+import { CAPABILITY_RESETS } from '../../contexts/permissions/capability-resets';
 import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
 
 setPremiumFlag();
@@ -131,5 +133,104 @@ describe('capability reset through the engine', () => {
 		const { posUserId: _missing, ...incomplete } = order;
 		await expect(harness.seed('orders', [incomplete])).rejects.toThrow();
 		expect(await row('orders', ORDER)).toBeUndefined();
+	});
+});
+
+describe('the shipped cost row through the engine', () => {
+	const cost = CAPABILITY_RESETS.view_woocommerce_pos_costs;
+	const syncedOrder = '44444444-4444-4444-8444-444444444444';
+	let harness: EngineHarness;
+	let allowed: boolean;
+
+	beforeEach(async () => {
+		allowed = true;
+		harness = await createEngineHarness({
+			startAtMs: Date.parse('2026-12-09T00:00:00Z'),
+			fetch: async (url) => {
+				const { pathname } = new URL(url);
+				const fields = allowed ? { [COST_FIELD]: { total_value: 3.21 } } : {};
+				const date = '2026-12-08T00:00:00';
+				if (pathname.endsWith('/products'))
+					return Response.json([
+						{
+							id: 1,
+							name: 'Coffee',
+							date_modified_gmt: date,
+							meta_data: [{ key: '_woocommerce_pos_uuid', value: PRODUCT }],
+							...fields,
+						},
+					]);
+				if (pathname.endsWith('/orders'))
+					return Response.json([
+						{
+							id: 42,
+							status: 'processing',
+							total: '6.42',
+							date_created_gmt: date,
+							date_modified_gmt: date,
+							refunds: [{ id: 43 }],
+							meta_data: [{ key: '_woocommerce_pos_uuid', value: syncedOrder }],
+							...fields,
+						},
+					]);
+				if (pathname.endsWith('/refunds'))
+					return Response.json([
+						{
+							id: 43,
+							parent_id: 42,
+							amount: '3.21',
+							date_created_gmt: date,
+							meta_data: [{ key: '_wcpos_session', value: 'B' }],
+							...fields,
+						},
+					]);
+				return Response.json([]);
+			},
+		});
+	});
+
+	afterEach(async () => {
+		await createEngineHarness.disposeTrackedEngines();
+	});
+
+	it('C6: a loss drops the cost of synced rows and a gain pulls it back', async () => {
+		const { scopeId } = await harness.engine.whenActive();
+		for (const granted of [true, false, true]) {
+			allowed = granted;
+			await resetCashierCollections(harness.engine, cost.targets, {
+				scopeId,
+				withheld: new Set(allowed ? [] : cost.withheld),
+			});
+			for (const [collection, id] of Object.entries({ products: 1, orders: 42, refunds: 43 })) {
+				const doc = await harness.collection(collection).findOne().exec();
+				expect(doc?.toJSON()).toMatchObject({ payload: { id } });
+				expect(carries(doc?.toJSON(), COST_FIELD)).toBe(allowed);
+			}
+		}
+	});
+
+	it('C7: unsent work survives the reset', async () => {
+		await harness.seed('orders', [order]);
+		const { mutationId } = await harness.engine.write({
+			collection: 'orders',
+			operation: 'create',
+			recordId: ORDER,
+			payload: order.payload,
+		});
+		allowed = false;
+		const { scopeId } = await harness.engine.whenActive();
+		await resetCashierCollections(harness.engine, cost.targets, {
+			scopeId,
+			withheld: new Set(cost.withheld),
+		});
+		const sale = await harness.collection('orders').findOne(ORDER).exec();
+		expect(sale?.toJSON()).toMatchObject({ remoteId: null, status: 'pos-open' });
+		expect(carries(sale?.toJSON(), COST_FIELD)).toBe(false);
+		const queued = await harness
+			.collection(MUTATION_QUEUE_RXDB_COLLECTION)
+			.findOne(mutationId)
+			.exec();
+		expect(queued?.toJSON()).toMatchObject({ operation: 'create', recordId: ORDER });
+		expect(carries(queued?.toJSON(), COST_FIELD)).toBe(false);
 	});
 });

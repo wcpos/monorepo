@@ -322,6 +322,27 @@ describe('refund requirements', () => {
 		);
 	});
 
+	it('C8: a refunds reset during the walk an orders reset started loses no refund', async () => {
+		const h = await harness(async (url) => {
+			const page = Number(url.searchParams.get('page'));
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			return Response.json([row(page)], { headers: { 'X-WP-TotalPages': '5' } });
+		});
+		await refresh(h);
+		const before = h.requests.length;
+		await h.engine.scope.resetCollection('orders');
+		await vi.waitFor(
+			() =>
+				expect(h.requests.slice(before).map((url) => url.searchParams.get('page'))).toContain('2'),
+			{ interval: 5 }
+		);
+		await h.engine.scope.resetCollection('refunds');
+		const after = h.requests.length;
+		await refresh(h);
+		expect(h.requests.slice(after).map((url) => url.searchParams.get('page'))).toContain('1');
+		expect((await readRefunds(h)).map((doc) => doc.payload.id).sort()).toEqual([1, 2, 3, 4, 5]);
+	});
+
 	// Remove parent-lane coalesceInFlight: the signal during the first fetch is dropped.
 	it('runs one more parent walk for a signal arriving during the active walk', async () => {
 		let signal!: () => Promise<unknown>;

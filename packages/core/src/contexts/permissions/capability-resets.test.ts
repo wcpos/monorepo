@@ -29,9 +29,22 @@ function engineSchemas(): Record<CashierResetCollection, unknown> {
 	>;
 }
 
-it('CAPABILITY_RESETS ships with no rows in this PR', () => {
-	expect(CAPABILITY_RESETS).toEqual({});
+it('CAPABILITY_RESETS holds the cost row', () => {
+	expect(CAPABILITY_RESETS).toEqual({
+		view_woocommerce_pos_costs: {
+			targets: ['products', 'orders', 'refunds'],
+			withheld: [COST_FIELD],
+		},
+	});
+	const row = CAPABILITY_RESETS.view_woocommerce_pos_costs;
 	expect(Object.isFrozen(CAPABILITY_RESETS)).toBe(true);
+	expect(Object.isFrozen(row)).toBe(true);
+	expect(Object.isFrozen(row.targets)).toBe(true);
+	expect(Object.isFrozen(row.withheld)).toBe(true);
+});
+
+it('requiredWithheldKeys: the shipped table is safe for the real engine schemas', () => {
+	expect(requiredWithheldKeys(CAPABILITY_RESETS, engineSchemas())).toEqual([]);
 });
 
 it('heldResetCapabilities: pre-registry store holds every row', () => {
