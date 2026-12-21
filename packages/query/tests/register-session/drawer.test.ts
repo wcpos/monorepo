@@ -386,6 +386,10 @@ describe('counts sales by the store’s rule', () => {
 			order(7, 'checkout-draft', []),
 			// Reopened and completed again in this session: the store counts it twice.
 			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
+			// Only s2 captured payment, so the voided leg adds no sale to s1.
+			order(9, 'completed', [
+				payments(leg(9, 'voided'), { ...leg(10, 'captured'), session_id: 's2' }),
+			]),
 		]);
 	};
 
