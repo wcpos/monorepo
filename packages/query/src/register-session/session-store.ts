@@ -50,7 +50,6 @@ import {
 	isUnsyncedMovement,
 	SESSION_SET_ASIDE,
 	unaccepted,
-	unsyncedCount,
 } from './drawer-rules';
 
 import type { DeepReadonly } from 'rxdb';
@@ -653,7 +652,8 @@ export async function writeClosure({
 		),
 		perpetual_sales_total: '0',
 		perpetual_refunds_total: '0',
-		unsynced_count: unsyncedCount(session, bound, entries),
+		// Exclude the session because it is always pending at close.
+		unsynced_count: dirtyOrders.length + dirtyMovements.length,
 		unsynced_total: sum([
 			...dirtyMovements.map((row) => row.amount),
 			...dirtyOrders

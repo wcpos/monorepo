@@ -149,7 +149,7 @@ it('freezes the count figures and breakdowns; retries reuse one number and one p
 		period_refunds_total: '10.0000',
 		perpetual_sales_total: '80.0000',
 		perpetual_refunds_total: '10.0000',
-		unsynced_count: 6,
+		unsynced_count: 5,
 		// A reversal carries amount '0', so the unsynced total no longer counts the voided
 		// paid-in twice (its own 7 plus the reversal's 7); the voided row still counts once.
 		unsynced_total: '102.0000',
@@ -260,6 +260,43 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 	}
 );
 
+it('U1: a close with nothing unsent stores an unsynced count of 0', async () => {
+	let session = await openSession(db, {
+		registerId: 'register',
+		expectedFloat: '100',
+		countedFloat: '100',
+		openedBy: 7,
+		businessDay: { year: 2026, month: 9, day: 16 },
+	});
+	const paidIn = await recordMovement(db, {
+		sessionId: session.id,
+		type: 'paid_in',
+		amount: '5',
+		reason: '',
+		actor: 7,
+	});
+	await paidIn.incrementalPatch({ sync_status: 'synced' });
+	session = await closeSession(db, session.id, { counted: { cash: '105' }, closedBy: 7 });
+	expect(session.sync_status).toBe('pending');
+	const row = await writeClosure({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		session,
+		counted: '105',
+		otherTenders: {},
+		movements: await db.cash_movements.find().exec(),
+		orders: [
+			{
+				uuid: 'order',
+				local: { dirty: false },
+				payload: { meta_data: [{ key: '_wcpos_session', value: session.id }] },
+			},
+		],
+	});
+	expect(row.toJSON()).toMatchObject({ unsynced_count: 0, unsynced_total: '0.0000' });
+});
+
 // Revert the closure's failed-movement filter (#3271): a refused paid-out drops off the record.
 it('records a refused movement as unsynced cash; a synced one beside it adds nothing', async () => {
 	let session = await openSession(db, {
@@ -297,8 +334,8 @@ it('records a refused movement as unsynced cash; a synced one beside it adds not
 		movements: await db.cash_movements.find().exec(),
 		orders: [],
 	});
-	// The refused movement plus the pending session itself; the synced paid-in counts in neither.
-	expect(row.toJSON()).toMatchObject({ unsynced_count: 2, unsynced_total: '20.0000' });
+	// Only the refused movement counts.
+	expect(row.toJSON()).toMatchObject({ unsynced_count: 1, unsynced_total: '20.0000' });
 });
 
 it('resumes after the insert or perpetual write was interrupted without minting or adding twice', async () => {
@@ -877,8 +914,8 @@ describe('a refused close retried with revise (#2016, #3304)', () => {
 			perpetual_sales_total: '105.0000',
 			perpetual_refunds_total: '10.0000',
 			order_ids: ['order', 'late-sale'],
-			// The held session is no more synced than the pending one the first close counted.
-			unsynced_count: 6,
+			// The late sale adds no unsent work, leaving one order and four movements.
+			unsynced_count: 5,
 			sync_status: 'pending',
 		});
 		expect(await db.closures.count().exec()).toBe(1);
