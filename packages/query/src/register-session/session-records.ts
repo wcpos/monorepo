@@ -42,15 +42,22 @@ export function withTrashed(
 		if (orderIds.has(order.payload.id!)) continue;
 		const index = order.uuid ? byUuid.get(order.uuid) : undefined;
 		if (index === undefined) orders.push(order);
-		else if (!orders[index].payload.id) {
-			if (!hasPendingLocalWork(orders[index])) {
+		else {
+			if (!orders[index].payload.id && !hasPendingLocalWork(orders[index])) {
 				orders[index] = order;
 				continue;
 			}
-			// Keep the till's unsent lines and payments while applying the store's refunds.
 			const { uuid, local, payload } = orders[index];
 			let rows = readLedger(payload.meta_data);
-			for (const row of readLedger(order.payload.meta_data))
+			const trashedRows = readLedger(order.payload.meta_data);
+			if (!trashedRows.length) continue;
+			// A re-created order and its trashed original are two sales unless they share a payment.
+			if (!trashedRows.some((row) => rows.some((r) => samePaymentId(r.id, row.id)))) {
+				orders.push(order);
+				continue;
+			}
+			// Keep the till's lines and payments while applying the store's refunds.
+			for (const row of trashedRows)
 				rows = upsertPaymentRow(
 					rows,
 					mergeAnsweredRow(
