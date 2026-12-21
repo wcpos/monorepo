@@ -423,8 +423,9 @@ const order42Task = {
 	requirementId: 'orders.targeted.42',
 	collectionName: 'orders',
 	queryKey: 'orders:ids:42',
+	documentIds: ['woo-order:42'],
 	remoteIds: ['42'],
-	limit: 1,
+	limit: 100,
 	priority: 1000,
 	mode: 'on-demand',
 	status: 'queued',
@@ -436,19 +437,20 @@ const order42Task = {
 };
 
 it.each([
-	{ id: 'H14', failed: false },
-	{ id: 'H17', failed: true },
+	{ id: 'H14', waiting: null },
+	{ id: 'H17', waiting: 'queued' },
+	{ id: 'H17', waiting: 'failed' },
 ])(
-	'$id: discard holds until the store copy arrives (prior failure $failed)',
-	async ({ failed }) => {
-		if (failed) {
+	'$id: discard holds until the store copy arrives (fetch already waiting at 500: $waiting)',
+	async ({ waiting }) => {
+		if (waiting) {
 			const now = harness.clock.now();
 			await harness.collection('schedulerTaskStates').insert({
 				...order42Task,
-				status: 'failed',
+				status: waiting,
 				priority: 500,
-				attempt: 1,
-				retryAfterMs: now + 30_000,
+				attempt: waiting === 'failed' ? 1 : 0,
+				retryAfterMs: waiting === 'failed' ? now + 30_000 : null,
 				updatedAtMs: now,
 			});
 		}
