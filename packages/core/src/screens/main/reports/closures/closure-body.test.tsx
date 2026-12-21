@@ -183,6 +183,26 @@ it('an exact closure leads with Variance · Exact in the default tone', () => {
 	expect(result.className).toContain('text-amt');
 });
 
+it('C4: the incomplete notice is visible to a blind cashier', () => {
+	const marked = {
+		...row,
+		breakdowns: { ...row.breakdowns, incomplete: { reason: 'no_answer', final: true } },
+	};
+	render(
+		<ClosureBody
+			row={marked}
+			doc={doc}
+			{...deriveSettled(marked, [])}
+			corrections={[]}
+			blind
+			context={context}
+		/>
+	);
+	expect(screen.getByTestId('closure-incomplete').textContent).toContain(
+		'The store did not confirm these figures.'
+	);
+});
+
 // Blind mode must not reveal the expected drawer balance or variance in its ladder.
 it('shows only the Counted tile and keeps blind ladder labels and counts without money', () => {
 	render(

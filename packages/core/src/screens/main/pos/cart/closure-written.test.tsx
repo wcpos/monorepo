@@ -162,6 +162,9 @@ jest.mock('@wcpos/components/text', () => ({
 jest.mock('@wcpos/components/icon', () => ({
 	Icon: ({ testID }: { testID?: string }) => <span data-testid={testID} />,
 }));
+jest.mock('@wcpos/components/tone-disc', () => ({
+	ToneDisc: ({ tone }: { tone: string }) => <span data-testid="tone-disc" data-tone={tone} />,
+}));
 
 const count = () => ({
 	closure: mockClosure as never,
@@ -170,6 +173,50 @@ const count = () => ({
 	expected: '0',
 	blind: false,
 });
+
+const held = {
+	...mockClosure,
+	sync_status: 'pending',
+	breakdowns: { incomplete: { reason: 'no_answer', final: false } },
+};
+
+it('C1: a held close says Register closed and shows a warning', () => {
+	render(<ClosureWritten count={{ ...count(), closure: held as never }} onDone={jest.fn()} />);
+	expect(screen.getByTestId('closure-title').textContent).toContain('Register closed');
+	expect(screen.queryByText('Closure 1 written')).toBeNull();
+	expect(screen.getAllByTestId('tone-disc')[0].dataset.tone).toBe('warning');
+	expect(screen.getByTestId('closure-incomplete').textContent).toContain(
+		'The store has not confirmed these figures yet.'
+	);
+});
+
+it('C2: completion while open restores the written title and removes the warning', () => {
+	let latest: typeof mockClosure = held;
+	const closure = { getLatest: () => latest };
+	const props = { count: { ...count(), closure: closure as never }, onDone: jest.fn() };
+	const view = render(<ClosureWritten {...props} />);
+	expect(screen.getByTestId('closure-incomplete')).toBeTruthy();
+	latest = mockClosure;
+	view.rerender(<ClosureWritten {...props} />);
+	expect(screen.getByTestId('closure-title').textContent).toContain('Closure 1 written');
+	expect(screen.getAllByTestId('tone-disc')[0].dataset.tone).toBe('ok');
+	expect(screen.queryByTestId('closure-incomplete')).toBeNull();
+});
+
+it('C3: a final mark keeps the warning and names the incomplete closure', () => {
+	const closure = {
+		...held,
+		server_number: 7,
+		sync_status: 'synced',
+		breakdowns: { incomplete: { reason: 'missing', final: true } },
+	};
+	render(<ClosureWritten count={{ ...count(), closure: closure as never }} onDone={jest.fn()} />);
+	expect(screen.getByTestId('closure-title').textContent).toContain('Closure 7 · incomplete');
+	expect(screen.queryByText(/Closure .* written/)).toBeNull();
+	expect(screen.getAllByTestId('tone-disc')[0].dataset.tone).toBe('warning');
+	expect(screen.getByTestId('closure-incomplete')).toBeTruthy();
+});
+
 // POS-30F: a second count on a close still pending is not used; the cashier is told which one was.
 it('says which count was kept, tender by tender, when the one just entered was not used, and only then', () => {
 	const kept = [{ tender: 'Card counted', amount: '50' }];

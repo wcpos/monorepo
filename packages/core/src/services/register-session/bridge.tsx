@@ -9,7 +9,9 @@ import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import {
 	closeRegister,
+	closureHeld,
 	failureFacts,
+	findHeldCloses,
 	findUnwrittenCloses,
 	isCloseInFlight,
 	observeRegisterSessionAvailability,
@@ -111,26 +113,19 @@ export function RegisterSessionBridge() {
 				message: message ?? String(error),
 				consecutiveFailures: failures,
 			});
+			return typeof status === 'number' && status < 500;
 		};
 		// The reused close (`countRecorded`): the closure from the recorded count, no second close.
 		// After a store switch it writes nothing (#3531): the store's own next cycle retries it.
-		const finishCloses = async (snapshot: typeof closeRef.current) => {
+		const finishCloses = async (snapshot: typeof closeRef.current, answered: boolean) => {
 			if (gone()) return false;
 			let finished = false;
 			const sessions = registerId ? await findUnwrittenCloses(storeDB, registerId) : [];
 			if (gone()) return false;
-			for (const session of sessions) {
-				// Skipped, not attempted: `recovering` is left as it is.
-				if (gone()) break;
-				// A close still running here is no interrupted close; skipping it is not an attempt.
-				if (isCloseInFlight(session.id)) continue;
-				const { attempt = 0, dueAt = 0 } = recovering.get(session.id) ?? {};
-				if (Date.now() < dueAt) continue;
-				// In flight: due again only once this attempt has failed.
-				recovering.set(session.id, { attempt: attempt + 1, dueAt: Infinity });
+			const finish = async (session: (typeof sessions)[number], attempt?: number) => {
 				const { registerName: name, ...close } = snapshot;
 				try {
-					await closeRegister(
+					const { closure } = await closeRegister(
 						{
 							...close,
 							storeDB,
@@ -144,21 +139,41 @@ export function RegisterSessionBridge() {
 						session.id,
 						{ counted: { ...session.counted } as { cash: string } }
 					);
-					finished = true;
+					if (attempt !== undefined || !closureHeld(closure)) finished = true;
 				} catch (error) {
-					const wait = RECOVERY_BACKOFF_MS[attempt] ?? Infinity;
-					recovering.set(session.id, { attempt: attempt + 1, dueAt: Date.now() + wait });
+					if (attempt !== undefined) {
+						const wait = RECOVERY_BACKOFF_MS[attempt] ?? Infinity;
+						recovering.set(session.id, { attempt: attempt + 1, dueAt: Date.now() + wait });
+					}
 					// Error level reaches the app log and Sentry; no toast, nothing shown to the cashier.
 					log.error('Register close recovery failed', {
 						code: ERROR_CODES.SYNC_UNEXPECTED,
 						context: {
 							stage: 'close-recovery',
 							sessionId: session.id,
-							registerId,
-							attempt: attempt + 1,
+							registerId: session.register_id,
+							...(attempt !== undefined && { attempt: attempt + 1 }),
 							...failureFacts(error),
 						},
 					});
+				}
+			};
+			for (const session of sessions) {
+				// Skipped, not attempted: `recovering` is left as it is.
+				if (gone()) break;
+				// A close still running here is no interrupted close; skipping it is not an attempt.
+				if (isCloseInFlight(session.id)) continue;
+				const { attempt = 0, dueAt = 0 } = recovering.get(session.id) ?? {};
+				if (Date.now() < dueAt) continue;
+				// In flight: due again only once this attempt has failed.
+				recovering.set(session.id, { attempt: attempt + 1, dueAt: Infinity });
+				await finish(session, attempt);
+			}
+			if (answered && registerId && !gone()) {
+				for (const session of await findHeldCloses(storeDB)) {
+					if (gone()) break;
+					if (isCloseInFlight(session.id)) continue;
+					await finish(session);
 				}
 			}
 			return finished;
@@ -187,9 +202,10 @@ export function RegisterSessionBridge() {
 			})
 				.then(() => {
 					consecutiveFailures.current = 0;
+					return online;
 				}, report)
 				// Then the outbox sends counting, closed and the closure, in order, on the rerun.
-				.then(() => finishCloses(snapshot))
+				.then((answered) => finishCloses(snapshot, answered))
 				.then(
 					(finished) => {
 						// A disposed chain never queues itself over the next store's cycle.

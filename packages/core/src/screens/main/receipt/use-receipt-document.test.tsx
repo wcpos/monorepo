@@ -188,6 +188,45 @@ beforeEach(() => {
 	mockPrinter = { resolvedPrinter: { name: 'Till printer' } };
 });
 
+it('P1: passes the incomplete closure line to the template renderer and printer', () => {
+	const documentLine = 'The store did not confirm these figures.';
+	renderHook(() =>
+		useReceiptDocument({
+			document: 'closure:c',
+			templateType: 'closure',
+			documentLine,
+			autoPrintAllowed: false,
+		})
+	);
+	expect(mockRendererOptions.awaitingStoreLine).toBe(documentLine);
+	expect(mockPrintOptions.awaitingStoreLine).toBe(documentLine);
+	expect(mockRendererOptions.localOnly).toBe(false);
+});
+
+it('P2: a complete closure sends no line to either renderer or printer', () => {
+	renderHook(() =>
+		useReceiptDocument({ document: 'closure:c', templateType: 'closure', autoPrintAllowed: false })
+	);
+	expect(mockRendererOptions.awaitingStoreLine).toBeNull();
+	expect(mockPrintOptions.awaitingStoreLine).toBeUndefined();
+});
+
+it.each([
+	{ awaiting: true, line: 'receipt.awaiting_store_line' },
+	{ awaiting: false, line: 'receipt.not_saved_line' },
+])('P3: $line takes precedence over a document line', ({ awaiting, line }) => {
+	mockAwaiting = awaiting;
+	renderHook(() =>
+		useReceiptDocument({
+			order: { uuid: 'local', payload: { currency: 'USD' } } as never,
+			documentLine: 'The store did not confirm these figures.',
+			autoPrintAllowed: false,
+		})
+	);
+	expect(mockRendererOptions.awaitingStoreLine).toBe(line);
+	expect(mockPrintOptions.awaitingStoreLine).toBe(line);
+});
+
 it('waits for final data and frame load, then auto-prints once', async () => {
 	mockFinal = false;
 	const { result, rerender } = renderHook(() =>

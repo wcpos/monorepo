@@ -13,6 +13,8 @@ import {
 } from '@wcpos/query/register-session';
 
 import { useStoreSession } from '../../contexts/app-state';
+import { useT } from '../../contexts/translations';
+import { incompleteLine } from './incomplete-line';
 import { recordRegisterFact, useRegisterActor } from './audit';
 import { useRegisterSession } from './use-register-session';
 import { buildClosureDocument, buildXReportDocument } from './closure-document';
@@ -31,6 +33,7 @@ export function useSessionReport(
 	variant: 'xreport' | 'handover' = 'xreport'
 ) {
 	const actor = useRegisterActor();
+	const t = useT();
 	const { site, storeDB } = useStoreSession();
 	const source = React.useMemo(
 		() => observeSiteCredentials(site).pipe(filter((value) => value !== PENDING_USER_DB_READ)),
@@ -85,6 +88,7 @@ export function useSessionReport(
 	);
 	const report = useReceiptDocument({
 		autoPrintAllowed: false,
+		documentLine: snapshot ? incompleteLine(snapshot, t) : undefined,
 		previewEnabled,
 		isReprint,
 		getLocalClosure: snapshot

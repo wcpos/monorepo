@@ -28,6 +28,7 @@ import type {
 
 import {
 	advancePerpetual,
+	correctEarlierClosure,
 	isoGmt,
 	mintClosureNumber,
 	mintUuid,
@@ -40,6 +41,9 @@ import { registerCollections, type RegisterStoreDatabase } from './store-databas
 import { attributeRefunds, deriveExpected, refundSessionId } from './expected';
 import { baselineContains } from './baseline';
 import {
+	closureHeld,
+	closureIncomplete,
+	type ClosureIncomplete,
 	countRecorded,
 	currentSession,
 	isSessionOrder,
@@ -451,8 +455,10 @@ export async function writeClosure({
 	timezone = 'device',
 	note = '',
 	denominations = [],
+	incomplete,
 	revise = false,
 }: {
+	incomplete?: ClosureIncomplete | null;
 	timezone?: string;
 	/** Rewrite an unaccepted closure with these figures (a refused close's retry, #3304). */
 	revise?: boolean;
@@ -631,7 +637,7 @@ export async function writeClosure({
 				{ in: timezone === 'device' ? undefined : tz(timezone) }
 			),
 		closed_by: session.closed_by ?? null,
-		closed_at: session.closed_at_gmt!,
+		closed_at: closureHeld(existing) ? existing!.closed_at : session.closed_at_gmt!,
 		till_expected,
 		expected: till_expected,
 		counted: counts,
@@ -662,6 +668,7 @@ export async function writeClosure({
 		printed_at: null,
 		print_count: 0,
 		breakdowns: {
+			...(incomplete ? { incomplete } : {}),
 			...labels,
 			opened_by: session.opened_by ?? null,
 			approved_by: session.approved_by ?? null,
@@ -735,15 +742,41 @@ export async function writeClosure({
 	};
 	let row: ClosureDocument;
 	if (existing) {
-		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
-		// first: a crash before the row leaves the session held, and the next retry takes the
-		// reserved period out of the totals, so the period is still counted once.
-		const reserved = await reviseClosureReservation(userDB, siteUuid, session.register_id, {
+		const registerId = session.register_id;
+		const site = (await readRegister(userDB))?.sites[siteUuid];
+		const reservation = site?.registers?.[registerId]?.closure_reservation;
+		const revision = {
 			...draft,
 			printed_at: existing.printed_at,
 			print_count: existing.print_count,
 			printed_number: existing.printed_number,
-		});
+		};
+		// A re-mint drops a held closure's reservation but keeps it in the totals, so correct it like an earlier one.
+		if (reservation ? reservation.row.id !== existing.id : closureHeld(existing)) {
+			// Save the correction first and leave this closure held until every later row has it.
+			const selector = {
+				register_id: registerId,
+				number: { $gt: existing.number },
+				sync_status: 'pending',
+			} as const;
+			const later = await closures.find({ selector }).exec();
+			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
+				existing,
+				...later,
+			]);
+			for (const pendingRow of later) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
+				...previous,
+				...revision,
+				number: previous.number,
+				...totals[existing.id],
+			}));
+			return row;
+		}
+		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
+		// first: a crash before the row leaves the session held, and the next retry takes the
+		// reserved period out of the totals, so the period is still counted once.
+		const reserved = await reviseClosureReservation(userDB, siteUuid, registerId, revision);
 		// The receipt snapshot holds the old figures, and the closure pane prefers it.
 		row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 			...previous,
@@ -818,6 +851,20 @@ export async function findUnwrittenCloses(storeDB: RegisterStoreDatabase, regist
 		)
 			unwritten.push(row);
 	return unwritten;
+}
+
+export async function findHeldCloses(storeDB: RegisterStoreDatabase, now = Date.now()) {
+	const { register_sessions: sessions, closures } = registerCollections(storeDB);
+	const rows = await closures.find({ selector: { sync_status: 'pending' } }).exec();
+	const held = [];
+	for (const row of rows.sort((a, b) => a.number - b.number)) {
+		if (!closureHeld(row)) continue;
+		const next = closureIncomplete(row)!.next_try_at;
+		if (next && Date.parse(next) > now) continue;
+		const session = await sessions.findOne(row.session_id).exec();
+		if (session && countRecorded(session)) held.push(session);
+	}
+	return held;
 }
 
 type ClosureOrder = {

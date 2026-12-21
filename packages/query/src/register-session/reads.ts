@@ -289,6 +289,7 @@ function sessionAccounting(
 										? declareRequirements(engine, [
 												{
 													id: 'register-session:refund-parents',
+													ownTasksOnly: true,
 													kind: 'targeted-records',
 													collection: 'orders',
 													remoteIds: missing.map((id) => mintRemoteId(id, 'refund parent')),

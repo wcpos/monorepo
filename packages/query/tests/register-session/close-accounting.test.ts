@@ -239,6 +239,7 @@ describe('the accounting read', () => {
 		expect(mockDeclareRequirements).toHaveBeenCalledWith(engine, [
 			{
 				id: 'register-session:refund-parents',
+				ownTasksOnly: true,
 				kind: 'targeted-records',
 				collection: 'orders',
 				remoteIds: ['1'],

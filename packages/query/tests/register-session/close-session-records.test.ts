@@ -343,7 +343,10 @@ it('S4: a fully supplied till reads the detail once and needs no demand', async 
 it('S5: an unavailable session closes from the sale held here', async () => {
 	http.get.mockRejectedValueOnce(new Error('offline'));
 	await engineDB.collections.orders.insert(orders.get(101)!);
-	expect(await close()).toMatchObject({ period_sales_total: '12.0800' });
+	expect(await close()).toMatchObject({
+		period_sales_total: '12.0800',
+		breakdowns: { incomplete: { reason: 'no_answer' } },
+	});
 	expect(engine.requireCalls).toEqual([]);
 	expect(logger.warn).toHaveBeenCalledWith(
 		'Session records unavailable; closing with available accounting',
@@ -372,7 +375,10 @@ it('S7: the close times out at 15 seconds and a late detail starts no demand', a
 		await jest.advanceTimersByTimeAsync(14_999);
 		expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
 		await jest.advanceTimersByTimeAsync(1);
-		expect(await closing).toMatchObject({ period_sales_total: '0.0000' });
+		expect(await closing).toMatchObject({
+			period_sales_total: '0.0000',
+			breakdowns: { incomplete: { reason: 'no_answer' } },
+		});
 		expect(logger.warn).toHaveBeenCalledWith(
 			'Session records wait timed out; closing with available accounting',
 			{ context: { sessionId: 's1' } }
@@ -442,7 +448,11 @@ it('S12: a failed parent lookup still pulls the sales and requests refunds', asy
 it('S13: 101 missing refunds require parent lookups of 100 and 1', async () => {
 	const ids = Array.from({ length: 101 }, (_, i) => i + 1);
 	http.get.mockResolvedValueOnce({ data: { ...detail, refund_ids: ids } });
-	await close();
+	expect(await close()).toMatchObject({
+		breakdowns: {
+			incomplete: { reason: 'missing', refund_ids: ids.filter((id) => !refunds.has(id)) },
+		},
+	});
 	expect(http.get.mock.calls).toEqual([
 		['sessions/s1'],
 		['refunds', { params: { include: ids.slice(0, 100).join(','), per_page: 100 } }],
@@ -475,7 +485,17 @@ it('S15: the deadline releases stalled orders once and skips refunds', async () 
 		expect(await storeDB.closures.findOne('s1').exec()).toBeNull();
 		expect(engine.demandEvents).toEqual(['require:targeted-records']);
 		await jest.advanceTimersByTimeAsync(1);
-		expect(await closing).toMatchObject({ period_sales_total: '0.0000' });
+		expect(await closing).toMatchObject({
+			period_sales_total: '0.0000',
+			breakdowns: {
+				incomplete: {
+					reason: 'missing',
+					order_ids: detail.order_ids,
+					refund_ids: detail.refund_ids,
+					ledger_row_ids: detail.ledger_row_ids,
+				},
+			},
+		});
 		expect(engine.demandEvents).toEqual(['require:targeted-records', 'release:targeted-records']);
 		expect(logger.warn).toHaveBeenCalledWith(
 			'Session records wait timed out; closing with available accounting',
@@ -500,7 +520,10 @@ it('S16: the deadline releases stalled refunds once after orders arrive', async 
 		];
 		expect(engine.demandEvents).toEqual(events);
 		await jest.advanceTimersByTimeAsync(1);
-		expect(await closing).toMatchObject({ period_sales_total: '36.2400' });
+		expect(await closing).toMatchObject({
+			period_sales_total: '36.2400',
+			breakdowns: { incomplete: { reason: 'missing', refund_ids: detail.refund_ids } },
+		});
 		expect(engine.demandEvents).toEqual([...events, 'release:refunds-browse']);
 	} finally {
 		jest.useRealTimers();
