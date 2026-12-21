@@ -8,6 +8,11 @@ export function incompleteLine(
 	const lines = closureReleased(closure)
 		.filter((r) => !r.counted)
 		.map((r) => {
+			if (r.amount === null) {
+				return r.kind === 'payment'
+					? t('register.closure_released_payment_no_amount', { order: r.order_number })
+					: t('register.closure_released_change_no_amount', { order: r.order_number });
+			}
 			const values = { amount: format(r.amount), order: r.order_number };
 			return r.kind === 'payment'
 				? t('register.closure_released_payment', values)

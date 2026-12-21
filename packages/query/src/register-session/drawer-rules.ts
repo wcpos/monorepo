@@ -38,7 +38,7 @@ export type ReleasedPayment = {
 	payment_id: string | null;
 	order_uuid: string;
 	order_number: string;
-	amount: string;
+	amount: string | null;
 	currency: string;
 	counted: boolean;
 	released_by: number;

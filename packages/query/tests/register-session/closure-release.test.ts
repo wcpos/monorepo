@@ -506,6 +506,42 @@ it('shows and stores the balance for an unresolved submit without a ledger row',
 	expect(closureReleased(await stored())[0].amount).toBe('0.5900');
 });
 
+async function unresolvedChange(kind: 'close' | 'cancel') {
+	const id = `${kind}-1`;
+	const command = { orderUuid: uuid, kind, target: kind === 'close' ? null : 'stripe' };
+	await claimRoute(storeDB, { ...command, rowId: null }, 'till', {
+		...command,
+		id,
+		path: kind === 'close' ? 'orders/101/close' : 'orders/101/payment-methods/stripe/cancel',
+		body: kind === 'close' ? {} : { attempt_id: 'att-1' },
+		approval: { total: '1.09', currency: 'USD' },
+		sentAt: null,
+		sentRevision: null,
+		scope: ctx.engine.active()!.scopeId,
+	});
+	await markSent(storeDB, uuid, id, 'r1', 'till');
+	await releaseClaim(storeDB, uuid, id, 'till');
+	await close();
+}
+
+it('an unresolved close command is released with no amount', async () => {
+	await seed();
+	await unresolvedChange('close');
+	const shown = await readClosureRelease(ctx, 's1');
+	expect(shown).toMatchObject([{ kind: 'change', amount: null }]);
+	await releaseClosure(ctx, 's1', shown);
+	expect(closureReleased(await stored())[0].amount).toBeNull();
+});
+
+it('an unresolved cancel on a fully paid order is released with no amount', async () => {
+	await seed([half, rest]);
+	await unresolvedChange('cancel');
+	const shown = await readClosureRelease(ctx, 's1');
+	expect(shown).toMatchObject([{ kind: 'change', amount: null }]);
+	await releaseClosure(ctx, 's1', shown);
+	expect(closureReleased(await stored())[0].amount).toBeNull();
+});
+
 it('counts only the second payment and no sale when the store lacks the first payment', async () => {
 	await split();
 	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: [] };

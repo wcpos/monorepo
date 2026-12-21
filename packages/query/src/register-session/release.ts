@@ -110,18 +110,16 @@ export function releaseItems(
 			for (const payment of readLedger(resident.payload.meta_data))
 				if (payment.status === 'captured') balance -= toMinor(payment.amount, 4);
 		}
+		const payment = body.payment as { amount?: string } | undefined;
+		const amount =
+			payment?.amount ?? body.amount ?? row?.amount ?? (balance > 0 ? fromMinor(balance, 4) : null);
 		const item: ReleaseItem = {
 			command_id: id,
 			kind: ['record', 'intent', 'capture', 'submit'].includes(kind) ? 'payment' : 'change',
 			payment_id,
 			order_uuid: orderUuid,
 			order_number: String(resident.payload.number || resident.payload.id),
-			amount: String(
-				(body.payment as { amount?: string })?.amount ??
-					body.amount ??
-					row?.amount ??
-					(balance > 0 ? fromMinor(balance, 4) : approval.total)
-			),
+			amount: amount === null ? null : String(amount),
 			currency: approval.currency,
 			counted: false,
 		};

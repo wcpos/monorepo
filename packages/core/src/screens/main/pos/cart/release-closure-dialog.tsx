@@ -45,6 +45,18 @@ export function ReleaseClosureDialog({
 				</AlertDialogHeader>
 				<ScrollView className="shrink px-4" contentContainerClassName="gap-2">
 					{items.map((item) => {
+						if (item.amount === null) {
+							const order = item.order_number;
+							return (
+								<Text key={item.command_id} tabular>
+									{item.counted
+										? t('register.release_payment_counted_no_amount', { order })
+										: item.kind === 'change'
+											? t('register.release_change_left_out_no_amount', { order })
+											: t('register.release_payment_left_out_no_amount', { order })}
+								</Text>
+							);
+						}
 						const values = { order: item.order_number, amount: format(Number(item.amount)) };
 						return (
 							<Text key={item.command_id} tabular>

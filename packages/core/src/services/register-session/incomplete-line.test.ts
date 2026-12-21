@@ -33,6 +33,22 @@ it.each([
 	expect(incompleteLine({ breakdowns: { released } }, createTestT(), format)).toBe(expected);
 });
 
+it.each([
+	[
+		'change',
+		'One change on order N had no answer when this closure was released. The figures show the order as the till had it.',
+	],
+	[
+		'payment',
+		'One payment whose amount the till does not have on order N was unresolved when this closure was released. It is in no figure here.',
+	],
+])('reports a released %s with no amount', (kind, expected) => {
+	const released = [{ ...payment, kind, amount: null }];
+	const line = incompleteLine({ breakdowns: { released } }, createTestT(), format);
+	expect(line).toBe(expected);
+	expect(line).not.toContain('$');
+});
+
 it('puts each release before the outstanding mark', () => {
 	const breakdowns = {
 		released: [change, payment],
