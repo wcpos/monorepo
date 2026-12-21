@@ -176,7 +176,7 @@ async function closeOnce(
 	const actorName = (id: number | null | undefined) =>
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
-	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope);
+	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope, !!shown);
 	if (shown && !listing) throw new ClosureReleaseError('no_answer');
 	const ledgerRows =
 		shown && listing

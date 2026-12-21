@@ -1,4 +1,11 @@
-import { readCompletions, readLedger, samePaymentId, toMinor, withLedger } from '@wcpos/order-math';
+import {
+	fromMinor,
+	readCompletions,
+	readLedger,
+	samePaymentId,
+	toMinor,
+	withLedger,
+} from '@wcpos/order-math';
 
 import { closureWait, readOrderWaits } from './closure-wait';
 import { closureHeld, closureReleased, type ReleasedPayment } from './drawer-rules';
@@ -44,7 +51,8 @@ export async function releaseLedgerRows(
 			ctx.engine,
 			ctx.http,
 			{ id, opened_at_gmt: session.opened_at_gmt },
-			scope
+			scope,
+			true
 		);
 		if (!other) throw new ClosureReleaseError('no_answer');
 		rows.push(...other.ledgerRows);
@@ -96,6 +104,12 @@ export function releaseItems(
 		const row = readLedger(resident.payload.meta_data).find(
 			(row) => payment_id && samePaymentId(row.id, payment_id)
 		);
+		let balance = 0;
+		if (!row && kind !== 'close') {
+			balance = toMinor(approval.total, 4);
+			for (const payment of readLedger(resident.payload.meta_data))
+				if (payment.status === 'captured') balance -= toMinor(payment.amount, 4);
+		}
 		const item: ReleaseItem = {
 			command_id: id,
 			kind: ['record', 'intent', 'capture', 'submit'].includes(kind) ? 'payment' : 'change',
@@ -106,7 +120,7 @@ export function releaseItems(
 				(body.payment as { amount?: string })?.amount ??
 					body.amount ??
 					row?.amount ??
-					approval.total
+					(balance > 0 ? fromMinor(balance, 4) : approval.total)
 			),
 			currency: approval.currency,
 			counted: false,
@@ -125,7 +139,7 @@ export async function readClosureRelease(ctx: CloseContext, sessionId: string) {
 	if (!row || !closureHeld(row) || !session) throw new ClosureReleaseError('changed');
 	const active = ctx.engine.active();
 	const scope = active?.scopeId ?? null;
-	const listing = await fetchSessionRecords(ctx.engine, ctx.http, session, scope);
+	const listing = await fetchSessionRecords(ctx.engine, ctx.http, session, scope, true);
 	if (!listing) throw new ClosureReleaseError('no_answer');
 	const settled = await settleSessionAccounting(
 		ctx.engine,

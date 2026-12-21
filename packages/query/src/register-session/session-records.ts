@@ -119,7 +119,9 @@ export async function fetchSessionRecords(
 	engine: RxdbSyncEngine,
 	http: SessionHttp,
 	session: Pick<RegisterSessionRow, 'id' | 'opened_at_gmt'>,
-	scope: string | null
+	scope: string | null,
+	// A release needs the store to confirm that the session itself is missing.
+	strict404 = false
 ): Promise<SessionListing | null> {
 	let listing: SessionListing | null = null;
 	const sessionId = session.id;
@@ -156,6 +158,7 @@ export async function fetchSessionRecords(
 		if (!current()) return;
 		const { data } = await http.get(`sessions/${sessionId}`).catch((error) => {
 			if (!error || failureFacts(error).status !== 404) throw error;
+			if (strict404 && failureFacts(error).errorCode !== 'wcpos_session_not_found') throw error;
 			warn(error);
 			return { data: {} };
 		});

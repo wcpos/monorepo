@@ -461,6 +461,80 @@ it('13. Order paid 0.50 in session 1 (store holds it, answer lost) and 0.59 in s
 	});
 });
 
+it('treats a 404 without the session-not-found code as no answer in either release step', async () => {
+	await split();
+	const shown = await readClosureRelease(ctx, 's2');
+	for (const url of ['sessions/s2', 'sessions/s1']) {
+		const listing = answers[url];
+		for (const response of [{ status: 404, data: { code: 'rest_no_route' } }, { status: 404 }]) {
+			answers[url] = Object.assign(new Error('404'), { response });
+			await unchanged(() => readClosureRelease(ctx, 's2'), 'no_answer', 's2');
+			await unchanged(() => releaseClosure(ctx, 's2', shown), 'no_answer', 's2');
+		}
+		answers[url] = listing;
+	}
+});
+
+it('releases with an empty listing when the store confirms the session is missing', async () => {
+	await refused();
+	answers['sessions/s1'] = Object.assign(new Error('404'), {
+		response: { status: 404, data: { code: 'wcpos_session_not_found' } },
+	});
+	expectFigures(await release(), empty);
+});
+
+it('shows and stores the balance for an unresolved submit without a ledger row', async () => {
+	await seed([half, { ...rest, id: 'card-9', status: 'pending' }]);
+	const submit = { orderUuid: uuid, kind: 'submit', target: 'stripe' } as const;
+	await claimRoute(storeDB, { ...submit, rowId: null }, 'till', {
+		...submit,
+		id: 'submit-1',
+		path: 'orders/101/payment-methods/stripe/submit',
+		body: { attempt_id: 'att-1', values: {} },
+		approval: { total: '1.09', currency: 'USD' },
+		sentAt: null,
+		sentRevision: null,
+		scope: ctx.engine.active()!.scopeId,
+	});
+	await markSent(storeDB, uuid, 'submit-1', 'r1', 'till');
+	await releaseClaim(storeDB, uuid, 'submit-1', 'till');
+	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: ['cash-1'] };
+	await close();
+	const shown = await readClosureRelease(ctx, 's1');
+	expect(shown).toMatchObject([{ kind: 'payment', payment_id: 'att-1', amount: '0.5900' }]);
+	await releaseClosure(ctx, 's1', shown);
+	expect(closureReleased(await stored())[0].amount).toBe('0.5900');
+});
+
+it('counts only the second payment and no sale when the store lacks the first payment', async () => {
+	await split();
+	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: [] };
+	expectFigures(await release('s2'), {
+		...noSale,
+		payment_methods: { cash: { method: 'cash', name: 'Cash', sales: '0.5900', refunds: '0.0000' } },
+		period_sales_total: '0.5900',
+		cash: '100.5900',
+		released: [{ ...leftOut, amount: '0.50', counted: false }],
+	});
+});
+
+it('counts no sale for a part-paid order with a paid date', async () => {
+	const order = await seed([half, rest]);
+	await order.incrementalPatch({
+		payload: { ...order.payload, date_paid_gmt: '2026-10-28T14:05:00' },
+	});
+	await journal(rest);
+	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: ['cash-1'] };
+	await close();
+	expectFigures(await release(), {
+		...noSale,
+		payment_methods: { cash: { method: 'cash', name: 'Cash', sales: '0.5000', refunds: '0.0000' } },
+		period_sales_total: '0.5000',
+		cash: '100.5000',
+		released: [{ ...leftOut, command_id: 'cash-2', payment_id: 'cash-2', amount: '0.59' }],
+	});
+});
+
 it('counts a captured payment from a capture command without a listing row', async () => {
 	await seed();
 	await journal(payment, 'capture');
