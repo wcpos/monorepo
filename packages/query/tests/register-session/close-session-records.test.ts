@@ -216,6 +216,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `close${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -231,6 +232,7 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
 	engine = createFakeEngine(engineDB);
 	failOrders = false;
 	failRefunds = false;
@@ -563,7 +565,6 @@ describe('trashed orders', () => {
 	});
 
 	it('T1: counts and sends a trashed sale without restoring it to the till', async () => {
-		await engineDB.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
 		http.get.mockResolvedValueOnce({
 			data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] },
 		});

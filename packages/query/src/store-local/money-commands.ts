@@ -461,13 +461,16 @@ export interface AwaitedCommand {
 
 const awaitsAnswer = (entry: MoneyCommandEntry) => phaseOf(entry) !== 'unsent';
 
-/** Whether any of these orders has a command the store owes an answer. */
-export async function ordersAwaitAnswer(
-	storeDB: StoreLocalDatabase,
-	orderUuids: readonly string[]
-): Promise<boolean> {
+export async function readOrdersAwaitingAnswer(
+	storeDB: StoreLocalDatabase
+): Promise<{ orderUuid: string; sessionId: string | null }[]> {
 	const journal = await readMoneyJournal(storeDB);
-	return orderUuids.some((uuid) => journal[uuid]?.entries.some(awaitsAnswer));
+	return Object.values(journal).flatMap(({ entries }) =>
+		entries.filter(awaitsAnswer).map(({ orderUuid, kind, body }) => ({
+			orderUuid,
+			sessionId: kind === 'record' ? ((body.payment as PaymentRow)?.session_id ?? null) : null,
+		}))
+	);
 }
 
 /** The orders with a command the store owes an answer, live. */

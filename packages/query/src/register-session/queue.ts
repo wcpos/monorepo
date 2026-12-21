@@ -1,6 +1,5 @@
 import { Subject } from 'rxjs';
 
-import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import type {
@@ -17,10 +16,9 @@ import type {
 } from '@wcpos/database';
 import { backoffMs, MAX_SEND_ATTEMPTS } from '@wcpos/utils/outbox-backoff';
 
-import { ordersHaveQueuedWrite } from '../reads/queued-delete';
 import { engineCollection, type EngineCollection } from '../records/engine-collection';
 import { mergeIntoDocument, pruneToSchemaProperties } from '../records/merge-into-document';
-import { ordersAwaitAnswer } from '../store-local/money-commands';
+import { closureWait, readOrderWaits, waitingMark } from './closure-wait';
 import { reversalsInFlight } from './reversal-claims';
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import {
@@ -34,7 +32,7 @@ import {
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
-import { closureHeld, SESSION_SET_ASIDE } from './drawer-rules';
+import { closureHeld, closureIncomplete, countRecorded, SESSION_SET_ASIDE } from './drawer-rules';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -134,8 +132,7 @@ type Deps = {
 	userDB: UserDatabase;
 	siteUuid: string;
 	orders: Pick<EngineCollection<'orders'>, 'findOne'> | null;
-	hasQueuedOrderWrite: (uuids: string[]) => Promise<boolean>;
-	hasUnansweredPayment: (uuids: string[]) => Promise<boolean>;
+	readWaits: () => ReturnType<typeof readOrderWaits>;
 	isOwnScope: () => boolean;
 	sessions: RegisterSessionCollection;
 	movements: CashMovementCollection;
@@ -272,8 +269,7 @@ export function drainRegisterSessionQueue({
 		movements,
 		closures,
 		orders: engineCollection(active?.database, 'orders'),
-		hasQueuedOrderWrite: (uuids) => ordersHaveQueuedWrite(active?.database, uuids),
-		hasUnansweredPayment: (uuids) => ordersAwaitAnswer(storeDB, uuids),
+		readWaits: () => readOrderWaits(active?.database, storeDB),
 		isOwnScope: () => {
 			if (scopeId === null || active?.scopeId !== scopeId) return false;
 			const current = engine.active();
@@ -578,12 +574,22 @@ async function drain(deps: Deps) {
 			continue;
 		const session = await sessions.findOne(row.session_id).exec();
 		const entries = await movements.find({ selector: { session_id: row.session_id } }).exec();
-		const dependencies = await Promise.all(row.order_ids.map((id) => orders?.findOne(id).exec()));
-		// A refused write leaves the order unmarked on the till.
-		// A payment without an answer leaves the store's sales short.
-		const resident = row.order_ids.filter((_, index) => dependencies[index]);
-		const queued = row.order_ids.length ? await deps.hasQueuedOrderWrite(row.order_ids) : false;
-		const unanswered = resident.length ? await deps.hasUnansweredPayment(resident) : false;
+		const dependencies = await Promise.all(
+			row.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
+		);
+		const reason = row.order_ids.length
+			? closureWait(row.order_ids, dependencies, await deps.readWaits())
+			: null;
+		if (reason && row.sync_status === 'pending' && countRecorded(session) && deps.isOwnScope()) {
+			await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+				...current,
+				breakdowns: {
+					...current.breakdowns,
+					incomplete: waitingMark(reason, closureIncomplete(row)),
+				},
+			}));
+			continue;
+		}
 		const rowsSynced =
 			session?.sync_status === 'synced' &&
 			session.server_status === 'closed' &&
@@ -591,10 +597,9 @@ async function drain(deps: Deps) {
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
 			(orders !== null || !row.order_ids.length) &&
-			!queued &&
-			!unanswered &&
+			!reason &&
 			// Recheck the store after both lookups in case it switched.
-			dependencies.every((order) => (order ? !hasPendingLocalWork(order) : deps.isOwnScope()));
+			dependencies.every((order) => order || deps.isOwnScope());
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);

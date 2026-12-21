@@ -3080,6 +3080,8 @@
 	"register.closure_blind_restricted": "Closure details are restricted while blind counting is on",
 	"register.closure_reports_restricted": "You need the Reports permission to see closure details.",
 	"register.closure_n_written": "Closure {n} written",
+	"register.figures_not_final_payment": "These figures are not final: the store has not confirmed a payment yet.",
+	"register.figures_not_final_sale": "These figures are not final: the store has not accepted a sale yet.",
 	"register.figures_incomplete_loading": "Some sales are still loading, so these figures are incomplete.",
 	"register.figures_incomplete_unconfirmed": "The store has not confirmed these figures yet.",
 	"register.figures_incomplete_missing": "Some sales of this session are missing, so these figures are incomplete.",

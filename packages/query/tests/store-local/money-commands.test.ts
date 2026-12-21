@@ -20,8 +20,8 @@ import {
 	claimHeld,
 	claimRoute,
 	classifyMoneyRoute,
-	type CommandState,
 	commandState,
+	type CommandState,
 	deferEntry,
 	dropUnsent,
 	isDeferred,
@@ -30,10 +30,10 @@ import {
 	nextClaimExpiry,
 	observeMoneyJournal,
 	observeOrderCommands,
-	ordersAwaitAnswer,
 	owedResend,
 	readMoneyJournal,
 	readOrderCommands,
+	readOrdersAwaitingAnswer,
 	releaseClaim,
 	retireChain,
 	retireRoute,
@@ -303,8 +303,9 @@ describe('the entry state and the reads over it', () => {
 		const db = await open();
 		const awaiting = observeOrdersAwaitingAnswer(db);
 		const check = async (expected: boolean) => {
-			expect(await ordersAwaitAnswer(db, ['other', 'order'])).toBe(expected);
-			expect(await ordersAwaitAnswer(db, ['other'])).toBe(false);
+			expect(await readOrdersAwaitingAnswer(db)).toEqual(
+				expected ? [{ orderUuid: 'order', sessionId: null }] : []
+			);
 			expect(await firstValueFrom(awaiting)).toEqual(new Set(expected ? ['order'] : []));
 		};
 		await created(db);

@@ -1,4 +1,4 @@
-import { filter, firstValueFrom, type Subscription, timeout } from 'rxjs';
+import { filter, firstValueFrom, of, type Subscription, timeout } from 'rxjs';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { addRxPlugin, createRxDatabase, type RxCollectionCreator, type RxDatabase } from 'rxdb';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
@@ -20,10 +20,12 @@ import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import { createEngineHarness, engineSyncCollectionCreators } from '@wcpos/sync-engine/testing';
 
+import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { resetCashierCollections } from '../../src/cashier-reset';
 import {
 	backToSelling,
 	closeSession,
+	findHeldCloses,
 	openSession,
 	readCurrentSession,
 	recordMovement,
@@ -1580,6 +1582,28 @@ describe('queued writes for missing orders', () => {
 			http,
 		});
 
+	async function finishHeld(engine: CloseContext['engine']) {
+		http.get.mockResolvedValue({ data: {} });
+		for (const session of await findHeldCloses(db)) {
+			await closeRegister(
+				{
+					storeDB: db,
+					userDB,
+					siteUuid: 'site',
+					engine,
+					http,
+					site: { get$: () => of([]) } as unknown as CloseContext['site'],
+					actor: { id: '7', name: 'Pat' },
+					credentials: { id: 7 },
+					timezone: 'device',
+					registerName: 'Front',
+				},
+				session.id,
+				{ counted: { ...session.counted } as { cash: string } }
+			);
+		}
+	}
+
 	it('Q1: holds a closure whose unsent order was cleared from the till, until the order is sent', async () => {
 		await addWriteQueue(engineDB);
 		await engineDB.collections.orders.insert({
@@ -1596,6 +1620,7 @@ describe('queued writes for missing orders', () => {
 		expect(http.post).not.toHaveBeenCalled();
 		expect(row.getLatest().sync_status).toBe('pending');
 		await write.remove();
+		await finishHeld(createFakeEngine(engineDB));
 		await drainWithOrders();
 		expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
 		expect(row.getLatest().sync_status).toBe('synced');
@@ -1676,6 +1701,7 @@ describe('queued writes for missing orders', () => {
 			harness.connectivity.set('online');
 			await engine.sync('write-drain');
 			expect(server.applied.has(uuid)).toBe(true);
+			await finishHeld(engine);
 			await drainClosure();
 			expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
 			expect(row.getLatest().sync_status).toBe('synced');
@@ -1785,7 +1811,7 @@ it('T12: waits for an active database when the closure names an order', async ()
 		pending_status: null,
 	});
 	await row.incrementalPatch({ order_ids: ['order'] });
-	await drain();
+	await drain(db);
 	expect(http.post).not.toHaveBeenCalled();
 	expect(row.getLatest().sync_status).toBe('pending');
 });
