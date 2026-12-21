@@ -13,6 +13,7 @@ import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import { createEngineHarness, type EngineHarness } from '@wcpos/sync-engine/testing';
 
+import { recoverMoneyCommands } from '../../src/commands/money-command';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { closureIncomplete } from '../../src/register-session/drawer-rules';
 import { findHeldCloses } from '../../src/register-session/session-store';
@@ -25,6 +26,8 @@ import {
 	settleCommand,
 } from '../../src/store-local/money-commands';
 import { engineOrder } from '../../src/testing';
+
+import type { QueryRuntime } from '../../src/provider';
 
 addRxPlugin(RxDBLocalDocumentsPlugin);
 setPremiumFlag();
@@ -698,4 +701,38 @@ it('R20: an unanswered payment on an order removed before close does not hold', 
 	const closure = await close('s1', false);
 	expect(closure.order_ids).toEqual([]);
 	expect(closureIncomplete(closure)).toBeNull();
+});
+
+function refusal() {
+	return Object.assign(new Error('refused'), {
+		response: { status: 409, data: { code: 'wcpos_invalid_transition', data: { status: 409 } } },
+	});
+}
+
+it('R21: a refused payment holds until the refresh takes its row off the till', async () => {
+	await acceptedSale();
+	await unanswered(true);
+	await close();
+	await held();
+	const readopt = jest.spyOn(ctx.engine.orderRevision, 'readopt').mockResolvedValue(false);
+	const post = jest.fn().mockRejectedValue(refusal());
+	const runtime = { engine: ctx.engine } as unknown as QueryRuntime;
+	const recovered = await recoverMoneyCommands(runtime, storeDB, { post });
+	expect(post).toHaveBeenCalledTimes(1);
+	expect(recovered).toMatchObject([{ refused: { code: 'wcpos_invalid_transition' } }]);
+	await cycle();
+	expect({
+		posts,
+		sales: bodies[0]?.breakdowns.transaction_count,
+		till: bodies[0]?.till_expected,
+	}).toEqual({ posts: [], sales: undefined, till: undefined });
+	readopt.mockImplementation(async () => {
+		await copy(false);
+		return true;
+	});
+	expect(await recoverMoneyCommands(runtime, storeDB, { post })).toEqual([]);
+	expect(post).toHaveBeenCalledTimes(1);
+	await sent('over');
+	expect(bodies[0].till_expected.cash).toBe('100.0000');
+	expect(bodies[0].breakdowns.transaction_count).toBe(0);
 });
