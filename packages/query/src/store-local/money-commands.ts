@@ -47,6 +47,8 @@ export interface MoneyCommandEntry {
 	readonly sentRevision: string | null;
 	/** Journaled offline (`deferEntry`); kept through the re-send until the store answers. */
 	readonly deferredAt?: string | null;
+	/** The store refused this offline record for good. The till still shows it until a refresh brings the store's copy. */
+	readonly refusedAt?: string | null;
 	/**
 	 * The engine scope (one cashier's orders) that sent the command. The journal is per store and
 	 * per signed-in credential; the scope is the sending cashier's, so the command is re-sent only
@@ -117,14 +119,21 @@ export function claimHeld(entry: MoneyCommandEntry, claimant: string | null, now
 }
 
 /**
- * Where a command stands, read from its send fields and nowhere else: never dispatched (a crash
- * leftover, or a pre-flight still running), journaled offline and never dispatched (`deferEntry`),
- * or dispatched under a revision and not answered. An answer deletes the entry, so there is no
- * answered phase. Not the offline mark: that is `isDeferred`, which outlasts the re-send.
+ * A command is unsent (a crash leftover or a pre-flight still running), deferred offline,
+ * dispatched under a revision and unanswered, or refused and awaiting refresh.
+ * The offline mark (`isDeferred`) outlasts the re-send.
  */
-export type CommandPhase = 'unsent' | 'deferred' | 'unanswered';
-export const phaseOf = (entry: Pick<MoneyCommandEntry, 'sentAt' | 'sentRevision'>): CommandPhase =>
-	entry.sentRevision != null ? 'unanswered' : entry.sentAt != null ? 'deferred' : 'unsent';
+export type CommandPhase = 'unsent' | 'deferred' | 'unanswered' | 'refused';
+export const phaseOf = (
+	entry: Pick<MoneyCommandEntry, 'sentAt' | 'sentRevision' | 'refusedAt'>
+): CommandPhase => {
+	if (entry.refusedAt != null) return 'refused';
+	return entry.sentRevision != null ? 'unanswered' : entry.sentAt != null ? 'deferred' : 'unsent';
+};
+export function owesAnswer(entry: MoneyCommandEntry) {
+	const phase = phaseOf(entry);
+	return phase === 'deferred' || phase === 'unanswered';
+}
 export type CommandState =
 	| { readonly kind: CommandPhase }
 	| { readonly kind: 'in-flight'; readonly of: CommandPhase; readonly lapsesAt: number };
@@ -184,7 +193,7 @@ export async function claimRoute(
 			claim = { status: 'busy', entry: held };
 			return;
 		}
-		const sent = same.find((entry) => phaseOf(entry) !== 'unsent');
+		const sent = same.find(owesAnswer);
 		if (sent) {
 			order.entries[sent.id] = { ...sent, claimedBy: claimant, claimedAt: now };
 			claim = { status: 'open', entry: order.entries[sent.id] };
@@ -338,6 +347,34 @@ export async function deferEntry(
 	return deferred;
 }
 
+export function refuseEntry(
+	storeDB: StoreLocalDatabase,
+	orderUuid: string,
+	id: string,
+	claimant: string | null
+) {
+	return modifyOrder(storeDB, orderUuid, (order) => {
+		const entry = order.entries[id];
+		if (!entry || (entry.claimedBy ?? null) !== claimant) return;
+		order.entries[id] = {
+			...entry,
+			refusedAt: new Date().toISOString(),
+			deferredAt: null,
+			claimedBy: null,
+			claimedAt: null,
+		};
+	});
+}
+
+export async function dropRefused(storeDB: StoreLocalDatabase, orderUuid: string) {
+	const { entries } = await readOrderCommands(storeDB, orderUuid);
+	if (!entries.some((entry) => phaseOf(entry) === 'refused')) return;
+	await modifyOrder(storeDB, orderUuid, (order) => {
+		for (const entry of Object.values(order.entries))
+			if (phaseOf(entry) === 'refused') delete order.entries[entry.id];
+	});
+}
+
 /** The store has not answered this offline record yet: the till marks its sale until it does. */
 export const isDeferred = (entry: Pick<MoneyCommandEntry, 'deferredAt'>) => !!entry.deferredAt;
 
@@ -395,10 +432,12 @@ export async function readMoneyJournal(
 	);
 }
 
-/** The session owes it a re-send: dispatched or deferred, nobody holds it, its scope is active. */
+/** The active session owes an unclaimed command a re-send, or a refused record a refresh. */
 export function owedResend(entry: MoneyCommandEntry, scope: string | null, now = Date.now()) {
 	const { kind } = commandState(entry, null, now);
-	return (kind === 'deferred' || kind === 'unanswered') && entry.scope === scope;
+	return (
+		(kind === 'deferred' || kind === 'unanswered' || kind === 'refused') && entry.scope === scope
+	);
 }
 
 /**
@@ -459,6 +498,7 @@ export interface AwaitedCommand {
 	readonly row: PaymentRow | null;
 }
 
+// Both closure reads include refused records until the till adopts the store's copy.
 const awaitsAnswer = (entry: MoneyCommandEntry) => phaseOf(entry) !== 'unsent';
 
 export async function readOrdersAwaitingAnswer(
@@ -490,7 +530,7 @@ export async function readAwaitingAnswer(
 	orderUuid: string
 ): Promise<readonly AwaitedCommand[]> {
 	return (await readOrderCommands(storeDB, orderUuid)).entries
-		.filter(awaitsAnswer)
+		.filter(owesAnswer)
 		.map(({ kind, body }) => ({
 			kind,
 			row: kind === 'record' ? ((body.payment as PaymentRow | undefined) ?? null) : null,

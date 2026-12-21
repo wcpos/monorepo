@@ -18,6 +18,7 @@ import {
 	deferEntry,
 	markSent,
 	type MoneyCommandEntry,
+	refuseEntry,
 	releaseClaim,
 } from '../src/store-local/money-commands';
 
@@ -397,6 +398,26 @@ it('keeps the retry for a command that lost its answer during a recovery run', a
 		finish([]);
 		await drain();
 		await drain();
+		expect(timers.armed()).toBe(1);
+	} finally {
+		timers.restore();
+	}
+});
+
+it('arms the 30 s retry for a refused record awaiting refresh', async () => {
+	const route = { orderUuid: 'order', kind: 'record', target: null, rowId: 'row-1' } as const;
+	await claimRoute(storeDB, route, 'tender', {
+		...command('order', 'row-1'),
+		kind: 'record',
+		path: 'orders/42/payments',
+	});
+	await deferEntry(storeDB, 'order', 'row-1', 'tender');
+	await refuseEntry(storeDB, 'order', 'row-1', null);
+	const timers = ladderTimers(false);
+	try {
+		session().mount();
+		await until(() => timers.delays.length > 0);
+		expect(timers.delays).toEqual([30_000]);
 		expect(timers.armed()).toBe(1);
 	} finally {
 		timers.restore();

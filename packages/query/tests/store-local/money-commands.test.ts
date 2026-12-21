@@ -34,6 +34,7 @@ import {
 	readMoneyJournal,
 	readOrderCommands,
 	readOrdersAwaitingAnswer,
+	refuseEntry,
 	releaseClaim,
 	retireChain,
 	retireRoute,
@@ -367,6 +368,15 @@ describe('the entry state and the reads over it', () => {
 		expect(await readOrdersAwaitingAnswer(db)).toEqual([{ orderUuid: 'order', sessionId }]);
 	});
 
+	it('refuseEntry leaves another claimant’s record untouched', async () => {
+		const db = await open();
+		await resent(db);
+		const before = await readOrderCommands(db, 'order');
+		await refuseEntry(db, 'order', 'row-1', 'poster');
+		await refuseEntry(db, 'order', 'row-1', null);
+		expect(await readOrderCommands(db, 'order')).toEqual(before);
+	});
+
 	it.each<{
 		name: string;
 		build: (db: Db) => Promise<unknown>;
@@ -517,6 +527,19 @@ describe('the entry state and the reads over it', () => {
 			ids: ['row-1'],
 			mark: true,
 			owed: false,
+		},
+		{
+			name: '13 refused offline record awaiting refresh',
+			build: async (db) => {
+				await resent(db);
+				await refuseEntry(db, 'order', 'row-1', 'resender');
+			},
+			state: { kind: 'refused' },
+			gate: false,
+			awaiting: [],
+			ids: ['row-1'],
+			mark: false,
+			owed: true,
 		},
 	])('$name', async ({ build, claimant, state, gate, awaiting, ids, mark, owed }) => {
 		const db = await open();
