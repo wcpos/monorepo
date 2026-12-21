@@ -29,11 +29,15 @@ function engineSchemas(): Record<CashierResetCollection, unknown> {
 	>;
 }
 
-it('CAPABILITY_RESETS holds the cost row', () => {
+it('CAPABILITY_RESETS holds the cost and contact rows', () => {
 	expect(CAPABILITY_RESETS).toEqual({
 		view_woocommerce_pos_costs: {
 			targets: ['products', 'orders', 'refunds'],
 			withheld: [COST_FIELD],
+		},
+		view_woocommerce_pos_customer_details: {
+			targets: ['customers', 'orders'],
+			withheldOnceSent: ['billing.email'],
 		},
 	});
 	const row = CAPABILITY_RESETS.view_woocommerce_pos_costs;
@@ -41,6 +45,10 @@ it('CAPABILITY_RESETS holds the cost row', () => {
 	expect(Object.isFrozen(row)).toBe(true);
 	expect(Object.isFrozen(row.targets)).toBe(true);
 	expect(Object.isFrozen(row.withheld)).toBe(true);
+	const contact = CAPABILITY_RESETS.view_woocommerce_pos_customer_details;
+	expect(Object.isFrozen(contact)).toBe(true);
+	expect(Object.isFrozen(contact.targets)).toBe(true);
+	expect(Object.isFrozen(contact.withheldOnceSent)).toBe(true);
 });
 
 it('requiredWithheldKeys: the shipped table is safe for the real engine schemas', () => {

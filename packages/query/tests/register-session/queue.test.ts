@@ -3,6 +3,7 @@ import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { addRxPlugin, createRxDatabase, type RxCollectionCreator, type RxDatabase } from 'rxdb';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
 import { getLogger } from '@wcpos/utils/logger';
 import type {
@@ -16,8 +17,10 @@ import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/reg
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { readRegister } from '@wcpos/query/register-session';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
-import { engineSyncCollectionCreators } from '@wcpos/sync-engine/testing';
+import { createFakeWriteServer } from '@wcpos/sync-core/testing';
+import { createEngineHarness, engineSyncCollectionCreators } from '@wcpos/sync-engine/testing';
 
+import { resetCashierCollections } from '../../src/cashier-reset';
 import {
 	backToSelling,
 	closeSession,
@@ -53,6 +56,7 @@ import { refreshSessions } from '../../src/register-session/refresh';
 import { deriveDrawerTerms } from '../../src/register-session/expected';
 import { reversalsInFlight } from '../../src/register-session/reversal-claims';
 
+setPremiumFlag();
 addRxPlugin(RxDBLocalDocumentsPlugin);
 let db: StoreDatabase;
 let userDB: UserDatabase;
@@ -1628,6 +1632,55 @@ describe('queued writes for missing orders', () => {
 		await drainWithOrders();
 		expect(http.post).not.toHaveBeenCalled();
 		expect(row.getLatest().sync_status).toBe('pending');
+	});
+
+	it('Q6: a cashier reset never lets a closure go ahead of its unsent order', async () => {
+		const server = createFakeWriteServer();
+		const harness = await createEngineHarness({ connectivity: 'offline', fetch: server.fetch });
+		const { engine } = harness;
+		try {
+			const { scopeId } = await engine.whenActive();
+			const uuid = '11111111-1111-4111-8111-111111111111';
+			const payload = {
+				status: 'pending',
+				billing: { email: 'sale@example.test', phone: '5551234' },
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: uuid }],
+			};
+			await harness.seed('orders', [engineOrder({ uuid, ...payload })]);
+			await engine.write({ collection: 'orders', operation: 'create', recordId: uuid, payload });
+			await row.incrementalPatch({ order_ids: [uuid] });
+			http.post.mockResolvedValue({ data: row.getLatest().toJSON() });
+			const drainClosure = () =>
+				drainRegisterSessionQueue({ storeDB: db, userDB, siteUuid: 'site', engine, scopeId, http });
+			const expectPending = async () => {
+				await drainClosure();
+				expect(http.post).not.toHaveBeenCalled();
+				expect(row.getLatest().sync_status).toBe('pending');
+			};
+			const reset = engine.scope.resetCollection;
+			const wrapped = jest
+				.spyOn(engine.scope, 'resetCollection')
+				.mockImplementation(async (...args) => {
+					await expectPending();
+					const result = await reset(...args);
+					await expectPending();
+					return result;
+				});
+			await resetCashierCollections(engine, ['customers', 'orders'], {
+				scopeId,
+				withheld: new Set(),
+			});
+			expect(wrapped).toHaveBeenCalledTimes(2);
+			await expectPending();
+			harness.connectivity.set('online');
+			await engine.sync('write-drain');
+			expect(server.applied.has(uuid)).toBe(true);
+			await drainClosure();
+			expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+			expect(row.getLatest().sync_status).toBe('synced');
+		} finally {
+			await harness.dispose();
+		}
 	});
 });
 it.each([

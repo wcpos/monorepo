@@ -26,7 +26,11 @@ export function createCapabilityResetTrigger(deps: {
 	resets: CapabilityResets;
 	reset: (plan: CapabilityResetPlan) => Promise<void>;
 	/** True if the scope's `collection` still carries `field` (D5). */
-	holds: (collection: CashierResetCollection, field: string) => Promise<boolean>;
+	holds: (
+		collection: CashierResetCollection,
+		field: string,
+		options?: { syncedOnly?: boolean }
+	) => Promise<boolean>;
 	logger: { warn: (message: string, context?: Record<string, unknown>) => void };
 }): {
 	observe(held: ReadonlyMap<string, boolean> | undefined): void;
@@ -79,9 +83,12 @@ export function createCapabilityResetTrigger(deps: {
 		const targets = new Set(row.targets);
 		// The reset re-pulls variations with products, so their data is checked too.
 		if (targets.has('products')) targets.add('variations');
-		for (const collection of targets)
+		for (const collection of targets) {
 			for (const field of row.withheld ?? [])
 				if (!disposed && (await deps.holds(collection, field))) return true;
+			for (const field of row.withheldOnceSent ?? [])
+				if (!disposed && (await deps.holds(collection, field, { syncedOnly: true }))) return true;
+		}
 		return false;
 	}
 

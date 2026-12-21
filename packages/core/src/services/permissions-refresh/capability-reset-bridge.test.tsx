@@ -184,7 +184,7 @@ describe('the shipped cost row', () => {
 			scopeId: 'scope-1',
 			withheld: new Set([COST_FIELD]),
 		});
-		expect(holds).toHaveBeenCalledWith(mockEngine, 'refunds', COST_FIELD, 'scope-1');
+		expect(holds).toHaveBeenCalledWith(mockEngine, 'refunds', COST_FIELD, 'scope-1', undefined);
 	});
 
 	it('C4: a till whose data carries no cost does nothing at mount', async () => {
@@ -193,7 +193,7 @@ describe('the shipped cost row', () => {
 		expect(reset).not.toHaveBeenCalled();
 		expect(toast).not.toHaveBeenCalled();
 		for (const collection of ['products', 'variations', 'orders', 'refunds'])
-			expect(holds).toHaveBeenCalledWith(mockEngine, collection, COST_FIELD, 'scope-1');
+			expect(holds).toHaveBeenCalledWith(mockEngine, collection, COST_FIELD, 'scope-1', undefined);
 	});
 
 	it('C5: a store before the permission registry changes nothing', async () => {
@@ -210,5 +210,58 @@ describe('the shipped cost row', () => {
 		} finally {
 			mockSession.site.wcpos_version = version;
 		}
+	});
+});
+
+describe('the shipped contact row', () => {
+	const cost = 'view_woocommerce_pos_costs';
+	const contact = 'view_woocommerce_pos_customer_details';
+	const targets = ['customers', 'orders'];
+	const options = { scopeId: 'scope-1', withheld: new Set() };
+
+	beforeEach(() => {
+		mockResets = jest.requireActual(
+			'../../contexts/permissions/capability-resets'
+		).CAPABILITY_RESETS;
+		mockSession.wpCredentials = { capabilities: [cost] };
+		holds.mockResolvedValue(false);
+	});
+
+	it('D1: losing the permission resets with nothing withheld', async () => {
+		mockSession.wpCredentials = { capabilities: [cost, contact] };
+		const view = mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		await view.grant([cost]);
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
+	});
+
+	it('D2: gaining the permission resets the same collections', async () => {
+		const view = mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		await view.grant([cost, contact]);
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
+	});
+
+	it('D3: a permission lost while the app was closed is reconciled at mount', async () => {
+		holds.mockImplementation(async (_engine, collection) => collection === 'orders');
+		mount();
+		await flush();
+		for (const collection of targets)
+			expect(holds).toHaveBeenCalledWith(mockEngine, collection, 'billing.email', 'scope-1', {
+				syncedOnly: true,
+			});
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
+	});
+
+	it('D4: a till whose sent records carry no contact details does nothing at mount', async () => {
+		mount();
+		await flush();
+		expect(reset).not.toHaveBeenCalled();
+		expect(toast).not.toHaveBeenCalled();
 	});
 });

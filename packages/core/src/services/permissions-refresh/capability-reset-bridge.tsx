@@ -78,8 +78,8 @@ export function CapabilityResetBridge({
 					withheld: plan.withheld,
 				});
 			},
-			holds: async (collection, field) =>
-				scopeHoldsField(runtime.engine, collection, field, await activeScopeId()),
+			holds: async (collection, field, options) =>
+				scopeHoldsField(runtime.engine, collection, field, await activeScopeId(), options),
 			logger,
 		});
 		trigger.current = created;

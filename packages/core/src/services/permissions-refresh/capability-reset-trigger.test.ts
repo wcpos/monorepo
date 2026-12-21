@@ -58,6 +58,44 @@ const plain = (plan: CapabilityResetPlan) => ({
 	withheld: [...plan.withheld].sort(),
 });
 
+describe('withheldOnceSent', () => {
+	const resets: CapabilityResets = {
+		cap_c: { targets: ['customers'], withheldOnceSent: ['x.y'] },
+	};
+
+	it('trigger: reconcile asks for sent records only on a withheldOnceSent path', async () => {
+		const holds = jest.fn(async () => true);
+		const reset = jest.fn(async () => undefined);
+		const trigger = createCapabilityResetTrigger({
+			resets,
+			reset,
+			holds,
+			logger: { warn: jest.fn() },
+		});
+		trigger.observe(new Map([['cap_c', false]]));
+		await trigger.idle();
+		expect(holds).toHaveBeenCalledWith('customers', 'x.y', { syncedOnly: true });
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith({ targets: ['customers'], withheld: new Set() });
+	});
+
+	it('trigger: a withheldOnceSent path is never in the withheld set of a flip', async () => {
+		const reset = jest.fn(async () => undefined);
+		const trigger = createCapabilityResetTrigger({
+			resets,
+			reset,
+			holds: async () => false,
+			logger: { warn: jest.fn() },
+		});
+		trigger.observe(new Map([['cap_c', true]]));
+		await trigger.idle();
+		trigger.observe(new Map([['cap_c', false]]));
+		await trigger.idle();
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledWith({ targets: ['customers'], withheld: new Set() });
+	});
+});
+
 it('trigger: first snapshot is the baseline, not a flip', async () => {
 	const t = setup();
 	t.trigger.observe(snapshot(true, false));
