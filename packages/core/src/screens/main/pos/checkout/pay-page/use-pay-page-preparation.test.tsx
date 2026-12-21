@@ -629,6 +629,48 @@ describe('pay-page session gate', () => {
 		});
 		expect(mockPushDocument).toHaveBeenCalledTimes(1);
 	});
+	it('the prepared pay link names the register and session the sale was stamped with', async () => {
+		mockRegisterId = 'register-A';
+		mockSessions.findOne.mockReturnValue({
+			exec: async () => ({ id: 'session-42', incrementalPatch: async () => undefined }),
+			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
+		});
+		const { result } = renderPreparation({ order: makeOrder() });
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
+		expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-42']);
+		expect(url.pathname).toContain('/order-pay/42');
+	});
+	it('with sessions off the prepared pay link names the register and no session', async () => {
+		mockSessionsOn = false;
+		mockRegisterId = 'register-A';
+		const { result } = renderPreparation({ order: makeOrder() });
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
+		expect(url.searchParams.has('wcpos_session')).toBe(false);
+	});
+	it('an unprepared pay link carries neither', () => {
+		mockSessionsOn = false;
+		mockOnlineStatus = 'offline';
+		const { result } = renderPreparation({ order: makeOrder() });
+		expect(result.current.paymentURL).not.toContain('wcpos_register');
+		expect(result.current.paymentURL).not.toContain('wcpos_session');
+	});
+	it('a link that already names a session gets the committed one, once', async () => {
+		mockRegisterId = 'register-A';
+		mockSessions.findOne.mockReturnValue({
+			exec: async () => ({ id: 'session-42', incrementalPatch: async () => undefined }),
+			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
+		});
+		const { result } = renderPreparation({
+			order: makeOrder('https://shop.example.com/wcpos-checkout/order-pay/42?wcpos_session=stale'),
+		});
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-42']);
+	});
 	it('offline with sessions off: exposes the frame immediately without preparation or a toast', async () => {
 		mockSessionsOn = false;
 		mockOnlineStatus = 'offline';
