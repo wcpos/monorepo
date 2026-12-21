@@ -1,7 +1,7 @@
 import { firstValueFrom } from 'rxjs';
 
 import type { RefundDocumentType, RegisterSessionRow } from '@wcpos/database';
-import { readLedger, upsertPaymentRow, withLedger } from '@wcpos/order-math';
+import { readLedger, samePaymentId, upsertPaymentRow, withLedger } from '@wcpos/order-math';
 import { RECORD_UUID_META_KEY, remoteIdOrNull } from '@wcpos/sync-core';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
@@ -10,6 +10,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { failureFacts } from './failure-facts';
 import { afterBaseline, type ClosureRefund } from './baseline';
 import { observeEngineQuery } from '../engine-query';
+import { mergeAnsweredRow } from '../mutations/money-answer';
 
 import type { SessionHttp } from './queue';
 import type { settleSessionAccounting } from './reads';
@@ -49,7 +50,14 @@ export function withTrashed(
 			// Keep the till's unsent lines and payments while applying the store's refunds.
 			const { uuid, local, payload } = orders[index];
 			let rows = readLedger(payload.meta_data);
-			for (const row of readLedger(order.payload.meta_data)) rows = upsertPaymentRow(rows, row);
+			for (const row of readLedger(order.payload.meta_data))
+				rows = upsertPaymentRow(
+					rows,
+					mergeAnsweredRow(
+						rows.find((r) => samePaymentId(r.id, row.id)),
+						row
+					)
+				);
 			const meta_data = withLedger(payload.meta_data, rows);
 			orders[index] = { uuid, local, payload: { ...payload, meta_data } };
 		}

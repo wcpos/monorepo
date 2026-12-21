@@ -8,6 +8,7 @@ import type { RegisterSessionRow, StoreDatabase, UserDatabase } from '@wcpos/dat
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
+import { readLedger } from '@wcpos/order-math';
 import type { CoverageOutcome, EngineRequirement } from '@wcpos/sync-engine';
 import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
@@ -795,6 +796,153 @@ describe('trashed orders', () => {
 		);
 		expect(merged.orders).toEqual([trashed]);
 	});
+
+	it('K4: keeps the till’s void of a payment the store still has captured', async () => {
+		const uuid = 'order-101';
+		const cash = payment('cash-101', '50.00');
+		const payments = [
+			{ ...cash, status: 'voided' },
+			{ ...payment('stripe-101', '50.00'), kind: 'card', method_id: 'stripe' },
+		];
+		const sale = { ...taxed('45.45', '4.55'), total: '50.00', date_modified_gmt: updated };
+		const payload = {
+			...sale,
+			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+		};
+		await engineDB.collections.orders.insert({
+			...engineOrder({ uuid, ...payload }),
+			payload,
+			local: { dirty: true, pendingMutationIds: [] },
+		});
+		const trashed = {
+			...sale,
+			id: 101,
+			status: 'trash',
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } },
+			],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [101], ledger_rows: [detail.ledger_rows[0]] } })
+			.mockResolvedValueOnce({ data: [trashed] });
+		const closure = await close();
+		expect(closure).toMatchObject({
+			period_sales_total: '50.0000',
+			till_expected: { cash: '100.0000', stripe: '50.0000' },
+			breakdowns: { transaction_count: 1 },
+		});
+		expect(closure.breakdowns).not.toHaveProperty('payment_methods.cash');
+	});
+
+	it('K5: counts a payment the till has captured and the store has pending', async () => {
+		const uuid = 'order-102';
+		const card = { ...payment('stripe-102', '24.16'), kind: 'card', method_id: 'stripe' };
+		const sale = { ...taxed('21.96', '2.20'), total: '24.16', date_modified_gmt: updated };
+		const payload = {
+			...sale,
+			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [card] } }],
+		};
+		await engineDB.collections.orders.insert({
+			...engineOrder({ uuid, ...payload }),
+			payload,
+			local: { dirty: true, pendingMutationIds: [] },
+		});
+		const payments = [{ ...card, status: 'pending' }];
+		const trashed = {
+			...sale,
+			id: 102,
+			status: 'trash',
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: uuid },
+				{ key: '_wcpos_payments', value: { schema: 1, payments } },
+			],
+		};
+		http.get
+			.mockResolvedValueOnce({ data: { order_ids: [102], ledger_rows: [detail.ledger_rows[2]] } })
+			.mockResolvedValueOnce({ data: [trashed] });
+		expect(await close()).toMatchObject({
+			period_sales_total: '24.1600',
+			till_expected: { stripe: '24.1600' },
+		});
+	});
+
+	it.each([stripe.updated_at_gmt, '2026-10-28T16:00:00+00:00'])(
+		'K6: applies the store’s refund to a payment the till has not changed (store stamp %s)',
+		(updated_at_gmt) => {
+			const payments = [
+				payment('cash-102', '5.00'),
+				{ ...stripe, refunded_amount: '0', refunds: [] },
+			];
+			const held = {
+				uuid: 'order-102',
+				local: { dirty: true, pendingMutationIds: [] },
+				payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }] },
+			};
+			const trashed = split({ ...stripe, updated_at_gmt });
+			const merged = records.withTrashed(
+				{ orders: [held as never], refundRecords: [], refundSources: [] },
+				{
+					orderIds: [102],
+					refundIds: [30],
+					ledgerRows: [],
+					trashed: { orders: [trashed as never], refunds: [refunds.get(30)!] },
+				}
+			);
+			const rows = readLedger(merged.orders[0].payload.meta_data);
+			expect(rows.find((r) => r.id === stripe.id)).toMatchObject({
+				refunded_amount: '6.04',
+				refunds: [{ id: 30 }],
+				status: 'captured',
+			});
+		}
+	);
+
+	it('K7: takes the more final status when the stamps are equal', () => {
+		const cash = payment('cash-101', '50.00');
+		const held = {
+			uuid: 'order-101',
+			local: { dirty: true, pendingMutationIds: [] },
+			payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments: [cash] } }] },
+		};
+		const trashed = order(101, [{ ...cash, status: 'voided' }]);
+		const merged = records.withTrashed(
+			{ orders: [held as never], refundRecords: [], refundSources: [] },
+			{
+				orderIds: [101],
+				refundIds: [],
+				ledgerRows: [],
+				trashed: { orders: [trashed as never], refunds: [] },
+			}
+		);
+		expect(readLedger(merged.orders[0].payload.meta_data)[0].status).toBe('voided');
+	});
+
+	it.each(['store', 'till'])(
+		'K8: takes the newer row when the stamps differ (%s newer)',
+		(newer) => {
+			const cash = payment('cash-101', '50.00');
+			const captured = { ...cash, updated_at_gmt: '2026-10-28T16:00:00+00:00' };
+			const voided = { ...cash, status: 'voided' };
+			const payments = [newer === 'till' ? captured : voided];
+			const held = {
+				uuid: 'order-101',
+				local: { dirty: true, pendingMutationIds: [] },
+				payload: { meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }] },
+			};
+			const trashed = order(101, [newer === 'store' ? captured : voided]);
+			const merged = records.withTrashed(
+				{ orders: [held as never], refundRecords: [], refundSources: [] },
+				{
+					orderIds: [101],
+					refundIds: [],
+					ledgerRows: [],
+					trashed: { orders: [trashed as never], refunds: [] },
+				}
+			);
+			expect(readLedger(merged.orders[0].payload.meta_data)[0].status).toBe('captured');
+		}
+	);
 
 	it('T2: debits the refunded card leg of a trashed split sale', async () => {
 		http.get
