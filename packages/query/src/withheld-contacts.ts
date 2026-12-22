@@ -294,7 +294,6 @@ export function createContactClearer({
 						const latest = doc.getLatest().toJSON();
 						if (doc.getLatest().deleted) continue;
 						if (!Object.keys(splitContacts(latest.payload, customer, keep).values).length) {
-							if (keep?.size) pending.set(doc.primary, doc.revision);
 							continue;
 						}
 						let skipped = false;
@@ -308,9 +307,8 @@ export function createContactClearer({
 								!deepEqual(before, values);
 							return !active() || skipped ? data : { ...data, payload: clean };
 						});
-						if (skipped) leftWhole.add(doc.primary);
-						const remaining = keep && splitContacts(result.toJSON().payload, customer).values;
-						if (skipped || (remaining && Object.keys(remaining).length)) {
+						if (skipped) {
+							leftWhole.add(doc.primary);
 							pending.set(doc.primary, result.revision);
 						}
 					}
@@ -349,13 +347,9 @@ export function createContactClearer({
 					if (latest.deleted) continue;
 					const data = latest.toJSON();
 					if (cleanRow(data) === data) continue;
-					try {
-						await latest.incrementalModify((current) =>
-							active() && !current._deleted ? cleanRow(current) : current
-						);
-					} catch (error) {
-						if (!row.getLatest().deleted) throw error;
-					}
+					await latest.incrementalModify((current) =>
+						active() && !current._deleted ? cleanRow(current) : current
+					);
 				}
 				if (customer) {
 					const unread = await readUnreadCustomers(storeDB, scopeId);

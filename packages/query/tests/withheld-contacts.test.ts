@@ -5,7 +5,7 @@ import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import type { CoverageOutcome } from '@wcpos/sync-engine';
 
-import { openEdits, whileEditing } from '../src/mutations/open-edits';
+import { editStarts, openEdits, whileEditing } from '../src/mutations/open-edits';
 import { patchAndEnqueueEngineResident, type QueryManager } from '../src/mutations/resident';
 import { restoreVoidedOrder } from '../src/mutations/void-order';
 import { dropCustomerLink, recordCustomerLink } from '../src/store-local/new-customer-link';
@@ -342,11 +342,25 @@ it('W3 retries after an edit opened during the customer read ends without a writ
 		return request(input);
 	});
 	await clearer.start();
+	expect(editStarts.observed).toBe(false);
 	expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
 	gate.resolve();
 	await saving;
 	await settle();
 	expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.billing.email');
+});
+
+it('W6 a customer with an open edit is not read from the server', async () => {
+	const doc = await db.collections.customers.insert(order);
+	const request = jest.spyOn(engine, 'require');
+	const gate = Promise.withResolvers<void>();
+	const saving = whileEditing('first', () => gate.promise);
+	await clearer.start();
+	expect(request).not.toHaveBeenCalled();
+	expect(await unread()).toEqual([]);
+	expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
+	gate.resolve();
+	await saving;
 });
 
 it('W4 removes failed edits and keeps each overlapping edit marked until it ends', async () => {
@@ -452,6 +466,25 @@ it('X2 a record skipped by the modifier keeps its store copy', async () => {
 		expect(doc.toJSON().payload).toEqual(uuid === skipped ? changed : clean);
 		expect(row.toJSON().conflictDocument).toEqual(uuid === skipped ? contacts : clean);
 	}
+});
+
+it('X3 a held record with nothing left to clean loses the store copy', async () => {
+	await db.collections.customers.insert({
+		...order,
+		payload: {},
+		local: { dirty: true, pendingMutationIds: ['edit', 'gone'] },
+	});
+	await addUnreadCustomers(storeDB, scopeId, ['first']);
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		collectionName: 'customers',
+		operation: 'delete',
+		status: 'conflicted',
+		payload: {},
+		conflictDocument: contacts,
+	});
+	await clearer.start();
+	expect(row.getLatest().toJSON().conflictDocument).toEqual({ billing: {}, shipping: {} });
 });
 
 it.each(['pending', 'conflicted'])('Y1 keeps an empty email in a %s edit', async (status) => {
