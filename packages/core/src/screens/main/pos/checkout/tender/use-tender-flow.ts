@@ -122,6 +122,7 @@ import {
 	initTenderState,
 	planLegs,
 	type TenderFlowAction,
+	type TenderPlan,
 	tenderReducer,
 	type TenderState,
 } from './tender-state';
@@ -699,16 +700,20 @@ export function useTenderFlow(
 	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
 	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
 	 * share or pick the cashier entered is theirs: an outside landing re-plans only if the entry is
-	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166).
+	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166): still
+	 * mounted, and under the plan its split commands were made with.
 	 */
 	const seenLive = React.useRef(liveRows);
-	const entryNow = React.useRef({ state, picked });
+	const entryNow = React.useRef({ state, picked, mounted: true });
 	React.useLayoutEffect(() => {
-		entryNow.current = { state, picked };
+		entryNow.current = { state, picked, mounted: true };
+		return () => void (entryNow.current.mounted = false);
 	});
-	const untouchedEntry = React.useCallback(() => {
-		const { state: entry, picked: picks } = entryNow.current;
+	const untouchedEntry = React.useCallback((plan: TenderPlan | null) => {
+		const { state: entry, picked: picks, mounted } = entryNow.current;
 		return (
+			mounted &&
+			entry.plan === plan &&
 			!entry.entryDirty &&
 			entry.extraMinor === null &&
 			entry.entryMode === 'money' &&
@@ -731,7 +736,10 @@ export function useTenderFlow(
 				row.capture_mode === 'manual' &&
 				!before.some(({ id }) => id === row.id)
 		);
-		const untouched = untouchedEntry();
+		// The plan `splitting` was made with (this commit's state): a re-plan writes it.
+		const { plan } = entryNow.current.state;
+		const replans = () => untouchedEntry(plan);
+		const untouched = replans();
 		if (voided.length === 0 && added.length === 0) return;
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
@@ -740,8 +748,8 @@ export function useTenderFlow(
 					recordLedger(order, changes)
 				).catch(() => undefined);
 			if (!untouched) return;
-			for (const { id } of voided) await splitting.legVoided(id, untouchedEntry);
-			if (!untouchedEntry()) return;
+			for (const { id } of voided) await splitting.legVoided(id, replans);
+			if (!replans()) return;
 			// Each as it stands now: one voided while the sweep ran is not counted (Codex on #4166).
 			const now = readLedger(order.getLatest().payload.meta_data);
 			for (const { id } of added) {

@@ -2648,6 +2648,59 @@ describe('useTenderFlow', () => {
 			expect(result.current.figures.pickedMinor).toBe(450);
 		});
 
+		// Codex and CodeRabbit on #4166: a split chosen while an outside void is swept is the cashier's.
+		it('a split chosen while an outside void is swept is kept', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			const four = payment({ id: 'a', amount: '4.00', tendered: null });
+			const other = payment({ id: 'b', amount: '4.00', tendered: null });
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [four]) };
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				mockPayload = {
+					...mockPayload,
+					meta_data: withLedger([], [{ ...four, status: 'voided' as const }, other]),
+				};
+				rerender();
+			});
+			const plan = { kind: 'even' as const, ways: 2, from: 2 };
+			act(() => result.current.commands.dispatch({ type: 'set-plan', plan, balanceMinor: 1400 }));
+			expect(result.current.state.entryMinor).toBe(700);
+			await act(async () => release(new Set()));
+			expect(result.current.state.entryMinor).toBe(700);
+			expect(getCheckoutModeSnapshot().tenderPlans.get(order.uuid)).toEqual(plan);
+		});
+
+		// CodeRabbit on #4166: a closed tender's re-plan must not reach the checkout reopened after it.
+		it('a tender closed while an outside void is swept leaves the reopened checkout alone', async () => {
+			const { readJournaledRecordIds } = jest.requireMock('@wcpos/query/store-local');
+			let release!: (ids: Set<string>) => void;
+			readJournaledRecordIds.mockImplementationOnce(
+				() => new Promise<Set<string>>((resolve) => (release = resolve))
+			);
+			mockPayload = {
+				id: 42,
+				total: '18.00',
+				meta_data: withLedger([], [leg]),
+				line_items: [{ id: 1, name: 'Lemonade', quantity: 4, total: '18.00' }],
+			};
+			const closed = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => closed.result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				closed.rerender();
+			});
+			closed.unmount();
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.dispatch({ type: 'pick-units', lineId: 1, units: 1 }));
+			await act(async () => release(new Set()));
+			expect(result.current.figures.pickedMinor).toBe(450);
+		});
+
 		// CodeRabbit on #4166: a percent share or "+ amount" is an entry the cashier made.
 		it.each([
 			[
