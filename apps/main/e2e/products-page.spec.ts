@@ -477,7 +477,7 @@ test.describe('Products Page (Pro)', () => {
 		request,
 		storeAuthorization,
 	}, testInfo) => {
-		const productsRoute = '**/wcpos/v2/products*';
+		const productsRoute = (url: URL) => isWcposRestRoute(url.href, '/wcpos/v2/products');
 		let poisonedProducts = 0;
 		const poisonLowStockAmount = async (route: Route) => {
 			try {
