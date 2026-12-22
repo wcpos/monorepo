@@ -38,7 +38,7 @@
   },
   "peerDependencies": {
     "rxdb": "17.6.0",
-    "rxdb-premium": "17.6.0"
+    "rxdb-premium": "17.7.2"
   },
   "peerDependenciesMeta": {
     "rxdb-premium": { "optional": true }
@@ -46,7 +46,7 @@
   "devDependencies": {
     "@wcpos/utils": "workspace:*",
     "rxdb": "17.6.0",
-    "rxdb-premium": "17.6.0",
+    "rxdb-premium": "17.7.2",
     "vitest": "^5.1.0"
   }
 }
