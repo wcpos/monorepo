@@ -5,6 +5,7 @@ import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import type { CoverageOutcome } from '@wcpos/sync-engine';
 
+import { recordCustomerLink } from '../src/store-local/new-customer-link';
 import { addUnreadCustomers, readUnreadCustomers } from '../src/store-local/withheld-marks';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '../src/testing';
 import { createContactClearer } from '../src/withheld-contacts';
@@ -234,6 +235,33 @@ it('U9 removing a row during its clean does not fail the pass', async () => {
 	}, false);
 	await expect(clearer.start()).resolves.toBeUndefined();
 	expect(await queue.find().exec()).toHaveLength(0);
+});
+
+it('U10 a linked order with an unsent edit keeps every contact detail', async () => {
+	await recordCustomerLink(storeDB, 'first', {
+		customerUuid: 'customer',
+		scopeId,
+		identity: { first_name: '', last_name: '', email: billing.email },
+		at: edit.queuedAt,
+	});
+	const doc = await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const payload = { billing, meta_data: [index] };
+	const row = await db.collections.recordMutations.insert({ ...edit, payload });
+	await clearer.start();
+	expect(await read()).toEqual(doc.toJSON());
+	expect(row.getLatest().toJSON().payload).toEqual(payload);
+});
+
+it('U11 a superseded edit keeps its payload', async () => {
+	await db.collections.orders.insert({ ...order, payload: {}, local });
+	const payload = { meta_data: [index, otherMeta] };
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		supersededBy: 'next',
+		payload,
+	});
+	await clearer.start();
+	expect(row.getLatest().toJSON().payload).toEqual(payload);
 });
 
 it.each([
