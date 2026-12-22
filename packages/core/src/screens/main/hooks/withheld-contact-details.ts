@@ -43,11 +43,13 @@ export function dropWithheldBlanks<T extends Plain>(payload: T, carried?: Contac
 /**
  * The order at the store or a write on its way there may hold another customer's value.
  * Leaving the key out would keep that value.
+ * The shipping phone is left alone because the copy never writes it from a customer record.
  */
 export function blankLeftOut(address: Contact, order: Contact, customer: Contact) {
 	const result = { billing: { ...address.billing }, shipping: { ...address.shipping } };
 	for (const side of ['billing', 'shipping'] as const) {
 		for (const key of side === 'billing' ? WITHHELD_BILLING_KEYS : WITHHELD_SHIPPING_KEYS) {
+			if (side === 'shipping' && key === 'phone') continue;
 			if (key in result[side] || key in (customer[side] ?? {})) continue;
 			if (order.id || key in (order[side] ?? {})) result[side][key] = '';
 		}

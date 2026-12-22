@@ -129,13 +129,14 @@ describe('dropWithheldBlanks', () => {
 });
 
 describe('blankLeftOut', () => {
-	it('clears a missing shipping phone on a stored order without changing its inputs', () => {
+	it('leaves a missing shipping phone out on a stored order and clears the other shipping keys, without changing its inputs', () => {
 		const address = { billing: { phone: '123' }, shipping: {} };
 		const order = { id: 99, customer_id: 42, shipping: { phone: '456' } };
 		const customer = { id: 7, shipping: {} };
 		const snapshot = JSON.parse(JSON.stringify({ address, order, customer }));
 		const result = blankLeftOut(address, order, customer);
-		expect(result.shipping).toHaveProperty('phone', '');
+		expect(result.shipping).not.toHaveProperty('phone');
+		expect(result.shipping).toStrictEqual({ company: '', address_1: '', address_2: '' });
 		expect(result.billing).toHaveProperty('phone', '123');
 		expect({ address, order, customer }).toStrictEqual(snapshot);
 	});
@@ -147,9 +148,9 @@ describe('blankLeftOut', () => {
 	});
 
 	it('writes blanks for empty strings and whitespace on an unsent order', () => {
-		const order = { billing: { phone: '  ' }, shipping: { phone: '' } };
+		const order = { billing: { phone: '  ' }, shipping: { company: '', phone: '' } };
 		const result = blankLeftOut({ billing: {}, shipping: {} }, order, { id: 7 });
-		expect(result).toStrictEqual({ billing: { phone: '' }, shipping: { phone: '' } });
+		expect(result).toStrictEqual({ billing: { phone: '' }, shipping: { company: '' } });
 	});
 
 	it('adds no blank for a missing key on an unsent order', () => {

@@ -642,11 +642,13 @@ describe('a customer whose record carries no contact details (#4255)', () => {
 		for (const key of WITHHELD_SHIPPING_KEYS) expect(Object.keys(data.shipping)).not.toContain(key);
 	}
 
-	function expectBlank(data: Write) {
+	function expectBlank(data: Write, target: 'order' | 'customer' = 'order') {
 		for (const key of WITHHELD_BILLING_KEYS) expect(data.billing[key]).toBe('');
 		for (const key of WITHHELD_SHIPPING_KEYS) {
 			if (key !== 'phone') expect(data.shipping[key]).toBe('');
 		}
+		if (target === 'customer') expect(data.shipping.phone).toBe('');
+		else expect(Object.keys(data.shipping)).not.toContain('phone');
 	}
 
 	function openAda(id: number | undefined) {
@@ -721,7 +723,7 @@ describe('a customer whose record carries no contact details (#4255)', () => {
 		const { phone: _phone, ...shipping } = BLANK.shipping;
 		expect(order.billing).toEqual(BLANK.billing);
 		expect(order.shipping).toEqual(shipping);
-		expectBlank(await updateToo(BLANK));
+		expectBlank(await updateToo(BLANK), 'customer');
 	});
 
 	it.each([
