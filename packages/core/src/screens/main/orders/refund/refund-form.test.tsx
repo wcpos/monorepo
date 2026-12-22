@@ -1236,6 +1236,34 @@ describe('RefundOrderForm', () => {
 				}
 			);
 
+			it('the last unit of a line refunded unit by unit returns the cent the others left', async () => {
+				// Two earlier refunds of one unit each, as the store holds them: 3.34 + 3.34 of 10.03.
+				const unit = (id: number) => ({
+					id,
+					total: '-3.34',
+					line_items: [
+						{
+							id: 500 + id,
+							quantity: -1,
+							total: '-3.34',
+							taxes: [],
+							meta_data: [{ key: '_refunded_item_id', value: '81' }],
+						},
+					],
+				});
+				history([unit(7), unit(8)]);
+				render(
+					<RefundOrderForm
+						order={sale('10.03', [{ ...line(81, '10.03'), quantity: 3 }], [], {
+							refunds: [unit(7), unit(8)].map(({ id, total }) => ({ id, total })),
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€3.35');
+				await refunds('3.35', [posted(81, '3.35')]);
+			});
+
 			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
 				// prettier-ignore
 				const leg = (id: string, method_id: string, kind: string, amount: string) => ({

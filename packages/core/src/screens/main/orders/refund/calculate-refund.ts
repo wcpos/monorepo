@@ -8,6 +8,10 @@ interface LineItemInput {
 	taxes: { id: number; total: string }[];
 	refundQty: number;
 	dp?: number;
+	/** The sold line's id, its quantity not yet refunded, and the store's refunds naming it. */
+	id?: number;
+	remainingQuantity?: number;
+	refunds?: RefundLike[] | null;
 }
 
 type RefundLineItemLike = {
@@ -15,6 +19,7 @@ type RefundLineItemLike = {
 	item_id?: number;
 	quantity?: number | string;
 	total?: string;
+	taxes?: { id?: number; total?: string }[];
 	meta_data?: { key?: string; value?: unknown }[];
 };
 
@@ -29,9 +34,48 @@ export interface LineItemRefund {
 }
 
 /**
- * Calculate proportional refund amounts for a line item based on refund quantity.
+ * Calculate proportional refund amounts for a line item based on refund quantity. The line's last
+ * units take what the store has not yet refunded on it, total and each tax, so refunding unit by
+ * unit returns the line exactly; only while that differs from the rounded share by the rounding of
+ * the earlier refunds (half a minor unit each, and this share's own), so an earlier refund of the
+ * line for another amount, or a quantity returned with no money, keeps the share.
  */
 export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
+	const share = calculateLineItemShare(input);
+	const { id, remainingQuantity, refunds, total, taxes, refundQty, dp = 2 } = input;
+	if (id === undefined || !remainingQuantity || refundQty < remainingQuantity) return share;
+	const lines = (refunds || [])
+		.flatMap((refund) => (Array.isArray(refund.line_items) ? refund.line_items : []))
+		.filter((line) => getRefundLineOriginalId(line) === id);
+	// WooCommerce stores a refund line's total and taxes negative, so adding them leaves what is left.
+	const left = (
+		sold: string,
+		refunded: (line: RefundLineItemLike) => string | undefined,
+		shared: string
+	) => {
+		const leftMinor = lines.reduce(
+			(sum, line) => sum + toMinor(refunded(line), dp),
+			toMinor(sold, dp)
+		);
+		const gapMinor = leftMinor - toMinor(shared, dp);
+		return lines.length && Math.abs(gapMinor) * 2 <= lines.length + 1
+			? fromMinor(leftMinor, dp)
+			: shared;
+	};
+	return {
+		refund_total: left(total, (line) => line.total, share.refund_total),
+		refund_tax: taxes.map((tax, index) => ({
+			id: tax.id,
+			refund_total: left(
+				tax.total,
+				(line) => line.taxes?.find((lineTax) => lineTax.id === tax.id)?.total,
+				share.refund_tax[index].refund_total
+			),
+		})),
+	};
+}
+
+function calculateLineItemShare(input: LineItemInput): LineItemRefund {
 	const { quantity, total, taxes, refundQty, dp = 2 } = input;
 
 	const zeroPad = (0).toFixed(dp);

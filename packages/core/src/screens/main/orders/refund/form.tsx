@@ -481,9 +481,12 @@ export function RefundOrderForm({ order }: Props) {
 				taxes: item.taxes,
 				refundQty: item.refund_qty,
 				dp,
+				id: item.id,
+				remainingQuantity: item.remaining_quantity,
+				refunds: refundDetails,
 			})
 		);
-	}, [watchedLineItems, dp]);
+	}, [watchedLineItems, dp, refundDetails]);
 
 	const { amount: refundTotal } = computeRefundAmount({
 		lineItems: watchedLineItems,
@@ -562,6 +565,9 @@ export function RefundOrderForm({ order }: Props) {
 					taxes: item.taxes,
 					refundQty: item.refund_qty,
 					dp,
+					id: item.id,
+					remainingQuantity: item.remaining_quantity,
+					refunds: refundDetails,
 				})
 			);
 
@@ -676,6 +682,7 @@ export function RefundOrderForm({ order }: Props) {
 		dp,
 		format,
 		maxRefundable,
+		refundDetails,
 		roundingFee,
 		roundingFeeId,
 	]);
