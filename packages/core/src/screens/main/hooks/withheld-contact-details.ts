@@ -13,7 +13,7 @@ const isBlank = (value: unknown) =>
 	value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 
 type Plain = Record<string, unknown>;
-type Contact = { id?: number; customer_id?: number; billing?: Plain; shipping?: Plain };
+type Contact = { id?: number; billing?: Plain; shipping?: Plain };
 
 function withoutBlanks(source: Plain, keys: readonly string[], carried?: unknown) {
 	if (isObject(carried)) keys = keys.filter((key) => !(key in carried));
@@ -40,14 +40,16 @@ export function dropWithheldBlanks<T extends Plain>(payload: T, carried?: Contac
 	return result as T;
 }
 
-/** A stored order may still hold the previous customer's value when the till lacks the key. Omitting the key leaves that value there. */
+/**
+ * The order at the store or a write on its way there may hold another customer's value.
+ * Leaving the key out would keep that value.
+ */
 export function blankLeftOut(address: Contact, order: Contact, customer: Contact) {
-	if (customer.id && customer.id === order.customer_id) return address;
 	const result = { billing: { ...address.billing }, shipping: { ...address.shipping } };
 	for (const side of ['billing', 'shipping'] as const) {
 		for (const key of side === 'billing' ? WITHHELD_BILLING_KEYS : WITHHELD_SHIPPING_KEYS) {
 			if (key in result[side] || key in (customer[side] ?? {})) continue;
-			if (order.id || !isBlank(order[side]?.[key])) result[side][key] = '';
+			if (order.id || key in (order[side] ?? {})) result[side][key] = '';
 		}
 	}
 	return result;

@@ -708,11 +708,11 @@ describe('a customer whose record carries no contact details (#4255)', () => {
 		expectNoContactKeys(await updateToo(BARE));
 	});
 
-	it('T5 picking the same bare customer again on their own order leaves contact keys out', async () => {
+	it('T5 picking the same bare customer again on their own stored order clears an address typed on it', async () => {
 		orderId = 99;
 		currentOrder.customer_id$.next(7);
-		open({ billing: BARE.billing, shipping: BARE.shipping });
-		expectNoContactKeys(await pick(BARE));
+		open({ billing: ADA_BILLING, shipping: ADA_SHIPPING });
+		expectBlank(await pick(BARE));
 	});
 
 	it.each([undefined, 99])('T6 keeps explicit blanks on order %s and the customer', async (id) => {
@@ -762,6 +762,18 @@ describe('a customer whose record carries no contact details (#4255)', () => {
 		};
 		expectBlank(await pick(BARE));
 	});
+
+	it.each([BARE, { ...BARE, id: 8 }])(
+		'T11 keeps blanks on an unsent order when the second pick is bare customer $id',
+		async (customer) => {
+			openAda(undefined);
+			const { billing, shipping } = await pick(BARE);
+			currentOrder.customer_id$.next(7);
+			open({ billing, shipping });
+			localPatch.mockClear();
+			expectBlank(await pick(customer));
+		}
+	);
 });
 
 jest.mock('../hooks/use-cart-config', () => jest.requireActual('../../../../../jest/cart-write'));

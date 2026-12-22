@@ -146,9 +146,21 @@ describe('blankLeftOut', () => {
 		expect(result.shipping).not.toHaveProperty('phone');
 	});
 
-	it('adds no blank for whitespace or missing values on an unsent order', () => {
-		const order = { billing: { phone: '  ' }, shipping: {} };
+	it('writes blanks for empty strings and whitespace on an unsent order', () => {
+		const order = { billing: { phone: '  ' }, shipping: { phone: '' } };
+		const result = blankLeftOut({ billing: {}, shipping: {} }, order, { id: 7 });
+		expect(result).toStrictEqual({ billing: { phone: '' }, shipping: { phone: '' } });
+	});
+
+	it('adds no blank for a missing key on an unsent order', () => {
+		const order = { billing: {}, shipping: {} };
 		const result = blankLeftOut({ billing: {}, shipping: {} }, order, { id: 7 });
 		expect(result).toStrictEqual({ billing: {}, shipping: {} });
+	});
+
+	it('writes a blank when the stored order belongs to the same customer', () => {
+		const order = { id: 99, customer_id: 7, billing: { phone: '123' } };
+		const result = blankLeftOut({ billing: {}, shipping: {} }, order, { id: 7 });
+		expect(result.billing).toHaveProperty('phone', '');
 	});
 });
