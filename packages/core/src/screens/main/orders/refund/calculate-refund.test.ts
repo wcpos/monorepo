@@ -361,6 +361,40 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
 	});
 
+	it('the remainders give way to the shares when a custom amount already returned the cent', () => {
+		const unit = (id: number) => ({
+			total: '-3.34',
+			line_items: [
+				{
+					id,
+					quantity: -1,
+					total: '-3.34',
+					taxes: [],
+					meta_data: [{ key: '_refunded_item_id', value: '81' }],
+				},
+			],
+		});
+		const last = (refunds: { total: string; line_items: object[] }[]) =>
+			refundCalc.calculateLineItemRefunds(
+				[
+					{
+						quantity: 3,
+						total: '10.03',
+						taxes: [],
+						refundQty: 1,
+						id: 81,
+						remainingQuantity: 1,
+						refunds,
+					},
+				],
+				computeMaxRefundable('10.03', refunds),
+				2
+			)[0].refund_total;
+		expect(last([unit(500), unit(501)])).toBe('3.35');
+		// 0.01 refunded by amount alone leaves 3.34: the share, which fits, as before.
+		expect(last([unit(500), unit(501), { total: '-0.01', line_items: [] }])).toBe('3.34');
+	});
+
 	it('a line sold for a negative total keeps its share on the last unit, as before', () => {
 		const runs = refundInSteps({ quantity: 3, total: '-10.03', taxes: [] }, [1, 1, 1]);
 		const share = calculateLineItemRefund({

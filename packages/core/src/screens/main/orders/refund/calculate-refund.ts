@@ -84,6 +84,24 @@ export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
 	};
 }
 
+/**
+ * Every line's refund. The last units' remainders are used only while together they fit what is
+ * still refundable: money refunded by amount alone (a custom amount) can already have returned part
+ * of a line's remainder, and then the rounded shares, which the form allowed before, are used.
+ */
+export function calculateLineItemRefunds(
+	items: LineItemInput[],
+	maxRefundable: number,
+	dp = 2
+): LineItemRefund[] {
+	const fits = (lineItemRefunds: LineItemRefund[]) =>
+		toMinor(calculateRefundTotal({ lineItemRefunds, customAmount: '', dp }), dp) <=
+		toMinor(maxRefundable, dp);
+	const remainders = items.map(calculateLineItemRefund);
+	const shares = items.map(calculateLineItemShare);
+	return !fits(remainders) && fits(shares) ? shares : remainders;
+}
+
 function calculateLineItemShare(input: LineItemInput): LineItemRefund {
 	const { quantity, total, taxes, refundQty, dp = 2 } = input;
 

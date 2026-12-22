@@ -1236,7 +1236,15 @@ describe('RefundOrderForm', () => {
 				}
 			);
 
-			it('the last unit of a line refunded unit by unit returns the cent the others left', async () => {
+			it.each([
+				['returns the cent the others left', [], '3.35'],
+				// The cent already returned by a custom amount: the share, which fits, as before.
+				[
+					'keeps its share once a custom amount returned the cent',
+					[{ id: 9, total: '-0.01', line_items: [] }],
+					'3.34',
+				],
+			])('the last unit of a line refunded unit by unit %s', async (_, byAmount, amount) => {
 				// Two earlier refunds of one unit each, as the store holds them: 3.34 + 3.34 of 10.03.
 				const unit = (id: number) => ({
 					id,
@@ -1251,17 +1259,18 @@ describe('RefundOrderForm', () => {
 						},
 					],
 				});
-				history([unit(7), unit(8)]);
+				const earlier = [unit(7), unit(8), ...byAmount];
+				history(earlier);
 				render(
 					<RefundOrderForm
 						order={sale('10.03', [{ ...line(81, '10.03'), quantity: 3 }], [], {
-							refunds: [unit(7), unit(8)].map(({ id, total }) => ({ id, total })),
+							refunds: earlier.map(({ id, total }) => ({ id, total })),
 						})}
 					/>
 				);
 				await select(0);
-				await labelReads('orders.submit_refund_cash:€3.35');
-				await refunds('3.35', [posted(81, '3.35')]);
+				await labelReads(`orders.submit_refund_cash:€${amount}`);
+				await refunds(amount, [posted(81, amount)]);
 			});
 
 			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {

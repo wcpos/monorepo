@@ -40,6 +40,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import {
 	calculateLineItemRefund,
+	calculateLineItemRefunds,
 	computeMaxRefundable,
 	computeRefundAmount,
 	computeRemainingFeeTotal,
@@ -474,8 +475,8 @@ export function RefundOrderForm({ order }: Props) {
 		name: 'refund_destination',
 	});
 	const lineItemRefunds = React.useMemo(() => {
-		return watchedLineItems.map((item) =>
-			calculateLineItemRefund({
+		return calculateLineItemRefunds(
+			watchedLineItems.map((item) => ({
 				quantity: item.quantity,
 				total: item.total,
 				taxes: item.taxes,
@@ -484,9 +485,11 @@ export function RefundOrderForm({ order }: Props) {
 				id: item.id,
 				remainingQuantity: item.remaining_quantity,
 				refunds: refundDetails,
-			})
+			})),
+			maxRefundable,
+			dp
 		);
-	}, [watchedLineItems, dp, refundDetails]);
+	}, [watchedLineItems, dp, refundDetails, maxRefundable]);
 
 	const { amount: refundTotal } = computeRefundAmount({
 		lineItems: watchedLineItems,
@@ -558,8 +561,8 @@ export function RefundOrderForm({ order }: Props) {
 		let freshRefundTotal = '';
 
 		try {
-			const freshLineItemRefunds = values.line_items.map((item) =>
-				calculateLineItemRefund({
+			const freshLineItemRefunds = calculateLineItemRefunds(
+				values.line_items.map((item) => ({
 					quantity: item.quantity,
 					total: item.total,
 					taxes: item.taxes,
@@ -568,7 +571,9 @@ export function RefundOrderForm({ order }: Props) {
 					id: item.id,
 					remainingQuantity: item.remaining_quantity,
 					refunds: refundDetails,
-				})
+				})),
+				maxRefundable,
+				dp
 			);
 
 			const fresh = computeRefundAmount({
