@@ -282,6 +282,47 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 		}
 	});
 
+	it('one earlier amount off its share keeps the share for the whole line, total and tax', () => {
+		const line = { quantity: 3, total: '10.03', taxes: [{ id: 1, total: '1.00' }], refundQty: 1 };
+		const unit = (id: number, total: string, tax: string) => ({
+			line_items: [
+				{
+					id,
+					quantity: -1,
+					total,
+					taxes: [{ id: 1, total: tax }],
+					meta_data: [{ key: '_refunded_item_id', value: '81' }],
+				},
+			],
+		});
+		// The total matches its share but the tax does not, and the other way round.
+		for (const [total, tax] of [
+			['-3.34', '0.00'],
+			['-3.00', '-0.33'],
+		]) {
+			const refunds = [unit(500, total, tax), unit(501, total, tax)];
+			expect(calculateLineItemRefund({ ...line, id: 81, remainingQuantity: 1, refunds })).toEqual({
+				refund_total: '3.34',
+				refund_tax: [{ id: 1, refund_total: '0.33' }],
+			});
+		}
+	});
+
+	it('earlier refunds with no recorded total keep the share, even where the share is zero', () => {
+		const line = { quantity: 3, total: '0.01', taxes: [], refundQty: 1 };
+		const unit = (id: number) => ({
+			line_items: [{ id, quantity: -1, meta_data: [{ key: '_refunded_item_id', value: '81' }] }],
+		});
+		expect(
+			calculateLineItemRefund({
+				...line,
+				id: 81,
+				remainingQuantity: 1,
+				refunds: [unit(500), unit(501)],
+			}).refund_total
+		).toBe('0.00');
+	});
+
 	it('a cent-sized line refunded unit by unit returns its cent on the last unit', () => {
 		const runs = refundInSteps({ quantity: 3, total: '0.01', taxes: [] }, [1, 1, 1]);
 		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.00', '0.00', '0.01']);
