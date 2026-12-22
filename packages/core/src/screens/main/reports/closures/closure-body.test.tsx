@@ -423,6 +423,47 @@ it.each([
 	expect(screen.queryByTestId('closure-carried-badge')).toBeNull();
 });
 
+it('V1: shows the completed sale, items, discount and average in the session band', () => {
+	const closed = {
+		...row,
+		period_sales_total: '0.5000',
+		breakdowns: {
+			transaction_count: 0,
+			items_sold: '0',
+			discounts: { count: 0, amount: '0.0000' },
+			average_sale: '0.0000',
+			tax_rates: {},
+		},
+	};
+	const figures = {
+		expected_delta: { cash: '0.5900' },
+		sales_delta: '0.5900',
+		sale_facts: {
+			transaction_count: 1,
+			items_sold: '1',
+			discounts: { count: 1, amount: '0.2500' },
+			tax_rates: {
+				'1': { rate: 1, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+			},
+		},
+	};
+	const corrections: Correction[] = [{ ...correction, type: 'late_sale', figures }];
+	render(
+		<ClosureBody
+			row={closed}
+			doc={doc}
+			{...deriveSettled(closed, corrections)}
+			corrections={corrections}
+			blind={false}
+			context={context}
+		/>
+	);
+	expect(screen.getByText('Sales').nextElementSibling?.textContent).toBe('1 · $1.09');
+	expect(screen.getByText('Items sold').nextElementSibling?.textContent).toBe('1');
+	expect(screen.getByText('Discounts').nextElementSibling?.textContent).toBe('1 · $0.25');
+	expect(screen.getByText('Average sale').nextElementSibling?.textContent).toBe('$1.09');
+});
+
 it.each([false, true])('renders closure counters and note only when present: %s', (present) => {
 	const enriched = {
 		...row,

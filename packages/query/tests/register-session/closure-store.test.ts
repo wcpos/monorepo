@@ -328,6 +328,7 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.breakdowns.items_sold).toBe(facts.items_sold);
 		expect(row.breakdowns.discounts).toEqual(facts.discounts);
 		expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
+		expect(row.breakdowns.counted_sales).toHaveLength(facts.transaction_count);
 	}
 
 	it('S1: a part-paid order contributes only the captured cash', async () => {
@@ -338,6 +339,7 @@ describe('sale facts start at completion (#4258)', () => {
 			orders: [partial(input.session.id)],
 		});
 		expectFigures(row, '0.5000', noSale);
+		expect(row.breakdowns.counted_sales).toEqual([]);
 		expect(row.breakdowns.average_sale).toBe('0.0000');
 		expect(row.till_expected.cash).toBe('100.5000');
 	});
@@ -429,7 +431,32 @@ describe('sale facts start at completion (#4258)', () => {
 			{ key: '_wcpos_completions', value: [{ session }, { session }] },
 		];
 		const orders = [{ uuid: 'reopened', payload: { ...goods, status: 'completed', meta_data } }];
-		expectFigures(await writeClosure({ ...input, orders }), '1.0900', sold);
+		const row = await writeClosure({ ...input, orders });
+		expectFigures(row, '1.0900', sold);
+		expect(row.breakdowns.counted_sales).toEqual([{ order_uuid: 'reopened', count: 2 }]);
+	});
+
+	it('counts a paid sale without history once and excludes a sale completed again elsewhere', async () => {
+		const first = await seed();
+		const payload = { ...goods, status: 'completed' };
+		const meta_data = [payments(cash(first.session.id, '1.09'))];
+		const orders = [{ uuid: 'paid', payload: { ...payload, meta_data } }];
+		const paid = await writeClosure({ ...first, orders });
+		expect(paid.breakdowns.counted_sales).toEqual([{ order_uuid: 'paid', count: 1 }]);
+
+		const second = await seed();
+		const session = second.session.id;
+		const history = { key: '_wcpos_completions', value: [{ session }, { session: 'other' }] };
+		const moved = await writeClosure({
+			...second,
+			orders: [
+				{
+					uuid: 'moved',
+					payload: { ...payload, meta_data: [payments(cash(session, '1.09')), history] },
+				},
+			],
+		});
+		expect(moved.breakdowns.counted_sales).toEqual([]);
 	});
 
 	it('a sale completed again here without a payment adds only its facts', async () => {
@@ -489,6 +516,10 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.unsynced_count).toBe(1);
 		expect(row.unsynced_total).toBe('0.0000');
 		expect(row.breakdowns.transaction_count).toBe(2);
+		expect(row.breakdowns.counted_sales).toEqual([
+			{ order_uuid: 'again', count: 1 },
+			{ order_uuid: 'here', count: 1 },
+		]);
 		expect(row.breakdowns.items_sold).toBe('2');
 		expect(row.breakdowns.tax_rates).toEqual({
 			'1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' },

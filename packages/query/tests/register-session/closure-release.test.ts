@@ -279,6 +279,7 @@ function expectFigures(row: Awaited<ReturnType<typeof stored>>, figures: typeof 
 		transaction_count,
 		released,
 	}).toEqual(figures);
+	expect(breakdowns.counted_sales).toHaveLength(figures.transaction_count);
 	expect(till_expected.cash).toBe(figures.cash);
 	expect(breakdowns).not.toHaveProperty('incomplete');
 }
@@ -377,7 +378,14 @@ it('5. Two orders, one unresolved', async () => {
 	);
 	answers['sessions/s1'] = { order_ids: [102], ledger_row_ids: ['cash-2'] };
 	await close();
-	expectFigures(await release(), {
+	const before = await stored();
+	expect(before.breakdowns.counted_sales).toEqual([
+		{ order_uuid: uuid, count: 1 },
+		{ order_uuid: 'order-102', count: 1 },
+	]);
+	const after = await release();
+	expect(after.breakdowns.counted_sales).toEqual([{ order_uuid: 'order-102', count: 1 }]);
+	expectFigures(after, {
 		payment_methods: { cash: { method: 'cash', name: 'Cash', sales: '2.2000', refunds: '0.0000' } },
 		period_sales_total: '2.2000',
 		cash: '102.2000',

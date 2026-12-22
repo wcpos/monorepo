@@ -1,6 +1,13 @@
 import type { ClosureRow } from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
+type TaxRate = { rate: number; name: string; net: string; tax: string; gross: string };
+type SaleFacts = {
+	transaction_count?: number;
+	items_sold?: string | number;
+	discounts?: { count: number; amount: string };
+	tax_rates?: Record<string, TaxRate>;
+};
 export type Correction = {
 	id: number;
 	type: 'late_sale' | 'late_refund' | 'late_movement' | 'recount';
@@ -12,6 +19,7 @@ export type Correction = {
 		expected_delta?: Record<string, string>;
 		cash_delta?: string;
 		sales_delta?: string;
+		sale_facts?: SaleFacts;
 		refunds_delta?: string;
 		counted?: Record<string, string>;
 		variance?: Record<string, string>;
@@ -26,7 +34,7 @@ export type RecordedFigures = Pick<
 	| 'period_refunds_total'
 	| 'perpetual_sales_total'
 	| 'perpetual_refunds_total'
->;
+> & { breakdowns?: ClosureRow['breakdowns'] & SaleFacts };
 export function deriveSettled(recorded: RecordedFigures, corrections: readonly Correction[]) {
 	const settled = {
 		...recorded,
@@ -36,6 +44,8 @@ export function deriveSettled(recorded: RecordedFigures, corrections: readonly C
 	};
 	const add = (a = '0', b = '0') => fromMinor(toMinor(a, 4) + toMinor(b, 4), 4);
 	const seen = new Set<number>();
+	let sum: RecordedFigures['breakdowns'];
+	const rates = { ...recorded.breakdowns?.tax_rates };
 	for (const correction of [...corrections].sort(
 		(a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id
 	)) {
@@ -62,6 +72,35 @@ export function deriveSettled(recorded: RecordedFigures, corrections: readonly C
 				);
 			}
 		}
+		const facts = f.sale_facts;
+		if (correction.type !== 'late_sale' || !facts || !recorded.breakdowns) continue;
+		sum ??= { ...recorded.breakdowns };
+		if (sum.transaction_count != null) sum.transaction_count += facts.transaction_count ?? 0;
+		if (sum.items_sold != null && facts.items_sold != null)
+			sum.items_sold = add(String(sum.items_sold), String(facts.items_sold)).replace(/\.?0+$/, '');
+		if (sum.discounts && facts.discounts)
+			sum.discounts = {
+				count: sum.discounts.count + facts.discounts.count,
+				amount: add(sum.discounts.amount, facts.discounts.amount),
+			};
+		for (const [id, delta] of Object.entries(facts.tax_rates ?? {})) {
+			const rate = rates[id];
+			rates[id] = { ...(rate ?? delta) };
+			for (const key of ['net', 'tax', 'gross'] as const)
+				rates[id][key] = add(rate?.[key], delta[key]);
+		}
+	}
+	if (sum) {
+		settled.breakdowns = sum;
+		if (sum.tax_rates) {
+			for (const [id, rate] of Object.entries(rates))
+				if (!Number(rate.net) && !Number(rate.tax) && !Number(rate.gross)) delete rates[id];
+			sum.tax_rates = rates;
+		}
+		const count = sum.transaction_count ?? 0;
+		const total = toMinor(settled.period_sales_total, 4);
+		if (sum.average_sale != null)
+			sum.average_sale = fromMinor(count > 0 ? Math.round(total / count) : 0, 4);
 	}
 	if (corrections.length)
 		for (const tender of new Set([

@@ -10,6 +10,7 @@ import {
 	isActiveFeeLine,
 	isActiveLineItem,
 	isActiveShippingLine,
+	readCompletions,
 	readLedger,
 	toMinor,
 } from '@wcpos/order-math';
@@ -49,7 +50,6 @@ import {
 	isSessionSale,
 	isUnsyncedMovement,
 	type ReleasedPayment,
-	saleCount,
 	saleSession,
 	SESSION_SET_ASIDE,
 	unaccepted,
@@ -615,7 +615,7 @@ export async function writeClosure({
 		)
 		.filter((value) => value > 0);
 	const period_sales_total = sum(rows.map((row) => row.amount));
-	const transaction_count = bound.reduce((n, order) => n + saleCount(order.payload, session.id), 0);
+	const transaction_count = completedHere.length;
 	const draft: ClosureRow = {
 		id: session.id,
 		session_id: session.id,
@@ -690,6 +690,10 @@ export async function writeClosure({
 				})
 			),
 			transaction_count,
+			counted_sales: completedHere.map(({ uuid, payload: { meta_data } }) => ({
+				order_uuid: uuid,
+				count: readCompletions(meta_data).filter((c) => c.session === session.id).length || 1,
+			})),
 			discounts: {
 				count: completedHere.reduce(
 					(count, order) =>

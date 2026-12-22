@@ -1,4 +1,9 @@
-import { type Correction, deriveSettled, settledRow } from './settled-figures';
+import {
+	type Correction,
+	deriveSettled,
+	type RecordedFigures,
+	settledRow,
+} from './settled-figures';
 
 const recorded = {
 	expected: { cash: '100.0000', card: '20.0000' },
@@ -160,4 +165,169 @@ it('compares a corrected tender against a null recorded figure set without throw
 		]).touched;
 	}).not.toThrow();
 	expect(touched.has('expected.cash')).toBe(true);
+});
+
+describe('sale facts of a late sale (#4265, #4262)', () => {
+	const sale = { rate: 10, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' };
+	const twice = { ...sale, net: '1.9800', tax: '0.2000', gross: '2.1800' };
+	const empty = { transaction_count: 0, items_sold: '0', tax_rates: {}, average_sale: '0.0000' };
+	const sold = {
+		transaction_count: 1,
+		items_sold: '1',
+		tax_rates: { '1': sale },
+		average_sale: '1.0900',
+	};
+	const partial = { ...recorded, period_sales_total: '0.5000', breakdowns: empty };
+	const paid = { ...recorded, period_sales_total: '1.0900', breakdowns: sold };
+	const balance = { expected_delta: { cash: '0.5900' }, sales_delta: '0.5900' };
+	const storeRate = { ...sale, rate: 1 };
+	const facts = {
+		transaction_count: 1,
+		items_sold: '1',
+		discounts: { count: 0, amount: '0.0000' },
+		tax_rates: { '1': storeRate },
+	};
+	const completionFigures = { ...balance, sale_facts: facts };
+	const completion = correction(1, 'late_sale', completionFigures);
+	const noTenders = {
+		expected_delta: { cash: '0.0000' },
+		sales_delta: '0.0000',
+		refunds_delta: '0.0000',
+		tender_rows: [],
+	};
+	const movedFigures = {
+		...noTenders,
+		sale_facts: {
+			transaction_count: -1,
+			items_sold: '-1',
+			tax_rates: { '1': { ...storeRate, net: '-0.9900', tax: '-0.1000', gross: '-1.0900' } },
+		},
+	};
+	const moved = correction(1, 'late_sale', movedFigures);
+
+	function settle<R extends RecordedFigures>(row: R, ...corrections: Correction[]) {
+		const before = JSON.stringify(row);
+		const { settled, touched } = deriveSettled(row, corrections);
+		expect(JSON.stringify(row)).toBe(before);
+		return { settled: settled as R, touched };
+	}
+
+	it('F1: adds the sale when the balance is paid after closing', () => {
+		const { settled } = settle(partial, completion);
+		expect(settled.period_sales_total).toBe('1.0900');
+		expect(settled.breakdowns).toEqual({ ...sold, tax_rates: { '1': storeRate } });
+	});
+
+	it.each([
+		{ id: 'F2', sales: '0.0000', items: '1', rate: sale, total: '1.0900' },
+		{ id: 'F3', sales: '1.0900', items: '2', rate: twice, total: '2.1800' },
+	])(
+		'$id: counts a sale completed again only in its last closure',
+		({ sales, items, rate, total }) => {
+			const { settled, touched } = settle(paid, moved);
+			expect(settled.period_sales_total).toBe('1.0900');
+			expect(settled.breakdowns).toEqual(empty);
+			expect([...touched]).toEqual([]);
+			const second = {
+				...recorded,
+				period_sales_total: sales,
+				breakdowns: { transaction_count: 1, items_sold: items, tax_rates: { '1': rate } },
+			};
+			const first = settled.breakdowns;
+			const last = second.breakdowns;
+			expect(Number(first.tax_rates?.['1']?.tax ?? 0) + Number(last.tax_rates['1'].tax)).toBe(
+				Number(rate.tax)
+			);
+			expect(Number(first.items_sold) + Number(last.items_sold)).toBe(Number(items));
+			expect(first.transaction_count + last.transaction_count).toBe(1);
+			expect(Number(settled.period_sales_total) + Number(second.period_sales_total)).toBe(
+				Number(total)
+			);
+		}
+	);
+
+	it('F4: leaves every breakdown as recorded for a money-only correction', () => {
+		const { settled } = settle(partial, correction(1, 'late_sale', balance));
+		expect(settled.period_sales_total).toBe('1.0900');
+		expect(settled.breakdowns).toEqual(empty);
+	});
+
+	it('F5: empty tender rows without facts leave the closure unchanged', () => {
+		const { settled } = settle(paid, correction(1, 'late_sale', noTenders));
+		expect(settled).toEqual(paid);
+	});
+
+	it('F6: adds items and tax even when the count delta is zero', () => {
+		const figures = {
+			expected_delta: { cash: '1.0900' },
+			sales_delta: '1.0900',
+			sale_facts: { ...facts, transaction_count: 0 },
+		};
+		const { settled } = settle(paid, correction(1, 'late_sale', figures));
+		expect(settled.period_sales_total).toBe('2.1800');
+		expect(settled.breakdowns).toEqual({
+			transaction_count: 1,
+			items_sold: '2',
+			tax_rates: { '1': twice },
+			average_sale: '2.1800',
+		});
+	});
+
+	it('F7: leaves unrecorded figures absent', () => {
+		const row = { ...recorded, period_sales_total: '0.5000' };
+		const { settled } = settle({ ...row, breakdowns: { transaction_count: 0 } }, completion);
+		expect(settled.period_sales_total).toBe('1.0900');
+		expect(settled.breakdowns).toStrictEqual({ transaction_count: 1 });
+		const bare = settle(row, completion).settled;
+		expect(bare.period_sales_total).toBe('1.0900');
+		expect(bare).not.toHaveProperty('breakdowns');
+	});
+
+	it('F8: applies each discount delta once and keeps the new rate’s name and ID', () => {
+		const discounts = { count: 2, amount: '1.0000' };
+		const other = { rate: 2, name: 'VAT 5%', net: '1.0000', tax: '0.0500', gross: '1.0500' };
+		const added = {
+			sales_delta: '0',
+			sale_facts: { discounts: { count: 1, amount: '0.2500' }, tax_rates: { '2': other } },
+		};
+		const reduced = {
+			sales_delta: '0',
+			sale_facts: { discounts: { count: -1, amount: '-0.1000' } },
+		};
+		const first = correction(1, 'late_sale', added);
+		const second = correction(2, 'late_sale', reduced);
+		const { settled } = settle(
+			{ ...paid, breakdowns: { ...sold, discounts } },
+			first,
+			first,
+			second
+		);
+		expect(settled.period_sales_total).toBe('1.0900');
+		expect(settled.breakdowns).toEqual({
+			...sold,
+			discounts: { count: 2, amount: '1.1500' },
+			tax_rates: { '1': sale, '2': other },
+		});
+	});
+
+	it('F9: settles the sale facts carried by a row', () => {
+		const row = { ...partial, corrections: [completion] };
+		const before = JSON.stringify(row);
+		const settled = settledRow(row);
+		expect(JSON.stringify(row)).toBe(before);
+		expect(settled.period_sales_total).toBe('1.0900');
+		expect(settled.breakdowns).toEqual({ ...sold, tax_rates: { '1': storeRate } });
+	});
+
+	it('F10: adds a sale without tax and keeps the recorded tax', () => {
+		const tax_rates = [] as unknown as Record<string, typeof sale>;
+		const figures = {
+			sales_delta: '1.0900',
+			sale_facts: { transaction_count: 1, items_sold: '1', tax_rates },
+		};
+		const { settled } = settle(paid, correction(1, 'late_sale', figures));
+		expect(settled.breakdowns.transaction_count).toBe(2);
+		expect(settled.breakdowns.items_sold).toBe('2');
+		expect(settled.breakdowns.tax_rates).toEqual(sold.tax_rates);
+	});
 });
