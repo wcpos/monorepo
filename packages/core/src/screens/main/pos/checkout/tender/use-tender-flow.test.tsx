@@ -5550,6 +5550,7 @@ describe('gateway capture mode (contract 1.2)', () => {
 	it.each([
 		{ answer: 'sent then cancelled elsewhere', session: 'session-B' },
 		{ answer: 'refused', session: 'session-B' },
+		{ answer: 'another attempt refused', session: 'session-A' },
 		{ answer: 'unanswered', session: 'session-A' },
 		{ answer: 'record only', session: 'session-A' },
 	])('after Try again ($answer) the press in B uses $session', async ({ answer, session }) => {
@@ -5565,15 +5566,16 @@ describe('gateway capture mode (contract 1.2)', () => {
 					{ kind: 'record', data: { payment: payment(), order: partial } },
 				]);
 			} else {
+				const anotherAttempt = answer === 'another attempt refused';
 				mockRefusedCommand.mockReturnValueOnce({
 					kind: 'submit',
-					target: 'wcpos_email_invoice',
-					body: { attempt_id: attemptId },
+					target: anotherAttempt ? 'another_gateway' : 'wcpos_email_invoice',
+					body: { attempt_id: anotherAttempt ? 'another-attempt' : attemptId },
 				});
 				const conflict = Object.assign(new Error('conflict'), {
 					response: { status: 409, data: { code: 'wcpos_payment_conflict', message: 'Conflict' } },
 				});
-				mockResend.mockRejectedValueOnce(answer === 'refused' ? conflict : down);
+				mockResend.mockRejectedValueOnce(answer === 'refused' || anotherAttempt ? conflict : down);
 			}
 		});
 	});
