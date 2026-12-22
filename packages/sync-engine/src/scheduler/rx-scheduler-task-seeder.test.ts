@@ -370,8 +370,8 @@ describe('seedPersistedSchedulerTasks', () => {
 		{ priority: 1000, raisePriority: true, outcome: 'requeued' },
 		{ priority: 1000, raisePriority: true, outcome: 'skipped' },
 		{ priority: 1000, raisePriority: undefined, outcome: null },
-		{ priority: 600, raisePriority: true, outcome: null },
-		{ priority: 500, raisePriority: true, outcome: null },
+		{ priority: 600, raisePriority: true, outcome: 'raised' },
+		{ priority: 500, raisePriority: true, outcome: 'raised' },
 	] as const)('handles a live claim for %o', async ({ priority, raisePriority, outcome }) => {
 		const existing = state({
 			taskId: 'orders:42',
@@ -397,7 +397,7 @@ describe('seedPersistedSchedulerTasks', () => {
 			expect(repo.raiseRunningOrReseed).toHaveBeenCalledTimes(1);
 			expect(repo.raiseRunningOrReseed).toHaveBeenCalledWith(
 				existing,
-				expect.objectContaining({ status: 'queued', priority: 1000, attempt: 2, ownerId: null })
+				expect.objectContaining({ status: 'queued', priority, attempt: 2, ownerId: null })
 			);
 		} else {
 			expect(repo.raiseRunningOrReseed).not.toHaveBeenCalled();

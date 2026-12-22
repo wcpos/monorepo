@@ -191,7 +191,7 @@ export async function seedPersistedSchedulerTasks(
 					else result.claimLost += 1;
 					continue;
 				}
-				if (input.raisePriority && task.priority > existing.priority) {
+				if (input.raisePriority) {
 					const queued = queuedStateFromTask(task, input.nowMs, existing.attempt);
 					const outcome = await input.repository.raiseRunningOrReseed(existing, queued);
 					result[outcome === 'requeued' ? 'requeued' : 'skippedActive'] += 1;

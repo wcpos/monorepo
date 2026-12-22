@@ -10,6 +10,7 @@ import { schedulerTaskStateSchema } from './scheduler-task-state-schema';
 import { remoteId } from '../testing';
 
 import type { PersistedSchedulerTaskState } from './persisted-scheduler-state';
+import type { PersistedSchedulerTaskRunnerInput } from './rx-scheduler-task-runner';
 
 let db: RxDatabase;
 
@@ -75,19 +76,25 @@ it.each([
 	expect(await ordersAwaitingRepull(db)).toEqual(new Set());
 });
 
-it.each(['succeeds', 'renews and succeeds', 'fails'])(
-	'raises a running fetch until it %s',
-	async (outcome) => {
+it.each([
+	['succeeds', 600],
+	['succeeds', 1000],
+	['renews and succeeds', 600],
+	['fails', 600],
+] as const)(
+	'raises a running fetch until it %s (initial priority %i)',
+	async (outcome, priority) => {
 		await db.addCollections({ schedulerTaskStates: { schema: schedulerTaskStateSchema } });
 		const repository = new RxSchedulerTaskStateRepository(db.collections);
 		const seed = { database: db.collections, remoteIds: [remoteId(42)], completedDedupeForMs: 0 };
-		const { taskIds } = await seedTargetedOrderSchedulerTask({ ...seed, priority: 600 });
+		const { taskIds } = await seedTargetedOrderSchedulerTask({ ...seed, priority });
 		let claimed!: PersistedSchedulerTaskState;
 		let raised!: PersistedSchedulerTaskState;
 		let awaited!: Awaited<ReturnType<typeof ordersAwaitingRepull>>;
 		let renewed: PersistedSchedulerTaskState | undefined;
 		let nowMs = Date.now();
-		const result = await runPersistedSchedulerTasks({
+		let runs = 0;
+		const input: PersistedSchedulerTaskRunnerInput = {
 			repository,
 			ownerId: 'runner',
 			nowMs,
@@ -95,6 +102,9 @@ it.each(['succeeds', 'renews and succeeds', 'fails'])(
 			leaseForMs: outcome === 'renews and succeeds' ? 150 : 30_000,
 			retryAfterMs: 1000,
 			fetcher: async (task) => {
+				runs++;
+				const success = { taskId: task.id, completed: true, requestCount: 1, documentCount: 1 };
+				if (runs > 1) return success;
 				[claimed] = await repository.readForTaskIds(taskIds);
 				await seedTargetedOrderSchedulerTask({
 					...seed,
@@ -113,17 +123,18 @@ it.each(['succeeds', 'renews and succeeds', 'fails'])(
 						return row;
 					});
 				}
-				return { taskId: task.id, completed: true, requestCount: 1, documentCount: 1 };
+				return success;
 			},
-		});
+		};
 
-		expect(claimed).toMatchObject({ status: 'in-flight', priority: 600, ownerId: 'runner' });
-		expect(raised).toEqual({ ...claimed, priority: 1000 });
+		const result = await runPersistedSchedulerTasks(input);
+		expect(claimed).toMatchObject({ status: 'in-flight', priority, ownerId: 'runner' });
+		expect(raised).toEqual({ ...claimed, priority: 1000, rerunRequested: true });
 		expect(awaited).toEqual(new Set(['42']));
 		if (outcome === 'fails') {
 			expect(result).toMatchObject({ failed: 1, failureLost: 0 });
 			const [failed] = await repository.readForTaskIds(taskIds);
-			expect(failed).toMatchObject({ status: 'failed', priority: 1000 });
+			expect(failed).toMatchObject({ status: 'failed', priority: 1000, rerunRequested: true });
 			expect(await ordersAwaitingRepull(db)).toEqual(new Set(['42']));
 			return;
 		}
@@ -131,6 +142,13 @@ it.each(['succeeds', 'renews and succeeds', 'fails'])(
 			expect(renewed).toMatchObject({ status: 'in-flight', priority: 1000 });
 		}
 		expect(result).toMatchObject({ succeeded: 1, completionLost: 0, renewalLost: 0 });
+		const [queued] = await repository.readForTaskIds(taskIds);
+		expect(queued).toMatchObject({ status: 'queued', priority: 1000, rerunRequested: false });
+		expect(await ordersAwaitingRepull(db)).toEqual(new Set(['42']));
+
+		const rerun = await runPersistedSchedulerTasks(input);
+		expect(rerun.succeeded).toBe(1);
+		expect(runs).toBe(2);
 		const [completed] = await repository.readForTaskIds(taskIds);
 		expect(completed).toMatchObject({ status: 'completed', priority: 1000 });
 		expect(await ordersAwaitingRepull(db)).toEqual(new Set());

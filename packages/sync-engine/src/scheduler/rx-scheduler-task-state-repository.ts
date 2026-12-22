@@ -175,6 +175,14 @@ export class RxSchedulerTaskStateRepository {
 		const document = await this.keyed.findDocument(schedulerTaskStateKey(read.taskId));
 		let outcome = 'skipped' as 'raised' | 'requeued' | 'skipped';
 		await document?.incrementalModify?.((row) => {
+			if (row.status === 'in-flight') {
+				outcome = 'raised';
+				return toDocument({
+					...fromDocument(row),
+					priority: Math.max(row.priority, seed.priority),
+					rerunRequested: true,
+				});
+			}
 			const done = row.status === 'completed';
 			outcome = done ? 'requeued' : row.priority < seed.priority ? 'raised' : 'skipped';
 			if (outcome === 'skipped') return row;
