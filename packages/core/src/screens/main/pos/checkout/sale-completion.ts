@@ -4,9 +4,11 @@ import {
 	activeAwaitingCustomer,
 	type AwaitingCustomerStamp,
 	isCompletingStatus,
+	isLivePaymentStatus,
 	type MetaDataEntry,
 	type OrderPaymentSummary,
 	type PaymentRow,
+	readGatewayAttempts,
 	readLedger,
 	takenLegs,
 	toMinor,
@@ -103,13 +105,18 @@ export async function persistSaleProvenance(
 	}
 ): Promise<void> {
 	const latest = input.order.getLatest().payload;
-	// Tender legs already took money in their first session; only unpaid gateways can move.
+	// Unpaid pay-page sales can move sessions. A new tender gateway press can also move
+	// the sale if no leg is live and no attempt is unanswered.
 	if (
 		input.online &&
-		(input.source === 'gateway-contract' || input.source === 'gateway-snapshot') &&
+		(input.source === 'gateway-contract' ||
+			input.source === 'gateway-snapshot' ||
+			(input.source === 'gateway' && readGatewayAttempts(latest.meta_data).unanswered === null)) &&
 		input.sessionId &&
 		!isCompletingStatus(latest.status ?? '') &&
-		!readLedger(latest.meta_data).some((row) => row.status === 'captured')
+		!readLedger(latest.meta_data).some(({ status }) =>
+			input.source === 'gateway' ? isLivePaymentStatus(status) : status === 'captured'
+		)
 	) {
 		// The counter is the order's identity for the day; the session is where the money will land.
 		input = {

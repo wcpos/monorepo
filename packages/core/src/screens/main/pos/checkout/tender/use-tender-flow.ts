@@ -965,12 +965,18 @@ export function useTenderFlow(
 				settledOrderStatus,
 				settledOrderGateway: method?.capture.mode === 'stored_value' ? undefined : method?.id,
 			};
-			const saveProvenance = async (paymentId?: string) => {
+			const saveProvenance = async (paymentId?: string, source?: 'gateway') => {
 				if (!sale.completing) return;
 				// A stamp the last leg left in flight lands before this leg's own provenance write.
 				const extraMeta = await leg.completionMeta(paymentId);
 				savingProvenance = sale.lane === 'online';
-				await persistSaleProvenance(ctx, { order, sessionId, online: savingProvenance, extraMeta });
+				await persistSaleProvenance(ctx, {
+					order,
+					sessionId,
+					online: savingProvenance,
+					extraMeta,
+					...(source ? { source } : {}),
+				});
 				savingProvenance = false;
 			};
 			// A cash due rounded to nothing completes here too, its fee in the same write.
@@ -1056,7 +1062,7 @@ export function useTenderFlow(
 					dp,
 					cashierId: wpCredentials.id ?? 0,
 					storeId: store.id || null,
-					saveProvenance,
+					saveProvenance: (rowId) => saveProvenance(rowId),
 					legPressed: leg.legPressed,
 					intentRow,
 					t,
@@ -1082,7 +1088,11 @@ export function useTenderFlow(
 					});
 					return;
 				}
-				await saveProvenance();
+				// A synced invoice answers its attempt. Any ID left over means this press is a resend.
+				if (attemptRef.current && invoiceSent?.attempt_id === attemptRef.current)
+					attemptRef.current = null;
+				if (attemptRef.current === null) await saveProvenance(undefined, 'gateway');
+				else await saveProvenance();
 				// A leg can land while the provenance saves (a terminal elsewhere, a late mirror): a
 				// gateway runs the whole order and cannot become one leg beside money already held.
 				if (
@@ -1096,8 +1106,6 @@ export function useTenderFlow(
 					});
 					return;
 				}
-				if (attemptRef.current && invoiceSent?.attempt_id === attemptRef.current)
-					attemptRef.current = null;
 				attemptRef.current ??= uuidv4();
 				sentMoneyCommand = true;
 				const outcome = await gateway.submit(
