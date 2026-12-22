@@ -228,7 +228,7 @@ jobs:
             echo "ios_devices=[$IOS_PHONE]" >> "$GITHUB_OUTPUT"
           else
             echo "android_devices=[$ANDROID_PHONE,$ANDROID_TABLET]" >> "$GITHUB_OUTPUT"
-            echo "ios_devices=[$IOS_PHONE,$IOS_TABLET]" >> "$GITHUB_OUTPUT"
+            echo "ios_devices=[$IOS_TABLET]" >> "$GITHUB_OUTPUT"
           fi
           echo "Testing main @ $SHA (platform: $PLATFORM)"
 
@@ -1250,6 +1250,57 @@ jobs:
           nohup xcrun simctl io "$UDID" recordVideo --codec h264 --force \
             ~/.maestro/tests/screen.mp4 > /dev/null 2>&1 &
 
+      # PROBE BRANCH ONLY, never merged (#4306): repeat flow 10 and record the
+      # app's main thread during each burst. Each copy logs its cart count, then
+      # voids its order the way flow 08 does, so the next copy starts empty.
+      - name: 🔬 Prepare the flow 10 probe
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/count.yml" <<'EOF'
+          - copyTextFrom:
+              id: "cart-quantity-input"
+              optional: true
+          - evalScript: "${console.log('WCPOS_E2E_PROBE cart=' + maestro.copiedText)}"
+          EOF
+          cat > "$RUNNER_TEMP/reset.yml" <<'EOF'
+          - tapOn:
+              id: "order-meta-button"
+          - extendedWaitUntil:
+              visible:
+                id: "order-meta-dialog"
+              timeout: 15000
+          - tapOn:
+              id: "void-button"
+          - extendedWaitUntil:
+              notVisible:
+                id: "cart-quantity-input"
+              timeout: 30000
+          EOF
+          cat > "$RUNNER_TEMP/burst-sampler.sh" <<'EOF'
+          out="$HOME/.maestro/tests/burst-samples"; mkdir -p "$out"; seen=""
+          while sleep 0.5; do
+            log="$(ls -d "$HOME"/.maestro/tests/20*/ 2>/dev/null | tail -1)maestro.log"
+            [ "$log" != "$seen" ] || continue
+            grep -qsF 'burstStartedAt = Date.now()} COMPLETED' "$log" || continue
+            seen="$log"; burst=$(basename "$(dirname "$log")")
+            pid=$(pgrep -nf '/WCPOS[^/]*\.app/WCPOS'); echo "$burst pid=$pid"
+            for n in $(seq -w 1 15); do
+              if grep -qF 'burstTappedAt = Date.now()} RUNNING' "$log"; then break; fi
+              sudo -n sample "$pid" 2 5 -file "$out/$burst-$n.txt" &
+              sleep 2
+            done
+          done
+          EOF
+          cd apps/main/.maestro/flows
+          for n in 1 2 3 4 5; do
+            sed -e "/WCPOS_E2E_CART_BURST/r $RUNNER_TEMP/count.yml" -e 's/<= 15000}/<= 60000}/' \
+              10-cart-add-burst.yml | cat - "$RUNNER_TEMP/reset.yml" > "10-probe-$n.yml"
+          done
+          grep -q WCPOS_E2E_PROBE 10-probe-5.yml && grep -q '<= 60000}' 10-probe-5.yml
+          rm 0[3-8]-*.yml 10-cart-add-burst.yml
+          mkdir -p ~/.maestro/tests
+          nohup bash "$RUNNER_TEMP/burst-sampler.sh" > ~/.maestro/tests/burst-sampler.log 2>&1 &
+
       # One `maestro test` per flow, NOT batch mode: on iOS 26.x the XCUITest
       # driver socket can die mid-suite with no recovery (maestro#3318; both
       # simulators in run 33074068139 lost the driver ~4 min in). Per-flow
@@ -1266,6 +1317,8 @@ jobs:
         timeout-minutes: 12
         run: node scripts/probe-store-health.mjs --wait-until-healthy "$E2E_STORE_URL" "pro store" "before the flows started"
       - name: 📱 Run Maestro suite on simulator
+        # PROBE: about 6 minutes of setup + 38 keeps the job near 45.
+        timeout-minutes: 38
         run: |
           # pipefail is LOAD-BEARING, not hygiene: `maestro … | tee "$log"`
           # exits with tee's status, so without it every iOS flow failure
