@@ -278,7 +278,10 @@ export function createContactClearer({
 					return true;
 				});
 				if (!customer) {
-					await match(ready);
+					await match([
+						...ready,
+						...withRows.filter((doc) => !unsent.get(doc.primary)?.keep.has('billing.email')),
+					]);
 					await clearRemembered(active);
 				}
 				let refresh = customer;

@@ -273,7 +273,7 @@ it('U11 a superseded edit keeps its payload', async () => {
 	expect(row.getLatest().toJSON().payload).toEqual(payload);
 });
 
-it.each([true, false])('W1 keeps typed email during enqueue (existing row: %s)', async (exists) => {
+it.each([true, false])('Z1 keeps typed email during enqueue (existing row: %s)', async (exists) => {
 	const typed = billing.email;
 	const doc = await db.collections.orders.insert({
 		...order,
@@ -306,7 +306,7 @@ it.each([true, false])('W1 keeps typed email during enqueue (existing row: %s)',
 	expect(await read()).not.toHaveProperty('payload.shipping.address_1');
 });
 
-it.each([true, false])('W2 keeps a same-value edit (already open: %s)', async (open) => {
+it.each([true, false])('Z2 keeps a same-value edit (already open: %s)', async (open) => {
 	const doc = await db.collections.orders.insert({ ...order, payload: contacts, local });
 	const queue = db.collections.recordMutations;
 	const row = await queue.insert({ ...edit, payload: { status: 'processing' } });
@@ -335,7 +335,7 @@ it.each([true, false])('W2 keeps a same-value edit (already open: %s)', async (o
 	expect(await read()).not.toHaveProperty('payload.billing.phone');
 });
 
-it('W3 retries after an edit opened during the customer read ends without a write', async () => {
+it('Z3 retries after an edit opened during the customer read ends without a write', async () => {
 	const doc = await db.collections.customers.insert(order);
 	const gate = Promise.withResolvers<void>();
 	let saving!: Promise<void>;
@@ -353,7 +353,7 @@ it('W3 retries after an edit opened during the customer read ends without a writ
 	expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.billing.email');
 });
 
-it('W6 a customer with an open edit is not read from the server', async () => {
+it('Z6 a customer with an open edit is not read from the server', async () => {
 	const doc = await db.collections.customers.insert(order);
 	const request = jest.spyOn(engine, 'require');
 	const gate = Promise.withResolvers<void>();
@@ -366,7 +366,7 @@ it('W6 a customer with an open edit is not read from the server', async () => {
 	await saving;
 });
 
-it('W4 removes failed edits and keeps each overlapping edit marked until it ends', async () => {
+it('Z4 removes failed edits and keeps each overlapping edit marked until it ends', async () => {
 	const failed = whileEditing('first', async () => {
 		throw new Error('failed');
 	});
@@ -382,7 +382,7 @@ it('W4 removes failed edits and keeps each overlapping edit marked until it ends
 	expect(openEdits()).toEqual([]);
 });
 
-it('W5 protects a restored order until its update is queued', async () => {
+it('Z5 protects a restored order until its update is queued', async () => {
 	await db.collections.orders.insert({ ...order, payload: {} });
 	jest.spyOn(engine, 'write').mockImplementationOnce(async () => {
 		await clearer.start();
@@ -685,6 +685,26 @@ it('W9 remembers an order whose only mutation is internal', async () => {
 	await doc.remove();
 	await clearer.start();
 	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+});
+
+it('W10 clears the stored address of an order with an unsent edit', async () => {
+	await db.collections.orders.insert({ ...order, payload: contacts, local });
+	await db.collections.recordMutations.insert({ ...edit, payload: { customer_note: 'x' } });
+	const stored = await enqueue();
+	const typed = await enqueue('other@example.test');
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+	expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+	expect(await read()).not.toHaveProperty('payload.billing.email');
+});
+
+it('W11 keeps a receipt to an unsent typed email', async () => {
+	await db.collections.orders.insert({ ...order, payload: contacts, local });
+	await db.collections.recordMutations.insert(edit);
+	const typed = await enqueue();
+	await clearer.start();
+	expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+	expect(await read()).toHaveProperty('payload.billing.email', billing.email);
 });
 
 it('R1 a restart after the orders are gone still empties a failed receipt', async () => {
