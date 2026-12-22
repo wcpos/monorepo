@@ -242,18 +242,21 @@ it('F7 retries a listed conflict once, even if resolving throws on the first pas
 		{ ...row, mutationId: 'order', recordId: 'first', collectionName: 'orders' },
 		{ ...row, mutationId: 'rejected', recordId: 'rejected', status: 'rejected' },
 	]);
+	jest.useFakeTimers();
 	await clearer.start();
 	expect(logger.warn).toHaveBeenCalledTimes(1);
 	expect(await unread()).toEqual(['first', 'rejected']);
 	expect(request).not.toHaveBeenCalled();
 	await (await queue.findOne('other').exec())!.incrementalPatch({ attempts: 1 });
-	await settle();
+	await jest.advanceTimersByTimeAsync(1200);
+	expect(resolve).toHaveBeenCalledTimes(1);
+	await jest.advanceTimersByTimeAsync(300000 - 1200);
 	expect(resolve.mock.calls).toEqual(Array(2).fill(['edit', 'retry-with-server-base']));
 	expect(await unread()).toEqual(['rejected']);
 	const edit = (await queue.findOne('edit').exec())!;
 	await edit.incrementalPatch({ status: 'pending' });
 	await edit.incrementalPatch({ status: 'conflicted', attempts: 2 });
-	await settle();
+	await jest.advanceTimersByTimeAsync(1200);
 	expect(resolve).toHaveBeenCalledTimes(2);
 	expect(request).not.toHaveBeenCalled();
 	expect((await queue.find().exec()).map((doc) => doc.toJSON().status).sort()).toEqual([
@@ -262,6 +265,42 @@ it('F7 retries a listed conflict once, even if resolving throws on the first pas
 		'conflicted',
 		'rejected',
 	]);
+});
+
+it('G1 a failed resolution waits five minutes despite claim and release writes', async () => {
+	await db.collections.customers.insert({ ...order, payload: {} });
+	await addUnreadCustomers(storeDB, scopeId, ['first']);
+	const edit = await db.collections.recordMutations.insert({
+		mutationId: 'edit',
+		collectionName: 'customers',
+		recordId: 'first',
+		operation: 'update',
+		origin: 'minted',
+		payload: {},
+		baseRevision: '1',
+		queuedAt: new Date().toISOString(),
+		status: 'pending',
+	});
+	const resolve = jest.spyOn(engine, 'resolveConflict').mockImplementationOnce(async () => {
+		await edit.incrementalPatch({
+			resolutionClaimUntil: new Date(Date.now() + 60000).toISOString(),
+		});
+		await edit.incrementalPatch({ resolutionClaimUntil: new Date(0).toISOString() });
+		throw new Error('offline');
+	});
+	jest.useFakeTimers();
+	await clearer.start();
+	await edit.incrementalPatch({ status: 'conflicted' });
+	await jest.advanceTimersByTimeAsync(1000);
+	expect(resolve).toHaveBeenCalledTimes(1);
+	await jest.advanceTimersByTimeAsync(5000);
+	expect(resolve).toHaveBeenCalledTimes(1);
+	expect(logger.warn).toHaveBeenCalledTimes(1);
+	expect(await unread()).toEqual(['first']);
+	await jest.advanceTimersByTimeAsync(300000 - 6000);
+	expect(resolve).toHaveBeenCalledTimes(2);
+	expect(logger.warn).toHaveBeenCalledTimes(1);
+	expect(await unread()).toEqual([]);
 });
 
 it('F9 a list write failure leaves the whole chunk intact', async () => {

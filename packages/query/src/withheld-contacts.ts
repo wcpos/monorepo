@@ -76,6 +76,7 @@ export function createContactClearer({
 	let interrupt: (() => void) | undefined;
 	const candidates = { customers: new Set<string>(), orders: new Set<string>() };
 	const waiting = { customers: new Map<string, string>(), orders: new Map<string, string>() };
+	const failedResolutions = new Set<string>();
 
 	async function pass(first: boolean, session: Subscription, retry = first) {
 		const active = () => !session.closed && engine.status().activeScopeId === scopeId;
@@ -96,6 +97,7 @@ export function createContactClearer({
 		if (!active()) return;
 		const { database } = await engine.whenActive();
 		if (!active()) return;
+		if (retry) failedResolutions.clear();
 		const queue = database.collections[
 			MUTATION_QUEUE_RXDB_COLLECTION
 		] as RxCollection<QueuedMutation>;
@@ -149,10 +151,12 @@ export function createContactClearer({
 					for (const row of queued) {
 						const { status, mutationId, recordId } = row.toJSON();
 						if (status !== 'conflicted' || !listed.has(recordId)) continue;
+						if (failedResolutions.has(mutationId)) continue;
 						if (!active()) return;
 						try {
 							await engine.resolveConflict(mutationId, 'retry-with-server-base');
 						} catch (error) {
+							failedResolutions.add(mutationId);
 							keep.add(recordId);
 							logger.warn('Customer conflict retry failed', { context: { error: String(error) } });
 							continue;
