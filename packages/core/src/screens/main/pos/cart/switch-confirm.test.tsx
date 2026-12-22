@@ -537,6 +537,17 @@ it('sign out for a blind cashier names no amount', () => {
 });
 
 const closedTarget = { id: 'target', name: 'Market till', session: null };
+it('decodes an HTML-encoded target store name', () => {
+	const rawName = 'Tom &amp; Jerry&#039;s';
+	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };
+	show({ kind: 'store', store: { ...store, name: rawName } });
+	const text = screen.getByTestId('switch-confirm').textContent;
+	expect(text).toContain("Tom & Jerry's");
+	expect(text).not.toContain('&amp;');
+	fireEvent.click(screen.getByTestId('switch-confirm-confirm'));
+	expect(onConfirm.mock.lastCall?.[0].carry?.store.name).toBe(rawName);
+});
+
 // Revert the carry body/selection/guards and the server act disappears or moves unknown cash.
 it('defaults to taking the drawer to a known closed target; leaving sends no carry', () => {
 	mockDirectoryY = { registerId: 'target', registers: [closedTarget] };

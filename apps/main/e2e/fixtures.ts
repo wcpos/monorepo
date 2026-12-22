@@ -173,6 +173,9 @@ export async function setBrowseBy(
 	await expect(dialog).toBeHidden();
 }
 
+// Another till can open the register and take the card away during any step.
+const REGISTER_STEP_TIMEOUT_MS = 10_000;
+
 /**
  * Open a real live-store session when the cart column shows the open-register
  * landing; leave it open so later runs can reuse it.
@@ -185,6 +188,7 @@ export async function setBrowseBy(
  * registers asks the device which one it is at first: the suite's own row is
  * taken (`pickSuiteRegister`), and a session is never opened on a register the
  * suite did not create (`assertSuiteRegisterBound`).
+ * If the card goes away before we can press Open, wait for the cart and return false.
  * Resolves true only when this call opened the session, so a caller that must
  * leave a shared store as it found it knows whether to close it again.
  */
@@ -204,11 +208,18 @@ export async function ensureRegisterOpen(
 		await expect(card.or(cartReady).first()).toBeVisible({ timeout: CATALOGUE_READY_TIMEOUT_MS });
 	}
 	if (!(await card.isVisible())) return false;
-	const bound = await assertSuiteRegisterBound(page);
-	const amount = page.getByTestId('open-register-amount');
-	await amount.fill((await amount.inputValue()) || '100');
-	assertStillBound(bound.id, await barRegisterAttribute(page));
-	await page.getByTestId('open-register-button').click();
+	try {
+		const bound = await assertSuiteRegisterBound(page);
+		const amount = page.getByTestId('open-register-amount');
+		const value = await amount.inputValue({ timeout: REGISTER_STEP_TIMEOUT_MS });
+		await amount.fill(value || '100', { timeout: REGISTER_STEP_TIMEOUT_MS });
+		assertStillBound(bound.id, await barRegisterAttribute(page));
+		await page.getByTestId('open-register-button').click({ timeout: REGISTER_STEP_TIMEOUT_MS });
+	} catch (error) {
+		if (await card.isVisible()) throw error;
+		await expect(cartReady).toBeVisible({ timeout: 30_000 });
+		return false;
+	}
 	await expect(card).toBeHidden({ timeout: 30_000 });
 	// A healthy open register has no warning pill; its cart header is ready instead.
 	await expect(page.getByTestId('add-cart-item-menu')).toBeVisible({ timeout: 30_000 });

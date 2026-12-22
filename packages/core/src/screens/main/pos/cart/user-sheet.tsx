@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { format as formatDate } from 'date-fns/format';
+import { decode } from 'html-entities';
 import { useObservableState, useObservableSuspense } from 'observable-hooks';
 import { defer, filter, firstValueFrom, of, repeat, startWith, switchMap, timer } from 'rxjs';
 
@@ -541,7 +542,7 @@ export function UserSheet({
 	// `last_access` is this device's till stamp (see `stampTillAccess`); an unreadable one drops the time.
 	const signedInAt = lastAccess ? new Date(lastAccess) : null;
 	const signedIn = signedInAt && !Number.isNaN(signedInAt.getTime()) ? signedInAt : null;
-	const storeName = useDocField(store, (value) => value.name);
+	const storeName = decode(useDocField(store, (value) => value.name) ?? '');
 	const { timezone } = useStoreDay();
 	const currentOrder = useCurrentOrderOptional();
 	// A page bar is outside CurrentOrderProvider; no shared selection exists yet (ADR 0030).

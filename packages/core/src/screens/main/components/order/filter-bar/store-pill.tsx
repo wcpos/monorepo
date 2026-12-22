@@ -43,6 +43,7 @@ export function StorePill({ resource }: Props) {
 		if (Number.isInteger(number) && !isNaN(number)) {
 			const store = (stores || []).find((s) => s.id === number);
 			if (store) {
+				// The Chip below decodes the label.
 				return { value: String(number), label: store.name ?? '' };
 			}
 			return undefined;
