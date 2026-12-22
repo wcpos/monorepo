@@ -32,7 +32,7 @@ export function createCapabilityResetTrigger(deps: {
 		unmark(capability: string): Promise<void>;
 		has(capability: string): Promise<boolean>;
 	};
-	contacts: { start(): Promise<void>; stop(): Promise<void> };
+	contacts: { start(): Promise<void>; stop(): Promise<void>; remember(): Promise<void> };
 	logger: { warn: (message: string, context?: Record<string, unknown>) => void };
 }): {
 	observe(held: ReadonlyMap<string, boolean> | undefined, confirmed: boolean): void;
@@ -72,6 +72,7 @@ export function createCapabilityResetTrigger(deps: {
 			if (disposed) return false;
 			if (confirmed && latest === target) rows.push(...gains);
 			if (!rows.length) return true;
+			if (inPlace.some((key) => target.get(key) === false)) await contacts.remember();
 			await deps.reset(plan(rows, target));
 			for (const key of inPlace) if (rows.includes(key) && target.get(key)) await marks.unmark(key);
 			return true;

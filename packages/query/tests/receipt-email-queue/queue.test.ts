@@ -4,8 +4,10 @@ import { BASE_BACKOFF_MS, MAX_BACKOFF_MS } from '@wcpos/utils/outbox-backoff';
 
 import {
 	__resetDrainLocksForTests,
+	clearQueuedAddress,
 	drainReceiptEmailQueue,
 	enqueueReceiptEmail,
+	findRowsWithStoredAddress,
 	type ReceiptEmailDoc,
 	receiptEmailPostRequest,
 	type ReceiptEmailQueuePort,
@@ -826,6 +828,97 @@ describe('removeReceiptEmail', () => {
 			'Queued receipt email discarded',
 			expect.objectContaining({ context: expect.objectContaining({ status: 'failed' }) })
 		);
+	});
+});
+
+describe('stored receipt addresses', () => {
+	it.each(['pending', 'failed'] as const)(
+		'Q1 clears only the address fields of a %s row',
+		async (status) => {
+			const row = pendingRow({
+				status,
+				attempts: 2,
+				nextAttemptAt: '2026-08-06T11:00:00.000Z',
+				lastError: 'Network Error',
+				saveTo: 'billing',
+			});
+			const collection = createFakeCollection([row]);
+			const before = { ...collection.docs[0] };
+			await expect(clearQueuedAddress(collection, row.localID, () => true)).resolves.toBe(true);
+			expect(collection.docs[0]).toStrictEqual({ ...before, email: '', saveTo: '' });
+			expect(receiptEmailPostRequest(collection.docs[0])).toStrictEqual(['/orders/42/email', {}]);
+		}
+	);
+
+	it('Q2 leaves sent and disallowed rows alone', async () => {
+		const collection = createFakeCollection([
+			pendingRow({ localID: 'sent', status: 'sent' }),
+			pendingRow({ localID: 'pending', saveTo: 'billing' }),
+		]);
+		const before = collection.docs.map((doc) => ({ ...doc }));
+		await expect(clearQueuedAddress(collection, 'sent', () => true)).resolves.toBe(true);
+		await expect(clearQueuedAddress(collection, 'pending', () => false)).resolves.toBe(false);
+		expect(collection.docs).toStrictEqual(before);
+	});
+
+	it('Q3 waits for a posting drain and the next attempt uses the stored address', async () => {
+		const row = pendingRow({ saveTo: 'billing' });
+		const collection = createFakeCollection([row]);
+		let started!: () => void;
+		let release!: () => void;
+		const posting = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const requests: ReturnType<typeof receiptEmailPostRequest>[] = [];
+		const post = async (doc: ReceiptEmailRow) => {
+			requests.push(receiptEmailPostRequest(doc));
+			if (requests.length === 1) {
+				started();
+				await blocked;
+				throw networkError();
+			}
+			return { data: { success: true } };
+		};
+		const deps = { collection, post, logger: silentLogger() };
+		const drain = drainReceiptEmailQueue(deps);
+		await posting;
+		const allowed = jest.fn(() => collection.docs[0].attempts === 1);
+		const clearing = clearQueuedAddress(collection, row.localID, allowed);
+		await Promise.resolve();
+		expect(allowed).not.toHaveBeenCalled();
+		expect(requests).toEqual([['/orders/42/email', { email: row.email, save_to: 'billing' }]]);
+		release();
+		await drain;
+		await expect(clearing).resolves.toBe(true);
+		expect(collection.docs[0]).toMatchObject({ status: 'pending', email: '', saveTo: '' });
+		await drainReceiptEmailQueue({
+			...deps,
+			now: () => Date.parse(collection.docs[0].nextAttemptAt!),
+		});
+		expect(requests[1]).toStrictEqual(['/orders/42/email', {}]);
+	});
+
+	it('Q4 matches only nonempty, exact addresses of unsent rows for the same order', async () => {
+		const collection = createFakeCollection([
+			pendingRow({ localID: 'pending' }),
+			pendingRow({ localID: 'failed', status: 'failed' }),
+			pendingRow({ localID: 'sent', status: 'sent' }),
+			pendingRow({ localID: 'typed', email: 'typed@example.com' }),
+			pendingRow({ localID: 'other', orderId: 43 }),
+			pendingRow({ localID: 'case', email: 'Customer@example.com' }),
+			pendingRow({ localID: 'empty', orderId: 44, email: '' }),
+		]);
+		const find = jest.spyOn(collection, 'find');
+		expect(await findRowsWithStoredAddress(collection, [])).toEqual([]);
+		expect(find).not.toHaveBeenCalled();
+		const ids = await findRowsWithStoredAddress(collection, [
+			{ remoteId: '42', email: pendingRow().email },
+			{ remoteId: '44', email: '' },
+		]);
+		expect(ids.sort()).toEqual(['failed', 'pending']);
 	});
 });
 

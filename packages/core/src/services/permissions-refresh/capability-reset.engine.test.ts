@@ -21,6 +21,7 @@ import {
 	memoryEngineStorage,
 } from '@wcpos/sync-engine/testing';
 
+import { receiptEmailQueueLiteral } from '../../../../database/src/collections/schemas/receipt-email-queue';
 import { type CapabilityResetPlan, createCapabilityResetTrigger } from './capability-reset-trigger';
 import {
 	CAPABILITY_RESETS,
@@ -360,6 +361,7 @@ describe('the shipped contact row through the engine', () => {
 			localDocuments: true,
 			multiInstance: false,
 		});
+		await storeDB.addCollections({ receipt_email_queue: { schema: receiptEmailQueueLiteral } });
 		updateDuringPush = false;
 		failCustomerRead = false;
 		server = createFakeWriteServer({
@@ -446,6 +448,37 @@ describe('the shipped contact row through the engine', () => {
 		(await harness.collection(name).findOne(id).exec())!.toJSON();
 
 	const customerReads = () => harness.requests.filter(({ path }) => path.endsWith('/customers'));
+
+	it.each([
+		['L1', true],
+		['L2', false],
+	] as const)(
+		'%s clears a stored queued address only after confirmed live loss',
+		async (_, confirmed) => {
+			const emails = storeDB.collections.receipt_email_queue;
+			const row = {
+				orderId: 42,
+				queuedAt: date,
+				status: 'pending',
+				attempts: 0,
+				saveTo: 'billing',
+			};
+			const stored = await emails.insert({ ...row, localID: 'stored', email: details.email });
+			const typed = await emails.insert({ ...row, localID: 'typed', email: 'typed@example.test' });
+			const run = await reconcile();
+			allowed = false;
+			trigger!.observe(snapshot(), confirmed);
+			await trigger!.idle();
+			expect(run).toHaveBeenCalledTimes(1);
+			if (!confirmed) {
+				expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+				trigger!.observe(snapshot(), true);
+				await trigger!.idle();
+			}
+			expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+			expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+		}
+	);
 
 	it('F1 a clean customer needs only the first start’s read', async () => {
 		allowed = false;

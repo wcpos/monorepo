@@ -10,12 +10,17 @@ import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 
 import { Toast } from '@wcpos/components/toast';
-import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
+import {
+	createContactClearer as createClearer,
+	resetCashierCollections,
+	scopeHoldsField,
+} from '@wcpos/query';
 import { hasWithheldData } from '@wcpos/query/store-local';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '@wcpos/query/testing';
 import { clearCashierCapabilities, recordCashierProfile } from '@wcpos/query/user-db';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 
+import { receiptEmailQueueLiteral } from '../../../../database/src/collections/schemas/receipt-email-queue';
 import { createContactClearer } from '../../../../query/src/withheld-contacts';
 import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
 import { readCashierPermissions } from './read-cashier-permissions';
@@ -24,7 +29,11 @@ import { CapabilityResetBridge } from './capability-reset-bridge';
 import type { CapabilityResets } from '../../contexts/permissions/capability-resets';
 
 let mockResets: CapabilityResets = {};
-const mockContacts = { start: jest.fn(async () => {}), stop: jest.fn(async () => {}) };
+const mockContacts = {
+	start: jest.fn(async () => {}),
+	stop: jest.fn(async () => {}),
+	remember: jest.fn(async () => {}),
+};
 const mockMark = jest.fn();
 const mockSession = {
 	storeDB: {},
@@ -44,7 +53,10 @@ jest.mock('../../contexts/app-state', () => ({ useStoreSession: () => mockSessio
 jest.mock('../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 jest.mock('@wcpos/components/toast', () => ({ Toast: { show: jest.fn() } }));
 jest.mock('../offline-pin/store', () => ({}));
-jest.mock('@wcpos/hooks/use-http-client', () => ({}));
+jest.mock('@wcpos/hooks/use-http-client', () => ({
+	PREFLIGHT_BLOCK: jest.requireActual('../../../../hooks/src/use-http-client/request-state-manager')
+		.PREFLIGHT_BLOCK,
+}));
 jest.mock('@wcpos/query/user-db', () =>
 	jest.requireActual('../../../../query/src/user-db/credentials')
 );
@@ -54,7 +66,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	hasWithheldData: jest.fn(async () => false),
 }));
 jest.mock('@wcpos/query', () => ({
-	createContactClearer: () => mockContacts,
+	createContactClearer: jest.fn(() => mockContacts),
 	useQueryRuntime: () => ({ engine: mockEngine }),
 	useDocField: (doc: unknown, select: (value: unknown) => unknown) => select(doc),
 	resetCashierCollections: jest.fn(async () => undefined),
@@ -83,6 +95,8 @@ beforeEach(() => {
 	mockSession.wpCredentials = { capabilities: ['cap_a'] };
 	mockActive.identity = { site: 'x', storeId: 7, cashierId: 42 };
 	reset.mockClear();
+	jest.mocked(createClearer).mockClear();
+	mockContacts.remember.mockClear();
 	mockContacts.start.mockClear();
 	mockContacts.stop.mockClear();
 	mockMark.mockClear();
@@ -256,6 +270,29 @@ describe('the shipped contact row', () => {
 		holds.mockResolvedValue(false);
 	});
 
+	it('B1 creates a fresh clearer on loss after a gain', async () => {
+		mockSession.wpCredentials = { capabilities: [cost, contact] };
+		const view = mount();
+		await flush();
+		await view.grant([cost]);
+		await view.grant([cost, contact]);
+		await view.grant([cost]);
+		expect(createClearer).toHaveBeenCalledTimes(2);
+	});
+
+	it('B2 losing the contact permission remembers queued addresses before reset', async () => {
+		mockSession.wpCredentials = { capabilities: [cost, contact] };
+		const view = mount();
+		await flush();
+		expect(mockContacts.remember).not.toHaveBeenCalled();
+		await view.grant([cost]);
+		expect(mockContacts.remember).toHaveBeenCalledTimes(1);
+		expect(reset).toHaveBeenCalledTimes(1);
+		expect(mockContacts.remember.mock.invocationCallOrder[0]).toBeLessThan(
+			reset.mock.invocationCallOrder[0]
+		);
+	});
+
 	it('D1: losing the permission resets with nothing withheld', async () => {
 		mockSession.wpCredentials = { capabilities: [cost, contact] };
 		const view = mount();
@@ -332,6 +369,7 @@ describe('the shipped contact row', () => {
 			localDocuments: true,
 			multiInstance: false,
 		});
+		await storeDB.addCollections({ receipt_email_queue: { schema: receiptEmailQueueLiteral } });
 		const billing = { email: 'pat@example.test' };
 		const doc = await db.collections.orders.insert(engineOrder({ uuid: 'sale', id: 1, billing }));
 		const engine = createFakeEngine(db);

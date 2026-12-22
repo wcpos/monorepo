@@ -10,6 +10,8 @@ import {
 } from '@wcpos/sync-engine';
 
 import { fetchFreshRecords } from './reads/refresh-demands';
+import { receiptEmailQueue } from './receipt-email-queue/commands';
+import { clearQueuedAddress, findRowsWithStoredAddress } from './receipt-email-queue/queue';
 import { customerLinkChanges, pendingCustomerLinks } from './store-local/new-customer-link';
 import {
 	addUnreadCustomers,
@@ -77,6 +79,27 @@ export function createContactClearer({
 	const candidates = { customers: new Set<string>(), orders: new Set<string>() };
 	const waiting = { customers: new Map<string, string>(), orders: new Map<string, string>() };
 	const failedResolutions = new Set<string>();
+	const remembered = new Set<string>();
+	const check = (operation: () => Promise<void>) =>
+		operation().catch((error: unknown) => {
+			const name = error instanceof Error ? error.name : 'Error';
+			logger.warn('Receipt email address check failed', { context: { error: name } });
+		});
+	const match = (orders: Resident[]) =>
+		check(async () => {
+			const emails = orders.map(({ remoteId, payload }) => ({
+				remoteId,
+				email: (payload.billing as Payload)?.email,
+			}));
+			for (const id of await findRowsWithStoredAddress(receiptEmailQueue(storeDB), emails))
+				remembered.add(id);
+		});
+	async function clearRemembered(active: () => boolean) {
+		for (const id of remembered)
+			await check(async () => {
+				if (await clearQueuedAddress(receiptEmailQueue(storeDB), id, active)) remembered.delete(id);
+			});
+	}
 
 	async function pass(first: boolean, session: Subscription, retry = first) {
 		const active = () => !session.closed && engine.status().activeScopeId === scopeId;
@@ -116,6 +139,7 @@ export function createContactClearer({
 				})
 			);
 			session.add(customerLinkChanges(storeDB).pipe(skip(1)).subscribe(schedule));
+			await clearRemembered(active);
 		}
 		for (const name of names) {
 			const collection = database.collections[name] as RxCollection<Resident>;
@@ -187,6 +211,10 @@ export function createContactClearer({
 					}
 					return true;
 				});
+				if (!customer) {
+					await match(ready);
+					await clearRemembered(active);
+				}
 				let refresh = customer;
 				const chunks: (typeof ready)[] = [];
 				for (const wasListed of [true, false]) {
@@ -278,6 +306,19 @@ export function createContactClearer({
 	}
 
 	return {
+		remember: () =>
+			check(async () => {
+				if (engine.status().activeScopeId !== scopeId) return;
+				const { collections } = (await engine.whenActive()).database;
+				const orders = await findAllUncached(collections.orders as RxCollection<Resident>, {
+					selector: { 'payload.billing.email': { $exists: true }, remoteId: { $ne: null } },
+				});
+				const queued = await findAllUncached(collections[MUTATION_QUEUE_RXDB_COLLECTION], {
+					selector: { collectionName: 'orders', status: { $ne: 'internal' } },
+				});
+				const unsent = new Set(queued.map((row) => row.recordId));
+				await match(orders.filter((o) => !hasPendingLocalWork(o.toJSON()) && !unsent.has(o.uuid)));
+			}),
 		start() {
 			if (current && !current.closed) return running;
 			const session = new Subscription();
