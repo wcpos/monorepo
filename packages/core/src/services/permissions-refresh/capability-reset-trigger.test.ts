@@ -29,9 +29,9 @@ function setup(options: { holds?: (collection: string, field: string) => boolean
 		Boolean(options.holds?.(collection, field))
 	);
 	const logger = { warn: jest.fn() };
-	const trigger = createCapabilityResetTrigger({ resets, reset, holds, logger });
+	const trigger = createCapabilityResetTrigger({ resets, reset, holds, logger, ...contactDeps() });
 	return {
-		trigger,
+		trigger: { ...trigger, observe: (held?: Map<string, boolean>) => trigger.observe(held, true) },
 		reset,
 		holds,
 		logger,
@@ -58,41 +58,106 @@ const plain = (plan: CapabilityResetPlan) => ({
 	withheld: [...plan.withheld].sort(),
 });
 
-describe('withheldOnceSent', () => {
-	const resets: CapabilityResets = {
-		cap_c: { targets: ['customers'], withheldOnceSent: ['x.y'] },
+function contactDeps() {
+	return {
+		contacts: { start: jest.fn(async () => {}), stop: jest.fn(async () => {}) },
+		marks: {
+			mark: jest.fn(async () => {}),
+			unmark: jest.fn(async () => {}),
+			has: jest.fn(async () => false),
+		},
 	};
+}
 
-	it('trigger: reconcile asks for sent records only on a withheldOnceSent path', async () => {
-		const holds = jest.fn(async () => true);
-		const reset = jest.fn(async () => undefined);
-		const trigger = createCapabilityResetTrigger({
-			resets,
-			reset,
-			holds,
+describe('clearedInPlace', () => {
+	const held = new Map([['cap_c', true]]);
+	const absent = new Map([['cap_c', false]]);
+	function create() {
+		const deps = {
+			...contactDeps(),
+			reset: jest.fn(async (_plan: CapabilityResetPlan) => {}),
+			holds: jest.fn(async () => true),
 			logger: { warn: jest.fn() },
+		};
+		const trigger = createCapabilityResetTrigger({
+			...deps,
+			resets: { cap_c: { targets: ['customers'], clearedInPlace: true } },
 		});
-		trigger.observe(new Map([['cap_c', false]]));
-		await trigger.idle();
-		expect(holds).toHaveBeenCalledWith('customers', 'x.y', { syncedOnly: true });
-		expect(reset).toHaveBeenCalledTimes(1);
-		expect(reset).toHaveBeenCalledWith({ targets: ['customers'], withheld: new Set() });
+		return { ...deps, ...trigger };
+	}
+
+	it('E3 stops on unknown or unconfirmed and restarts only on a new confirmed snapshot', async () => {
+		const t = create();
+		for (const confirmed of [false, true, true, false, true]) {
+			t.observe(absent, confirmed);
+			await t.idle();
+		}
+		expect(t.contacts.start).toHaveBeenCalledTimes(2);
+		expect(t.contacts.stop).toHaveBeenCalledTimes(2);
+		expect(t.marks.mark).toHaveBeenCalledTimes(4);
+		expect(t.marks.mark.mock.invocationCallOrder[1]).toBeLessThan(
+			t.contacts.start.mock.invocationCallOrder[0]
+		);
+		t.observe(undefined, true);
+		await t.idle();
+		expect(t.contacts.stop).toHaveBeenCalledTimes(3);
+		t.observe(absent, true);
+		await t.idle();
+		expect(t.contacts.start).toHaveBeenCalledTimes(3);
+		expect(t.holds).not.toHaveBeenCalled();
+		expect(t.reset).not.toHaveBeenCalled();
+		t.dispose();
+		expect(t.contacts.stop).toHaveBeenCalledTimes(4);
 	});
 
-	it('trigger: a withheldOnceSent path is never in the withheld set of a flip', async () => {
-		const reset = jest.fn(async () => undefined);
-		const trigger = createCapabilityResetTrigger({
-			resets,
-			reset,
-			holds: async () => false,
-			logger: { warn: jest.fn() },
+	it('E3 clearing confirmation during a mark check prevents an offline reset', async () => {
+		const t = create();
+		t.marks.has.mockImplementationOnce(async () => {
+			t.observe(held, false);
+			return true;
 		});
-		trigger.observe(new Map([['cap_c', true]]));
-		await trigger.idle();
-		trigger.observe(new Map([['cap_c', false]]));
-		await trigger.idle();
-		expect(reset).toHaveBeenCalledTimes(1);
-		expect(reset).toHaveBeenCalledWith({ targets: ['customers'], withheld: new Set() });
+		t.observe(held, true);
+		await t.idle();
+		expect(t.reset).not.toHaveBeenCalled();
+		expect(t.marks.unmark).not.toHaveBeenCalled();
+	});
+
+	it('E3 clearing confirmation before marking finishes prevents a late start', async () => {
+		const t = create();
+		t.marks.mark.mockImplementationOnce(async () => t.observe(absent, false));
+		t.observe(absent, true);
+		await t.idle();
+		expect(t.contacts.start).not.toHaveBeenCalled();
+	});
+
+	it('E5 a failed mark prevents a reset and deletion and keeps the baseline', async () => {
+		const t = create();
+		t.observe(held, true);
+		await t.idle();
+		t.marks.mark.mockRejectedValueOnce(new Error('storage'));
+		t.observe(absent, false);
+		await t.idle();
+		expect(t.logger.warn).toHaveBeenCalled();
+		expect(t.reset).not.toHaveBeenCalled();
+		expect(t.contacts.start).not.toHaveBeenCalled();
+		t.observe(absent, true);
+		await t.idle();
+		expect(t.reset).toHaveBeenCalledWith({ targets: ['customers'], withheld: new Set() });
+	});
+
+	it('E5 stops before a reset and starts clearing even if the loss reset fails', async () => {
+		const t = create();
+		t.observe(held, true);
+		await t.idle();
+		t.contacts.stop.mockClear();
+		t.reset.mockRejectedValueOnce(new Error('offline'));
+		t.observe(absent, true);
+		await t.idle();
+		expect(t.contacts.stop.mock.invocationCallOrder[0]).toBeLessThan(
+			t.reset.mock.invocationCallOrder[0]
+		);
+		expect(t.contacts.start).toHaveBeenCalledTimes(1);
+		expect(t.marks.unmark).not.toHaveBeenCalled();
 	});
 });
 

@@ -5,14 +5,19 @@ import { act, render } from '@testing-library/react';
 
 import { Toast } from '@wcpos/components/toast';
 import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
+import { clearCashierCapabilities } from '@wcpos/query/user-db';
 
 import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
+import { readCashierPermissions } from './read-cashier-permissions';
 import { CapabilityResetBridge } from './capability-reset-bridge';
 
 import type { CapabilityResets } from '../../contexts/permissions/capability-resets';
 
 let mockResets: CapabilityResets = {};
+const mockContacts = { start: jest.fn(async () => {}), stop: jest.fn(async () => {}) };
+const mockMark = jest.fn();
 const mockSession = {
+	storeDB: {},
 	site: { wcpos_version: '2.1.0' },
 	wpCredentials: { capabilities: ['cap_a'] as string[] | undefined },
 };
@@ -28,7 +33,18 @@ jest.mock('../../contexts/permissions/capability-resets', () => ({
 jest.mock('../../contexts/app-state', () => ({ useStoreSession: () => mockSession }));
 jest.mock('../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 jest.mock('@wcpos/components/toast', () => ({ Toast: { show: jest.fn() } }));
+jest.mock('../offline-pin/store', () => ({}));
+jest.mock('@wcpos/hooks/use-http-client', () => ({}));
+jest.mock('@wcpos/query/user-db', () =>
+	jest.requireActual('../../../../query/src/user-db/credentials')
+);
+jest.mock('@wcpos/query/store-local', () => ({
+	markWithheldData: (...args: unknown[]) => mockMark(...args),
+	unmarkWithheldData: jest.fn(),
+	hasWithheldData: jest.fn(async () => false),
+}));
 jest.mock('@wcpos/query', () => ({
+	createContactClearer: () => mockContacts,
 	useQueryRuntime: () => ({ engine: mockEngine }),
 	useDocField: (doc: unknown, select: (value: unknown) => unknown) => select(doc),
 	resetCashierCollections: jest.fn(async () => undefined),
@@ -57,6 +73,9 @@ beforeEach(() => {
 	mockSession.wpCredentials = { capabilities: ['cap_a'] };
 	mockActive.identity = { site: 'x', storeId: 7, cashierId: 42 };
 	reset.mockClear();
+	mockContacts.start.mockClear();
+	mockContacts.stop.mockClear();
+	mockMark.mockClear();
 	holds.mockClear();
 	toast.mockClear();
 	mockEngine.whenActive.mockClear();
@@ -184,7 +203,7 @@ describe('the shipped cost row', () => {
 			scopeId: 'scope-1',
 			withheld: new Set([COST_FIELD]),
 		});
-		expect(holds).toHaveBeenCalledWith(mockEngine, 'refunds', COST_FIELD, 'scope-1', undefined);
+		expect(holds).toHaveBeenCalledWith(mockEngine, 'refunds', COST_FIELD, 'scope-1');
 	});
 
 	it('C4: a till whose data carries no cost does nothing at mount', async () => {
@@ -193,7 +212,7 @@ describe('the shipped cost row', () => {
 		expect(reset).not.toHaveBeenCalled();
 		expect(toast).not.toHaveBeenCalled();
 		for (const collection of ['products', 'variations', 'orders', 'refunds'])
-			expect(holds).toHaveBeenCalledWith(mockEngine, collection, COST_FIELD, 'scope-1', undefined);
+			expect(holds).toHaveBeenCalledWith(mockEngine, collection, COST_FIELD, 'scope-1');
 	});
 
 	it('C5: a store before the permission registry changes nothing', async () => {
@@ -246,16 +265,49 @@ describe('the shipped contact row', () => {
 		expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
 	});
 
-	it('D3: a permission lost while the app was closed is reconciled at mount', async () => {
-		holds.mockImplementation(async (_engine, collection) => collection === 'orders');
-		mount();
+	it('E3 unknown list, stored list, offline and 401 leave contacts alone until confirmation', async () => {
+		mockSession.wpCredentials = { capabilities: undefined };
+		const view = mount();
 		await flush();
-		for (const collection of targets)
-			expect(holds).toHaveBeenCalledWith(mockEngine, collection, 'billing.email', 'scope-1', {
-				syncedOnly: true,
+		expect(mockMark).not.toHaveBeenCalled();
+		const credentials = {
+			uuid: 'e3',
+			capabilities: [cost],
+			getLatest: () => ({ id: 7, capabilities: [cost], incrementalModify: jest.fn() }),
+			incrementalPatch: jest.fn(),
+		};
+		mockSession.wpCredentials = credentials;
+		view.rerender(<CapabilityResetBridge storeId={7} cashierId={42} />);
+		await flush();
+		expect(mockMark).toHaveBeenCalledWith(mockSession.storeDB, 'scope-1', contact);
+		const get = jest.fn();
+		const read = () =>
+			readCashierPermissions({
+				http: { get },
+				site: { ...mockSession.site, wcpos_api_url: 'https://store.test/' } as never,
+				wpCredentials: credentials as never,
+				userDB: {} as never,
+				user: {} as never,
 			});
-		expect(reset).toHaveBeenCalledTimes(1);
-		expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
+		get
+			.mockRejectedValueOnce(new Error('offline'))
+			.mockRejectedValueOnce({ response: { status: 401 } });
+		expect(await read()).toEqual({ kind: 'offline' });
+		expect(await read()).toEqual({ kind: 'expired' });
+		expect(mockContacts.start).not.toHaveBeenCalled();
+		get.mockResolvedValue({ data: { id: 7, capabilities: [cost] } });
+		await act(async () => {
+			await read();
+		});
+		await flush();
+		expect(mockContacts.start).toHaveBeenCalledTimes(1);
+		expect(reset).not.toHaveBeenCalled();
+		expect(toast).not.toHaveBeenCalled();
+		mockContacts.stop.mockClear();
+		await act(async () => {
+			await clearCashierCapabilities(credentials as never);
+		});
+		expect(mockContacts.stop).toHaveBeenCalled();
 	});
 
 	it('D4: a till whose sent records carry no contact details does nothing at mount', async () => {

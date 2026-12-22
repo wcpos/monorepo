@@ -1,8 +1,16 @@
 /** @jest-environment node */
+import { createRxDatabase, type RxDatabase } from 'rxdb';
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
-import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
+import { createContactClearer, resetCashierCollections, scopeHoldsField } from '@wcpos/query';
 import { refreshRecordByWooId } from '@wcpos/query/record-readers';
+import {
+	dropCustomerLink,
+	hasWithheldData,
+	markWithheldData,
+	recordCustomerLink,
+	unmarkWithheldData,
+} from '@wcpos/query/store-local';
 import type { OrderDocument, QueuedMutation } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import { MUTATION_QUEUE_RXDB_COLLECTION } from '@wcpos/sync-engine';
@@ -12,7 +20,7 @@ import {
 	memoryEngineStorage,
 } from '@wcpos/sync-engine/testing';
 
-import { createCapabilityResetTrigger } from './capability-reset-trigger';
+import { type CapabilityResetPlan, createCapabilityResetTrigger } from './capability-reset-trigger';
 import {
 	CAPABILITY_RESETS,
 	heldResetCapabilities,
@@ -260,6 +268,22 @@ describe('the shipped contact row through the engine', () => {
 		address_2: 'Unit 3',
 	};
 	const revision = 'sha256:original';
+	const restricted = 'sha256:restricted';
+	const contact = 'view_woocommerce_pos_customer_details';
+	let storeDB: RxDatabase;
+	let trigger: ReturnType<typeof createCapabilityResetTrigger> | undefined;
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 1200));
+	const queue = () =>
+		harness.collection<QueuedMutation>(MUTATION_QUEUE_RXDB_COLLECTION).find().exec();
+	const marked = () => hasWithheldData(storeDB, scopeId, contact);
+	const snapshot = () => heldResetCapabilities(allowed ? [contact] : [], { registry: true });
+	const link = (id: string) =>
+		recordCustomerLink(storeDB, id, {
+			customerUuid: customer,
+			scopeId,
+			identity: customerLinkIdentity(details),
+			at: date,
+		});
 	const date = '2026-12-08T00:00:00';
 	let harness: EngineHarness;
 	let storage: ReturnType<typeof memoryEngineStorage>;
@@ -269,25 +293,42 @@ describe('the shipped contact row through the engine', () => {
 	let updateDuringPush: boolean;
 
 	function strip(payload: Record<string, unknown>) {
-		const billing = { ...(payload.billing as Record<string, unknown>) };
-		for (const key of Object.keys(details)) delete billing[key];
-		return { ...payload, billing };
+		const result = { ...payload };
+		delete result.email;
+		for (const key of ['billing', 'shipping']) {
+			if (!result[key]) continue;
+			const value = { ...(result[key] as Record<string, unknown>) };
+			for (const field of Object.keys(details)) delete value[field];
+			result[key] = value;
+		}
+		return result;
 	}
 
-	async function reconcile() {
-		const reset = jest.fn();
+	async function reconcile(confirmed = true, fail = false) {
+		trigger?.dispose();
 		const logger = { warn: jest.fn() };
-		const trigger = createCapabilityResetTrigger({
+		const { engine } = harness;
+		const run = jest.fn(async ({ targets, withheld }: CapabilityResetPlan) => {
+			if (fail) throw new Error('reset failed');
+			await resetCashierCollections(engine, targets, { scopeId, withheld });
+		});
+		trigger = createCapabilityResetTrigger({
 			resets: CAPABILITY_RESETS,
-			holds: (collection, field, options) =>
-				scopeHoldsField(harness.engine, collection, field, scopeId, options),
-			reset,
+			holds: (collection, field) => scopeHoldsField(engine, collection, field, scopeId),
+			reset: run,
+			contacts: createContactClearer({ engine, storeDB, scopeId, logger }),
+			marks: {
+				mark: (key) => markWithheldData(storeDB, scopeId, key),
+				unmark: (key) => unmarkWithheldData(storeDB, scopeId, key),
+				has: (key) => hasWithheldData(storeDB, scopeId, key),
+			},
 			logger,
 		});
-		trigger.observe(heldResetCapabilities([], { registry: true }));
+		trigger.observe(snapshot(), confirmed);
 		await trigger.idle();
-		expect(logger.warn).not.toHaveBeenCalled();
-		return reset;
+		if (fail) expect(logger.warn).toHaveBeenCalledTimes(1);
+		else expect(logger.warn.mock.calls).toEqual([]);
+		return run;
 	}
 
 	const reset = () =>
@@ -309,6 +350,12 @@ describe('the shipped contact row through the engine', () => {
 	beforeEach(async () => {
 		allowed = true;
 		storage = memoryEngineStorage();
+		storeDB = await createRxDatabase({
+			name: 'contactmarks',
+			storage,
+			localDocuments: true,
+			multiInstance: false,
+		});
 		updateDuringPush = false;
 		server = createFakeWriteServer({
 			serialize: (payload) => (allowed ? payload : strip(payload)),
@@ -333,11 +380,17 @@ describe('the shipped contact row through the engine', () => {
 				const fields = {
 					billing: { ...address, ...(allowed ? details : {}) },
 					date_modified_gmt: date,
-					_rxdb_revision: revision,
+					_rxdb_revision: allowed ? revision : restricted,
+					shipping: { ...address, ...(allowed ? details : {}) },
 				};
 				if (pathname.endsWith('/customers'))
 					return Response.json([
-						{ ...fields, id: 7, meta_data: [{ key: '_woocommerce_pos_uuid', value: customer }] },
+						{
+							...fields,
+							...(allowed && { email: details.email }),
+							id: 7,
+							meta_data: [{ key: '_woocommerce_pos_uuid', value: customer }],
+						},
 					]);
 				if (pathname.endsWith('/orders'))
 					return Response.json([
@@ -360,6 +413,9 @@ describe('the shipped contact row through the engine', () => {
 	});
 
 	afterEach(async () => {
+		trigger?.dispose();
+		trigger = undefined;
+		await storeDB.remove();
 		await createEngineHarness.disposeTrackedEngines();
 	});
 
@@ -373,13 +429,165 @@ describe('the shipped contact row through the engine', () => {
 			if (!present)
 				for (const field of Object.keys(details))
 					expect(rows[0].toJSON()).not.toHaveProperty(`payload.billing.${field}`);
-			expect(
-				await scopeHoldsField(harness.engine, collection, 'billing.email', scopeId, {
-					syncedOnly: true,
-				})
-			).toBe(present);
+			expect(await scopeHoldsField(harness.engine, collection, 'billing.email', scopeId)).toBe(
+				present
+			);
 		}
 	}
+
+	const resident = async (name: string, id: string) =>
+		(await harness.collection(name).findOne(id).exec())!.toJSON();
+
+	it('E1 clears sent contacts in place without touching order stamps, local state or the queue', async () => {
+		const before = [await resident('customers', customer), await resident('orders', sale)];
+		const requests = harness.requests.length;
+		allowed = false;
+		expect(await reconcile()).not.toHaveBeenCalled();
+		expect(await marked()).toBe(true);
+		await expectContacts(false);
+		const after = [await resident('customers', customer), await resident('orders', sale)];
+		expect(after[0]).not.toHaveProperty('payload.email');
+		expect(after[1].sync).toEqual(before[1].sync);
+		for (const [i, doc] of after.entries()) {
+			expect(doc.local).toEqual(before[i].local);
+			expect(doc).toHaveProperty('payload.shipping', address);
+		}
+		expect(await queue()).toHaveLength(0);
+		expect(harness.requests.slice(requests).some(({ path }) => path.endsWith('/orders'))).toBe(
+			false
+		);
+	});
+
+	it('E2 clearing makes no store write even after draining', async () => {
+		allowed = false;
+		await reconcile();
+		await harness.engine.sync('write-drain');
+		expect(server.received).toHaveLength(0);
+	});
+
+	it('E3 offline start with an unconfirmed stored list leaves contacts alone', async () => {
+		allowed = false;
+		harness.connectivity.set('offline');
+		expect(await reconcile(false)).not.toHaveBeenCalled();
+		await expectContacts(true);
+		expect(await marked()).toBe(true);
+	});
+
+	it.each([
+		['E4', false],
+		['E5', true],
+	] as const)(
+		'%s a gain between starts restores unchanged records (failed reset %s)',
+		async (_, fail) => {
+			allowed = false;
+			await reconcile();
+			await expectContacts(false);
+			allowed = true;
+			expect(await reconcile(false)).not.toHaveBeenCalled();
+			expect(await marked()).toBe(true);
+			expect(await reconcile(true, fail)).toHaveBeenCalledTimes(1);
+			if (fail) {
+				expect(await marked()).toBe(true);
+				expect(await reconcile()).toHaveBeenCalledTimes(1);
+			}
+			expect(await marked()).toBe(false);
+			// The engine's idle lane repopulates customers automatically after a reset.
+			await harness.engine.sync('customer-trickle');
+			await expectContacts(true);
+			expect(await reconcile()).not.toHaveBeenCalled();
+		}
+	);
+
+	it('E6 a linked order waits for its own link to drop', async () => {
+		await link(sale);
+		allowed = false;
+		await reconcile();
+		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
+		await dropCustomerLink(storeDB, sale, date);
+		await settle();
+		await expectContacts(false);
+	});
+
+	const edit = (collection: 'customers' | 'orders', recordId: string) =>
+		harness.engine.write({
+			collection,
+			recordId,
+			operation: 'update',
+			payload: { first_name: 'Lee' },
+		});
+
+	it('E6 an unsent order edit keeps contact details until sent', async () => {
+		harness.connectivity.set('offline');
+		await edit('orders', sale);
+		allowed = false;
+		server.seed(sale, { id: 42, revision: restricted, collection: 'orders' });
+		await reconcile();
+		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
+		harness.connectivity.set('online');
+		await expect(harness.engine.sync('write-drain')).resolves.toMatchObject({ pushed: 1 });
+		await settle();
+		expect(await queue()).toHaveLength(0);
+		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+	});
+
+	it('E8 an edit after clearing uses the customer revision for this reader', async () => {
+		allowed = false;
+		server.seed(customer, { id: 7, revision: restricted, collection: 'customers' });
+		await reconcile();
+		await expectContacts(false);
+		await edit('customers', customer);
+		await expect(harness.engine.sync('write-drain')).resolves.toMatchObject({ pushed: 1 });
+		expect(server.received).toMatchObject([{ operation: 'update', baseRevision: restricted }]);
+		expect(await queue()).toHaveLength(0);
+	});
+
+	it('E9 an edit and a void recover stale order revisions without creating another order', async () => {
+		await expect(
+			harness.engine.adoptOrderSnapshot({
+				id: 43,
+				status: 'pending',
+				date_created_gmt: date,
+				date_modified_gmt: date,
+				billing: details,
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: ORDER }],
+				_rxdb_revision: revision,
+			})
+		).resolves.toBe('applied');
+		allowed = false;
+		server.seed(sale, { id: 42, revision: restricted, collection: 'orders' });
+		server.seed(ORDER, { id: 43, revision: restricted, collection: 'orders' });
+		await reconcile();
+		for (const id of [sale, ORDER]) {
+			expect(await resident('orders', id)).not.toHaveProperty('payload.billing.email');
+			expect(await resident('orders', id)).toHaveProperty('sync.revision', revision);
+		}
+		await edit('orders', sale);
+		await harness.engine.write({ collection: 'orders', recordId: ORDER, operation: 'delete' });
+		await expect(harness.engine.sync('write-drain')).resolves.toMatchObject({ pushed: 2 });
+		expect(await queue()).toHaveLength(0);
+		expect(server.received.some((row) => row.operation === 'create')).toBe(false);
+		for (const id of [sale, ORDER]) {
+			expect(
+				server.received.filter((row) => row.recordId === id).map((row) => row.baseRevision)
+			).toEqual([revision, restricted]);
+		}
+		expect(server.applied.has(ORDER)).toBe(false);
+		expect(server.applied.get(sale)?.revision).not.toBe(restricted);
+	});
+
+	it('E11 cleans an old row without changing its sync or promoted columns', async () => {
+		const doc = (await harness.collection('orders').findOne(sale).exec())!;
+		const before = doc.toJSON();
+		const sync = { ...(before.sync as object), keptFields: ['billing.email'] };
+		await doc.incrementalPatch({ sync });
+		allowed = false;
+		await reconcile();
+		expect(await resident('orders', sale)).toEqual({
+			...before,
+			sync,
+			payload: { ...(before.payload as object), billing: address, shipping: address },
+		});
+	});
 
 	it('D5: a loss clears the contact details of a sent customer and order, reload included', async () => {
 		await expectContacts(true);
@@ -458,9 +666,6 @@ describe('the shipped contact row through the engine', () => {
 			expect(after.attempts ?? 0).toBe(0);
 		}
 		for (const collection of collections) {
-			expect(
-				await scopeHoldsField(engine, collection, 'billing.email', scopeId, { syncedOnly: true })
-			).toBe(false);
 			expect(await scopeHoldsField(engine, collection, 'billing.email', scopeId)).toBe(true);
 		}
 		harness.connectivity.set('online');
@@ -544,39 +749,21 @@ describe('the shipped contact row through the engine', () => {
 				expect(await queue.find(query).exec()).toHaveLength(0);
 			});
 
-			it('D8b: an email kept from a paid snapshot does not reset the till', async () => {
-				let answer = paid;
-				const routes = { '/orders': () => [answer] };
-				const { identity } = harness;
-				for (let mount = 0; mount < 2; mount++) {
-					await harness.dispose();
-					harness = await createEngineHarness({ storage, identity, routes });
-					expect(await reconcile()).toHaveBeenCalledTimes(0);
-					const row = (await harness.collection('orders').findOne(ORDER).exec())!.toJSON();
-					expect(row).toHaveProperty('payload.billing.email', billing.email);
-					expect(row).toHaveProperty('sync.keptFields', ['billing.email']);
-				}
-
-				const request = { id: 'contact:paid', collection: 'orders', wooId: paid.id } as const;
-				const orders = harness.collection('orders');
-				expect(await refreshRecordByWooId(harness.engine, request)).toBe(true);
-				const same = (await orders.findOne(ORDER).exec())!.toJSON();
-				expect(same).toHaveProperty('payload.billing.email', billing.email);
-				expect(same).toHaveProperty('sync.keptFields', ['billing.email']);
-				expect(await reconcile()).toHaveBeenCalledTimes(0);
-
-				answer = {
-					...paid,
-					_rxdb_revision: 'sha256:newer',
-					date_modified_gmt: '2026-12-08T00:02:00',
-				};
-				expect(await refreshRecordByWooId(harness.engine, request)).toBe(true);
-				const newer = (await orders.findOne(ORDER).exec())!.toJSON();
-				expect(newer).not.toHaveProperty('payload.billing.email');
-				expect(newer).not.toHaveProperty('sync.keptFields');
+			it('E6 a paid snapshot keeps the typed email until its link is dropped', async () => {
+				await link(ORDER);
+				const run = await reconcile();
+				const orders = harness.collection<OrderDocument>('orders');
+				expect((await orders.findOne(ORDER).exec())!.toJSON().payload.billing).toEqual(billing);
+				await dropCustomerLink(storeDB, ORDER, date);
+				await settle();
+				expect((await orders.findOne(ORDER).exec())!.toJSON()).not.toHaveProperty(
+					'payload.billing.email'
+				);
+				expect(run).not.toHaveBeenCalled();
 			});
 
-			it('D8c: a kept email does not hide a real loss', async () => {
+			it('E7 a real loss resets once and leaves no contacts for the next start', async () => {
+				allowed = true;
 				await expect(
 					harness.engine.adoptOrderSnapshot({
 						...paid,
@@ -587,10 +774,16 @@ describe('the shipped contact row through the engine', () => {
 				).resolves.toBe('applied');
 				const other = (await harness.collection('orders').findOne(sale).exec())!.toJSON();
 				expect(other).toHaveProperty('payload.billing.email', details.email);
-				expect(other).not.toHaveProperty('sync.keptFields');
-				const calls = await reconcile();
-				expect(calls).toHaveBeenCalledTimes(1);
-				expect(calls).toHaveBeenCalledWith(expect.objectContaining({ targets: collections }));
+				const run = await reconcile();
+				allowed = false;
+				trigger!.observe(snapshot(), true);
+				await trigger!.idle();
+				expect(run).toHaveBeenCalledTimes(1);
+				expect(run).toHaveBeenCalledWith(expect.objectContaining({ targets: collections }));
+				await harness.engine.sync('customer-trickle');
+				await expectContacts(false);
+				expect(await reconcile()).not.toHaveBeenCalled();
+				await expectContacts(false);
 			});
 		});
 	});

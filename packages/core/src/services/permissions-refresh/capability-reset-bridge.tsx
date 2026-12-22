@@ -2,11 +2,14 @@ import * as React from 'react';
 
 import { Toast } from '@wcpos/components/toast';
 import {
+	createContactClearer,
 	resetCashierCollections,
 	scopeHoldsField,
 	useDocField,
 	useQueryRuntime,
 } from '@wcpos/query';
+import { hasWithheldData, markWithheldData, unmarkWithheldData } from '@wcpos/query/store-local';
+import { useCapabilitiesConfirmed } from '@wcpos/query/user-db';
 import { getLogger } from '@wcpos/utils/logger';
 import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 
@@ -28,13 +31,19 @@ export function CapabilityResetBridge({
 	storeId: string | number;
 	cashierId: string | number;
 }): null {
-	const { site, wpCredentials } = useStoreSession();
+	const { site, wpCredentials, storeDB } = useStoreSession();
 	const runtime = useQueryRuntime();
 	const t = useT();
 	const capabilities = useDocField(wpCredentials, (credentials) => credentials.capabilities);
 	const wcposVersion = useDocField(site, (value) => value.wcpos_version);
+	const answered = useCapabilitiesConfirmed(wpCredentials);
+	const registry = permissionRegistrySupported(wcposVersion);
+	const confirmed = !registry || answered;
 	const trigger = React.useRef<ReturnType<typeof createCapabilityResetTrigger> | null>(null);
-	const snapshot = React.useRef<ReturnType<typeof heldResetCapabilities>>(undefined);
+	const snapshot = React.useRef<[ReturnType<typeof heldResetCapabilities>, boolean]>([
+		undefined,
+		false,
+	]);
 	// Read when a run starts, so a locale change does not rebuild the trigger and lose its baseline.
 	const translate = React.useRef({ t });
 
@@ -45,13 +54,12 @@ export function CapabilityResetBridge({
 	// Declared before the trigger's effect, so on mount the snapshot is stored before it is created.
 	React.useEffect(() => {
 		// The same map the trigger diffs, passed explicitly.
-		snapshot.current = heldResetCapabilities(
-			capabilities,
-			{ registry: permissionRegistrySupported(wcposVersion) },
-			CAPABILITY_RESETS
-		);
-		trigger.current?.observe(snapshot.current);
-	}, [capabilities, wcposVersion]);
+		snapshot.current = [
+			heldResetCapabilities(capabilities, { registry }, CAPABILITY_RESETS),
+			confirmed,
+		];
+		trigger.current?.observe(...snapshot.current);
+	}, [capabilities, registry, confirmed]);
 
 	React.useEffect(() => {
 		// With no rows there is nothing to watch: no trigger, no scan, no reset.
@@ -67,6 +75,7 @@ export function CapabilityResetBridge({
 				throw new Error('capability reset: active scope is not the signed-in cashier');
 			return active.scopeId;
 		};
+		let clearer: ReturnType<typeof createContactClearer> | undefined;
 		const created = createCapabilityResetTrigger({
 			resets: CAPABILITY_RESETS,
 			reset: async (plan) => {
@@ -78,17 +87,30 @@ export function CapabilityResetBridge({
 					withheld: plan.withheld,
 				});
 			},
-			holds: async (collection, field, options) =>
-				scopeHoldsField(runtime.engine, collection, field, await activeScopeId(), options),
+			holds: async (collection, field) =>
+				scopeHoldsField(runtime.engine, collection, field, await activeScopeId()),
+			marks: {
+				mark: async (key) => {
+					const scopeId = await activeScopeId();
+					await markWithheldData(storeDB, scopeId, key);
+					clearer ??= createContactClearer({ engine: runtime.engine, storeDB, scopeId, logger });
+				},
+				unmark: async (key) => unmarkWithheldData(storeDB, await activeScopeId(), key),
+				has: async (key) => hasWithheldData(storeDB, await activeScopeId(), key),
+			},
+			contacts: {
+				start: async () => clearer?.start(),
+				stop: async () => clearer?.stop(),
+			},
 			logger,
 		});
 		trigger.current = created;
-		created.observe(snapshot.current);
+		created.observe(...snapshot.current);
 		return () => {
 			created.dispose();
 			if (trigger.current === created) trigger.current = null;
 		};
-	}, [runtime.engine, storeId, cashierId]);
+	}, [runtime.engine, storeId, cashierId, storeDB]);
 
 	return null;
 }

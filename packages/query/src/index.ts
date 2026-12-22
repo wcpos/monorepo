@@ -32,6 +32,7 @@ export {
 	scopeHoldsField,
 	type CashierResetCollection,
 } from './cashier-reset';
+export { createContactClearer } from './withheld-contacts';
 export {
 	OPEN_ORDER_STATUSES,
 	acquireOpenOrdersQueryHandle,

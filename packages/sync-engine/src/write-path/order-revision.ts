@@ -20,8 +20,6 @@ type WireSync = Partial<OrderDocument['sync']>;
 export type ResidentSync = WireSync & {
 	adopted?: Fact;
 	stamped?: { at: number };
-	/** Payload paths kept from the till's copy when a snapshot omitted them. */
-	keptFields?: readonly string[];
 };
 type Raw = { revision?: unknown; at?: unknown };
 type RevisionFacts = { revision?: unknown; adopted?: Raw; stamped?: Raw };
@@ -65,9 +63,8 @@ export function residentRevision(record: { sync?: unknown } | null | undefined):
 /** A whole-document adoption: binds `adopted` to the revision `sync` carries (none: unchanged). */
 export function adoptedSync<S extends ResidentSync>(sync: S, at: number): S {
 	const { revision } = sync;
-	const { keptFields: _kept, ...facts } = sync;
-	if (typeof revision !== 'string' || revision === '') return facts as S;
-	const { stamped: _answered, ...rest } = facts;
+	if (typeof revision !== 'string' || revision === '') return sync;
+	const { stamped: _answered, ...rest } = sync;
 	return { ...rest, adopted: { revision, at } } as S;
 }
 
@@ -82,11 +79,9 @@ export function stampedSync<S extends ResidentSync>(sync: S, revision: string): 
  * At the write (`at`, the adoption's time), only a stamp that landed since is carried.
  */
 export function carriedFacts<S extends ResidentSync>(sync: S, resident: unknown, at?: number): S {
-	const { adopted, stamped, keptFields } =
-		(resident as { sync?: ResidentSync } | undefined)?.sync ?? {};
+	const { adopted, stamped } = (resident as { sync?: ResidentSync } | undefined)?.sync ?? {};
 	if (at !== undefined) return stamped && stamped.at >= at ? { ...sync, stamped } : sync;
 	return {
-		...(keptFields && { keptFields }),
 		...sync,
 		...(adopted && { adopted }),
 		...(stamped && { stamped }),

@@ -1,3 +1,7 @@
+import * as React from 'react';
+
+import { BehaviorSubject } from 'rxjs';
+
 import type { SiteDocument, UserDatabase, WPCredentialsDocument } from '@wcpos/database';
 import { sanitizeWPCredentialsData } from '@wcpos/database/collections/wp-credentials';
 import {
@@ -183,10 +187,24 @@ export function credentialsTokenOwner(
 
 const appLogger = getLogger(['wcpos', 'app', 'validation']);
 
+const confirmed = new BehaviorSubject(new Set<string>());
+const subscribe = (notify: () => void) => {
+	const subscription = confirmed.subscribe(notify);
+	return () => subscription.unsubscribe();
+};
+
+export function useCapabilitiesConfirmed(
+	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument
+): boolean {
+	const read = () => !!credentials.uuid && confirmed.value.has(credentials.uuid);
+	return React.useSyncExternalStore(subscribe, read, read);
+}
+
 export async function clearCashierCapabilities(
 	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument
 ): Promise<boolean> {
 	const wpUser = credentials as WPCredentialsDocument;
+	if (wpUser.uuid && confirmed.value.delete(wpUser.uuid)) confirmed.next(confirmed.value);
 	if (wpUser.getLatest().capabilities === undefined) return false;
 	// Never patch undefined: RxDB rejects it (422); incrementalModify removes the key.
 	await wpUser.getLatest().incrementalModify((docData) => {
@@ -254,6 +272,8 @@ export async function recordCashierProfile(
 		// Update user data if we have fields to update
 		if (Object.keys(updateData).length > 0) {
 			await wpUser.incrementalPatch(updateData);
+			if (registry && Array.isArray(data.capabilities) && wpUser.uuid)
+				confirmed.next(confirmed.value.add(wpUser.uuid));
 			appLogger.debug('User data updated successfully', {
 				context: {
 					userId,
