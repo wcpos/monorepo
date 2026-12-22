@@ -194,6 +194,27 @@ describe('Utilities', () => {
 			});
 		});
 
+		it('with contactDetails false a blank contact key is left out even when the record carries it', () => {
+			const customer = {
+				email: '',
+				billing: {
+					email: '',
+					phone: '',
+					company: '',
+					address_1: '',
+					address_2: '',
+					city: 'Austin',
+				},
+				shipping: { company: '', address_1: '', address_2: '' },
+			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
+			const transformed = transformCustomerJSONToOrderJSON(customer, 'CA', {
+				contactDetails: false,
+			});
+			const keys = ['first_name', 'last_name', 'city', 'state', 'postcode', 'country'].sort();
+			expect(Object.keys(transformed.billing).sort()).toEqual(keys);
+			expect(Object.keys(transformed.shipping).sort()).toEqual(keys);
+		});
+
 		it('transformCustomerJSONToOrderJSON without options returns today’s object', () => {
 			const customer = {
 				id: 1,
