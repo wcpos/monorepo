@@ -436,6 +436,128 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.breakdowns.counted_sales).toEqual([{ order_uuid: 'reopened', count: 2 }]);
 	});
 
+	const reopened_at_gmt = '2026-09-16T14:10:00';
+	const counted = {
+		...sold,
+		tax_rates: {
+			'1': { rate: 1, name: 'VAT', net: '1.0000', tax: '0.0900', gross: '1.0900' },
+		},
+	};
+	const addedItem = {
+		...goods,
+		total: '2.18',
+		line_items: [{ quantity: 2, total: '1.98', taxes: [{ id: 1, total: '0.20' }] }],
+		tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.20' }],
+	};
+	const addedRate = { rate: 1, name: 'VAT', net: '1.9800', tax: '0.2000', gross: '2.1800' };
+
+	it.each([
+		{
+			name: 'one item sold, then reopened and a second item added and synced',
+			last: { total: '1.09', reopened_at_gmt },
+			payload: addedItem,
+			dirty: false,
+			facts: { ...counted, items_sold: '2', tax_rates: { '1': addedRate } },
+		},
+		{
+			name: 'reopened and edited locally before the store receives the change',
+			last: { total: '1.09', reopened_at_gmt: null },
+			payload: { ...goods, status: 'on-hold' },
+			dirty: true,
+			facts: counted,
+		},
+		{
+			name: 'standing completion differs by one unit at four places',
+			last: { total: '1.0901' },
+			payload: goods,
+			dirty: false,
+			facts: counted,
+		},
+		{
+			name: 'older plugin without completion history',
+			last: null,
+			payload: goods,
+			dirty: false,
+			facts: null,
+		},
+		{
+			name: 'unchanged since completion',
+			last: { total: '1.0900' },
+			payload: goods,
+			dirty: false,
+			facts: null,
+		},
+		{
+			name: 'reopened with the same total and zero tax',
+			last: { total: '1.00', reopened_at_gmt },
+			payload: {
+				...goods,
+				total: '1.00',
+				line_items: [{ quantity: 2, total: '1.00' }],
+				tax_lines: [],
+			},
+			dirty: false,
+			facts: { ...counted, tax_rates: {} },
+		},
+	])('counted facts for a sale $name', async ({ last, payload, dirty, facts }) => {
+		const input = await seed();
+		const session = input.session.id;
+		const meta_data = [
+			payments(cash(session, last?.total ?? payload.total)),
+			...(last ? [{ key: '_wcpos_completions', value: [{ session, ...last }] }] : []),
+		];
+		const orders = [
+			{ uuid: 'sale', local: { dirty }, payload: { status: 'completed', ...payload, meta_data } },
+		];
+		const { breakdowns } = await writeClosure({ ...input, orders });
+		expect(breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'sale', count: 1, ...(facts && { counted_facts: facts }) },
+		]);
+		if (facts) {
+			expect(breakdowns.items_sold).toBe(facts.items_sold);
+			expect(breakdowns.discounts).toEqual(facts.discounts);
+		}
+		if (payload === addedItem) {
+			expect(breakdowns.tax_rates).toEqual({
+				'1': { ...addedRate, rate: 10, name: 'VAT 10%' },
+			});
+		}
+	});
+
+	it('counts only the changed sale’s own facts even when it completed twice here', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const first = { session, total: '1.09', reopened_at_gmt };
+		const last = { session, total: '1.09', reopened_at_gmt: '2026-09-16T14:30:00' };
+		const orders = [
+			{
+				uuid: 'changed',
+				payload: {
+					...goods,
+					meta_data: [
+						payments(cash(session, '1.09')),
+						{ key: '_wcpos_completions', value: [first, last] },
+					],
+				},
+			},
+			{
+				uuid: 'unchanged',
+				payload: {
+					...addedItem,
+					meta_data: [
+						payments(cash(session, '2.18')),
+						{ key: '_wcpos_completions', value: [first, { session, total: '2.18' }] },
+					],
+				},
+			},
+		];
+		const { breakdowns } = await writeClosure({ ...input, orders });
+		expect(breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'changed', count: 2, counted_facts: counted },
+			{ order_uuid: 'unchanged', count: 2 },
+		]);
+	});
+
 	it('counts a paid sale without history once and excludes a sale completed again elsewhere', async () => {
 		const first = await seed();
 		const payload = { ...goods, status: 'completed' };
@@ -517,7 +639,18 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.unsynced_total).toBe('0.0000');
 		expect(row.breakdowns.transaction_count).toBe(2);
 		expect(row.breakdowns.counted_sales).toEqual([
-			{ order_uuid: 'again', count: 1 },
+			{
+				order_uuid: 'again',
+				count: 1,
+				counted_facts: {
+					transaction_count: 1,
+					items_sold: '1',
+					discounts: { count: 0, amount: '0.0000' },
+					tax_rates: {
+						'1': { rate: 1, name: 'VAT', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+					},
+				},
+			},
 			{ order_uuid: 'here', count: 1 },
 		]);
 		expect(row.breakdowns.items_sold).toBe('2');
