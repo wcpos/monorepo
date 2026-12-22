@@ -26,6 +26,8 @@ import {
 	type RxdbSyncEngine,
 } from './create-rxdb-sync-engine';
 import { writeFacetFor } from './collections/collection-descriptors';
+import { emptySeedPersistedSchedulerTasksResult, ordersAwaitingRepull } from './scheduler';
+import * as orderTaskSeeder from './scheduler/rx-order-scheduler-task-seeder';
 import { queueFor, requeueBornTwiceSnapshot } from './write-path/write-intents';
 import { discardConsequence } from './write-path/conflict-resolution';
 import { heldOpenCartMutations } from './write-path/open-cart-hold';
@@ -3223,6 +3225,110 @@ describe('#507 offline write flows through the public handle', () => {
 			expect(order?.status).toBe('refunded'); // server truth applied
 			expect(order?.local).toMatchObject({ dirty: false, pendingMutationIds: [] });
 		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('a discard seeds the owed fetch again when another seed took the task (#4278)', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		conflictPastAutoRecovery(server, 'sha256:server-r2');
+		const { fetch } = routedFetch(server, () => ({
+			number: '1042',
+			status: 'refunded',
+			total: '99.00',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-07-10T00:00:01',
+			customer_id: 0,
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		const owedAtPull: boolean[] = [];
+		const engine = engineWith({
+			fetch: async (url, init) => {
+				if (!url.includes('/push/') && new URL(url).pathname.endsWith('/orders')) {
+					const owed = await ordersAwaitingRepull(engine.active()!.database);
+					owedAtPull.push(owed?.has(remoteId(42)) === true);
+				}
+				return fetch(url, init);
+			},
+		});
+		const seed = orderTaskSeeder.seedTargetedOrderSchedulerTask;
+		let raises = 0;
+		const spy = vi.spyOn(orderTaskSeeder, 'seedTargetedOrderSchedulerTask');
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'cancelled' },
+			});
+			await engine.sync('write-drain');
+			expect(await engine.conflicts()).toHaveLength(1);
+			spy.mockImplementation(async (input) => {
+				if (!input.raisePriority) return seed(input);
+				raises += 1;
+				if (raises !== 2) return seed(input);
+				const tasks = engine.active()!.database.collections.schedulerTaskStates;
+				const task = await tasks.findOne({ selector: { queryKey: 'orders:ids:42' } }).exec();
+				await task!.incrementalPatch({
+					status: 'queued',
+					priority: 600,
+					ownerId: null,
+					claimedUntilMs: null,
+				});
+				return { ...emptySeedPersistedSchedulerTasksResult(), claimLost: 1 };
+			});
+
+			await engine.resolveConflict(receipt.mutationId, 'discard');
+			expect(owedAtPull).toEqual([true]);
+			expect(raises).toBe(3);
+			expect((await orderJson(engine, UUID_A))?.status).toBe('refunded');
+		} finally {
+			spy.mockRestore();
+			await engine.dispose();
+		}
+	});
+
+	it('a discard whose fetch can never be queued is refused and keeps the edit (#4278)', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		conflictPastAutoRecovery(server, 'sha256:server-r2');
+		const { fetch } = routedFetch(server, () => ({ status: 'refunded' }));
+		const engine = engineWith({ fetch });
+		const seed = orderTaskSeeder.seedTargetedOrderSchedulerTask;
+		let raises = 0;
+		const spy = vi.spyOn(orderTaskSeeder, 'seedTargetedOrderSchedulerTask');
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'cancelled',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'cancelled' },
+			});
+			await engine.sync('write-drain');
+			expect(await engine.conflicts()).toHaveLength(1);
+			spy.mockImplementation(async (input) => {
+				if (!input.raisePriority) return seed(input);
+				raises += 1;
+				return { ...emptySeedPersistedSchedulerTasksResult(), claimLost: 1 };
+			});
+
+			await expect(engine.resolveConflict(receipt.mutationId, 'discard')).rejects.toThrow(
+				'The order re-pull could not be queued'
+			);
+			expect(raises).toBe(3);
+			expect(await engine.conflicts()).toHaveLength(1);
+			expect((await orderJson(engine, UUID_A))?.status).toBe('cancelled');
+		} finally {
+			spy.mockRestore();
 			await engine.dispose();
 		}
 	});
