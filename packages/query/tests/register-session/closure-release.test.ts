@@ -593,6 +593,94 @@ it('counts no sale for a part-paid order with a paid date', async () => {
 	});
 });
 
+it('keeps a sale completed before the released payment', async () => {
+	const second = { ...rest, amount: '1.11' };
+	const first = {
+		session: 's1',
+		total: '1.09',
+		payment_ids: ['cash-1'],
+		reopened_at_gmt: '2026-10-28T14:05:00',
+	};
+	const order = await seed([payment, second], 's1', 101, [
+		{ key: '_wcpos_session', value: 's1' },
+		{ key: '_wcpos_completions', value: [first] },
+	]);
+	await order.incrementalPatch({
+		payload: {
+			...order.payload,
+			total: '2.20',
+			line_items: [{ product_id: 7, quantity: 2, total: '2', taxes: [{ id: 1, total: '0.20' }] }],
+			tax_lines: [{ rate_id: 1, rate_percent: 10, label: 'VAT', tax_total: '0.20' }],
+		},
+	});
+	await journal(second);
+	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: ['cash-1'] };
+	await close();
+	const after = await release();
+	expectFigures(after, {
+		...paid,
+		tax_rates: {
+			'1': { rate: 10, name: 'VAT 10%', net: '2.0000', tax: '0.2000', gross: '2.2000' },
+		},
+		released: [{ ...leftOut, command_id: 'cash-2', payment_id: 'cash-2', amount: '1.11' }],
+	});
+	expect(after.breakdowns.counted_sales).toEqual([
+		{
+			order_uuid: uuid,
+			count: 1,
+			counted_facts: {
+				transaction_count: 1,
+				items_sold: '2',
+				discounts: { count: 1, amount: '0.1100' },
+				tax_rates: {
+					'1': { rate: 1, name: 'VAT', net: '2.0000', tax: '0.2000', gross: '2.2000' },
+				},
+			},
+		},
+	]);
+});
+
+it('keeps a completion that lists no payments', async () => {
+	const second = { ...rest, amount: '1.11' };
+	const first = {
+		session: 's1',
+		total: '1.09',
+		payment_ids: [],
+		reopened_at_gmt: '2026-10-28T14:05:00',
+	};
+	const order = await seed([payment, second], 's1', 101, [
+		{ key: '_wcpos_session', value: 's1' },
+		{ key: '_wcpos_completions', value: [first] },
+	]);
+	await order.incrementalPatch({
+		payload: {
+			...order.payload,
+			total: '2.20',
+			line_items: [{ product_id: 7, quantity: 2, total: '2', taxes: [{ id: 1, total: '0.20' }] }],
+			tax_lines: [{ rate_id: 1, rate_percent: 10, label: 'VAT', tax_total: '0.20' }],
+		},
+	});
+	await journal(second);
+	answers['sessions/s1'] = { order_ids: [101], ledger_row_ids: ['cash-1'] };
+	await close();
+	const after = await release();
+	expect(after.breakdowns.transaction_count).toBe(1);
+	expect(after.breakdowns.items_sold).toBe('2');
+});
+
+it.each([
+	['listed', { session: 's1', payment_ids: ['CASH-1'] }],
+	['no payment_ids field', { session: 's1' }],
+])('drops a sale the released payment completed (%s)', async (_, completion) => {
+	await seed([payment], 's1', 101, [
+		{ key: '_wcpos_session', value: 's1' },
+		{ key: '_wcpos_completions', value: [completion] },
+	]);
+	await journal(payment);
+	await close();
+	expectFigures(await release(), empty);
+});
+
 it('counts a captured payment from a capture command without a listing row', async () => {
 	await seed();
 	await journal(payment, 'capture');
