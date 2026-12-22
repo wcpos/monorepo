@@ -8,7 +8,7 @@ import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
  * store no longer sends, a gain must fetch what it used to withhold.
  *
  * Reconcile at mount (when the app was closed across the change) covers rows that list
- * `withheld` or `withheldOnceSent`. A row without either (a scope row) is re-pulled only
+ * `withheld` or `clearedInPlace`. A row without either (a scope row) is re-pulled only
  * on a change seen while the app runs.
  */
 export interface CapabilityResetRow {
@@ -16,9 +16,9 @@ export interface CapabilityResetRow {
 	readonly targets: readonly CashierResetCollection[];
 	/** Payload keys absent from this scope's data while the capability is not held. */
 	readonly withheld?: readonly string[];
-	/** Payload paths absent from this scope's sent records while the capability is not held.
-	 *  The cashier can type these too, so unsent work keeps them and they are never stripped. */
-	readonly withheldOnceSent?: readonly string[];
+	/** The data is deleted in place at start; the row is marked while not held,
+	 *  and a held row with a mark is re-pulled. */
+	readonly clearedInPlace?: true;
 }
 export type CapabilityResets = Readonly<Record<string, CapabilityResetRow>>;
 
@@ -31,10 +31,8 @@ export const CAPABILITY_RESETS: CapabilityResets = Object.freeze({
 		withheld: Object.freeze([COST_FIELD]),
 	}),
 	view_woocommerce_pos_customer_details: Object.freeze({
-		// The store removes email, phone, company and street address together. Otherwise it
-		// always sends billing.email, even blank, so one path covers both collections.
 		targets: Object.freeze(['customers', 'orders'] as const),
-		withheldOnceSent: Object.freeze(['billing.email']),
+		clearedInPlace: true,
 	}),
 });
 

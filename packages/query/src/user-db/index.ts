@@ -7,6 +7,7 @@ export {
 	removeCredentials,
 	saveLoginCredentials,
 	stampTillAccess,
+	useCapabilitiesConfirmed,
 } from './credentials';
 export {
 	observeCredentialStores,

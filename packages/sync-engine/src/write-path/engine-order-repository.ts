@@ -351,7 +351,6 @@ export class EngineOrderRepository {
 			storedDocument: stripOrderManifestDigest(document),
 		}));
 		const identitySources = new Map<string, 'server' | 'read'>();
-		const snapshotFields = new Map<string, readonly string[]>();
 		for (const entry of materialized) {
 			const resident = residents.get(entry.storedDocument.uuid)?.toJSON() as
 				{ payload?: Record<string, unknown>; local?: { receiptPrintCount?: number } } | undefined;
@@ -374,20 +373,10 @@ export class EngineOrderRepository {
 				entry.storedDocument = { ...entry.storedDocument, local };
 			}
 			if (context?.source === 'snapshot' && resident) {
-				const incoming = entry.storedDocument.payload.billing;
 				entry.storedDocument = {
 					...entry.storedDocument,
 					payload: keepWithheldContactDetails(resident.payload, entry.storedDocument.payload),
 				};
-				const merged = entry.storedDocument.payload.billing;
-				if (
-					Object.prototype.hasOwnProperty.call(merged ?? {}, 'email') &&
-					!Object.prototype.hasOwnProperty.call(incoming ?? {}, 'email')
-				) {
-					const sync = { ...entry.storedDocument.sync, keptFields: ['billing.email'] };
-					entry.storedDocument.sync = sync;
-					snapshotFields.set(entry.storedDocument.uuid, sync.keptFields);
-				}
 			}
 			const localMeta = Array.isArray(resident?.payload?.meta_data)
 				? resident.payload.meta_data
@@ -432,11 +421,7 @@ export class EngineOrderRepository {
 				pulled.filter((document) => !readopt(document))
 			),
 			...pulled.filter(readopt),
-		].map((document) => {
-			const sync = adoptedSync(document.sync, adoptedAt);
-			const keptFields = snapshotFields.get(document.uuid);
-			return { ...document, sync: keptFields ? { ...sync, keptFields } : sync };
-		});
+		].map((document) => ({ ...document, sync: adoptedSync(document.sync, adoptedAt) }));
 		// A new order is inserted in bulk. An order already resident is written through its OWN
 		// incremental write, whose modifier reads the document CURRENT at the write — so a receipt
 		// count raised since the residency read above (a receipt printed, the previous-generation

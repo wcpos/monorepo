@@ -37,7 +37,7 @@ it('CAPABILITY_RESETS holds the cost and contact rows', () => {
 		},
 		view_woocommerce_pos_customer_details: {
 			targets: ['customers', 'orders'],
-			withheldOnceSent: ['billing.email'],
+			clearedInPlace: true,
 		},
 	});
 	const row = CAPABILITY_RESETS.view_woocommerce_pos_costs;
@@ -48,7 +48,7 @@ it('CAPABILITY_RESETS holds the cost and contact rows', () => {
 	const contact = CAPABILITY_RESETS.view_woocommerce_pos_customer_details;
 	expect(Object.isFrozen(contact)).toBe(true);
 	expect(Object.isFrozen(contact.targets)).toBe(true);
-	expect(Object.isFrozen(contact.withheldOnceSent)).toBe(true);
+	expect(contact.clearedInPlace).toBe(true);
 });
 
 it('requiredWithheldKeys: the shipped table is safe for the real engine schemas', () => {
