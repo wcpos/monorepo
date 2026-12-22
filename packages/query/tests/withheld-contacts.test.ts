@@ -53,6 +53,189 @@ afterEach(async () => {
 	await storeDB.remove();
 });
 
+const local = { dirty: true, pendingMutationIds: ['edit'] };
+const contacts = { billing: { ...billing, phone: '123' }, shipping: { address_1: 'Road' } };
+const index = { key: '_billing_address_index', value: 'street' };
+const otherMeta = { key: 'other', value: 'keep' };
+const edit = {
+	mutationId: 'edit',
+	collectionName: 'orders',
+	recordId: 'first',
+	operation: 'update',
+	origin: 'minted',
+	payload: { billing },
+	baseRevision: '1',
+	queuedAt: new Date().toISOString(),
+	status: 'pending',
+};
+
+it('U1 keeps only the unsent order email until the edit ends', async () => {
+	const doc = await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const row = await db.collections.recordMutations.insert(edit);
+	await clearer.start();
+	expect((await read()).payload).toEqual({ billing, shipping: {} });
+	expect(await read()).toMatchObject({ sync: order.sync, local });
+	expect(row.getLatest().toJSON().payload).toEqual({ billing });
+	await row.remove();
+	await doc.incrementalPatch({ local: order.local });
+	await settle();
+	expect(await read()).not.toHaveProperty('payload.billing.email');
+});
+
+it('U2 keeps only the unsent customer email without a read or unread mark', async () => {
+	const request = jest.spyOn(engine, 'require');
+	const doc = await db.collections.customers.insert({
+		...order,
+		payload: { email: billing.email, billing: { phone: '123' } },
+		local,
+	});
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		collectionName: 'customers',
+		payload: { email: billing.email },
+	});
+	await clearer.start();
+	expect(doc.getLatest().toJSON().payload).toEqual({ email: billing.email, billing: {} });
+	expect(doc.getLatest().toJSON()).toMatchObject({ sync: order.sync, local });
+	expect(row.getLatest().toJSON().payload).toEqual({ email: billing.email });
+	expect(request).not.toHaveBeenCalled();
+	expect(await unread()).toEqual([]);
+	await row.remove();
+	await doc.incrementalPatch({ local: order.local });
+	await settle();
+	expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.email');
+});
+
+it.each([
+	{ status: 'conflicted' },
+	{ status: 'rejected' },
+	{ status: 'needs-revision' },
+	{ status: 'claimed' },
+	{ status: 'pending', attempts: 1 },
+])('U3 clears untouched contacts without changing the $status replay payload', async (state) => {
+	await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		...state,
+		payload: { billing, meta_data: [index] },
+	});
+	const before = JSON.stringify(row.toJSON().payload);
+	await clearer.start();
+	expect((await read()).payload).toEqual({ billing, shipping: {} });
+	expect(JSON.stringify(row.getLatest().toJSON().payload)).toBe(before);
+});
+
+it.each([
+	{ remoteId: '1', payload: contacts },
+	{ remoteId: '1', payload: {} },
+	{ remoteId: null, payload: contacts },
+])('U4 cleans only the store copy of a conflict %#', async (record) => {
+	await db.collections.orders.insert({ ...order, ...record, local });
+	const conflictDocument = {
+		id: 1,
+		...contacts,
+		meta_data: [index, otherMeta, { key: '_shipping_address_index', value: 'road' }],
+	};
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		status: 'conflicted',
+		conflictRevision: '2',
+		conflictDocument,
+	});
+	await clearer.start();
+	expect(row.getLatest().toJSON()).toEqual({
+		...row.toJSON(),
+		conflictDocument: { id: 1, billing: {}, shipping: {}, meta_data: [otherMeta] },
+	});
+	if (record.remoteId === null) expect((await read()).payload).toEqual(contacts);
+});
+
+const different = { email: 'another@example.test' };
+it.each([
+	{ record: billing, store: billing, next: null, proven: true },
+	{ record: billing, store: billing, next: billing, proven: true },
+	{ record: billing, store: billing, next: different, proven: false },
+	{ record: billing, store: different, next: billing, proven: false },
+	{ record: different, store: billing, next: billing, proven: false },
+])('U5 removes only proven store email %#', async ({ record, store, next, proven }) => {
+	const queue = db.collections.recordMutations;
+	await db.collections.orders.insert({
+		...order,
+		payload: { billing: record },
+		local: next ? { dirty: true, pendingMutationIds: ['edit', 'next'] } : local,
+	});
+	const conflict = await queue.insert({
+		...edit,
+		status: 'conflicted',
+		conflictDocument: { billing: store },
+	});
+	const pending =
+		next &&
+		(await queue.insert({
+			...edit,
+			mutationId: 'next',
+			payload: { billing: next },
+		}));
+	await clearer.start();
+	expect((await read()).payload).toEqual({ billing: proven ? {} : record });
+	expect(conflict.getLatest().toJSON().payload).toEqual(edit.payload);
+	expect(conflict.getLatest().toJSON().conflictDocument).toEqual({ billing: {} });
+	if (pending)
+		expect(pending.getLatest().toJSON().payload).toEqual({ billing: proven ? {} : next });
+});
+
+it.each(['update', 'create'])('U6 cleans only untried update indices (%s)', async (operation) => {
+	await db.collections.orders.insert({ ...order, payload: {}, local });
+	const payload = { meta_data: [index, otherMeta] };
+	const row = await db.collections.recordMutations.insert({ ...edit, operation, payload });
+	await clearer.start();
+	expect(row.getLatest().toJSON().payload).toEqual(
+		operation === 'update' ? { meta_data: [otherMeta] } : payload
+	);
+	expect(row.getLatest().toJSON()).not.toHaveProperty('conflictDocument');
+});
+
+it('U7 leaves the whole record when only one pending id has a row', async () => {
+	const doc = await db.collections.orders.insert({
+		...order,
+		payload: contacts,
+		local: { dirty: true, pendingMutationIds: ['edit', 'missing'] },
+	});
+	await db.collections.recordMutations.insert(edit);
+	await clearer.start();
+	expect(doc.getLatest().toJSON()).toEqual(doc.toJSON());
+});
+
+it('U8 the queue recheck writes neither the row nor the record again', async () => {
+	const write = jest.spyOn(engine, 'write');
+	const resolve = jest.spyOn(engine, 'resolveConflict');
+	const doc = await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const queue = db.collections.recordMutations;
+	const row = await queue.insert({ ...edit, payload: { billing, meta_data: [index] } });
+	const revisions = () => [doc.getLatest().revision, row.getLatest().revision];
+	await clearer.start();
+	await settle();
+	const after = revisions();
+	expect(doc.getLatest().toJSON().payload).toEqual({ billing, shipping: {} });
+	expect(row.getLatest().toJSON().payload).toEqual({ billing, meta_data: [] });
+	await settle();
+	expect(revisions()).toEqual(after);
+	expect(write).not.toHaveBeenCalled();
+	expect(resolve).not.toHaveBeenCalled();
+	expect(await queue.find().exec()).toHaveLength(1);
+});
+
+it('U9 removing a row during its clean does not fail the pass', async () => {
+	await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const queue = db.collections.recordMutations;
+	const row = await queue.insert({ ...edit, status: 'conflicted', conflictDocument: contacts });
+	queue.preSave(async () => {
+		if (!row.getLatest().deleted) await row.remove();
+	}, false);
+	await expect(clearer.start()).resolves.toBeUndefined();
+	expect(await queue.find().exec()).toHaveLength(0);
+});
+
 it.each([
 	['dirty', { dirty: true }],
 	['pending mutation id', { pendingMutationIds: ['edit'] }],

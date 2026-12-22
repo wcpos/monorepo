@@ -26,13 +26,18 @@ const fields = ['email', 'phone', 'company', 'address_1', 'address_2'];
 const addresses = ['billing', 'shipping'];
 const indices = ['_billing_address_index', '_shipping_address_index'];
 type Payload = Record<string, unknown>;
-type Resident = { uuid: string; remoteId: string | null; payload: Payload };
+type Resident = {
+	uuid: string;
+	remoteId: string | null;
+	payload: Payload;
+	local?: { dirty?: boolean; pendingMutationIds?: readonly string[] };
+};
 
 // Keep the comparison and the deletion on exactly the same set of keys.
-function splitContacts(payload: Payload, customer: boolean) {
+function splitContacts(payload: Payload, customer: boolean, keep?: ReadonlySet<string>) {
 	const clean = { ...payload };
 	const values: Payload = {};
-	if (customer && 'email' in clean) {
+	if (customer && 'email' in clean && !keep?.has('email')) {
 		values.email = clean.email;
 		delete clean.email;
 	}
@@ -40,13 +45,13 @@ function splitContacts(payload: Payload, customer: boolean) {
 		if (!clean[key] || typeof clean[key] !== 'object') continue;
 		const address = { ...(clean[key] as Payload) };
 		for (const field of fields) {
-			if (!(field in address)) continue;
+			if (!(field in address) || keep?.has(`${key}.${field}`)) continue;
 			values[`${key}.${field}`] = address[field];
 			delete address[field];
 			clean[key] = address;
 		}
 	}
-	if (Array.isArray(clean.meta_data)) {
+	if (Array.isArray(clean.meta_data) && !keep?.has('meta_data')) {
 		const removed = clean.meta_data.filter((item) => indices.includes(item?.key));
 		if (removed.length) {
 			values.meta_data = removed;
@@ -145,7 +150,28 @@ export function createContactClearer({
 						...(!first && { recordId: { $in: ids } }),
 					},
 				});
-				const unsent = new Set(queued.map((row) => row.toJSON().recordId));
+				const unsent = new Map<
+					string,
+					{ rows: QueuedMutation[]; keep: Set<string>; proven?: Payload }
+				>();
+				for (const row of queued) {
+					const data = row.toJSON();
+					const work = unsent.get(data.recordId);
+					if (work) work.rows.push(data);
+					else unsent.set(data.recordId, { rows: [data], keep: new Set() });
+				}
+				if (first && unsent.size) {
+					const missing = new Set(unsent.keys());
+					for (const doc of docs) missing.delete(doc.primary);
+					if (missing.size)
+						docs.push(...(await collection.findByIds([...missing]).exec()).values());
+				}
+				function unexplained(data: Resident) {
+					const work = unsent.get(data.uuid);
+					if (!work) return hasPendingLocalWork(data);
+					const ids = data.local?.pendingMutationIds ?? [];
+					return ids.some((id) => !work.rows.some((row) => row.mutationId === id));
+				}
 				if (listed.size) {
 					const keep = new Set(docs.map((doc) => doc.primary));
 					for (const row of queued) {
@@ -172,17 +198,39 @@ export function createContactClearer({
 				}
 				const links = customer ? {} : await pendingCustomerLinks(storeDB);
 				const pending = new Map<string, string>();
+				const withRows: typeof docs = [];
 				const ready = docs.filter((doc) => {
 					const data = doc.toJSON();
-					const cleaning = Object.keys(splitContacts(data.payload, customer).values).length;
+					const work = unsent.get(data.uuid);
+					const values = splitContacts(data.payload, customer).values;
+					const held = data.remoteId === null || links[data.uuid]?.scopeId === scopeId;
+					if (work && !held) {
+						// Unsent keys count as typed unless a conflict document proves they're the store's. Unknown stays.
+						const edits = work.rows.map((row) => splitContacts(row.payload, customer).values);
+						const store = work.rows.flatMap((row) =>
+							row.conflictDocument ? [splitContacts(row.conflictDocument, customer).values] : []
+						);
+						const copies = [...store, ...edits];
+						work.proven = {};
+						for (const key of new Set(edits.flatMap(Object.keys))) {
+							if (key === 'meta_data') continue;
+							if (
+								key in values &&
+								store.some((copy) => key in copy) &&
+								copies.every((copy) => !(key in copy) || deepEqual(copy[key], values[key]))
+							) {
+								work.proven[key] = values[key];
+							} else work.keep.add(key);
+						}
+					}
+					const cleaning = Object.keys(values).length;
 					if (!cleaning && !(retry && listed.has(data.uuid))) return false;
-					if (
-						hasPendingLocalWork(data) ||
-						data.remoteId === null ||
-						unsent.has(data.uuid) ||
-						links[data.uuid]?.scopeId === scopeId
-					) {
+					if (held || unexplained(data)) {
 						pending.set(data.uuid, doc.revision);
+						return false;
+					}
+					if (work) {
+						if (cleaning) withRows.push(doc);
 						return false;
 					}
 					return true;
@@ -193,11 +241,12 @@ export function createContactClearer({
 					const group = ready.filter((doc) => listed.has(doc.primary) === wasListed);
 					for (let i = 0; i < group.length; i += 50) chunks.push(group.slice(i, i + 50));
 				}
+				if (withRows.length) chunks.push(withRows);
 				for (const chunk of chunks) {
 					if (!active()) return;
 					const wasListed = listed.has(chunk[0].primary);
 					const read = new Set<string>();
-					if (refresh && (retry || !wasListed)) {
+					if (chunk !== withRows && refresh && (retry || !wasListed)) {
 						let deadline: ReturnType<typeof setTimeout> | undefined;
 						try {
 							const wooIds = chunk.map((doc) => Number(doc.toJSON().remoteId));
@@ -224,7 +273,7 @@ export function createContactClearer({
 						}
 					}
 					if (!active()) return;
-					if (customer) {
+					if (customer && chunk !== withRows) {
 						// Remove successful retries and add failed first reads before deleting any keys.
 						const changed = chunk
 							.filter((doc) => read.has(String(doc.toJSON().remoteId)) === wasListed)
@@ -234,21 +283,69 @@ export function createContactClearer({
 					}
 					for (const doc of chunk) {
 						if (!active()) return;
-						const before = splitContacts(doc.toJSON().payload, customer).values;
+						const keep = unsent.get(doc.primary)?.keep;
+						const before = splitContacts(doc.toJSON().payload, customer, keep).values;
 						const latest = doc.getLatest().toJSON();
 						if (doc.getLatest().deleted) continue;
-						if (!Object.keys(splitContacts(latest.payload, customer).values).length) continue;
+						if (!Object.keys(splitContacts(latest.payload, customer, keep).values).length) {
+							if (keep?.size) pending.set(doc.primary, doc.revision);
+							continue;
+						}
 						let skipped = false;
 						const result = await doc.incrementalModify((data) => {
-							const { values, clean } = splitContacts(data.payload, customer);
+							const { values, clean } = splitContacts(data.payload, customer, keep);
 							skipped =
-								hasPendingLocalWork(data) ||
+								unexplained(data) ||
 								data.remoteId === null ||
 								candidates[name].has(data.uuid) ||
 								!deepEqual(before, values);
 							return !active() || skipped ? data : { ...data, payload: clean };
 						});
-						if (skipped) pending.set(doc.primary, result.revision);
+						const remaining = keep && splitContacts(result.toJSON().payload, customer).values;
+						if (skipped || (remaining && Object.keys(remaining).length)) {
+							pending.set(doc.primary, result.revision);
+						}
+					}
+				}
+				function cleanRow(data: QueuedMutation) {
+					const proven = unsent.get(data.recordId)?.proven;
+					let payload = data.payload;
+					if (
+						proven &&
+						data.operation === 'update' &&
+						(data.status ?? 'pending') === 'pending' &&
+						(data.attempts ?? 0) === 0 &&
+						data.supersededBy === undefined
+					) {
+						const { values } = splitContacts(payload, customer);
+						const keep = new Set(Object.keys(values));
+						keep.delete('meta_data');
+						for (const key of Object.keys(proven)) {
+							if (deepEqual(values[key], proven[key])) keep.delete(key);
+						}
+						payload = splitContacts(payload, customer, keep).clean;
+					}
+					const conflictDocument =
+						data.conflictDocument && splitContacts(data.conflictDocument, customer).clean;
+					if (
+						deepEqual(payload, data.payload) &&
+						deepEqual(conflictDocument, data.conflictDocument)
+					)
+						return data;
+					return { ...data, payload, ...(conflictDocument && { conflictDocument }) };
+				}
+				for (const row of queued) {
+					if (!active()) return;
+					const latest = row.getLatest();
+					if (latest.deleted) continue;
+					const data = latest.toJSON();
+					if (cleanRow(data) === data) continue;
+					try {
+						await latest.incrementalModify((current) =>
+							active() && !current._deleted ? cleanRow(current) : current
+						);
+					} catch (error) {
+						if (!row.getLatest().deleted) throw error;
 					}
 				}
 				if (customer) {
