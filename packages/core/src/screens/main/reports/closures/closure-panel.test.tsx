@@ -371,6 +371,44 @@ it('opens a template-backed phone page with its single selector and available re
 		expect.objectContaining({ document: 'closure:c', templateType: 'closure' })
 	);
 });
+it('V2: applies the store’s late sale to the row breakdowns behind the receipt', () => {
+	const closed = {
+		...row,
+		period_sales_total: '0.5000',
+		breakdowns: { transaction_count: 0, items_sold: '0', tax_rates: {}, average_sale: '0.0000' },
+	};
+	mockRemote = {
+		closure: {
+			...closed,
+			breakdowns: { tax_rates: [] },
+			corrections: [
+				{
+					id: 1,
+					type: 'late_sale',
+					actor: { id: 1, name: 'Pat' },
+					approver: null,
+					reason: 'Paid later',
+					created_at: '2026-09-11 18:00:00',
+					figures: {
+						expected_delta: { cash: '0.5900' },
+						sales_delta: '0.5900',
+						sale_facts: {
+							transaction_count: 1,
+							items_sold: '1',
+							discounts: { count: 0, amount: '0.0000' },
+							tax_rates: {
+								'1': { rate: 1, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+							},
+						},
+					},
+				},
+			],
+		},
+	};
+	render(<ClosurePanel row={closed} onClose={jest.fn()} />);
+	expect(screen.getByText('Sales').nextElementSibling?.textContent).toBe('1 · $1.09');
+});
+
 // Revert: derive from the local baseline, mutate the printed document, omit correction metadata, or discard offline read history.
 it('shows settled figures below the server document and retains its baseline/corrections offline', async () => {
 	mockPhone = false;

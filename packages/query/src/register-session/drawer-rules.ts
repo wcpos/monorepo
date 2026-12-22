@@ -114,7 +114,7 @@ export function currentSession<T extends SessionRef>(
 	);
 }
 
-/** An order the session sold or took money on: stamped with it, or holding a ledger row of it. */
+/** A session order carries the session stamp or a ledger row from the session. */
 export function isSessionOrder(
 	order: { payload: { meta_data?: Parameters<typeof readLedger>[0] } },
 	sessionId: string
@@ -125,6 +125,14 @@ export function isSessionOrder(
 				key === POS_META_KEYS.session && value === sessionId
 		) || readLedger(order.payload.meta_data).some((row) => row.session_id === sessionId)
 	);
+}
+
+/** Include session orders and sales last completed here without a subsequent reopening. */
+export function isSessionSale(order: Parameters<typeof isSessionOrder>[0], sessionId: string) {
+	if (isSessionOrder(order, sessionId)) return true;
+	const history = readCompletions(order.payload.meta_data);
+	const last = history[history.length - 1];
+	return last?.session === sessionId && !last.reopened_at_gmt;
 }
 
 const WOO_PAID_STATUSES = ['processing', 'completed'];
@@ -143,7 +151,7 @@ const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['pa
 /** Count each completion here, or one sale here for the last captured payment without history. */
 export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {
 	const history = readCompletions(payload.meta_data);
-	if (history.length) return history.filter(({ session }) => session === sessionId).length;
+	if (history.length) return history.filter((c) => c.session === sessionId).length;
 	return saleSession(payload) === sessionId ? 1 : 0;
 }
 

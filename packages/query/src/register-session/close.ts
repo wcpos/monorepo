@@ -15,7 +15,7 @@ import {
 	closureIncomplete,
 	closureReleased,
 	countRecorded,
-	isSessionOrder,
+	isSessionSale,
 } from './drawer-rules';
 import {
 	ClosureReleaseError,
@@ -195,7 +195,7 @@ async function closeOnce(
 	const after = await readOrderWaits(active?.database, storeDB);
 	const accounting = withTrashed(settled, listing);
 	const bound = accounting.orders
-		.filter((order) => isSessionOrder(order, sessionId))
+		.filter((order) => isSessionSale(order, sessionId))
 		.map((order) => order.uuid);
 	const awaiting = [...before.awaiting, ...after.awaiting]
 		.filter((entry) => entry.sessionId === sessionId)

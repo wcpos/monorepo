@@ -1,7 +1,7 @@
 import { combineLatest, defer, map, shareReplay } from 'rxjs';
 
 import type { UserDatabase } from '@wcpos/database';
-import { readLedger } from '@wcpos/order-math';
+import { readCompletions, readLedger } from '@wcpos/order-math';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 
 import { afterBaseline, baselineContains, outsideBaseline } from './baseline';
@@ -11,6 +11,7 @@ import {
 	closureReleased,
 	currentSession,
 	isSessionOrder,
+	isSessionSale,
 	refusedCashOf,
 	saleCount,
 	SESSION_SET_ASIDE,
@@ -82,7 +83,7 @@ function deriveDrawer(
 	// The closure row's refused cash, by SESSION: what the count asks the cashier to acknowledge.
 	const refusedCash = refusedCashOf(movements);
 	const records = accounting.orders.hits.map(({ record }) => record);
-	const orders = session ? records.filter((record) => isSessionOrder(record, session.id)) : [];
+	const orders = session ? records.filter((record) => isSessionSale(record, session.id)) : [];
 	const sales = (list: typeof orders) =>
 		list.reduce((sum, { payload }) => sum + (session ? saleCount(payload, session.id) : 0), 0);
 	const drawerInput = session
@@ -156,11 +157,17 @@ function deriveDrawer(
 			session?.server_sales_count != null && session.server_expected_at != null
 				? session.server_sales_count +
 					sales(
-						orders.filter((record) =>
-							outsideBaseline(record, session.server_expected_at, serverOrderIds)
-						)
+						orders.filter((record) => {
+							if (!outsideBaseline(record, session.server_expected_at, serverOrderIds))
+								return false;
+							if (isSessionOrder(record, session.id)) return true;
+							// Older plugins count a sale paid elsewhere without listing it.
+							const history = readCompletions(record.payload.meta_data);
+							const at = history[history.length - 1]?.at_gmt;
+							return typeof at === 'string' && afterBaseline(at, session.server_expected_at);
+						})
 					)
-				: sales(orders),
+				: sales(records),
 		/** § 4.9 invariant 1: a seeded session's figures are unknown until the server's baseline. */
 		figuresPending:
 			!!session &&

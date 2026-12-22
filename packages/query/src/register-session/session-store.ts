@@ -10,6 +10,7 @@ import {
 	isActiveFeeLine,
 	isActiveLineItem,
 	isActiveShippingLine,
+	readCompletions,
 	readLedger,
 	toMinor,
 } from '@wcpos/order-math';
@@ -46,6 +47,7 @@ import {
 	countRecorded,
 	currentSession,
 	isSessionOrder,
+	isSessionSale,
 	isUnsyncedMovement,
 	type ReleasedPayment,
 	saleCount,
@@ -517,7 +519,8 @@ export async function writeClosure({
 		});
 		return existing;
 	}
-	const bound = orders.filter((order) => isSessionOrder(order, session.id));
+	const bound = orders.filter((order) => isSessionSale(order, session.id));
+	const sessionOrders = bound.filter((order) => isSessionOrder(order, session.id));
 	const orderIds = bound.map((order) => order.uuid);
 	const extraOrderIds = new Set([...awaitingOrderIds, ...released.map((r) => r.order_uuid)]);
 	for (const id of orderIds) extraOrderIds.delete(id);
@@ -545,8 +548,8 @@ export async function writeClosure({
 			4
 		);
 	const methodName = (method: string) =>
-		bound.find((order) => order.payload.payment_method === method)?.payload.payment_method_title ??
-		'';
+		sessionOrders.find((order) => order.payload.payment_method === method)?.payload
+			.payment_method_title ?? '';
 	const payment_methods: Record<
 		string,
 		{ method: string; name: string; sales: string; refunds: string }
@@ -573,7 +576,8 @@ export async function writeClosure({
 		string,
 		{ rate?: number; name: string; net: string; tax: string; gross: string }
 	> = {};
-	const addTaxRates = (document: ClosureOrder['payload'] | RefundDocumentType) => {
+	type TaxSource = ClosureOrder['payload'] | RefundDocumentType;
+	const addTaxRates = (rates: typeof tax_rates, document: TaxSource, forSale = false) => {
 		const netByRate: Record<string, number> = {};
 		const lines = [
 			...(document.line_items ?? []).filter(isActiveLineItem),
@@ -587,33 +591,52 @@ export async function writeClosure({
 			const key = String(tax.rate_id);
 			const amount = toMinor(tax.tax_total ?? '0', 4) + toMinor(tax.shipping_tax_total ?? '0', 4);
 			const net = netByRate[key] ?? 0;
-			const previous = tax_rates[key];
-			tax_rates[key] = {
-				rate: tax.rate_percent,
-				name:
-					tax.rate_percent == null ? (tax.label ?? '') : `${tax.label ?? ''} ${tax.rate_percent}%`,
+			const previous = rates[key];
+			const percent = forSale ? undefined : tax.rate_percent;
+			rates[key] = {
+				rate: forSale ? Number(tax.rate_id) : percent,
+				name: percent == null ? (tax.label ?? '') : `${tax.label ?? ''} ${percent}%`,
 				net: sum([previous?.net ?? '0', fromMinor(net, 4)]),
 				tax: sum([previous?.tax ?? '0', fromMinor(amount, 4)]),
 				gross: sum([previous?.gross ?? '0', fromMinor(net + amount, 4)]),
 			};
 		}
+		return rates;
 	};
 	// Unpaid orders have no tax to report; session refunds reduce the same tax bases.
-	for (const order of completedHere) addTaxRates(order.payload);
+	for (const order of completedHere) addTaxRates(tax_rates, order.payload);
 	for (const refund of refundRecords) {
-		if (refundSessionId(refund) === session.id) addTaxRates(refund);
+		if (refundSessionId(refund) === session.id) addTaxRates(tax_rates, refund);
 	}
+	const discounts = (sales: ClosureOrder[]) => ({
+		count: sales.reduce(
+			(n, { payload }) => n + (payload.coupon_lines ?? []).filter(isActiveCouponLine).length,
+			0
+		),
+		amount: sum(sales.flatMap(({ payload }) => [payload.discount_total, payload.discount_tax])),
+	});
+	const itemsSold = (sales: ClosureOrder[]) =>
+		fromMinor(
+			sales
+				.flatMap((order) => order.payload.line_items ?? [])
+				.filter(isActiveLineItem)
+				.reduce((total, item) => total + toMinor(String(item.quantity ?? 0), 4), 0),
+			4
+		).replace(/\.?0+$/, '');
 	const dirtyOrders = bound.filter(hasPendingLocalWork);
 	// A refused movement is cash the server's ledger does not hold: the closure records it (#3271).
 	const dirtyMovements = entries.filter(isUnsyncedMovement);
 
-	const counters = bound
+	const counters = sessionOrders
 		.map((order) =>
 			Number(order.payload.meta_data?.find(({ key }) => key === '_wcpos_sale_counter')?.value)
 		)
 		.filter((value) => value > 0);
 	const period_sales_total = sum(rows.map((row) => row.amount));
-	const transaction_count = bound.reduce((n, order) => n + saleCount(order.payload, session.id), 0);
+	const transaction_count = orders.reduce(
+		(sum, order) => sum + saleCount(order.payload, session.id),
+		0
+	);
 	const draft: ClosureRow = {
 		id: session.id,
 		session_id: session.id,
@@ -688,26 +711,30 @@ export async function writeClosure({
 				})
 			),
 			transaction_count,
-			discounts: {
-				count: completedHere.reduce(
-					(count, order) =>
-						count + (order.payload.coupon_lines ?? []).filter(isActiveCouponLine).length,
-					0
-				),
-				amount: sum(
-					completedHere.flatMap((order) => [
-						order.payload.discount_total,
-						order.payload.discount_tax,
-					])
-				),
-			},
-			items_sold: fromMinor(
-				completedHere
-					.flatMap((order) => order.payload.line_items ?? [])
-					.filter(isActiveLineItem)
-					.reduce((total, item) => total + toMinor(String(item.quantity ?? 0), 4), 0),
-				4
-			).replace(/\.?0+$/, ''),
+			counted_sales: completedHere.map((order) => {
+				const history = readCompletions(order.payload.meta_data);
+				const last = history[history.length - 1];
+				// The store otherwise reverses completion figures. Sending all facts bloats busy days’ closes.
+				const changed =
+					!!last?.reopened_at_gmt ||
+					(last?.total != null &&
+						toMinor(String(last.total), 4) !== toMinor(order.payload.total, 4)) ||
+					hasPendingLocalWork(order);
+				return {
+					order_uuid: order.uuid,
+					count: history.filter((c) => c.session === session.id).length || 1,
+					...(changed && {
+						counted_facts: {
+							transaction_count: 1,
+							items_sold: itemsSold([order]),
+							discounts: discounts([order]),
+							tax_rates: addTaxRates({}, order.payload, true),
+						},
+					}),
+				};
+			}),
+			discounts: discounts(completedHere),
+			items_sold: itemsSold(completedHere),
 			average_sale: fromMinor(
 				transaction_count ? Math.round(toMinor(period_sales_total, 4) / transaction_count) : 0,
 				4
@@ -724,7 +751,7 @@ export async function writeClosure({
 			refund_count: refunds.count,
 			cashiers: [
 				...new Set(
-					bound
+					sessionOrders
 						.map((order) =>
 							String(order.payload.meta_data?.find(({ key }) => key === '_pos_user')?.value ?? '')
 						)

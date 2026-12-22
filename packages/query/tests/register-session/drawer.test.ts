@@ -389,7 +389,7 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
-// Count each completion here. Without history, only the last captured payment's session
+// Each completion here counts. Without history, only the last captured payment's session
 // counts the completed order. Tender corrections do not move the sale.
 describe('counts sales by the store’s rule', () => {
 	const leg = (id: number, status: string) => ({
@@ -438,7 +438,7 @@ describe('counts sales by the store’s rule', () => {
 			order(5, 'pos-open', [payments(leg(5, 'voided'))]),
 			order(6, 'cancelled', [payments(leg(6, 'voided'))]),
 			order(7, 'checkout-draft', []),
-			// Reopened and completed again in this session: the store counts it twice.
+			// Reopened and completed again in this session: both completions count.
 			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
 			// Only s2 captured payment, so the voided leg adds no sale to s1.
 			order(9, 'completed', [
@@ -555,6 +555,184 @@ describe('counts sales by the store’s rule', () => {
 		await session();
 		const snapshot = await drawer();
 		expect(snapshot.salesCount).toBe(5);
+	});
+});
+
+describe('a sale completed again (#4262)', () => {
+	const line = { quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] };
+	const tax = { rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' };
+	const goods = {
+		id: 1,
+		status: 'completed',
+		date_modified_gmt: '2026-10-28T15:30:00',
+		total: '1.09',
+		line_items: [line],
+		tax_lines: [tax],
+	};
+	const paidOther = {
+		id: 'leg-1',
+		created_at_gmt: '2026-10-28T13:00:00',
+		updated_at_gmt: '2026-10-28T13:00:00',
+		session_id: 'other',
+		kind: 'cash',
+		method_id: 'cash',
+		status: 'captured',
+		amount: '1.09',
+		refunded_amount: '0',
+		refunds: [],
+	};
+	const paidHere = {
+		...paidOther,
+		id: 'leg-2',
+		session_id: 's1',
+		created_at_gmt: '2026-10-28T14:00:00',
+		updated_at_gmt: '2026-10-28T14:00:00',
+	};
+	const reopened = { session: 'other', reopened_at_gmt: '2026-10-28T14:10:00' };
+	const reopenedHere = { ...reopened, session: 's1' };
+	const last = { session: 's1', reopened_at_gmt: null, at_gmt: '2026-10-28T14:30:00' };
+	const again = {
+		stamp: 'other',
+		payments: [paidOther],
+		history: [reopened, last],
+		payload: goods,
+	};
+	const here = { ...again, stamp: 's1', payments: [paidHere] };
+	const noPayment = { cash: '100.0000', sales: '0.0000', methods: {} };
+	const payment = {
+		cash: '101.0900',
+		sales: '1.0900',
+		methods: { cash: { method: 'cash', name: '', sales: '1.0900', refunds: '0.0000' } },
+	};
+	const noFacts = { count: 1, items: '0', rates: {} };
+	const facts = {
+		count: 1,
+		items: '1',
+		rates: { '1': { rate: 10, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' } },
+	};
+	it.each([
+		{ test: 'A1: paid elsewhere and completed again here', ...again, ...noPayment, ...facts },
+		{
+			test: 'A2: more paid here before completing again',
+			...again,
+			payments: [paidOther, paidHere],
+			payload: {
+				...goods,
+				total: '2.18',
+				line_items: [line, line],
+				tax_lines: [{ ...tax, tax_total: '0.20' }],
+			},
+			...payment,
+			count: 1,
+			items: '2',
+			rates: { '1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' } },
+		},
+		{
+			test: 'A3: completed twice here',
+			...here,
+			history: [reopenedHere, last],
+			...payment,
+			...facts,
+			count: 2,
+		},
+		{
+			test: 'A4: completed again elsewhere before this session closed',
+			...here,
+			history: [reopenedHere, { ...last, session: 'other' }],
+			...payment,
+			...noFacts,
+		},
+		{
+			test: 'A5: paid and reopened here without another completion',
+			...here,
+			payload: { ...goods, status: 'pos-open' },
+			history: [reopenedHere],
+			...payment,
+			...facts,
+		},
+		{
+			test: 'A6: paid elsewhere and reopened again here',
+			...again,
+			payload: { ...goods, status: 'pos-open' },
+			history: [reopened, { ...last, reopened_at_gmt: '2026-10-28T15:00:00' }],
+			...noPayment,
+			...noFacts,
+		},
+		{
+			test: 'A7: paid elsewhere, completed here, then completed again elsewhere',
+			...again,
+			history: [reopened, reopenedHere, { ...last, session: 'other' }],
+			...noPayment,
+			...noFacts,
+		},
+	])('$test', async (scenario) => {
+		const { stamp, payments, history, payload, cash, sales, methods, count, items, rates } =
+			scenario;
+		await insert();
+		const order = {
+			uuid: 'order-1',
+			payload: {
+				...payload,
+				meta_data: [
+					{ key: '_wcpos_session', value: stamp },
+					{ key: '_wcpos_payments', value: { schema: 1, payments } },
+					{ key: '_wcpos_completions', value: history },
+				],
+			},
+		};
+		await engineDB.collections.orders.insert(engineOrder({ uuid: order.uuid, ...order.payload }));
+		const snapshot = await drawer();
+		const closed = await closeSession(storeDB, 's1', { counted: { cash } });
+		const written = await writeClosure({
+			...ctx,
+			session: closed,
+			counted: cash,
+			otherTenders: {},
+			movements: [],
+			orders: [order],
+		});
+		expect(snapshot.salesCount).toBe(count);
+		expect(written.breakdowns.transaction_count).toBe(snapshot.salesCount);
+		expect(snapshot.expected.cash).toBe(cash);
+		expect(written.till_expected.cash).toBe(snapshot.expected.cash);
+		expect(written.period_sales_total).toBe(sales);
+		expect(written.breakdowns.payment_methods).toEqual(methods);
+		expect(written.breakdowns.tax_rates).toEqual(rates);
+		expect(written.breakdowns.items_sold).toBe(items);
+	});
+
+	it.each([
+		{ test: 'C1: listed by the snapshot', ids: [1], at_gmt: goods.date_modified_gmt, count: 1 },
+		{
+			test: 'C2: counted before the snapshot but unlisted',
+			ids: [],
+			at_gmt: last.at_gmt,
+			count: 1,
+		},
+		{
+			test: 'C3: completed after the snapshot',
+			ids: [],
+			at_gmt: goods.date_modified_gmt,
+			count: 2,
+		},
+	])('$test', async ({ ids, at_gmt, count }) => {
+		await insert({
+			server_expected_at: '2026-10-28T15:00:00.000Z',
+			server_sales_count: 1,
+			server_order_ids: ids,
+		});
+		await engineDB.collections.orders.insert(
+			engineOrder({
+				uuid: 'order-1',
+				...goods,
+				meta_data: [
+					{ key: '_wcpos_session', value: again.stamp },
+					{ key: '_wcpos_payments', value: { schema: 1, payments: again.payments } },
+					{ key: '_wcpos_completions', value: [reopened, { ...last, at_gmt }] },
+				],
+			})
+		);
+		expect((await drawer()).salesCount).toBe(count);
 	});
 });
 

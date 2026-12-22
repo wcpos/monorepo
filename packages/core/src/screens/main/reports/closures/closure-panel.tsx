@@ -92,7 +92,10 @@ export function useClosureView(
 		corrections?: Correction[];
 	};
 	const corrections = recorded.corrections ?? [];
-	const { settled, touched } = deriveSettled(recorded, corrections);
+	const { settled, touched } = deriveSettled(
+		{ ...recorded, breakdowns: row.breakdowns },
+		corrections
+	);
 	const synced = ['synced', 'superseded'].includes(row.sync_status);
 	// The count this pane's last print reached. A local row updates live and overtakes it; a
 	// server-listed row never does; the greater of the two is right either way (Codex, #3036).
