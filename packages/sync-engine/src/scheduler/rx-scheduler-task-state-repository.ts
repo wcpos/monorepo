@@ -43,6 +43,12 @@ function sameStringArray(left?: string[], right?: string[]): boolean {
 	return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+// A raise must survive the owner's next write with its original claim.
+function keepRaise<T extends { priority: number }>(row: T, expected: number, next: T): T {
+	if (row.priority <= expected) return next;
+	return { ...next, priority: Math.max(row.priority, next.priority) };
+}
+
 function sameSchedulerTaskState(
 	left: PersistedSchedulerTaskState,
 	right: PersistedSchedulerTaskState
@@ -55,7 +61,8 @@ function sameSchedulerTaskState(
 		sameStringArray(left.documentIds, right.documentIds) &&
 		sameStringArray(left.remoteIds, right.remoteIds) &&
 		left.limit === right.limit &&
-		left.priority === right.priority &&
+		(left.priority === right.priority ||
+			(left.status === 'in-flight' && left.priority > right.priority)) &&
 		left.mode === right.mode &&
 		left.status === right.status &&
 		left.ownerId === right.ownerId &&
@@ -163,6 +170,19 @@ export class RxSchedulerTaskStateRepository {
 		return this.replaceIfCurrent(expectedState, completedState);
 	}
 
+	// A heartbeat or completion may have landed since the seed read the task.
+	async raiseRunningOrReseed(read: PersistedSchedulerTaskState, seed: PersistedSchedulerTaskState) {
+		const document = await this.keyed.findDocument(schedulerTaskStateKey(read.taskId));
+		let outcome = 'skipped' as 'raised' | 'requeued' | 'skipped';
+		await document?.incrementalModify?.((row) => {
+			const done = row.status === 'completed';
+			outcome = done ? 'requeued' : row.priority < seed.priority ? 'raised' : 'skipped';
+			if (outcome === 'skipped') return row;
+			return toDocument(done ? seed : { ...fromDocument(row), priority: seed.priority });
+		});
+		return outcome;
+	}
+
 	/**
 	 * Change-signal coalescing (#318), SEEDER side. A fresh change arrived for a task
 	 * that was read as in-flight. Atomically decide, against the CURRENT doc:
@@ -241,10 +261,11 @@ export class RxSchedulerTaskStateRepository {
 			}
 			if (current.rerunRequested === true) {
 				outcome = 'requeued';
-				return toDocument({ ...requeuedState, rerunRequested: false });
+				const next = keepRaise(current, expectedState.priority, requeuedState);
+				return toDocument({ ...next, rerunRequested: false });
 			}
 			outcome = 'completed';
-			return toDocument(completedState);
+			return toDocument(keepRaise(current, expectedState.priority, completedState));
 		});
 		return outcome;
 	}
@@ -262,8 +283,10 @@ export class RxSchedulerTaskStateRepository {
 			nextState,
 			sameSchedulerTaskState,
 			// The coalescing flag (#318) is sticky across ordinary state transitions.
-			(currentDocument, nextDocument) =>
-				currentDocument.rerunRequested ? { ...nextDocument, rerunRequested: true } : nextDocument
+			(current, next) => {
+				const kept = keepRaise(current, expectedState.priority, next);
+				return current.rerunRequested ? { ...kept, rerunRequested: true } : kept;
+			}
 		);
 	}
 }

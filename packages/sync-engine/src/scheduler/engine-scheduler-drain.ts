@@ -86,7 +86,7 @@ const SUPPORTED_ORDER_QUERY_KEY = 'orders:custom-pull';
 export const SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX = 'orders:ids:';
 // Every orders:ids: state with priority >= 1000 can run in other drains.
 // Write-path repulls seed at 1000. Only persistOrderRepull raises the priority of a
-// queued or failed task that is already waiting at a lower priority.
+// queued, failed or running task so a closure waits for the fetch.
 export const WRITE_PATH_ORDER_REPULL_PRIORITY = 1000;
 const SUPPORTED_TARGETED_PRODUCT_QUERY_KEY_PREFIX = 'products:ids:';
 const SUPPORTED_PRODUCT_SEARCH_QUERY_KEY_PATTERN = /^products:search:.+$/;

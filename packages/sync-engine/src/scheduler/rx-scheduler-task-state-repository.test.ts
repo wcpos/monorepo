@@ -578,6 +578,69 @@ describe('RxSchedulerTaskStateRepository — change-signal coalescing (#318)', (
 		});
 	});
 
+	describe('raiseRunningOrReseed', () => {
+		const claimed = taskState();
+		const queued = taskState({
+			status: 'queued',
+			priority: 1000,
+			ownerId: null,
+			claimedUntilMs: null,
+			updatedAtMs: 1800,
+		});
+
+		it('requeues a fetch that completed after the read', async () => {
+			const completed = taskState({ status: 'completed', ownerId: null, claimedUntilMs: null });
+			const { repository, stored } = repositoryFor([completed]);
+
+			expect(await repository.raiseRunningOrReseed(claimed, queued)).toBe('requeued');
+			expect(stored.get(schedulerTaskStateKey(claimed.taskId))).toEqual(storedTaskState(queued));
+		});
+
+		it('raises the current row without undoing a lease renewal', async () => {
+			const renewed = taskState({ claimedUntilMs: 2500, updatedAtMs: 1500 });
+			const { repository, stored } = repositoryFor([renewed]);
+
+			expect(await repository.raiseRunningOrReseed(claimed, queued)).toBe('raised');
+			expect(stored.get(schedulerTaskStateKey(claimed.taskId))).toEqual(
+				storedTaskState({ ...renewed, priority: 1000 })
+			);
+		});
+
+		it('leaves a fetch already at the requested priority untouched', async () => {
+			const raised = taskState({ priority: 1000 });
+			const { repository, stored } = repositoryFor([raised]);
+
+			expect(await repository.raiseRunningOrReseed(claimed, queued)).toBe('skipped');
+			expect(stored.get(schedulerTaskStateKey(claimed.taskId))).toEqual(storedTaskState(raised));
+		});
+	});
+
+	it.each([
+		{ status: 'queued', priority: 1000, ownerId: null, claimedUntilMs: null },
+		{ status: 'in-flight', priority: 500, ownerId: 'tab-a', claimedUntilMs: 2000 },
+	] as const)('rejects a stale claim at 600 for a $status task at $priority', async (row) => {
+		const current = taskState(row);
+		const { repository, stored } = repositoryFor([current]);
+		const expected = { ...current, priority: 600 };
+
+		expect(await repository.claim(expected, taskState({ ownerId: 'tab-b' }))).toBe(false);
+		expect(stored.get(schedulerTaskStateKey(current.taskId))).toEqual(storedTaskState(current));
+	});
+
+	it('keeps a running raise when completion requeues a requested rerun', async () => {
+		const claimed = taskState();
+		const { repository, stored } = repositoryFor([
+			{ ...claimed, priority: 1000, rerunRequested: true },
+		]);
+		const completed = taskState({ status: 'completed', ownerId: null, claimedUntilMs: null });
+		const queued = taskState({ status: 'queued', ownerId: null, claimedUntilMs: null, attempt: 0 });
+
+		expect(await repository.completeOrRequeue(claimed, completed, queued)).toBe('requeued');
+		expect(stored.get(schedulerTaskStateKey(claimed.taskId))).toEqual(
+			storedTaskState({ ...queued, priority: 1000, rerunRequested: false })
+		);
+	});
+
 	describe('completeOrRequeue', () => {
 		it('completes normally when no re-run was requested', async () => {
 			const inFlight = taskState({ status: 'in-flight' });
