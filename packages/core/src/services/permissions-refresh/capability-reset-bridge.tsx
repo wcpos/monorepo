@@ -94,10 +94,14 @@ export function CapabilityResetBridge({
 					await markWithheldData(storeDB, scopeId, key);
 					clearer ??= createContactClearer({ engine: runtime.engine, storeDB, scopeId, logger });
 				},
-				unmark: async (key) => unmarkWithheldData(storeDB, await activeScopeId(), key),
+				unmark: async (key) => {
+					await unmarkWithheldData(storeDB, await activeScopeId(), key);
+					clearer = undefined;
+				},
 				has: async (key) => hasWithheldData(storeDB, await activeScopeId(), key),
 			},
 			contacts: {
+				remember: async () => clearer?.remember(),
 				start: async () => clearer?.start(),
 				stop: async () => clearer?.stop(),
 			},

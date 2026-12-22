@@ -21,6 +21,7 @@ import {
 	memoryEngineStorage,
 } from '@wcpos/sync-engine/testing';
 
+import { receiptEmailQueueLiteral } from '../../../../database/src/collections/schemas/receipt-email-queue';
 import { type CapabilityResetPlan, createCapabilityResetTrigger } from './capability-reset-trigger';
 import {
 	CAPABILITY_RESETS,
@@ -360,6 +361,7 @@ describe('the shipped contact row through the engine', () => {
 			localDocuments: true,
 			multiInstance: false,
 		});
+		await storeDB.addCollections({ receipt_email_queue: { schema: receiptEmailQueueLiteral } });
 		updateDuringPush = false;
 		failCustomerRead = false;
 		server = createFakeWriteServer({
@@ -446,6 +448,85 @@ describe('the shipped contact row through the engine', () => {
 		(await harness.collection(name).findOne(id).exec())!.toJSON();
 
 	const customerReads = () => harness.requests.filter(({ path }) => path.endsWith('/customers'));
+
+	it.each([
+		['L1', true],
+		['L2', false],
+	] as const)(
+		'%s clears a stored queued address only after confirmed live loss',
+		async (_, confirmed) => {
+			const emails = storeDB.collections.receipt_email_queue;
+			const row = {
+				orderId: 42,
+				queuedAt: date,
+				status: 'pending',
+				attempts: 0,
+				saveTo: 'billing',
+			};
+			const stored = await emails.insert({ ...row, localID: 'stored', email: details.email });
+			const typed = await emails.insert({ ...row, localID: 'typed', email: 'typed@example.test' });
+			const run = await reconcile();
+			allowed = false;
+			trigger!.observe(snapshot(), confirmed);
+			await trigger!.idle();
+			expect(run).toHaveBeenCalledTimes(1);
+			if (!confirmed) {
+				expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+				trigger!.observe(snapshot(), true);
+				await trigger!.idle();
+			}
+			expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+			expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+		}
+	);
+
+	const failedReceipts = async () => {
+		const emails = storeDB.collections.receipt_email_queue;
+		const row = {
+			orderId: 42,
+			queuedAt: date,
+			status: 'failed',
+			attempts: 0,
+			saveTo: 'billing',
+		};
+		const stored = await emails.insert({ ...row, localID: 'stored', email: details.email });
+		const typed = await emails.insert({ ...row, localID: 'typed', email: 'typed@example.test' });
+		return { stored, typed };
+	};
+
+	const listed = async () => {
+		const doc = await storeDB.getLocal<{ receipts?: Record<string, string[]> }>('withheld-data');
+		return doc?.toJSON(true).data.receipts?.[scopeId] ?? [];
+	};
+
+	it('R7 a restart between an unconfirmed reset and the confirmation still empties the address', async () => {
+		await reconcile();
+		const { stored, typed } = await failedReceipts();
+		allowed = false;
+		trigger!.observe(snapshot(), false);
+		await trigger!.idle();
+		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+		expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+		await reconcile();
+		expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+		expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+	});
+
+	it('R9 a permission that returns before the confirmation keeps the address, also after a restart', async () => {
+		await reconcile();
+		const { stored } = await failedReceipts();
+		allowed = false;
+		trigger!.observe(snapshot(), false);
+		await trigger!.idle();
+		expect(await listed()).toEqual(['stored']);
+		allowed = true;
+		trigger!.observe(snapshot(), true);
+		await trigger!.idle();
+		expect(await listed()).toEqual([]);
+		expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+		await reconcile();
+		expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+	});
 
 	it('F1 a clean customer needs only the first start’s read', async () => {
 		allowed = false;
@@ -563,6 +644,28 @@ describe('the shipped contact row through the engine', () => {
 			operation: 'update',
 			payload: { first_name: 'Lee' },
 		});
+
+	it('R8 an unsent edit that the reset sends still lets the address go', async () => {
+		await reconcile();
+		const { stored, typed } = await failedReceipts();
+		harness.connectivity.set('offline');
+		server.seed(sale, {
+			id: 42,
+			revision,
+			collection: 'orders',
+			payload: (await resident('orders', sale)).payload as Record<string, unknown>,
+		});
+		await edit('orders', sale);
+		expect(await queue()).toHaveLength(1);
+		allowed = false;
+		harness.connectivity.set('online');
+		trigger!.observe(snapshot(), true);
+		await trigger!.idle();
+		expect(await queue()).toHaveLength(0);
+		expect(server.received).toHaveLength(1);
+		expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+		expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+	});
 
 	it('H4 discarding a rejected edit after a gain restores the same-revision order email', async () => {
 		const { engine } = harness;

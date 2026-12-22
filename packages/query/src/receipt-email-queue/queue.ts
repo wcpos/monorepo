@@ -295,6 +295,33 @@ function serializeQueueOperation<T>(
 	return result;
 }
 
+export async function findRowsWithStoredAddress(
+	collection: ReceiptEmailQueuePort,
+	orders: readonly { remoteId: string | null; email: unknown }[]
+): Promise<string[]> {
+	if (!orders.length) return [];
+	const emails = new Map(orders.map(({ remoteId, email }) => [remoteId, email]));
+	const rows = await collection.find({ selector: {} }).exec();
+	return rows
+		.filter((r) => r.status !== 'sent' && r.email && r.email === emails.get(String(r.orderId)))
+		.map((r) => r.localID);
+}
+
+export function clearQueuedAddress(
+	collection: ReceiptEmailQueuePort,
+	localID: string,
+	allowed: () => boolean
+): Promise<boolean> {
+	return serializeQueueOperation(collection, async () => {
+		const [row] = await collection.find({ selector: { localID: { $eq: localID } } }).exec();
+		if (!allowed()) return false;
+		// Even a tried row can change: each send re-reads it and delivery is already at-least-once.
+		if (row && !row.deleted && row.status !== 'sent')
+			await row.incrementalPatch({ email: '', saveTo: '' });
+		return true;
+	});
+}
+
 function claimRow(collection: ReceiptEmailQueuePort, localID: string): void {
 	const rows = claimedRows.get(collection) ?? new Set<string>();
 	rows.add(localID);
