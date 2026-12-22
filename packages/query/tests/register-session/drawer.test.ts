@@ -665,6 +665,13 @@ describe('a sale completed again (#4262)', () => {
 			...noPayment,
 			...noFacts,
 		},
+		{
+			test: 'A8: completed here, then completed again without a session',
+			...here,
+			history: [reopenedHere, { ...last, session: null }],
+			...payment,
+			...facts,
+		},
 	])('$test', async (scenario) => {
 		const { stamp, payments, history, payload, cash, sales, methods, count, items, rates } =
 			scenario;
@@ -993,4 +1000,109 @@ describe('the last payment decides the sale: the case table shared with the plug
 			counts: { s1: 0, s2: 0, s3: 0, [session]: 1 },
 		});
 	});
+});
+
+describe('the last completion that names a session holds the sale: the case table shared with the plugin (F2)', () => {
+	const cash = { status: 'captured', kind: 'cash', method_id: 'cash' };
+	const paidB = { ...cash, id: 'b', session_id: 's2', amount: '1.09' };
+	const unnamed = { ...cash, id: 'unnamed', session_id: null, amount: '1.00' };
+	const paidC = { ...cash, id: 'c', session_id: 's3', amount: '1.00' };
+	const b = { session: 's2' };
+	const c = { session: 's3' };
+	const none = { session: null };
+	const onlyB = { s1: 0, s2: 1, s3: 0 };
+	const both = { s1: 0, s2: 1, s3: 1 };
+	const neither = { s1: 0, s2: 0, s3: 0 };
+
+	it.each([
+		{
+			id: '1',
+			history: [b],
+			payments: [paidB],
+			total: '1.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '2',
+			history: [b, none],
+			payments: [paidB, unnamed],
+			total: '2.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '2b',
+			history: [b, none, none],
+			payments: [paidB, unnamed],
+			total: '2.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '3',
+			history: [b, none, c],
+			payments: [paidB, unnamed, paidC],
+			total: '3.09',
+			session: 's3',
+			counts: both,
+		},
+		{
+			id: '4',
+			history: [b, c],
+			payments: [paidB, paidC],
+			total: '2.09',
+			session: 's3',
+			counts: both,
+		},
+		{
+			id: '5',
+			history: [none],
+			// A is the latest capture so falling through to payments would award it the sale.
+			payments: [
+				{
+					...cash,
+					id: 'a',
+					session_id: 's1',
+					amount: '0.50',
+					created_at_gmt: '2026-09-11T10:00:00Z',
+				},
+				{ ...unnamed, amount: '0.59', created_at_gmt: '2026-09-11T09:00:00Z' },
+			],
+			total: '1.09',
+			session: null,
+			counts: neither,
+		},
+		{
+			id: '6',
+			history: [none],
+			payments: [
+				{ ...unnamed, amount: '1.09' },
+				{ ...paidB, amount: '0.50' },
+			],
+			total: '2.09',
+			session: null,
+			counts: neither,
+		},
+	])(
+		'case $id awards the sale to $session',
+		({ id, history, payments, total, session, counts }) => {
+			const payload = {
+				status: id === '6' ? 'pos-partial' : 'completed',
+				total,
+				meta_data: [
+					{ key: '_wcpos_payments', value: { schema: 1, payments } },
+					{ key: '_wcpos_completions', value: history },
+				],
+			};
+			expect({
+				session: saleSession(payload),
+				counts: {
+					s1: saleCount(payload, 's1'),
+					s2: saleCount(payload, 's2'),
+					s3: saleCount(payload, 's3'),
+				},
+			}).toEqual({ session, counts });
+		}
+	);
 });

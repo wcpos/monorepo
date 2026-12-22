@@ -271,7 +271,7 @@ describe('sale facts start at completion (#4258)', () => {
 		discount_total: '0.10',
 		discount_tax: '0.01',
 	};
-	const cash = (session_id: string, amount: string) => ({
+	const cash = (session_id: string | null, amount: string) => ({
 		id: `cash-${session_id}`,
 		session_id,
 		kind: 'cash',
@@ -662,6 +662,104 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.breakdowns.tax_rates).toEqual({
 			'1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' },
 		});
+	});
+
+	const item = { quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] };
+	const vat = { rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' };
+	const oneItem = { status: 'completed', line_items: [item], tax_lines: [vat] };
+	const rate = { rate: 1, name: 'VAT', net: '0.9900', tax: '0.1000', gross: '1.0900' };
+	const oneSale = {
+		transaction_count: 1,
+		items_sold: '1',
+		discounts: { count: 0, amount: '0.0000' },
+		tax_rates: { '1': { ...rate, rate: 10, name: 'VAT 10%' } },
+	};
+
+	it.each([
+		{
+			name: 'F2: a sale finished by a completion without a session stays in the session that completed it',
+			reopened: true,
+		},
+		{ name: 'an ordinary sale is unchanged', reopened: false },
+	])('$name', async ({ reopened }) => {
+		const input = await seed();
+		const session = input.session.id;
+		const first = { session, total: '1.09', reopened_at_gmt: reopened ? reopened_at_gmt : null };
+		const last = { session: null, total: '2.09', reopened_at_gmt: null };
+		const paid = cash(session, '1.09');
+		const payload = {
+			...oneItem,
+			total: reopened ? '2.09' : '1.09',
+			fee_lines: reopened ? [{ name: 'Fee', total: '1.00' }] : [],
+			meta_data: [
+				reopened ? payments(paid, cash(null, '1.00')) : payments(paid),
+				{ key: '_wcpos_completions', value: reopened ? [first, last] : [first] },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const row = await writeClosure({ ...input, movements: [], orders });
+		expectFigures(row, '1.0900', oneSale);
+		expect(row.till_expected.cash).toBe('101.0900');
+		const counted_facts = { ...oneSale, tax_rates: { '1': rate } };
+		expect(row.breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'sale', count: 1, ...(reopened && { counted_facts }) },
+		]);
+	});
+
+	it('F2: counted facts carry what the sale holds after the completion without a session', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const history = [
+			{ session, total: '1.09' },
+			{ session: null, total: '2.18', reopened_at_gmt: null },
+		];
+		const payload = {
+			status: 'completed',
+			total: '2.18',
+			line_items: [item, item],
+			tax_lines: [{ ...vat, tax_total: '0.20' }],
+			meta_data: [
+				payments(cash(session, '1.09'), cash(null, '1.09')),
+				{ key: '_wcpos_completions', value: history },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const row = await writeClosure({ ...input, movements: [], orders });
+		expect(row.breakdowns.counted_sales).toStrictEqual([
+			{
+				order_uuid: 'sale',
+				count: 1,
+				counted_facts: { ...oneSale, items_sold: '2', tax_rates: { '1': addedRate } },
+			},
+		]);
+	});
+
+	it('F2: a later completion naming a session takes the sale', async () => {
+		const first = await seed();
+		const second = await seed();
+		const b = first.session.id;
+		const c = second.session.id;
+		const history = [
+			{ session: b, total: '1.09', reopened_at_gmt },
+			{ session: null, total: '2.09', reopened_at_gmt },
+			{ session: c, total: '3.09', reopened_at_gmt: null },
+		];
+		const payload = {
+			...oneItem,
+			total: '3.09',
+			fee_lines: [{ name: 'Fee', total: '2.00' }],
+			meta_data: [
+				payments(cash(b, '1.09'), cash(null, '1.00'), cash(c, '1.00')),
+				{ key: '_wcpos_completions', value: history },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const rowB = await writeClosure({ ...first, movements: [], orders });
+		const rowC = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(rowB, '1.0900', { ...noSale, transaction_count: 1 }, 0);
+		expect(rowB.breakdowns.counted_sales).toStrictEqual([]);
+		expectFigures(rowC, '1.0000', oneSale);
+		expect(rowC.breakdowns.counted_sales).toStrictEqual([{ order_uuid: 'sale', count: 1 }]);
 	});
 
 	it.each([
