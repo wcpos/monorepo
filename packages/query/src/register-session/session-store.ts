@@ -49,6 +49,7 @@ import {
 	isSessionOrder,
 	isSessionSale,
 	isUnsyncedMovement,
+	lastNamedCompletion,
 	type ReleasedPayment,
 	saleCount,
 	saleSession,
@@ -713,7 +714,7 @@ export async function writeClosure({
 			transaction_count,
 			counted_sales: completedHere.map((order) => {
 				const history = readCompletions(order.payload.meta_data);
-				const last = history[history.length - 1];
+				const last = lastNamedCompletion(history);
 				// The store otherwise reverses completion figures. Sending all facts bloats busy days’ closes.
 				const changed =
 					!!last?.reopened_at_gmt ||

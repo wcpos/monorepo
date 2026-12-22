@@ -155,11 +155,16 @@ export function saleCount(payload: ClosureOrder['payload'], sessionId: string): 
 	return saleSession(payload) === sessionId ? 1 : 0;
 }
 
-/** Sale facts follow the latest completion or, without history, the last captured payment. */
+/** The last completion that names a session. One without a session takes the sale from nobody. */
+export const lastNamedCompletion = (history: ReturnType<typeof readCompletions>) =>
+	history.findLast(
+		(entry): entry is typeof entry & { session: string } => typeof entry.session === 'string'
+	);
+
+/** Sale facts follow the last completion that names a session or, without history, the last captured payment. */
 export function saleSession(payload: ClosureOrder['payload']): string | null {
 	const history = readCompletions(payload.meta_data);
-	const completion = history[history.length - 1];
-	if (completion) return typeof completion.session === 'string' ? completion.session : null;
+	if (history.length) return lastNamedCompletion(history)?.session ?? null;
 	if (!completed(payload)) return null;
 	const captured = readLedger(payload.meta_data).filter(
 		(row) => row.status === 'captured' && row.entry !== 'tender_correction'
