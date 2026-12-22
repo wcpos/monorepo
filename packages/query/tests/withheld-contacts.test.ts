@@ -6,6 +6,7 @@ import { receiptEmailQueueLiteral } from '@wcpos/database/collections/schemas/re
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import type { CoverageOutcome } from '@wcpos/sync-engine';
 
+import { unmarkWithheldData } from '../src/store-local';
 import { addUnreadCustomers, readUnreadCustomers } from '../src/store-local/withheld-marks';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '../src/testing';
 import { createContactClearer } from '../src/withheld-contacts';
@@ -55,16 +56,26 @@ afterEach(async () => {
 	await storeDB.remove();
 });
 
-const enqueue = (email = billing.email) =>
+const enqueue = (email = billing.email, status = 'pending') =>
 	storeDB.collections.receipt_email_queue.insert({
 		localID: email === billing.email ? 'stored' : 'typed',
 		orderId: 1,
 		email,
 		saveTo: 'billing',
-		status: 'pending',
+		status,
 		attempts: 0,
 		queuedAt: new Date().toISOString(),
 	});
+
+const listed = async (scope = scopeId) => {
+	const doc = await storeDB.getLocal<{ receipts?: Record<string, string[]> }>('withheld-data');
+	return doc?.toJSON(true).data.receipts?.[scope] ?? [];
+};
+
+const reopen = async () => {
+	await clearer.stop();
+	clearer = createContactClearer({ engine, storeDB, scopeId, logger });
+};
 
 it('W1 clears only the stored address and deletes the sent order’s email', async () => {
 	await db.collections.orders.insert(order);
@@ -203,6 +214,105 @@ it('W9 remembers an order whose only mutation is internal', async () => {
 	});
 	const stored = await enqueue();
 	await clearer.remember();
+	await doc.remove();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+});
+
+it('R1 a restart after the orders are gone still empties a failed receipt', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	const typed = await enqueue('other@example.test', 'failed');
+	await clearer.remember();
+	expect(await listed()).toEqual(['stored']);
+	expect(JSON.stringify((await storeDB.getLocal('withheld-data'))!.toJSON(true))).not.toContain(
+		'@'
+	);
+	await doc.remove();
+	expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+	await reopen();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+	expect(typed.getLatest().toJSON()).toEqual(typed.toJSON());
+	expect(await listed()).toEqual([]);
+});
+
+it('R2 another scope in between neither empties nor drops the ids', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	await clearer.remember();
+	await doc.remove();
+	const status = engine.status();
+	jest.mocked(engine.status).mockReturnValue({ ...status, activeScopeId: 'other-scope' });
+	const other = createContactClearer({ engine, storeDB, scopeId: 'other-scope', logger });
+	await other.start();
+	await other.stop();
+	expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+	expect(await listed()).toEqual(['stored']);
+	jest.mocked(engine.status).mockReturnValue(status);
+	await reopen();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+});
+
+it('R3 a returned permission drops only this scope’s ids', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	await clearer.remember();
+	const status = engine.status();
+	jest.mocked(engine.status).mockReturnValue({ ...status, activeScopeId: 'other-scope' });
+	const other = createContactClearer({ engine, storeDB, scopeId: 'other-scope', logger });
+	await other.remember();
+	jest.mocked(engine.status).mockReturnValue(status);
+	expect(await listed()).toEqual(['stored']);
+	expect(await listed('other-scope')).toEqual(['stored']);
+	await doc.remove();
+	await unmarkWithheldData(storeDB, scopeId, 'contact');
+	expect(await listed()).toEqual([]);
+	expect(await listed('other-scope')).toEqual(['stored']);
+	await reopen();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+});
+
+it.each(['gone', 'sent'])('R4 drops the id of a %s row', async (kind) => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	await clearer.remember();
+	expect(await listed()).toEqual(['stored']);
+	await doc.remove();
+	if (kind === 'gone') await stored.remove();
+	else await stored.incrementalPatch({ status: 'sent' });
+	await reopen();
+	await clearer.start();
+	expect(await listed()).toEqual([]);
+	if (kind === 'sent')
+		expect(stored.getLatest().toJSON()).toMatchObject({ email: billing.email, saveTo: 'billing' });
+});
+
+it('R5 a failed save of the ids stops nothing and logs no address', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	jest.spyOn(storeDB, 'insertLocal').mockRejectedValueOnce(new Error(billing.email));
+	await expect(clearer.remember()).resolves.toBeUndefined();
+	expect(logger.warn.mock.calls).toEqual([
+		['Receipt email address check failed', { context: { error: 'Error' } }],
+	]);
+	await doc.remove();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+});
+
+it('R6 a failed drain does not stop the matching', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	const sync = jest.spyOn(engine, 'sync').mockRejectedValueOnce(new Error(billing.email));
+	await expect(clearer.remember()).resolves.toBeUndefined();
+	expect(sync).toHaveBeenCalledTimes(1);
+	expect(sync).toHaveBeenCalledWith('write-drain');
+	expect(logger.warn.mock.calls).toEqual([
+		['Receipt email address check failed', { context: { error: 'Error' } }],
+	]);
 	await doc.remove();
 	await clearer.start();
 	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
