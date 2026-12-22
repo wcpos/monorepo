@@ -1719,11 +1719,9 @@ test("native E2E pre-warm requests the device's bundle URL on both platforms", (
 	assert.equal(runs.split(relativeUrl).length - 1, 2);
 });
 
-test('native E2E flows 01 and 02 connect to the store the main lane seeds', () => {
-	// A flow's env wins over `-e`, so the store is pinned in the flow file. It has to be
-	// the one e2e-native.yml seeds for main (dev-pro), or the seeded product belongs to
-	// another store and the run fails on data that was never there. dev-next is the
-	// retired `next` lane and still runs its frozen plugin (#3206).
+test('native E2E connects to the store the workflow seeds, dev-pro when none is passed', () => {
+	// The workflow passes the store with `-e`. A flow's own env entry would shadow it,
+	// leaving the seeded product in another store.
 	const workflow = readWorkflow('e2e-native.yml');
 	assert.match(workflow.env.E2E_STORE_URL, /'https:\/\/dev-pro\.wcpos\.com'/);
 	for (const filename of ['01-clean-launch-connect.yml', '02-auth-setup.yml']) {
@@ -1731,8 +1729,12 @@ test('native E2E flows 01 and 02 connect to the store the main lane seeds', () =
 			readFileSync(path.join(ROOT, 'apps', 'main', '.maestro', 'flows', filename), 'utf8')
 		);
 		const { env } = documents[0].toJS();
-		assert.equal(env.STORE_URL, 'https://dev-pro.wcpos.com', filename);
+		assert.equal(env.STORE_URL, undefined, filename);
 	}
+	const runs = JSON.stringify(workflow).match(/maestro (--udid \S+ )?test (-e STORE_URL=\S+)?/g);
+	assert.deepEqual(runs.map((run) => run.endsWith('{E2E_STORE_URL}\\"')), Array(5).fill(true));
+	const fallback = "typeof STORE_URL === 'undefined' ? 'https://dev-pro.wcpos.com' : STORE_URL";
+	assert.equal(JSON.stringify(readMaestroFlow('02-auth-setup.yml')).split(fallback).length, 5);
 });
 
 test('native E2E probes the store before the flows and after a failure on both platforms', () => {
