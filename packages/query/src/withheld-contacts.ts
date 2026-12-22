@@ -9,6 +9,7 @@ import {
 	type RxdbSyncEngine,
 } from '@wcpos/sync-engine';
 
+import { editStarts, openEdits } from './mutations/open-edits';
 import { fetchFreshRecords } from './reads/refresh-demands';
 import { customerLinkChanges, pendingCustomerLinks } from './store-local/new-customer-link';
 import {
@@ -129,9 +130,12 @@ export function createContactClearer({
 			const ids = [...new Set([...candidates[name], ...waiting[name].keys(), ...listed])];
 			if (!first && !ids.length) continue;
 			candidates[name].clear();
+			let starts: Subscription | undefined;
 			try {
 				const paths = addresses.flatMap((key) => fields.map((field) => `${key}.${field}`));
 				if (customer) paths.push('email');
+				const editing = new Set(openEdits());
+				starts = editStarts.subscribe((id) => editing.add(id));
 				const docs = first
 					? await findAllUncached(collection, {
 							selector: {
@@ -198,6 +202,7 @@ export function createContactClearer({
 				}
 				const links = customer ? {} : await pendingCustomerLinks(storeDB);
 				const pending = new Map<string, string>();
+				const leftWhole = new Set<string>();
 				const withRows: typeof docs = [];
 				const ready = docs.filter((doc) => {
 					const data = doc.toJSON();
@@ -225,7 +230,8 @@ export function createContactClearer({
 					}
 					const cleaning = Object.keys(values).length;
 					if (!cleaning && !(retry && listed.has(data.uuid))) return false;
-					if (held || unexplained(data)) {
+					if (held || unexplained(data) || editing.has(data.uuid)) {
+						if (cleaning) leftWhole.add(data.uuid);
 						pending.set(data.uuid, doc.revision);
 						return false;
 					}
@@ -295,12 +301,14 @@ export function createContactClearer({
 						const result = await doc.incrementalModify((data) => {
 							const { values, clean } = splitContacts(data.payload, customer, keep);
 							skipped =
+								editing.has(data.uuid) ||
 								unexplained(data) ||
 								data.remoteId === null ||
 								candidates[name].has(data.uuid) ||
 								!deepEqual(before, values);
 							return !active() || skipped ? data : { ...data, payload: clean };
 						});
+						if (skipped) leftWhole.add(doc.primary);
 						const remaining = keep && splitContacts(result.toJSON().payload, customer).values;
 						if (skipped || (remaining && Object.keys(remaining).length)) {
 							pending.set(doc.primary, result.revision);
@@ -308,6 +316,7 @@ export function createContactClearer({
 					}
 				}
 				function cleanRow(data: QueuedMutation) {
+					if (leftWhole.has(data.recordId)) return data;
 					const proven = unsent.get(data.recordId)?.proven;
 					let payload = data.payload;
 					if (
@@ -360,6 +369,7 @@ export function createContactClearer({
 				if (!active()) return;
 				watches[name]?.unsubscribe();
 				waiting[name] = pending;
+				if ([...editing].some((id) => pending.has(id))) schedule();
 				if (pending.size) {
 					watches[name] = collection.findByIds([...pending.keys()]).$.subscribe((rows) => {
 						for (const [id, revision] of pending)
@@ -370,6 +380,8 @@ export function createContactClearer({
 			} catch (error) {
 				for (const id of ids) candidates[name].add(id);
 				throw error;
+			} finally {
+				starts?.unsubscribe();
 			}
 		}
 	}

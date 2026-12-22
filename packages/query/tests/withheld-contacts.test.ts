@@ -5,7 +5,10 @@ import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import type { CoverageOutcome } from '@wcpos/sync-engine';
 
-import { recordCustomerLink } from '../src/store-local/new-customer-link';
+import { openEdits, whileEditing } from '../src/mutations/open-edits';
+import { patchAndEnqueueEngineResident, type QueryManager } from '../src/mutations/resident';
+import { restoreVoidedOrder } from '../src/mutations/void-order';
+import { dropCustomerLink, recordCustomerLink } from '../src/store-local/new-customer-link';
 import { addUnreadCustomers, readUnreadCustomers } from '../src/store-local/withheld-marks';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '../src/testing';
 import { createContactClearer } from '../src/withheld-contacts';
@@ -146,7 +149,10 @@ it.each([
 	await clearer.start();
 	expect(row.getLatest().toJSON()).toEqual({
 		...row.toJSON(),
-		conflictDocument: { id: 1, billing: {}, shipping: {}, meta_data: [otherMeta] },
+		conflictDocument:
+			record.remoteId === null
+				? conflictDocument
+				: { id: 1, billing: {}, shipping: {}, meta_data: [otherMeta] },
 	});
 	if (record.remoteId === null) expect((await read()).payload).toEqual(contacts);
 });
@@ -261,6 +267,224 @@ it('U11 a superseded edit keeps its payload', async () => {
 		payload,
 	});
 	await clearer.start();
+	expect(row.getLatest().toJSON().payload).toEqual(payload);
+});
+
+it.each([true, false])('W1 keeps typed email during enqueue (existing row: %s)', async (exists) => {
+	const typed = billing.email;
+	const doc = await db.collections.orders.insert({
+		...order,
+		payload: { ...contacts, billing: { phone: '123' } },
+		...(exists && { local }),
+	});
+	const queue = db.collections.recordMutations;
+	const row = exists && (await queue.insert({ ...edit, payload: { status: 'processing' } }));
+	jest.spyOn(engine, 'write').mockImplementationOnce(async () => {
+		await clearer.start();
+		if (row) await row.incrementalPatch({ payload: { ...row.toJSON().payload, billing } });
+		else {
+			await queue.insert(edit);
+			await doc.incrementalPatch({ local });
+		}
+		return { mutationId: 'edit', recordId: 'first' };
+	});
+	const manager = { engine } as unknown as QueryManager;
+	await patchAndEnqueueEngineResident({
+		manager,
+		collection: 'orders',
+		recordId: 'first',
+		changes: { billing: { email: typed, phone: '123' } },
+	});
+	expect(await read()).toHaveProperty('payload.billing.email', typed);
+	await settle();
+	expect(await read()).toHaveProperty('payload.billing.email', typed);
+	const queued = (await queue.findOne('edit').exec())!;
+	expect(queued.toJSON()).toHaveProperty('payload.billing.email', typed);
+	expect(await read()).not.toHaveProperty('payload.shipping.address_1');
+});
+
+it.each([true, false])('W2 keeps a same-value edit (already open: %s)', async (open) => {
+	const doc = await db.collections.orders.insert({ ...order, payload: contacts, local });
+	const queue = db.collections.recordMutations;
+	const row = await queue.insert({ ...edit, payload: { status: 'processing' } });
+	const gate = Promise.withResolvers<void>();
+	const save = async () => {
+		await gate.promise;
+		await doc.incrementalPatch({ payload: contacts });
+		await row.incrementalPatch({ payload: { ...row.toJSON().payload, billing } });
+	};
+	const started = open ? whileEditing('first', save) : undefined;
+	const getLocal = storeDB.getLocal.bind(storeDB);
+	const lookup = jest.spyOn(storeDB, 'getLocal');
+	// Let getLocal$ subscribe before intercepting the pass's first link lookup.
+	lookup.mockImplementationOnce(getLocal).mockImplementation(async (id) => {
+		if (id === 'cart-customer-links') {
+			lookup.mockRestore();
+			gate.resolve();
+			await (started ?? whileEditing('first', save));
+		}
+		return getLocal(id);
+	});
+	await clearer.start();
+	expect(await read()).toHaveProperty('payload.billing.email', billing.email);
+	await settle();
+	expect(await read()).toHaveProperty('payload.billing.email', billing.email);
+	expect(await read()).not.toHaveProperty('payload.billing.phone');
+});
+
+it('W3 retries after an edit opened during the customer read ends without a write', async () => {
+	const doc = await db.collections.customers.insert(order);
+	const gate = Promise.withResolvers<void>();
+	let saving!: Promise<void>;
+	const request = engine.require;
+	jest.spyOn(engine, 'require').mockImplementationOnce((input) => {
+		saving = whileEditing('first', () => gate.promise);
+		return request(input);
+	});
+	await clearer.start();
+	expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
+	gate.resolve();
+	await saving;
+	await settle();
+	expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.billing.email');
+});
+
+it('W4 removes failed edits and keeps each overlapping edit marked until it ends', async () => {
+	const failed = whileEditing('first', async () => {
+		throw new Error('failed');
+	});
+	await expect(failed).rejects.toThrow('failed');
+	expect(openEdits()).toEqual([]);
+	const gate = Promise.withResolvers<void>();
+	const first = whileEditing('first', async () => undefined);
+	const second = whileEditing('first', () => gate.promise);
+	await first;
+	expect(openEdits()).toEqual(['first']);
+	gate.resolve();
+	await second;
+	expect(openEdits()).toEqual([]);
+});
+
+it('W5 protects a restored order until its update is queued', async () => {
+	await db.collections.orders.insert({ ...order, payload: {} });
+	jest.spyOn(engine, 'write').mockImplementationOnce(async () => {
+		await clearer.start();
+		await db.collections.recordMutations.insert({ ...edit, payload: contacts });
+		return { mutationId: 'edit', recordId: 'first' };
+	});
+	await restoreVoidedOrder({ engine } as unknown as QueryManager, 'first', contacts);
+	expect(await read()).toHaveProperty('payload.billing.email', billing.email);
+});
+
+it.each(['link', 'local', 'missing'])('X1 keeps the store copy during a %s hold', async (hold) => {
+	if (hold === 'link')
+		await recordCustomerLink(storeDB, 'first', {
+			customerUuid: 'customer',
+			scopeId,
+			identity: { first_name: '', last_name: '', email: billing.email },
+			at: edit.queuedAt,
+		});
+	const ids = ['edit', 'next'];
+	const doc = await db.collections.orders.insert({
+		...order,
+		remoteId: hold === 'local' ? null : '1',
+		payload: contacts,
+		local: { ...local, pendingMutationIds: hold === 'missing' ? [...ids, 'missing'] : ids },
+	});
+	const payload = { billing: contacts.billing };
+	const queue = db.collections.recordMutations;
+	const conflict = await queue.insert({
+		...edit,
+		payload,
+		status: 'conflicted',
+		conflictDocument: contacts,
+	});
+	const next = await queue.insert({ ...edit, mutationId: 'next', payload });
+	await clearer.start();
+	expect(await read()).toEqual(doc.toJSON());
+	expect(conflict.getLatest().toJSON().payload).toEqual(payload);
+	expect(conflict.getLatest().toJSON().conflictDocument).toEqual(contacts);
+	expect(next.getLatest().toJSON().payload).toEqual(payload);
+	if (hold === 'link') await dropCustomerLink(storeDB, 'first', edit.queuedAt);
+	if (hold === 'local') await doc.incrementalPatch({ remoteId: '1' });
+	if (hold === 'missing')
+		await doc.incrementalPatch({ local: { ...local, pendingMutationIds: ids } });
+	await settle();
+	const clean = { billing: {}, shipping: {} };
+	expect((await read()).payload).toEqual(clean);
+	expect(conflict.getLatest().toJSON().conflictDocument).toEqual(clean);
+	expect(conflict.getLatest().toJSON().payload).toEqual(payload);
+	expect(next.getLatest().toJSON().payload).toEqual({ billing: {} });
+});
+
+it('X2 a record skipped by the modifier keeps its store copy', async () => {
+	const orders = db.collections.orders;
+	const queue = db.collections.recordMutations;
+	for (const uuid of ['first', 'second']) {
+		await orders.insert({
+			...order,
+			uuid,
+			payload: contacts,
+			local: { ...local, pendingMutationIds: [uuid] },
+		});
+		await queue.insert({
+			...edit,
+			mutationId: uuid,
+			recordId: uuid,
+			payload: {},
+			status: 'conflicted',
+			conflictDocument: contacts,
+		});
+	}
+	const changed = { ...contacts, billing: { ...contacts.billing, ...different } };
+	let skipped: string | undefined;
+	orders.preSave(async (data) => {
+		if (skipped) return;
+		skipped = data.uuid === 'first' ? 'second' : 'first';
+		await (await orders.findOne(skipped).exec())!.patch({ payload: changed });
+	}, false);
+	await clearer.start();
+	expect(skipped).toBeDefined();
+	const clean = { billing: {}, shipping: {} };
+	for (const uuid of ['first', 'second']) {
+		const doc = (await orders.findOne(uuid).exec())!;
+		const row = (await queue.findOne(uuid).exec())!;
+		expect(doc.toJSON().payload).toEqual(uuid === skipped ? changed : clean);
+		expect(row.toJSON().conflictDocument).toEqual(uuid === skipped ? contacts : clean);
+	}
+});
+
+it.each(['pending', 'conflicted'])('Y1 keeps an empty email in a %s edit', async (status) => {
+	const payload = { billing: { email: '' } };
+	await db.collections.orders.insert({
+		...order,
+		local,
+		payload: { billing: { email: '', phone: '123' } },
+	});
+	const row = await db.collections.recordMutations.insert({
+		...edit,
+		status,
+		payload,
+		...(status === 'conflicted' && { conflictDocument: { billing } }),
+	});
+	await clearer.start();
+	expect((await read()).payload).toEqual(payload);
+	expect(row.getLatest().toJSON().payload).toEqual(payload);
+});
+
+it('Y2 a row claimed during its clean keeps its replay payload', async () => {
+	const queue = db.collections.recordMutations;
+	const payload = { meta_data: [index, otherMeta] };
+	await db.collections.orders.insert({ ...order, local, payload: {} });
+	const row = await queue.insert({ ...edit, attempts: 0, payload });
+	let claimed = false;
+	queue.preSave(async () => {
+		if (claimed) return;
+		claimed = true;
+		await row.patch({ status: 'claimed', attempts: 1 });
+	}, false);
+	await clearer.start();
+	expect(row.getLatest().toJSON()).toMatchObject({ status: 'claimed', attempts: 1 });
 	expect(row.getLatest().toJSON().payload).toEqual(payload);
 });
 

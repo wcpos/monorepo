@@ -1,6 +1,7 @@
 import { permissionRefusalOf, WOO_REST_CANNOT_DELETE } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
+import { whileEditing } from './open-edits';
 import { requestServerDelete } from './request-server-delete';
 import {
 	findEngineResident,
@@ -193,6 +194,14 @@ export async function voidOrder(
  * new local order and sent as a create.
  */
 export async function restoreVoidedOrder(
+	manager: QueryManager,
+	recordId: string,
+	orderPayload: Record<string, unknown>
+): Promise<void> {
+	return whileEditing(recordId, () => restore(manager, recordId, orderPayload));
+}
+
+async function restore(
 	manager: QueryManager,
 	recordId: string,
 	orderPayload: Record<string, unknown>
