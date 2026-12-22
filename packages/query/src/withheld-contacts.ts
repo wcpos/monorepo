@@ -14,8 +14,11 @@ import { receiptEmailQueue } from './receipt-email-queue/commands';
 import { clearQueuedAddress, findRowsWithStoredAddress } from './receipt-email-queue/queue';
 import { customerLinkChanges, pendingCustomerLinks } from './store-local/new-customer-link';
 import {
+	addReceiptRows,
 	addUnreadCustomers,
+	dropReceiptRows,
 	dropUnreadCustomers,
+	readReceiptRows,
 	readUnreadCustomers,
 } from './store-local/withheld-marks';
 
@@ -91,14 +94,23 @@ export function createContactClearer({
 				remoteId,
 				email: (payload.billing as Payload)?.email,
 			}));
-			for (const id of await findRowsWithStoredAddress(receiptEmailQueue(storeDB), emails))
-				remembered.add(id);
+			const ids = await findRowsWithStoredAddress(receiptEmailQueue(storeDB), emails);
+			for (const id of ids) remembered.add(id);
+			await addReceiptRows(storeDB, scopeId, ids);
 		});
 	async function clearRemembered(active: () => boolean) {
+		await check(async () => {
+			for (const id of await readReceiptRows(storeDB, scopeId)) remembered.add(id);
+		});
+		const cleared: string[] = [];
 		for (const id of remembered)
 			await check(async () => {
-				if (await clearQueuedAddress(receiptEmailQueue(storeDB), id, active)) remembered.delete(id);
+				if (await clearQueuedAddress(receiptEmailQueue(storeDB), id, active)) {
+					remembered.delete(id);
+					cleared.push(id);
+				}
 			});
+		await check(() => dropReceiptRows(storeDB, scopeId, cleared));
 	}
 
 	async function pass(first: boolean, session: Subscription, retry = first) {
@@ -310,14 +322,21 @@ export function createContactClearer({
 			check(async () => {
 				if (engine.status().activeScopeId !== scopeId) return;
 				const { collections } = (await engine.whenActive()).database;
+				// A sent edit can return without the stored billing email.
 				const orders = await findAllUncached(collections.orders as RxCollection<Resident>, {
 					selector: { 'payload.billing.email': { $exists: true }, remoteId: { $ne: null } },
+				});
+				await check(async () => {
+					await engine.sync('write-drain');
 				});
 				const queued = await findAllUncached(collections[MUTATION_QUEUE_RXDB_COLLECTION], {
 					selector: { collectionName: 'orders', status: { $ne: 'internal' } },
 				});
 				const unsent = new Set(queued.map((row) => row.recordId));
-				await match(orders.filter((o) => !hasPendingLocalWork(o.toJSON()) && !unsent.has(o.uuid)));
+				const ready = orders.filter(
+					(o) => !hasPendingLocalWork(o.getLatest().toJSON()) && !unsent.has(o.uuid)
+				);
+				await match(ready);
 			}),
 		start() {
 			if (current && !current.closed) return running;
