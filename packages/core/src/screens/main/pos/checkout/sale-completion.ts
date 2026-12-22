@@ -93,6 +93,29 @@ export async function recordSaleAttempt(
 		});
 }
 
+/** An order that holds or may hold money keeps the session its first press stamped. */
+export function manualPressMeta(
+	latest: OrderPayload,
+	press: { sessionId: string | null; owesAnswer: boolean; extraMeta?: MetaDataEntry[] }
+): MetaDataEntry[] | undefined {
+	if (
+		!press.sessionId ||
+		press.owesAnswer ||
+		isCompletingStatus(latest.status ?? '') ||
+		readLedger(latest.meta_data).some(
+			({ status, failure_reason }) =>
+				isLivePaymentStatus(status) ||
+				failure_reason === 'released' ||
+				failure_reason === 'reader_session_lost'
+		) ||
+		readGatewayAttempts(latest.meta_data).unanswered !== null
+	)
+		return press.extraMeta;
+	return withMetaReplaced(press.extraMeta, [
+		{ key: POS_META_KEYS.session, value: press.sessionId },
+	]);
+}
+
 /** Online provenance must reach the store BEFORE payment; offline only the split plan is saved. */
 export async function persistSaleProvenance(
 	ctx: SaleContext,
