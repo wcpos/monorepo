@@ -247,9 +247,10 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 		const closureB = await writeClosure({ ...input, session: sessionB, orders, movements: [] });
 		for (const closure of [closureA, closureB]) {
 			expect(closure.period_sales_total).toBe('60.0000');
-			expect(closure.breakdowns.transaction_count).toBe(1);
 			expect(closure.breakdowns.payment_methods).toMatchObject({ cash: { sales: '60.0000' } });
 		}
+		expect(closureA.breakdowns.transaction_count).toBe(attribution === 'latest completion' ? 1 : 0);
+		expect(closureB.breakdowns.transaction_count).toBe(1);
 		expect(closureA.breakdowns.tax_rates).toEqual({});
 		expect(closureA.breakdowns.discounts).toEqual({ count: 0, amount: '0.0000' });
 		expect(closureA.breakdowns.items_sold).toBe('0');
@@ -467,7 +468,7 @@ describe('sale facts start at completion (#4258)', () => {
 		expectFigures(await writeClosure({ ...input, movements: [], orders }), '1.0900', facts);
 	});
 
-	it('R11: both sessions count a sale but only the last gets tax, items and discounts', async () => {
+	it('R11: only the last payment’s session counts the sale and gets tax, items and discounts', async () => {
 		const first = await seed();
 		const second = await seed();
 		const early = { ...cash(first.session.id, '0.50'), created_at_gmt: '2026-10-28T14:00:00' };
@@ -476,7 +477,7 @@ describe('sale facts start at completion (#4258)', () => {
 		const orders = [{ uuid: 'split', payload: { ...goods, status: 'completed', meta_data } }];
 		const row1 = await writeClosure({ ...first, movements: [], orders });
 		const row2 = await writeClosure({ ...second, movements: [], orders });
-		expectFigures(row1, '0.5000', { ...noSale, transaction_count: 1 });
+		expectFigures(row1, '0.5000', noSale);
 		expectFigures(row2, '0.5900', sold);
 	});
 
@@ -495,6 +496,110 @@ describe('sale facts start at completion (#4258)', () => {
 		const meta_data = [payments(cash(session, '0.50'), failed)];
 		const orders = [{ uuid: 'sale', payload: { ...goods, status: 'on-hold', meta_data } }];
 		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', noSale);
+	});
+
+	describe('an order without completion history is one sale (#4271, #4262)', () => {
+		const item = {
+			status: 'completed',
+			total: '1.09',
+			line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+			tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+		};
+		const sale = {
+			...noSale,
+			tax_rates: {
+				'1': { rate: 10, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+			},
+			items_sold: '1',
+			transaction_count: 1,
+		};
+		const time = '2026-10-28T14:00:00';
+		const later = '2026-10-28T15:00:00';
+
+		it.each([
+			{ test: 'T1: split payment', at: later, reverse: false },
+			{ test: 'T5: equal times', at: time, reverse: false },
+			{ test: 'T5: equal times', at: time, reverse: true },
+			{ test: 'T5: same instant with and without Z', at: `${time}Z`, reverse: false },
+			{ test: 'T5: same instant with and without Z', at: `${time}Z`, reverse: true },
+			{ test: 'T6: missing time', at: undefined, reverse: false },
+			{ test: 'T6: missing time', at: undefined, reverse: true },
+		])('$test, reversed ledger = $reverse', async ({ at, reverse }) => {
+			const first = await seed();
+			const second = await seed();
+			const a = { ...cash(first.session.id, '0.30'), created_at_gmt: time };
+			const b = { ...cash(second.session.id, '0.30'), ...(at && { created_at_gmt: at }) };
+			const meta_data = [reverse ? payments(b, a) : payments(a, b)];
+			const orders = [{ uuid: 'split', payload: { ...item, meta_data } }];
+			const row1 = await writeClosure({ ...first, movements: [], orders });
+			const row2 = await writeClosure({ ...second, movements: [], orders });
+			expect(row1.till_expected.cash).toBe('100.3000');
+			expect(row2.till_expected.cash).toBe('100.3000');
+			expectFigures(row1, '0.3000', reverse ? sale : noSale);
+			expectFigures(row2, '0.3000', reverse ? noSale : sale);
+		});
+
+		it.each([
+			{ test: 'T2: later correction', sameSession: false, voided: false, history: false },
+			{ test: 'T3: same-session correction', sameSession: true, voided: false, history: false },
+			{ test: 'T4: only corrections captured', sameSession: false, voided: true, history: false },
+			{ test: 'T7: completion in session 1', sameSession: false, voided: false, history: true },
+		])('$test', async ({ sameSession, voided, history }) => {
+			const first = await seed();
+			const second = await seed();
+			const amount = history ? '0.79' : '1.09';
+			const original = {
+				...cash(first.session.id, amount),
+				status: voided ? 'voided' : 'captured',
+				created_at_gmt: time,
+			};
+			const correction = {
+				...cash(sameSession ? first.session.id : second.session.id, amount),
+				entry: 'tender_correction',
+				created_at_gmt: '2026-10-28T16:00:00',
+			};
+			const reversal = {
+				...correction,
+				id: 'reversal',
+				reverses: original.id,
+				amount: `-${amount}`,
+			};
+			const card = {
+				...correction,
+				id: 'card',
+				kind: 'card',
+				method_id: 'card',
+				corrects: original.id,
+			};
+			const balance = { ...cash(second.session.id, '0.30'), created_at_gmt: later };
+			const meta_data = history
+				? [
+						payments(original, balance, reversal, card),
+						{ key: '_wcpos_completions', value: [{ session: first.session.id }] },
+					]
+				: [payments(original, reversal, card)];
+			const orders = [{ uuid: 'corrected', payload: { ...item, meta_data } }];
+			const row1 = await writeClosure({ ...first, movements: [], orders });
+			const row2 = await writeClosure({ ...second, movements: [], orders });
+			if (sameSession) {
+				expect(row1.period_sales_total).toBe('1.0900');
+				expect(row1.till_expected).toEqual({ cash: '100.0000', card: '1.0900' });
+			} else if (!history) {
+				expect(row1.period_sales_total).toBe(voided ? '0.0000' : '1.0900');
+				expect(row1.till_expected.cash).toBe(voided ? '100.0000' : '101.0900');
+				expect(row2.period_sales_total).toBe('0.0000');
+				expect(row2.till_expected).toEqual({ cash: '98.9100', card: '1.0900' });
+			}
+			for (const [row, facts] of [
+				[row1, voided ? noSale : sale],
+				[row2, noSale],
+			] as const) {
+				expect(row.breakdowns.tax_rates).toEqual(facts.tax_rates);
+				expect(row.breakdowns.items_sold).toBe(facts.items_sold);
+				expect(row.breakdowns.discounts).toEqual(facts.discounts);
+				expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
+			}
+		});
 	});
 });
 

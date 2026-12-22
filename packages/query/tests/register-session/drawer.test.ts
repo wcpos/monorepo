@@ -28,7 +28,11 @@ import {
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
 import { refreshSessions } from '../../src/register-session/refresh';
-import { setAsideSession } from '../../src/register-session/session-store';
+import {
+	closeSession,
+	setAsideSession,
+	writeClosure,
+} from '../../src/register-session/session-store';
 import {
 	markSeededIn,
 	recordLiveSession,
@@ -383,9 +387,8 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
-// Live, 2026-12-11: three cash sales beside voided and cancelled orders and a checkout draft read
-// "7 sales" where the store's session said 3. The store's rule (Session_Figures::facts): each
-// completion here, or one sale for a completed order with a captured leg here and no history.
+// Count each completion here. Without history, only the last captured payment's session
+// counts the completed order. Tender corrections do not move the sale.
 describe('counts sales by the store’s rule', () => {
 	const leg = (id: number, status: string) => ({
 		id: `leg-${id}`,
@@ -441,6 +444,72 @@ describe('counts sales by the store’s rule', () => {
 			]),
 		]);
 	};
+
+	const early = { ...leg(1, 'captured'), amount: '0.30' };
+	const late = { ...leg(2, 'captured'), amount: '0.30', created_at_gmt: '2026-10-28T15:00:00' };
+	const correction = { ...late, entry: 'tender_correction' };
+	it.each([
+		{
+			test: 'D1: s1 took the first payment',
+			ledger: payments(early, { ...late, session_id: 's2' }),
+			sales: 0,
+			cash: '100.3000',
+		},
+		{
+			test: 'D1: s1 took the last payment',
+			ledger: payments({ ...early, session_id: 's2' }, late),
+			sales: 1,
+			cash: '100.3000',
+		},
+		{
+			test: 'D2: s1 corrected the tender',
+			ledger: payments(
+				{ ...early, session_id: 's2', amount: '1.09' },
+				{ ...correction, amount: '-1.09', reverses: early.id },
+				{
+					...correction,
+					id: 'leg-3',
+					kind: 'card',
+					method_id: 'card',
+					amount: '1.09',
+					corrects: early.id,
+				}
+			),
+			sales: 0,
+			cash: '98.9100',
+		},
+	])('$test', async ({ ledger, sales, cash }) => {
+		await insert();
+		const saleOrder = {
+			uuid: 'order-1',
+			payload: {
+				id: 1,
+				status: 'completed',
+				date_modified_gmt: late.created_at_gmt,
+				total: '1.09',
+				line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+				tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+				meta_data: [ledger],
+			},
+		};
+		await engineDB.collections.orders.insert(
+			engineOrder({ uuid: saleOrder.uuid, ...saleOrder.payload })
+		);
+		const snapshot = await drawer();
+		const closed = await closeSession(storeDB, 's1', { counted: { cash } });
+		const written = await writeClosure({
+			...ctx,
+			session: closed,
+			counted: cash,
+			otherTenders: {},
+			movements: [],
+			orders: [saleOrder],
+		});
+		expect(snapshot.expected.cash).toBe(cash);
+		expect(snapshot.salesCount).toBe(sales);
+		expect(written.breakdowns.transaction_count).toBe(snapshot.salesCount);
+		expect(written.till_expected.cash).toBe(snapshot.expected.cash);
+	});
 
 	it('a partial payment adds no sale', async () => {
 		await insert();

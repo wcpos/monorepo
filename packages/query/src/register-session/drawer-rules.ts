@@ -2,6 +2,8 @@ import { readCompletions, readLedger, toMinor } from '@wcpos/order-math';
 import { isClosedOrderStatus, POS_META_KEYS } from '@wcpos/sync-core';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 
+import { afterBaseline } from './baseline';
+
 import type { ClosureOrder } from './session-store';
 
 type SessionRef = {
@@ -138,25 +140,25 @@ const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['pa
 	return due > 0 && captured >= due;
 };
 
-/** Count each completion here, or one sale per paying session for completed orders without history. */
+/** Count each completion here, or one sale here for the last captured payment without history. */
 export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {
 	const history = readCompletions(payload.meta_data);
 	if (history.length) return history.filter(({ session }) => session === sessionId).length;
-	if (!completed(payload)) return 0;
-	const rows = readLedger(payload.meta_data);
-	return rows.some((row) => row.session_id === sessionId && row.status === 'captured') ? 1 : 0;
+	return saleSession(payload) === sessionId ? 1 : 0;
 }
 
-/** Only the latest completion or, without history, the last capture gets tax, discounts and items. */
+/** Sale facts follow the latest completion or, without history, the last captured payment. */
 export function saleSession(payload: ClosureOrder['payload']): string | null {
 	const history = readCompletions(payload.meta_data);
 	const completion = history[history.length - 1];
 	if (completion) return typeof completion.session === 'string' ? completion.session : null;
 	if (!completed(payload)) return null;
-	const captured = readLedger(payload.meta_data).filter((row) => row.status === 'captured');
+	const captured = readLedger(payload.meta_data).filter(
+		(row) => row.status === 'captured' && row.entry !== 'tender_correction'
+	);
 	if (!captured.length) return null;
 	const latest = captured.reduce((last, row) =>
-		(row.created_at_gmt ?? '') >= (last.created_at_gmt ?? '') ? row : last
+		afterBaseline(last.created_at_gmt, row.created_at_gmt) ? last : row
 	);
 	return latest.session_id ?? null;
 }
