@@ -38,12 +38,14 @@ export interface LineItemRefund {
  * units take what the store has not yet refunded on it, total and each tax, so refunding unit by
  * unit returns the line exactly; only while every earlier refund of the line recorded the rounded
  * share of its own quantity, total and each tax, so a line refunded for another amount, or a
- * quantity returned with no money (or no recorded amount), keeps the share for the whole line.
+ * quantity returned with no money (or no recorded amount), keeps the share for the whole line. A
+ * line sold for a negative total or tax keeps the share too.
  */
 export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
 	const share = calculateLineItemShare(input);
 	const { id, remainingQuantity, refunds, total, taxes, refundQty, dp = 2 } = input;
 	if (id === undefined || !remainingQuantity || refundQty < remainingQuantity) return share;
+	if ([total, ...taxes.map((tax) => tax.total)].some((sold) => toMinor(sold, dp) < 0)) return share;
 	const lines = (refunds || [])
 		.flatMap((refund) => (Array.isArray(refund.line_items) ? refund.line_items : []))
 		.filter((line) => getRefundLineOriginalId(line) === id);
@@ -63,20 +65,22 @@ export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
 		);
 	});
 	if (!lines.length || !exact) return share;
-	// Earlier shares rounded up can already cover the line: nothing is left, never a negative refund.
-	const left = (sold: string, refunded: (line: RefundLineItemLike) => string | undefined) => {
-		const leftMinor = lines.reduce(
-			(sum, line) => sum + toMinor(refunded(line), dp),
-			toMinor(sold, dp)
-		);
-		return fromMinor(leftMinor * toMinor(sold, dp) < 0 ? 0 : leftMinor, dp);
-	};
+	const left = (sold: string, refunded: (line: RefundLineItemLike) => string | undefined) =>
+		lines.reduce((sum, line) => sum + toMinor(refunded(line), dp), toMinor(sold, dp));
+	const parts = [left(total, (line) => line.total)].concat(
+		taxes.map((tax) => left(tax.total, (line) => taxOf(line, tax.id)))
+	);
+	// Earlier shares rounded up can cover a part already: it refunds nothing, never a negative, and
+	// its excess comes off the line's other parts (the total first), so the line's sum stays exact.
+	let excess = parts.reduce((sum, part) => sum + Math.max(0, -part), 0);
+	const [totalLeft, ...taxesLeft] = parts.map((part) => {
+		const take = Math.min(Math.max(0, part), excess);
+		excess -= take;
+		return fromMinor(Math.max(0, part) - take, dp);
+	});
 	return {
-		refund_total: left(total, (line) => line.total),
-		refund_tax: taxes.map((tax) => ({
-			id: tax.id,
-			refund_total: left(tax.total, (line) => taxOf(line, tax.id)),
-		})),
+		refund_total: totalLeft,
+		refund_tax: taxes.map((tax, index) => ({ id: tax.id, refund_total: taxesLeft[index] })),
 	};
 }
 

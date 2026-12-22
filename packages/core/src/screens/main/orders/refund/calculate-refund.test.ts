@@ -337,6 +337,41 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 		]);
 	});
 
+	it('a part already over-refunded comes off the line’s other parts, so the last unit can go', () => {
+		// The tax over-refunded by the earlier units' rounding: 10.03 + 0.02 over four units.
+		let runs = refundInSteps(
+			{ quantity: 4, total: '10.03', taxes: [{ id: 1, total: '0.02' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs[3].refund).toEqual({
+			refund_total: '2.49',
+			refund_tax: [{ id: 1, refund_total: '0.00' }],
+		});
+		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
+		expect(sum(runs.map((r) => r.amount))).toBe('10.05');
+		// The total over-refunded instead: 0.02 + 10.03 over four units.
+		runs = refundInSteps(
+			{ quantity: 4, total: '0.02', taxes: [{ id: 1, total: '10.03' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs[3].refund).toEqual({
+			refund_total: '0.00',
+			refund_tax: [{ id: 1, refund_total: '2.49' }],
+		});
+		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
+	});
+
+	it('a line sold for a negative total keeps its share on the last unit, as before', () => {
+		const runs = refundInSteps({ quantity: 3, total: '-10.03', taxes: [] }, [1, 1, 1]);
+		const share = calculateLineItemRefund({
+			quantity: 3,
+			total: '-10.03',
+			taxes: [],
+			refundQty: 1,
+		});
+		expect(runs[2].refund).toEqual(share);
+	});
+
 	it('a cent-sized line refunded unit by unit returns its cent on the last unit', () => {
 		const runs = refundInSteps({ quantity: 3, total: '0.01', taxes: [] }, [1, 1, 1]);
 		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.00', '0.00', '0.01']);
