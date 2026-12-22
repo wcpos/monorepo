@@ -6,6 +6,7 @@ import {
 	calculateRefundTotal,
 	computeMaxRefundable,
 	computeRefundAmount,
+	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatRefundUnitPrice,
 } from './calculate-refund';
@@ -583,5 +584,30 @@ describe('computeRefundAmount', () => {
 	it('a custom amount typed beside every item is the cashier’s amount, as before', () => {
 		expect(amount([item('10.03')], 10.05, '0.02', '0.01')).toBe('10.04');
 		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.03');
+	});
+});
+
+describe('computeRemainingFeeTotal', () => {
+	const returned = (total: string, feeId = 90) => ({
+		fee_lines: [{ id: 5, total, meta_data: [{ key: '_refunded_item_id', value: String(feeId) }] }],
+	});
+
+	it('a fee no refund names is all still refundable', () => {
+		expect(computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [] })).toBe('0.02');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('-0.02', 91)] })
+		).toBe('-0.02');
+	});
+
+	it('a fee an earlier refund returned has nothing left, in either direction', () => {
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.01')] })
+		).toBe('0.01');
 	});
 });

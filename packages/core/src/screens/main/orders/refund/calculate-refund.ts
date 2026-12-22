@@ -14,11 +14,13 @@ type RefundLineItemLike = {
 	id?: number;
 	item_id?: number;
 	quantity?: number | string;
+	total?: string;
 	meta_data?: { key?: string; value?: unknown }[];
 };
 
 type RefundLike = {
 	line_items?: RefundLineItemLike[];
+	fee_lines?: RefundLineItemLike[];
 };
 
 export interface LineItemRefund {
@@ -182,6 +184,24 @@ export function computeRemainingRefundQuantity(input: {
 	}, 0);
 
 	return roundHalfUp(Math.max(0, quantity - refundedQuantity), QUANTITY_PLACES);
+}
+
+/**
+ * What is still unrefunded on a fee line: its total plus the refund fee lines that name it, which
+ * WooCommerce stores with the opposite sign, so a fee an earlier refund returned has nothing left.
+ */
+export function computeRemainingFeeTotal(input: {
+	feeId: number;
+	total: string;
+	refunds?: RefundLike[] | null;
+	dp?: number;
+}): string {
+	const { feeId, total, refunds, dp = 2 } = input;
+	const refundedMinor = (refunds || [])
+		.flatMap((refund) => (Array.isArray(refund.fee_lines) ? refund.fee_lines : []))
+		.filter((line) => getRefundLineOriginalId(line) === feeId)
+		.reduce((sum, line) => sum + toMinor(line.total, dp), 0);
+	return fromMinor(toMinor(total, dp) + refundedMinor, dp);
 }
 
 function getRefundLineOriginalId(lineItem: RefundLineItemLike): number | undefined {

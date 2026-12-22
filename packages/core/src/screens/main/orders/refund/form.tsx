@@ -42,6 +42,7 @@ import {
 	calculateLineItemRefund,
 	computeMaxRefundable,
 	computeRefundAmount,
+	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatLineItemRefundWithTax,
 	formatRefundUnitPrice,
@@ -68,12 +69,15 @@ const refundLogger = getLogger(['wcpos', 'mutations', 'refund']);
 type OrderPayload = EngineRecord<'orders'>['payload'];
 type RefundDetail = NonNullable<OrderPayload['refunds']>[number] & {
 	amount?: string | number | null;
-	line_items?: {
-		id?: number;
-		item_id?: number;
-		quantity?: number | string;
-		meta_data?: { key?: string; value?: unknown }[];
-	}[];
+	line_items?: RefundDetailLine[];
+	fee_lines?: RefundDetailLine[];
+};
+type RefundDetailLine = {
+	id?: number;
+	item_id?: number;
+	quantity?: number | string;
+	total?: string;
+	meta_data?: { key?: string; value?: unknown }[];
 };
 
 interface Props {
@@ -303,10 +307,22 @@ export function RefundOrderForm({ order }: Props) {
 		[orderData.total, orderData.meta_data, refundDetails, dp]
 	);
 	// A full refund returns the cash-rounding fee with the goods, as the fee's own refund line
-	// (computeRefundAmount), so only a fee line the store has numbered takes a share.
+	// (computeRefundAmount), so only a fee line the store has numbered takes a share, and only of
+	// what is still unrefunded on it.
 	const roundingLine = React.useMemo(() => roundingFeeLine(orderData), [orderData]);
 	const roundingFeeId = roundingLine?.id;
-	const roundingFee = roundingFeeId ? String(roundingLine?.total) : undefined;
+	const roundingFee = React.useMemo(
+		() =>
+			roundingFeeId
+				? computeRemainingFeeTotal({
+						feeId: roundingFeeId,
+						total: String(roundingLine?.total),
+						refunds: refundDetails,
+						dp,
+					})
+				: undefined,
+		[roundingFeeId, roundingLine, refundDetails, dp]
+	);
 
 	const initialLineItems = React.useMemo(() => {
 		const quantitiesUnknown = refundDetailsLoading || linesLocked;

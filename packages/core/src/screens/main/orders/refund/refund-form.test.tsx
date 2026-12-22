@@ -1313,6 +1313,27 @@ describe('RefundOrderForm', () => {
 				await labelReads('orders.submit_refund_cash:€10.03');
 				await refunds('10.03', [posted(81, '10.03')]);
 			});
+
+			it('a rounding fee an earlier refund returned takes no share again', async () => {
+				// Goods 10.03, rounding 0.02 and a service fee 0.02; the rounding fee went back first.
+				const returned = {
+					id: 5,
+					total: '-0.02',
+					meta_data: [{ key: '_refunded_item_id', value: 90 }],
+				};
+				history([{ id: 7, total: '-0.02', line_items: [], fee_lines: [returned] }]);
+				const service = { ...fee('0.02', null), id: 91 };
+				render(
+					<RefundOrderForm
+						order={sale('10.07', [line(81, '10.03')], [fee('0.02'), service], {
+							refunds: [{ id: 7, total: '-0.02' }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
 		});
 
 		describe('record only', () => {
