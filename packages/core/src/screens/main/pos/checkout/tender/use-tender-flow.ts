@@ -25,6 +25,7 @@ import {
 import {
 	answeredBefore,
 	type EngineRecord,
+	MoneyCommandError,
 	refusedCommand,
 	resendOpenCommands,
 	type ResentCommand,
@@ -37,6 +38,7 @@ import {
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
+import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
@@ -804,6 +806,13 @@ export function useTenderFlow(
 				sayMoneyReport(logger, retryFailure(thrown, t), orderContext)
 			);
 			const command = refusedCommand(error);
+			// A lost answer still needs the held attempt for the next resend.
+			if (
+				command?.kind === 'submit' &&
+				command.body.attempt_id === attemptRef.current &&
+				isDefinitiveMoneyRefusal(moneyRefusalOf(error))
+			)
+				attemptRef.current = null;
 			let failure = error;
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
 			if (command?.kind === 'record')
@@ -840,6 +849,8 @@ export function useTenderFlow(
 		}
 		async function landAll(answers: ResentCommand[]) {
 			for (const resent of answers) {
+				// A submit answer settles the attempt even if its invoice was cancelled elsewhere.
+				if (resent.kind === 'submit') attemptRef.current = null;
 				const answer = answerOf(resent, order.getLatest().payload);
 				if (answer) {
 					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
@@ -1108,7 +1119,7 @@ export function useTenderFlow(
 				}
 				attemptRef.current ??= uuidv4();
 				sentMoneyCommand = true;
-				const outcome = await gateway.submit(
+				const submission = gateway.submit(
 					order,
 					method.id,
 					{
@@ -1118,6 +1129,18 @@ export function useTenderFlow(
 					},
 					{ approval, sessionId }
 				);
+				const outcome = await submission.catch((error: unknown) => {
+					// These unsent failures drop the journal entry, so the next press starts fresh.
+					if (
+						error instanceof MoneyCommandError &&
+						error.phase === 'unsent' &&
+						(error.reason === 'preflight_failed' ||
+							error.reason === 'revision_unavailable' ||
+							error.reason === 'order_changed')
+					)
+						attemptRef.current = null;
+					throw error;
+				});
 				attemptRef.current = null;
 				if (outcome.kind === 'fields_invalid') {
 					setErrorsFor({ methodId: method.id, errors: outcome.errors });

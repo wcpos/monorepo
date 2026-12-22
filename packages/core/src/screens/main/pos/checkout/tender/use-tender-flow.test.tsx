@@ -5441,6 +5441,143 @@ describe('gateway capture mode (contract 1.2)', () => {
 		}
 	});
 
+	async function checkSecondPress(
+		firstError: Error,
+		session: string,
+		retry?: (attemptId: string) => void
+	) {
+		const previousPayload = mockPayload;
+		const previousSessionsOn = mockSessionsOn;
+		const previousSessionId = mockSessionId;
+		const previousUuid = mockUuid;
+		const posterCount = mockPosterInputs.length;
+		const previousPersist = persistProvenanceSpy.getMockImplementation()!;
+		const previousPatch = mockLocalPatch.getMockImplementation()!;
+		const previousPost = mockManualPost.getMockImplementation();
+		try {
+			mockSessionsOn = true;
+			mockSessionId = 'session-A';
+			mockPayload = {
+				...mockPayload,
+				meta_data: [
+					{ key: '_wcpos_register', value: 'register-A' },
+					{ key: '_wcpos_sale_time', value: '2026-09-18T08:00:00Z' },
+					{ key: '_wcpos_sale_tz', value: 'UTC' },
+					{ key: '_wcpos_sale_counter', value: '7' },
+					{ key: '_wcpos_session', value: 'session-A' },
+				],
+			};
+			persistProvenanceSpy.mockImplementation(
+				jest.requireActual('../sale-completion').persistSaleProvenance
+			);
+			mockLocalPatch.mockImplementation(async ({ data }) => {
+				mockPayload = { ...mockPayload, ...data };
+				return order;
+			});
+			mockManualPost.mockRejectedValueOnce(firstError).mockResolvedValue({
+				data: { outcome: 'sent', payment: null, order: summary('pending') },
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+			await act(async () => result.current.commands.takeTender());
+			const first = mockManualPost.mock.calls[0][1] as { attempt_id: string };
+			expect(first.attempt_id).toBeTruthy();
+			if (retry) {
+				retry(first.attempt_id);
+				await act(async () => result.current.commands.retryCommand());
+				expect(mockResend).toHaveBeenCalledTimes(1);
+			}
+			mockSessionId = 'session-B';
+			rerender();
+			await act(async () => result.current.commands.takeTender());
+			expect(mockManualPost).toHaveBeenCalledTimes(2);
+			const second = mockManualPost.mock.calls[1][1] as { attempt_id: string };
+			const poster = mockPosterInputs.at(-1)! as Parameters<
+				typeof import('@wcpos/query').moneyCommandPoster
+			>[0];
+			const submitted = await poster.provenance!({
+				kind: 'submit',
+				target: 'wcpos_email_invoice',
+				body: second,
+			});
+			expect(submitted).toMatchObject({
+				session_id: session,
+				sale_time: '2026-09-18T08:00:00Z',
+				register_id: 'register-A',
+			});
+			expect(second.attempt_id).toBeTruthy();
+			if (session === 'session-A') expect(second.attempt_id).toBe(first.attempt_id);
+			else expect(second.attempt_id).not.toBe(first.attempt_id);
+		} finally {
+			mockPayload = previousPayload;
+			mockSessionsOn = previousSessionsOn;
+			mockSessionId = previousSessionId;
+			mockUuid = previousUuid;
+			mockPosterInputs.length = posterCount;
+			persistProvenanceSpy.mockImplementation(previousPersist);
+			mockLocalPatch.mockImplementation(previousPatch);
+			mockManualPost.mockReset();
+			if (previousPost) mockManualPost.mockImplementation(previousPost);
+		}
+	}
+
+	it.each([
+		{ status: 502, code: 'wcpos_provider_error' },
+		{ status: 409, code: 'wcpos_payment_conflict' },
+	])('a $status $code refusal leaves a new attempt in B', async ({ status, code }) => {
+		const error = Object.assign(new Error(code), {
+			response: { status, data: { code, message: 'Refused' } },
+		});
+		await checkSecondPress(error, 'session-B');
+	});
+
+	it.each([
+		{ reason: 'preflight_failed', phase: 'unsent', session: 'session-B' },
+		{ reason: 'revision_unavailable', phase: 'unsent', session: 'session-B' },
+		{ reason: 'order_changed', phase: 'unsent', session: 'session-B' },
+		{ reason: 'in_flight', phase: 'unsent', session: 'session-A' },
+		{ reason: 'in_flight', phase: 'unanswered', session: 'session-A' },
+		{ reason: 'order_changed', phase: 'unanswered', session: 'session-A' },
+	])('after $reason ($phase) the press in B uses $session', async ({ reason, phase, session }) => {
+		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
+		const error = Object.assign(new MoneyCommandError(`money_command_${reason}`), {
+			reason,
+			phase,
+		});
+		await checkSecondPress(error, session);
+	});
+
+	it.each([
+		{ answer: 'sent then cancelled elsewhere', session: 'session-B' },
+		{ answer: 'refused', session: 'session-B' },
+		{ answer: 'unanswered', session: 'session-A' },
+		{ answer: 'record only', session: 'session-A' },
+	])('after Try again ($answer) the press in B uses $session', async ({ answer, session }) => {
+		const down = Object.assign(new Error('down'), { response: { status: 503 } });
+		await checkSecondPress(down, session, (attemptId) => {
+			if (answer === 'sent then cancelled elsewhere') {
+				mockResend.mockResolvedValueOnce([
+					{ kind: 'submit', data: { outcome: 'sent', order: summary('pos-open') } },
+				]);
+			} else if (answer === 'record only') {
+				const partial = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+				mockResend.mockResolvedValueOnce([
+					{ kind: 'record', data: { payment: payment(), order: partial } },
+				]);
+			} else {
+				mockRefusedCommand.mockReturnValueOnce({
+					kind: 'submit',
+					target: 'wcpos_email_invoice',
+					body: { attempt_id: attemptId },
+				});
+				const conflict = Object.assign(new Error('conflict'), {
+					response: { status: 409, data: { code: 'wcpos_payment_conflict', message: 'Conflict' } },
+				});
+				mockResend.mockRejectedValueOnce(answer === 'refused' ? conflict : down);
+			}
+		});
+	});
+
 	// Nothing was submitted: a throw before the send is "nothing was taken", even on a gateway tile.
 	it('a gateway press whose sale attempt fails to journal says it was not recorded, not unanswered', async () => {
 		jest.mocked(provenance.recordSaleAttempt).mockRejectedValueOnce(new Error('journal failed'));
