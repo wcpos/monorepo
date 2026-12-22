@@ -35,7 +35,7 @@ import { VStack } from '@wcpos/components/vstack';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { hasUnverifiedMoney, readLedger } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
-import { roundingFeeAmount } from '@wcpos/sync-core';
+import { roundingFeeLine } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import {
@@ -302,8 +302,11 @@ export function RefundOrderForm({ order }: Props) {
 			),
 		[orderData.total, orderData.meta_data, refundDetails, dp]
 	);
-	// A full refund returns the cash-rounding fee with the goods (computeRefundAmount).
-	const roundingFee = React.useMemo(() => roundingFeeAmount(orderData), [orderData]);
+	// A full refund returns the cash-rounding fee with the goods, as the fee's own refund line
+	// (computeRefundAmount), so only a fee line the store has numbered takes a share.
+	const roundingLine = React.useMemo(() => roundingFeeLine(orderData), [orderData]);
+	const roundingFeeId = roundingLine?.id;
+	const roundingFee = roundingFeeId ? String(roundingLine?.total) : undefined;
 
 	const initialLineItems = React.useMemo(() => {
 		const quantitiesUnknown = refundDetailsLoading || linesLocked;
@@ -466,7 +469,7 @@ export function RefundOrderForm({ order }: Props) {
 		);
 	}, [watchedLineItems, dp]);
 
-	const refundTotal = computeRefundAmount({
+	const { amount: refundTotal } = computeRefundAmount({
 		lineItems: watchedLineItems,
 		lineItemRefunds,
 		customAmount: watchedCustomAmount || '',
@@ -546,7 +549,7 @@ export function RefundOrderForm({ order }: Props) {
 				})
 			);
 
-			freshRefundTotal = computeRefundAmount({
+			const fresh = computeRefundAmount({
 				lineItems: values.line_items,
 				lineItemRefunds: freshLineItemRefunds,
 				customAmount: values.custom_amount || '',
@@ -554,6 +557,7 @@ export function RefundOrderForm({ order }: Props) {
 				roundingFee,
 				dp,
 			});
+			freshRefundTotal = fresh.amount;
 
 			const refundLineItems = values.line_items
 				.map((item, index) => {
@@ -568,6 +572,15 @@ export function RefundOrderForm({ order }: Props) {
 					};
 				})
 				.filter(Boolean);
+			// The rounding fee as its own line: the lines then add up to the amount in both directions.
+			if (fresh.rounding !== null && roundingFeeId) {
+				refundLineItems.push({
+					id: roundingFeeId,
+					quantity: 0,
+					refund_total: fresh.rounding,
+					refund_tax: [],
+				});
+			}
 
 			await refundMutation({
 				order,
@@ -648,6 +661,7 @@ export function RefundOrderForm({ order }: Props) {
 		format,
 		maxRefundable,
 		roundingFee,
+		roundingFeeId,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),

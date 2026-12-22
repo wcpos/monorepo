@@ -85,7 +85,8 @@ export function calculateRefundTotal(input: {
  * full refund returns the cash taken. That share is the gap between the goods and what is still
  * refundable, and only when the rounding fee explains it (same sign, no larger); otherwise, as on
  * an order without the fee, the goods alone. A custom amount is the cashier's own figure, so it
- * takes no share. The refund's line items stay the goods: WooCommerce settles the order on the amount.
+ * takes no share. `rounding` is that share, signed as the fee is, for the fee's own refund line:
+ * WooCommerce refuses line totals above the amount, so a rounded-down sale's goods alone cannot go.
  */
 export function computeRefundAmount(input: {
 	lineItems: { refund_qty: number; remaining_quantity: number }[];
@@ -95,17 +96,21 @@ export function computeRefundAmount(input: {
 	/** The order's cash-rounding fee total, when it carries one. */
 	roundingFee?: string;
 	dp?: number;
-}): string {
+}): { amount: string; rounding: string | null } {
 	const { lineItems, lineItemRefunds, customAmount, maxRefundable, roundingFee, dp = 2 } = input;
 	const total = calculateRefundTotal({ lineItemRefunds, customAmount, dp });
 	const feeMinor = toMinor(roundingFee, dp);
 	const everyUnit =
 		lineItems.some((item) => item.remaining_quantity > 0) &&
 		lineItems.every((item) => item.refund_qty === item.remaining_quantity);
-	if (feeMinor === 0 || !everyUnit || toMinor(customAmount, dp) !== 0) return total;
+	if (feeMinor === 0 || !everyUnit || toMinor(customAmount, dp) !== 0) {
+		return { amount: total, rounding: null };
+	}
 	const gapMinor = toMinor(maxRefundable, dp) - toMinor(total, dp);
 	const explained = gapMinor * feeMinor > 0 && Math.abs(gapMinor) <= Math.abs(feeMinor);
-	return explained ? fromMinor(toMinor(total, dp) + gapMinor, dp) : total;
+	return explained
+		? { amount: fromMinor(toMinor(total, dp) + gapMinor, dp), rounding: fromMinor(gapMinor, dp) }
+		: { amount: total, rounding: null };
 }
 
 export function formatLineItemRefundWithTax(
