@@ -27,7 +27,13 @@ import { Text } from '@wcpos/components/text';
 import { Toast } from '@wcpos/components/toast';
 import { getErrorCodeDocURL } from '@wcpos/utils/logger/constants';
 import { useDocField } from '@wcpos/query';
-import { isLiveMovement, readCarriedFrom, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
+import {
+	ClosureReleaseError,
+	isLiveMovement,
+	readCarriedFrom,
+	type ReleaseItem,
+	SESSION_SET_ASIDE,
+} from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
 import { credentialsListResource } from '../../../../hooks/user-db-list-resources';
@@ -40,6 +46,7 @@ import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { ClosurePanel } from '../../reports/closures/closure-panel';
 import { useStoreDayLabel } from '../../../../hooks/use-store-day-label';
+import { ReleaseClosureDialog } from './release-closure-dialog';
 import { RegisterCount } from './register-count';
 import { RefusedCloseNotice } from './refused-close-notice';
 import { ageLabel } from './register-bar.helpers';
@@ -83,6 +90,8 @@ export function RegisterPanel({
 		sessionUnreachable,
 		lastClosure,
 		heldClosureOrderIds,
+		releasableClosure,
+		canManageClosures,
 		actions,
 		canManageCash,
 		canOpenDrawer,
@@ -96,6 +105,8 @@ export function RegisterPanel({
 	const waitsForPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
+	const [release, setRelease] = React.useState<{ id: string; n: number; items: ReleaseItem[] }>();
+	const [reading, setReading] = React.useState(false);
 	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
 	// This device's own count, or a close awaiting its closure write, opens on the count pane;
 	// so does a close the store refused (#2016), whose count mark the close already cleared.
@@ -162,6 +173,7 @@ export function RegisterPanel({
 				setLedgerOpen(false);
 				setOthersOpen(false);
 				setMovement(null);
+				setRelease(undefined);
 				setError('');
 			}
 			onOpenChange(next);
@@ -180,6 +192,15 @@ export function RegisterPanel({
 		try {
 			await action();
 		} catch (e) {
+			if (e instanceof ClosureReleaseError) {
+				return setError(
+					e.code === 'busy'
+						? t('register.release_busy')
+						: e.code === 'no_answer'
+							? t('register.release_no_answer')
+							: t('register.release_changed')
+				);
+			}
 			setError(
 				e instanceof Error && e.message === 'reports.reprint_failed'
 					? t('reports.reprint_failed')
@@ -667,6 +688,24 @@ export function RegisterPanel({
 											: t('register.closure_waits_for_payment')}
 								</Text>
 							)}
+							{canManageClosures && releasableClosure && waitsForPayment && !waitsForSale && (
+								<Button
+									variant="ghost"
+									testID="register-panel-release-closure"
+									disabled={reading}
+									onPress={() => {
+										setError('');
+										setReading(true);
+										void attempt(async () => {
+											const { session_id: id, number: n } = releasableClosure;
+											const items = await actions.readClosureRelease(id);
+											setRelease({ id, n, items });
+										}).finally(() => setReading(false));
+									}}
+								>
+									{t('register.release_closure', { n: releasableClosure.number })}
+								</Button>
+							)}
 						</View>
 					)}
 					{!!error && !sheetOpen && (
@@ -699,6 +738,13 @@ export function RegisterPanel({
 						}
 					}
 				/>
+				{canManageClosures && release && (
+					<ReleaseClosureDialog
+						{...release}
+						onClose={() => setRelease(undefined)}
+						releaseClosure={(id, items) => attempt(() => actions.releaseClosure(id, items))}
+					/>
+				)}
 				<PrintSheet
 					open={sheetOpen}
 					onOpenChange={setSheetOpen}

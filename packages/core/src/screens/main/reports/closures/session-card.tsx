@@ -16,6 +16,7 @@ import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useT } from '../../../../contexts/translations';
 import { useStoreDay, useViewedStore, zoneOptions } from '../../../../hooks/use-store-day';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import { useSessionReport } from '../../../../services/register-session/use-session-report';
 import { useReceiptDocument } from '../../receipt/use-receipt-document';
@@ -243,6 +244,7 @@ export function RemoteSessionCard({
 	const { storeDB } = useStoreSession();
 	const { caps } = useUserCapabilities();
 	const t = useT();
+	const { formatMoney } = useClosureDocumentContext(storeId);
 	const closureId = data.closure?.server_closure_id ?? data.closure?.id;
 	const getLocalClosure = React.useCallback(
 		async () => (closureId ? readClosure(storeDB, { serverClosureId: closureId }) : null),
@@ -256,7 +258,7 @@ export function RemoteSessionCard({
 	const [sheetOpen, setSheetOpen] = React.useState(false);
 	const report = useReceiptDocument({
 		document,
-		documentLine: incompleteLine(data.closure, t),
+		documentLine: incompleteLine(data.closure, t, formatMoney),
 		getLocalClosure,
 		previewEnabled: sheetOpen || !summary,
 		documentReady: !!document && online,

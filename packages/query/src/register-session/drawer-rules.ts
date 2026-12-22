@@ -32,6 +32,23 @@ export const closureIncomplete = (
 ): ClosureIncomplete | null =>
 	(closure?.breakdowns?.incomplete as ClosureIncomplete | undefined) ?? null;
 
+export type ReleasedPayment = {
+	command_id: string;
+	kind: 'payment' | 'change';
+	payment_id: string | null;
+	order_uuid: string;
+	order_number: string;
+	amount: string | null;
+	currency: string;
+	counted: boolean;
+	released_by: number;
+	released_by_name: string;
+	released_at: string;
+};
+
+export const closureReleased = (row: Parameters<typeof closureIncomplete>[0]): ReleasedPayment[] =>
+	(row?.breakdowns?.released as ReleasedPayment[] | undefined) ?? [];
+
 /** An unsent closure still waiting for records. */
 export const closureHeld = (
 	closure: { sync_status: string; breakdowns?: Record<string, unknown> } | null | undefined

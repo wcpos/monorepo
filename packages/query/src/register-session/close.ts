@@ -1,3 +1,4 @@
+import { deepEqual } from 'rxdb/plugins/utils';
 import { filter, firstValueFrom } from 'rxjs';
 
 import type { SiteDocument } from '@wcpos/database';
@@ -10,11 +11,20 @@ import { recordRegisterFact } from './audit';
 import { closureWait, readOrderWaits, waitingMark } from './closure-wait';
 import {
 	closureHeld,
-	closureIncomplete,
 	type ClosureIncomplete,
+	closureIncomplete,
+	closureReleased,
 	countRecorded,
 	isSessionOrder,
 } from './drawer-rules';
+import {
+	ClosureReleaseError,
+	countedPayment,
+	releasedOrder,
+	type ReleaseItem,
+	releaseItems,
+	releaseLedgerRows,
+} from './release';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
 import { fetchSessionRecords, missingSessionRecords, withTrashed } from './session-records';
@@ -96,16 +106,27 @@ export function closeRegister(
 	return run;
 }
 
+export async function releaseClosure(ctx: CloseContext, sessionId: string, shown: ReleaseItem[]) {
+	while (closing.has(sessionId)) await closing.get(sessionId)!.catch(() => undefined);
+	const run = closeOnce(ctx, sessionId, undefined, shown).finally(() => {
+		closing.delete(sessionId);
+	});
+	closing.set(sessionId, run);
+	return run;
+}
+
 async function closeOnce(
 	ctx: CloseContext,
 	sessionId: string,
-	count: RegisterCount
+	count?: RegisterCount,
+	shown?: ReleaseItem[]
 ): Promise<CloseResult> {
 	const { storeDB, userDB, siteUuid, credentials } = ctx;
 	// The scope whose orders this close reads; a store switch mid-close must not write its closure.
 	const active = ctx.engine.active();
 	const scope = active?.scopeId ?? null;
 	const current = await registerCollections(storeDB).register_sessions.findOne(sessionId).exec();
+	if (shown && !current) throw new ClosureReleaseError('changed');
 	if (!current) throw new RegisterSessionRequiredError();
 	// A retry of a refused close (#3304) closes again, so a corrected count reaches the status
 	// POST; closeSession holds it out of the outbox until the closure below is rewritten.
@@ -114,6 +135,9 @@ async function closeOnce(
 	const reused = countRecorded(current);
 	const written = await registerCollections(storeDB).closures.findOne(sessionId).exec();
 	const completing = reused && closureHeld(written);
+	if (shown && !completing) throw new ClosureReleaseError('changed');
+	count ??= { counted: current.counted as RegisterCount['counted'] };
+	let released = closureReleased(written);
 	const savedName = completing && written?.breakdowns.register_name;
 	const closed = reused
 		? current
@@ -132,8 +156,9 @@ async function closeOnce(
 		const residents = await Promise.all(
 			written.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
 		);
-		const reason = closureWait(written.order_ids, residents, before);
-		if (reason) {
+		const reason = closureWait(written.order_ids, residents, released, before);
+		if (shown && reason !== 'payment') throw new ClosureReleaseError('changed');
+		if (reason && !shown) {
 			const previous = closureIncomplete(written);
 			const closure =
 				previous?.reason === reason
@@ -151,7 +176,12 @@ async function closeOnce(
 	const actorName = (id: number | null | undefined) =>
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
-	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope);
+	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope, !!shown);
+	if (shown && !listing) throw new ClosureReleaseError('no_answer');
+	const ledgerRows =
+		shown && listing
+			? await releaseLedgerRows(ctx, closed, scope, written!.order_ids, before, listing)
+			: listing?.ledgerRows;
 	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
 	let settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
@@ -170,18 +200,53 @@ async function closeOnce(
 	const awaiting = [...before.awaiting, ...after.awaiting]
 		.filter((entry) => entry.sessionId === sessionId)
 		.map((entry) => entry.orderUuid);
-	const candidates = [...new Set([...bound, ...awaiting])];
+	const previousIds = shown ? written!.order_ids : [];
+	const candidates = [...new Set([...bound, ...awaiting, ...previousIds])];
 	const residents = new Map(
 		await Promise.all(candidates.map(async (id) => [id, await orders?.findOne(id).exec()] as const))
 	);
 	const awaitingOrderIds = awaiting.filter((id) => residents.get(id));
-	const listed = [...new Set([...bound, ...awaitingOrderIds])];
+	const listed = [...new Set([...bound, ...awaitingOrderIds, ...previousIds])];
+	if (ledgerRows && released.length) {
+		released = released.map((r) => ({
+			...r,
+			// A record uses its payment id as the command id.
+			counted:
+				r.counted ||
+				countedPayment(r, ledgerRows, r.command_id === r.payment_id, accounting.orders),
+		}));
+	}
+	const earlier = released.length;
+	if (shown && ledgerRows) {
+		if (!closureHeld(written!.getLatest()) || credentials.id == null)
+			throw new ClosureReleaseError('changed');
+		for (const waits of [before, after]) {
+			const items = releaseItems(waits, residents, released, ledgerRows, accounting.orders);
+			if (
+				items.length !== shown.length ||
+				items.some((item) => !shown.some((s) => deepEqual(s, item)))
+			)
+				throw new ClosureReleaseError('changed');
+		}
+		const released_at = new Date().toISOString();
+		released = [
+			...released,
+			...shown.map((item) => ({
+				...item,
+				released_at,
+				released_by: credentials.id!,
+				released_by_name: ctx.actor.name,
+			})),
+		];
+	}
 	const reason = closureWait(
 		listed,
 		listed.map((id) => residents.get(id) ?? null),
+		released,
 		before,
 		after
 	);
+	if (shown && reason) throw new ClosureReleaseError('changed');
 	const ids = missing ?? { order_ids: [], refund_ids: [], ledger_row_ids: [] };
 	let incomplete: ClosureIncomplete | null = null;
 	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
@@ -225,12 +290,24 @@ async function closeOnce(
 			Object.entries(tenders).filter(([method]) => method !== 'cash')
 		),
 		movements,
-		orders: accounting.orders,
+		orders: released.length
+			? accounting.orders.map((order) => releasedOrder(order, released, sessionId))
+			: accounting.orders,
+		released,
 		awaitingOrderIds,
 		refundRecords: accounting.refundRecords,
 		incomplete,
 		revise: true,
 	});
+	if (shown)
+		recordRegisterFact({
+			kind: 'closure-released',
+			actor: ctx.actor,
+			sessionId,
+			registerId: closed.register_id,
+			closureId: closure.id,
+			released: released.slice(earlier),
+		});
 	if (incomplete?.final) {
 		const { id: closureId, number } = closure;
 		logger.error('Closure sent with incomplete figures', {

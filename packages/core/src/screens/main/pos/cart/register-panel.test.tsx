@@ -11,9 +11,12 @@ import {
 } from '@testing-library/react';
 import { of } from 'rxjs';
 
+import { ClosureReleaseError, type ReleaseItem } from '@wcpos/query/register-session';
 import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
 
 import { RegisterPanel } from './register-panel';
+
+import type { ReleaseClosureDialog } from './release-closure-dialog';
 
 // The panel is the till's: it sits under the till's `pos` host unless a test names another.
 const render = (ui: React.ReactElement) =>
@@ -64,6 +67,21 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 }));
 let mockOverdue = false;
 let mockCanManageCash = true;
+const mockReadRelease = jest.fn();
+const mockRelease = jest.fn(async () => undefined);
+let mockReleaseProps: React.ComponentProps<typeof ReleaseClosureDialog>;
+jest.mock('./release-closure-dialog', () => ({
+	ReleaseClosureDialog: (props: typeof mockReleaseProps) => {
+		mockReleaseProps = props;
+		return (
+			<button
+				data-testid="release-dialog"
+				onClick={() => props.releaseClosure(props.id, props.items).finally(props.onClose)}
+			/>
+		);
+	},
+}));
+let mockReleasable: { session_id: string; number: number } | null;
 let mockCanOpenDrawer = true;
 let mockOpenOnMovement = false;
 jest.mock('../../contexts/ui-settings', () => ({
@@ -138,6 +156,8 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		canManageClosures: capabilities?.includes('manage_woocommerce_pos_closures'),
+		releasableClosure: mockReleasable,
 		canOpenDrawer: mockCanOpenDrawer,
 		allowed: jest
 			.requireActual('../../../../services/register-session/register-state')
@@ -183,6 +203,8 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				}
 			: null,
 		actions: {
+			readClosureRelease: mockReadRelease,
+			releaseClosure: mockRelease,
 			voidMovement,
 			recordMovement,
 			retryMovement,
@@ -496,6 +518,7 @@ beforeEach(() => {
 	syncStatus = 'pending';
 	mockRefusedOrderIds.clear();
 	mockUnansweredOrderIds.clear();
+	mockReleasable = null;
 	jest.clearAllMocks();
 });
 it('lists a non-cash tender only while it holds money; cash is the derivation, not a tender', () => {
@@ -1029,6 +1052,94 @@ it('P4: a blind cashier sees the waiting line and no money', () => {
 		'register.closure_waits_for_sale'
 	);
 	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
+});
+
+it.each([
+	{ manager: false, sale: false, held: true, offer: false },
+	{ manager: true, sale: true, held: true, offer: false },
+	{ manager: true, sale: false, held: false, offer: false },
+	{ manager: true, sale: false, held: true, offer: true },
+])(
+	'release offer for manager=$manager, sale=$sale, held=$held',
+	({ manager, sale, held, offer }) => {
+		if (manager) capabilities?.push('manage_woocommerce_pos_closures');
+		if (sale) mockRefusedOrderIds.add('b');
+		if (held) mockReleasable = { session_id: 'earlier', number: 7 };
+		mockUnansweredOrderIds.set('a', 'unanswered');
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		expect(!!screen.queryByTestId('register-panel-release-closure')).toBe(offer);
+	}
+);
+
+it('asks about the earlier closure and shows a failed read in the panel', async () => {
+	capabilities?.push('manage_woocommerce_pos_closures');
+	mockOpenOnMovement = true;
+	mockReleasable = { session_id: 'earlier', number: 7 };
+	mockUnansweredOrderIds.set('a', 'refused');
+	mockReadRelease.mockRejectedValueOnce(new ClosureReleaseError('no_answer'));
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'The store refused a payment. This sends once the order is updated from the store, or a manager can release it.'
+	);
+	const button = screen.getByTestId('register-panel-release-closure');
+	expect(button.textContent).toBe('Release closure 7');
+	fireEvent.click(button);
+	expect(mockReadRelease).toHaveBeenCalledWith('earlier');
+	await screen.findByText('The store did not answer, so nothing was released. Try again.');
+});
+
+describe('releasing a held closure', () => {
+	const items: ReleaseItem[] = [
+		{
+			command_id: 'cash',
+			payment_id: 'cash',
+			kind: 'payment',
+			order_uuid: 'a',
+			order_number: 'N',
+			amount: '1.09',
+			currency: 'USD',
+			counted: false,
+		},
+	];
+
+	beforeEach(() => {
+		capabilities?.push('manage_woocommerce_pos_closures');
+		mockOpenOnMovement = true;
+		mockReleasable = { session_id: 'earlier', number: 7 };
+		mockUnansweredOrderIds.set('a', 'refused');
+		mockReadRelease.mockResolvedValueOnce(items);
+	});
+
+	it('a manager releases the earlier closure with the items the store check gave', async () => {
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('register-panel-release-closure'));
+		const dialog = await screen.findByTestId('release-dialog');
+		expect(mockReadRelease).toHaveBeenCalledWith('earlier');
+		expect(mockReleaseProps).toMatchObject({ id: 'earlier', n: 7, items });
+		expect(mockRelease).not.toHaveBeenCalled();
+		fireEvent.click(dialog);
+		await waitFor(() => expect(screen.queryByTestId('release-dialog')).toBeNull());
+		expect(mockRelease).toHaveBeenCalledTimes(1);
+		expect(mockRelease).toHaveBeenCalledWith('earlier', items);
+	});
+
+	it.each([
+		{
+			code: 'changed',
+			message: 'The payment changed, so nothing was released. Check the closure again.',
+		},
+		{
+			code: 'busy',
+			message: 'The till is asking the store about this payment now. Try again in a minute.',
+		},
+	] as const)('closes the dialog and shows the $code error', async ({ code, message }) => {
+		mockRelease.mockRejectedValueOnce(new ClosureReleaseError(code));
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('register-panel-release-closure'));
+		fireEvent.click(await screen.findByTestId('release-dialog'));
+		await waitFor(() => expect(screen.queryByTestId('release-dialog')).toBeNull());
+		await screen.findByText(message);
+	});
 });
 
 it('P5: an unanswered payment on a held closure explains the wait', () => {

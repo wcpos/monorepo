@@ -55,11 +55,19 @@ export { observeRegisterDrawer, observeRegisterStatus } from './drawer';
 export {
 	closureHeld,
 	closureIncomplete,
+	closureReleased,
 	countRecorded,
 	isLiveMovement,
 	SESSION_SET_ASIDE,
 } from './drawer-rules';
 export { abandonCount, beginCount } from './count';
-export { type CloseResult, closeRegister, isCloseInFlight, type RegisterCount } from './close';
+export {
+	type CloseResult,
+	closeRegister,
+	releaseClosure,
+	isCloseInFlight,
+	type RegisterCount,
+} from './close';
 
+export { readClosureRelease, ClosureReleaseError, type ReleaseItem } from './release';
 export { carryDrawer, CarryAdoptionError, type CarryTarget } from './carry';

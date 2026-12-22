@@ -41,12 +41,13 @@ import { attributeRefunds, deriveExpected, refundSessionId } from './expected';
 import { baselineContains, type ClosureRefund } from './baseline';
 import {
 	closureHeld,
-	closureIncomplete,
 	type ClosureIncomplete,
+	closureIncomplete,
 	countRecorded,
 	currentSession,
 	isSessionOrder,
 	isUnsyncedMovement,
+	type ReleasedPayment,
 	saleCount,
 	saleSession,
 	SESSION_SET_ASIDE,
@@ -456,9 +457,11 @@ export async function writeClosure({
 	note = '',
 	denominations = [],
 	incomplete,
+	released = [],
 	revise = false,
 }: {
 	incomplete?: ClosureIncomplete | null;
+	released?: ReleasedPayment[];
 	timezone?: string;
 	/** Rewrite an unaccepted closure with these figures (a refused close's retry, #3304). */
 	revise?: boolean;
@@ -516,7 +519,7 @@ export async function writeClosure({
 	}
 	const bound = orders.filter((order) => isSessionOrder(order, session.id));
 	const orderIds = bound.map((order) => order.uuid);
-	const extraOrderIds = new Set(awaitingOrderIds);
+	const extraOrderIds = new Set([...awaitingOrderIds, ...released.map((r) => r.order_uuid)]);
 	for (const id of orderIds) extraOrderIds.delete(id);
 	// Money belongs to each captured leg; sale facts belong only to the completing session.
 	const completedHere = bound.filter(({ payload }) => saleSession(payload) === session.id);
@@ -661,6 +664,7 @@ export async function writeClosure({
 		print_count: 0,
 		breakdowns: {
 			...(incomplete ? { incomplete } : {}),
+			...(released.length ? { released } : {}),
 			...labels,
 			opened_by: session.opened_by ?? null,
 			approved_by: session.approved_by ?? null,

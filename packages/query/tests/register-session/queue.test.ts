@@ -25,6 +25,7 @@ import {
 } from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import { claimRoute, deferEntry } from '../../src/store-local/money-commands';
 import { resetCashierCollections } from '../../src/cashier-reset';
 import {
 	backToSelling,
@@ -1610,6 +1611,68 @@ describe('queued writes for missing orders', () => {
 			);
 		}
 	}
+
+	it.each([false, true])(
+		'posts the release once before its successor unless a new command holds it (new %s)',
+		async (another) => {
+			await addWriteQueue(engineDB);
+			await engineDB.collections.orders.insert(engineOrder({ uuid: 'order', id: 101 }));
+			const released = [
+				{
+					command_id: 'p1',
+					payment_id: 'p1',
+					order_uuid: 'order',
+					order_number: '101',
+					amount: '1.09',
+					currency: 'USD',
+					kind: 'payment',
+					counted: false,
+					released_by: 7,
+					released_by_name: 'Pat',
+					released_at: new Date().toISOString(),
+				},
+			];
+			await row.incrementalPatch({ breakdowns: { ...row.breakdowns, released } });
+			const next = await closure();
+			await next.session.incrementalPatch({
+				sync_status: 'synced',
+				server_status: 'closed',
+				pending_status: null,
+			});
+			for (const id of another ? ['p1', 'p2'] : ['p1']) {
+				const route = { orderUuid: 'order', kind: 'record', target: null, rowId: id } as const;
+				await claimRoute(db, route, 'till', {
+					orderUuid: 'order',
+					kind: 'record',
+					target: null,
+					id,
+					path: 'orders/101/payments',
+					body: { payment: { id, amount: '1.09', session_id: row.session_id } },
+					approval: { total: '1.09', currency: 'USD' },
+					sentAt: null,
+					sentRevision: null,
+					scope: 'test-scope',
+				});
+				await deferEntry(db, 'order', id, 'till');
+			}
+			http.post.mockImplementation(async (_url, body) => ({ data: body }));
+			await drainWithOrders();
+			await drainWithOrders();
+			if (another) {
+				expect(http.post).not.toHaveBeenCalled();
+				expect(row.getLatest().breakdowns).toMatchObject({
+					released,
+					incomplete: { reason: 'payment' },
+				});
+			} else {
+				expect(http.post.mock.calls.map(([url, body]) => [url, body.id])).toEqual([
+					['closures', row.id],
+					['closures', next.row.id],
+				]);
+				expect(http.post.mock.calls[0][1].breakdowns.released).toEqual(released);
+			}
+		}
+	);
 
 	it('Q1: holds a closure whose unsent order was cleared from the till, until the order is sent', async () => {
 		await addWriteQueue(engineDB);

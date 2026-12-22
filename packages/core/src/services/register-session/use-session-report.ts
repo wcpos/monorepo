@@ -88,7 +88,7 @@ export function useSessionReport(
 	);
 	const report = useReceiptDocument({
 		autoPrintAllowed: false,
-		documentLine: snapshot ? incompleteLine(snapshot, t) : undefined,
+		documentLine: snapshot ? incompleteLine(snapshot, t, context.formatMoney) : undefined,
 		previewEnabled,
 		isReprint,
 		getLocalClosure: snapshot
