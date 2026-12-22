@@ -1283,10 +1283,11 @@ jobs:
             [ "$log" != "$seen" ] || continue
             grep -qsF 'burstStartedAt = Date.now()} COMPLETED' "$log" || continue
             seen="$log"; burst=$(basename "$(dirname "$log")")
-            pid=$(pgrep -nf '/WCPOS[^/]*\.app/WCPOS'); echo "$burst pid=$pid"
+            pid=$(tail -n 5000 "$HOME/.maestro/tests/app-console.log" | grep -aoE 'WCPOS\[[0-9]+' | tail -1 | tr -dc 0-9); echo "$burst pid=$pid"
+            [ -n "$pid" ] || { echo "$burst MISS: no app process id in app-console.log"; continue; }
             for n in $(seq -w 1 15); do
               if grep -qF 'burstTappedAt = Date.now()} RUNNING' "$log"; then break; fi
-              sudo -n sample "$pid" 2 5 -file "$out/$burst-$n.txt" &
+              { sudo -n sample "$pid" 2 5 -file "$out/$burst-$n.txt" || echo "$burst-$n MISS: sample exited $?"; } &
               sleep 2
             done
           done
