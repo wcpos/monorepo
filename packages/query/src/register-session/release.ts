@@ -194,7 +194,13 @@ export function releasedOrder(
 	if (captured >= toMinor(payload.total, 4))
 		return { uuid, local, payload: { ...payload, meta_data } };
 	const history = readCompletions(meta_data);
-	if (history[history.length - 1]?.session === sessionId) {
+	const { session, payment_ids: ids } = history[history.length - 1] ?? {};
+	const removed = rows.filter((row) => !kept.includes(row));
+	// Without payment_ids, the released payment may have completed the sale.
+	if (
+		session === sessionId &&
+		(!Array.isArray(ids) || ids.some((id) => removed.some((row) => samePaymentId(row.id, id))))
+	) {
 		const index = meta_data.findIndex(({ key }) => key === '_wcpos_completions');
 		meta_data[index] = { ...meta_data[index], value: history.slice(0, -1) };
 	}
