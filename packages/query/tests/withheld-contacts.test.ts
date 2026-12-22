@@ -318,6 +318,32 @@ it('R6 a failed drain does not stop the matching', async () => {
 	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
 });
 
+it('R10 a switch during the clear keeps the id for the next start', async () => {
+	const doc = await db.collections.orders.insert(order);
+	const stored = await enqueue(billing.email, 'failed');
+	await clearer.remember();
+	await doc.remove();
+	expect(await listed()).toEqual(['stored']);
+
+	const status = engine.status();
+	const queue = storeDB.collections.receipt_email_queue;
+	const query = queue.find();
+	const find = jest.spyOn(queue, 'find').mockImplementationOnce(() => {
+		jest.mocked(engine.status).mockReturnValue({ ...status, activeScopeId: 'other-scope' });
+		return query;
+	});
+	await clearer.start();
+	expect(find).toHaveBeenCalledTimes(1);
+	expect(stored.getLatest().toJSON()).toEqual(stored.toJSON());
+	expect(await listed()).toEqual(['stored']);
+
+	jest.mocked(engine.status).mockReturnValue(status);
+	await reopen();
+	await clearer.start();
+	expect(stored.getLatest().toJSON()).toMatchObject({ email: '', saveTo: '' });
+	expect(await listed()).toEqual([]);
+});
+
 it.each([
 	['dirty', { dirty: true }],
 	['pending mutation id', { pendingMutationIds: ['edit'] }],
