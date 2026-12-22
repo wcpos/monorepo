@@ -272,7 +272,7 @@ export async function recordCashierProfile(
 		// Update user data if we have fields to update
 		if (Object.keys(updateData).length > 0) {
 			await wpUser.incrementalPatch(updateData);
-			if (registry && Array.isArray(data.capabilities) && wpUser.uuid)
+			if (Array.isArray(data.capabilities) && wpUser.uuid)
 				confirmed.next(confirmed.value.add(wpUser.uuid));
 			appLogger.debug('User data updated successfully', {
 				context: {

@@ -5,7 +5,8 @@ import { act, render } from '@testing-library/react';
 
 import { Toast } from '@wcpos/components/toast';
 import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
-import { clearCashierCapabilities } from '@wcpos/query/user-db';
+import { hasWithheldData } from '@wcpos/query/store-local';
+import { clearCashierCapabilities, recordCashierProfile } from '@wcpos/query/user-db';
 
 import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
 import { readCashierPermissions } from './read-cashier-permissions';
@@ -308,6 +309,36 @@ describe('the shipped contact row', () => {
 			await clearCashierCapabilities(credentials as never);
 		});
 		expect(mockContacts.stop).toHaveBeenCalled();
+	});
+
+	it('F10 an old store must answer before a held contact mark triggers a reset', async () => {
+		const version = mockSession.site.wcpos_version;
+		mockSession.site.wcpos_version = '2.0.5';
+		const credentials = { uuid: 'f10', capabilities: [], incrementalPatch: jest.fn() };
+		mockSession.wpCredentials = credentials;
+		jest.mocked(hasWithheldData).mockResolvedValueOnce(true);
+		try {
+			mount();
+			await flush();
+			expect(reset).not.toHaveBeenCalled();
+			await act(() =>
+				recordCashierProfile(
+					{} as never,
+					credentials as never,
+					{ capabilities: [] },
+					{
+						userUuid: 'user',
+						siteUuid: 'site',
+						registry: false,
+					}
+				)
+			);
+			await flush();
+			expect(reset).toHaveBeenCalledTimes(1);
+			expect(reset).toHaveBeenCalledWith(mockEngine, targets, options);
+		} finally {
+			mockSession.site.wcpos_version = version;
+		}
 	});
 
 	it('D4: a till whose sent records carry no contact details does nothing at mount', async () => {

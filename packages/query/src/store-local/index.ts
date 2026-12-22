@@ -56,4 +56,9 @@ export {
 	type ScannerProfile,
 } from './scanner-profiles';
 export { openStoreState, type StoreState } from './store-state';
-export { hasWithheldData, markWithheldData, unmarkWithheldData } from './withheld-marks';
+export {
+	hasWithheldData,
+	markWithheldData,
+	readUnreadCustomers,
+	unmarkWithheldData,
+} from './withheld-marks';

@@ -8,6 +8,7 @@ import {
 	dropCustomerLink,
 	hasWithheldData,
 	markWithheldData,
+	readUnreadCustomers,
 	recordCustomerLink,
 	unmarkWithheldData,
 } from '@wcpos/query/store-local';
@@ -291,6 +292,7 @@ describe('the shipped contact row through the engine', () => {
 	let allowed: boolean;
 	let scopeId: string;
 	let updateDuringPush: boolean;
+	let failCustomerRead: boolean;
 
 	function strip(payload: Record<string, unknown>) {
 		const result = { ...payload };
@@ -326,7 +328,9 @@ describe('the shipped contact row through the engine', () => {
 		});
 		trigger.observe(snapshot(), confirmed);
 		await trigger.idle();
-		if (fail) expect(logger.warn).toHaveBeenCalledTimes(1);
+		if (failCustomerRead)
+			expect(logger.warn).toHaveBeenCalledWith('Customer refresh failed', expect.anything());
+		else if (fail) expect(logger.warn).toHaveBeenCalledTimes(1);
 		else expect(logger.warn.mock.calls).toEqual([]);
 		return run;
 	}
@@ -357,6 +361,7 @@ describe('the shipped contact row through the engine', () => {
 			multiInstance: false,
 		});
 		updateDuringPush = false;
+		failCustomerRead = false;
 		server = createFakeWriteServer({
 			serialize: (payload) => (allowed ? payload : strip(payload)),
 		});
@@ -383,6 +388,8 @@ describe('the shipped contact row through the engine', () => {
 					_rxdb_revision: allowed ? revision : restricted,
 					shipping: { ...address, ...(allowed ? details : {}) },
 				};
+				if (pathname.endsWith('/customers') && failCustomerRead)
+					return new Response(null, { status: 503 });
 				if (pathname.endsWith('/customers'))
 					return Response.json([
 						{
@@ -437,6 +444,47 @@ describe('the shipped contact row through the engine', () => {
 
 	const resident = async (name: string, id: string) =>
 		(await harness.collection(name).findOne(id).exec())!.toJSON();
+
+	const customerReads = () => harness.requests.filter(({ path }) => path.endsWith('/customers'));
+
+	it('F1 a clean customer needs only the first start’s read', async () => {
+		allowed = false;
+		const before = customerReads().length;
+		await reconcile();
+		await expectContacts(false);
+		expect(customerReads()).toHaveLength(before + 1);
+		await reconcile();
+		expect(customerReads()).toHaveLength(before + 1);
+	});
+
+	it('F2 the next start recovers the restricted revision once after a failed read', async () => {
+		allowed = false;
+		failCustomerRead = true;
+		await reconcile();
+		await expectContacts(false);
+		expect(await resident('customers', customer)).not.toHaveProperty('payload.email');
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([customer]);
+		failCustomerRead = false;
+		const before = customerReads().length;
+		await reconcile();
+		expect(customerReads()).toHaveLength(before + 1);
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([]);
+		expect(await resident('customers', customer)).toHaveProperty('sync.revision', restricted);
+		await reconcile();
+		expect(customerReads()).toHaveLength(before + 1);
+	});
+
+	it('F8 a gain clears the unread list with the mark after a full reset', async () => {
+		allowed = false;
+		failCustomerRead = true;
+		await reconcile();
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([customer]);
+		failCustomerRead = false;
+		allowed = true;
+		expect(await reconcile()).toHaveBeenCalledTimes(1);
+		expect(await marked()).toBe(false);
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([]);
+	});
 
 	it('E1 clears sent contacts in place without touching order stamps, local state or the queue', async () => {
 		const before = [await resident('customers', customer), await resident('orders', sale)];
@@ -528,6 +576,24 @@ describe('the shipped contact row through the engine', () => {
 		await settle();
 		expect(await queue()).toHaveLength(0);
 		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+	});
+
+	it('F6 a 409 after a failed read sends the same edit again on the store revision', async () => {
+		allowed = false;
+		failCustomerRead = true;
+		server.seed(customer, { id: 7, revision: restricted, collection: 'customers' });
+		await reconcile();
+		failCustomerRead = false;
+		await edit('customers', customer);
+		await harness.engine.sync('write-drain');
+		expect((await queue())[0].toJSON().status).toBe('conflicted');
+		await settle();
+		await harness.engine.sync('write-drain');
+		expect(server.received.map((row) => row.baseRevision)).toEqual([revision, restricted]);
+		expect(server.received[1].payload).toMatchObject({ first_name: 'Lee' });
+		expect(server.applied.get(customer)?.revision).not.toBe(restricted);
+		expect(await queue()).toHaveLength(0);
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([]);
 	});
 
 	it('E8 an edit after clearing uses the customer revision for this reader', async () => {

@@ -36,9 +36,8 @@ export function CapabilityResetBridge({
 	const t = useT();
 	const capabilities = useDocField(wpCredentials, (credentials) => credentials.capabilities);
 	const wcposVersion = useDocField(site, (value) => value.wcpos_version);
-	const answered = useCapabilitiesConfirmed(wpCredentials);
+	const confirmed = useCapabilitiesConfirmed(wpCredentials);
 	const registry = permissionRegistrySupported(wcposVersion);
-	const confirmed = !registry || answered;
 	const trigger = React.useRef<ReturnType<typeof createCapabilityResetTrigger> | null>(null);
 	const snapshot = React.useRef<[ReturnType<typeof heldResetCapabilities>, boolean]>([
 		undefined,

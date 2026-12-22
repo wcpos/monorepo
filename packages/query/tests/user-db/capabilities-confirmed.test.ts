@@ -6,7 +6,7 @@ import {
 	useCapabilitiesConfirmed,
 } from '../../src/user-db';
 
-it('E3 only a registry list written this session confirms that cashier, even if the list is unchanged', async () => {
+it('E3 F10 any list written this session confirms that cashier, even if unchanged', async () => {
 	const credentials = {
 		uuid: 'one',
 		getLatest: () => ({ capabilities: undefined }),
@@ -29,6 +29,11 @@ it('E3 only a registry list written this session confirms that cashier, even if 
 		);
 	expect(result.current).toBe(false);
 	await act(() => record(false));
+	expect(result.current).toBe(true);
+	expect(other.result.current).toBe(false);
+	await act(async () => {
+		expect(await clearCashierCapabilities(credentials as never)).toBe(false);
+	});
 	expect(result.current).toBe(false);
 	await act(() => record(true));
 	expect(result.current).toBe(true);

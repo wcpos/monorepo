@@ -11,11 +11,17 @@ import {
 
 import { fetchFreshRecords } from './reads/refresh-demands';
 import { customerLinkChanges, pendingCustomerLinks } from './store-local/new-customer-link';
+import {
+	addUnreadCustomers,
+	dropUnreadCustomers,
+	readUnreadCustomers,
+} from './store-local/withheld-marks';
 
 import type { StoreLocalDatabase } from './reads/store-local';
 import type { RxCollection } from 'rxdb';
 
 const names = ['customers', 'orders'] as const;
+const CUSTOMER_RETRY_MS = 5 * 60 * 1000;
 const fields = ['email', 'phone', 'company', 'address_1', 'address_2'];
 const addresses = ['billing', 'shipping'];
 const indices = ['_billing_address_index', '_shipping_address_index'];
@@ -65,22 +71,26 @@ export function createContactClearer({
 	let running = Promise.resolve();
 	const watches: Partial<Record<(typeof names)[number], Subscription>> = {};
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let retryTimer: ReturnType<typeof setInterval> | undefined;
+	let warned = false;
 	let interrupt: (() => void) | undefined;
 	const candidates = { customers: new Set<string>(), orders: new Set<string>() };
 	const waiting = { customers: new Map<string, string>(), orders: new Map<string, string>() };
 
-	async function pass(first: boolean, session: Subscription) {
+	async function pass(first: boolean, session: Subscription, retry = first) {
 		const active = () => !session.closed && engine.status().activeScopeId === scopeId;
+
+		function recheck(readListed: boolean) {
+			running = running
+				.then(() => pass(false, session, readListed))
+				.catch((error) => {
+					logger.warn('Contact recheck failed', { context: { error: String(error) } });
+				});
+		}
 
 		function schedule() {
 			clearTimeout(timer);
-			timer = setTimeout(() => {
-				running = running
-					.then(() => pass(false, session))
-					.catch((error) => {
-						logger.warn('Contact recheck failed', { context: { error: String(error) } });
-					});
-			}, 1000);
+			timer = setTimeout(() => recheck(false), 1000);
 		}
 
 		if (!active()) return;
@@ -90,6 +100,11 @@ export function createContactClearer({
 			MUTATION_QUEUE_RXDB_COLLECTION
 		] as RxCollection<QueuedMutation>;
 		if (first) {
+			warned = false;
+			session.add(() => {
+				clearInterval(retryTimer);
+				retryTimer = undefined;
+			});
 			session.add(
 				queue.$.subscribe(({ documentData: row }) => {
 					const name = row.collectionName;
@@ -103,7 +118,8 @@ export function createContactClearer({
 		for (const name of names) {
 			const collection = database.collections[name] as RxCollection<Resident>;
 			const customer = name === 'customers';
-			const ids = [...new Set([...candidates[name], ...waiting[name].keys()])];
+			const listed = new Set(customer ? await readUnreadCustomers(storeDB, scopeId) : []);
+			const ids = [...new Set([...candidates[name], ...waiting[name].keys(), ...listed])];
 			if (!first && !ids.length) continue;
 			candidates[name].clear();
 			try {
@@ -113,6 +129,7 @@ export function createContactClearer({
 					? await findAllUncached(collection, {
 							selector: {
 								$or: [
+									...(listed.size ? [{ uuid: { $in: [...listed] } }] : []),
 									...paths.map((path) => ({ [`payload.${path}`]: { $exists: true } })),
 									{ 'payload.meta_data': { $elemMatch: { key: { $in: indices } } } },
 								],
@@ -127,11 +144,33 @@ export function createContactClearer({
 					},
 				});
 				const unsent = new Set(queued.map((row) => row.toJSON().recordId));
+				if (listed.size) {
+					const keep = new Set(docs.map((doc) => doc.primary));
+					for (const row of queued) {
+						const { status, mutationId, recordId } = row.toJSON();
+						if (status !== 'conflicted' || !listed.has(recordId)) continue;
+						if (!active()) return;
+						try {
+							await engine.resolveConflict(mutationId, 'retry-with-server-base');
+						} catch (error) {
+							keep.add(recordId);
+							logger.warn('Customer conflict retry failed', { context: { error: String(error) } });
+							continue;
+						}
+						await dropUnreadCustomers(storeDB, scopeId, [recordId]);
+						listed.delete(recordId);
+					}
+					if (retry && active()) {
+						const gone = [...listed].filter((id) => !keep.has(id));
+						await dropUnreadCustomers(storeDB, scopeId, gone);
+					}
+				}
 				const links = customer ? {} : await pendingCustomerLinks(storeDB);
 				const pending = new Map<string, string>();
 				const ready = docs.filter((doc) => {
 					const data = doc.toJSON();
-					if (!Object.keys(splitContacts(data.payload, customer).values).length) return false;
+					const cleaning = Object.keys(splitContacts(data.payload, customer).values).length;
+					if (!cleaning && !(retry && listed.has(data.uuid))) return false;
 					if (
 						hasPendingLocalWork(data) ||
 						data.remoteId === null ||
@@ -144,32 +183,55 @@ export function createContactClearer({
 					return true;
 				});
 				let refresh = customer;
-				for (let i = 0; i < ready.length; i += 50) {
+				const chunks: (typeof ready)[] = [];
+				for (const wasListed of [true, false]) {
+					const group = ready.filter((doc) => listed.has(doc.primary) === wasListed);
+					for (let i = 0; i < group.length; i += 50) chunks.push(group.slice(i, i + 50));
+				}
+				for (const chunk of chunks) {
 					if (!active()) return;
-					const chunk = ready.slice(i, i + 50);
-					if (refresh) {
+					const wasListed = listed.has(chunk[0].primary);
+					const read = new Set<string>();
+					if (refresh && (retry || !wasListed)) {
 						let deadline: ReturnType<typeof setTimeout> | undefined;
 						try {
 							const wooIds = chunk.map((doc) => Number(doc.toJSON().remoteId));
-							await Promise.race([
+							const outcomes = await Promise.race([
 								fetchFreshRecords(engine, [{ id: 'withheld:customers', collection: name, wooIds }]),
 								new Promise<void>((resolve, reject) => {
 									interrupt = resolve;
 									deadline = setTimeout(() => reject(new Error('Timed out')), 15000);
 								}),
 							]);
+							const outcome = outcomes && outcomes[0];
+							if (outcome && outcome.action === 'fetched') {
+								for (const id of outcome.appliedRecordIds ?? []) read.add(id);
+								for (const id of outcome.prunedRecordIds ?? []) read.add(id);
+							}
 						} catch (error) {
 							refresh = false;
-							logger.warn('Customer refresh failed', { context: { error: String(error) } });
+							if (!warned)
+								logger.warn('Customer refresh failed', { context: { error: String(error) } });
+							warned = true;
 						} finally {
 							clearTimeout(deadline);
 							interrupt = undefined;
 						}
 					}
+					if (!active()) return;
+					if (customer) {
+						// Remove successful retries and add failed first reads before deleting any keys.
+						const changed = chunk
+							.filter((doc) => read.has(String(doc.toJSON().remoteId)) === wasListed)
+							.map((doc) => doc.primary);
+						if (wasListed) await dropUnreadCustomers(storeDB, scopeId, changed);
+						else await addUnreadCustomers(storeDB, scopeId, changed);
+					}
 					for (const doc of chunk) {
 						if (!active()) return;
 						const before = splitContacts(doc.toJSON().payload, customer).values;
 						const latest = doc.getLatest().toJSON();
+						if (doc.getLatest().deleted) continue;
 						if (!Object.keys(splitContacts(latest.payload, customer).values).length) continue;
 						let skipped = false;
 						const result = await doc.incrementalModify((data) => {
@@ -179,6 +241,15 @@ export function createContactClearer({
 							return !active() || skipped ? data : { ...data, payload: clean };
 						});
 						if (skipped) pending.set(doc.primary, result.revision);
+					}
+				}
+				if (customer) {
+					const unread = await readUnreadCustomers(storeDB, scopeId);
+					if (!unread.length) {
+						clearInterval(retryTimer);
+						retryTimer = undefined;
+					} else if (active() && !retryTimer) {
+						retryTimer = setInterval(() => recheck(true), CUSTOMER_RETRY_MS);
 					}
 				}
 				if (!active()) return;

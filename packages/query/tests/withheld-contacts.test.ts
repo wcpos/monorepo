@@ -3,7 +3,9 @@ import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import type { CoverageOutcome } from '@wcpos/sync-engine';
 
+import { addUnreadCustomers, readUnreadCustomers } from '../src/store-local/withheld-marks';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '../src/testing';
 import { createContactClearer } from '../src/withheld-contacts';
 
@@ -19,6 +21,14 @@ const billing = { email: 'typed@example.test' };
 const order = engineOrder({ uuid: 'first', id: 1, billing });
 const read = async () => (await db.collections.orders.findOne('first').exec())!.toJSON();
 const settle = () => new Promise((resolve) => setTimeout(resolve, 1200));
+const unread = () => readUnreadCustomers(storeDB, scopeId);
+const answer = (
+	outcome: Pick<CoverageOutcome, 'action' | 'appliedRecordIds' | 'prunedRecordIds'>
+) => ({
+	ready: Promise.resolve({ ...outcome, missingRecordIds: [], reason: 'test' }),
+	queryKey: null,
+	release: jest.fn(),
+});
 
 beforeEach(async () => {
 	db = await createEngineDatabase(['customers', 'orders']);
@@ -38,6 +48,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	await clearer.stop();
+	jest.useRealTimers();
 	await db.close();
 	await storeDB.remove();
 });
@@ -103,6 +114,165 @@ it('E8 a failed customer read is logged once and all chunks are still cleaned', 
 	const docs = await db.collections.customers.find().exec();
 	expect(docs).toHaveLength(51);
 	for (const doc of docs) expect(doc.toJSON()).not.toHaveProperty('payload.email');
+	expect([...(await unread())].sort()).toEqual(docs.map((doc) => doc.primary).sort());
+	await clearer.stop();
+	await db.collections.customers.insert(engineOrder({ uuid: 'extra', id: 52, billing }));
+	await clearer.start();
+	expect(request).toHaveBeenCalledTimes(2);
+	expect(logger.warn).toHaveBeenCalledTimes(2);
+	expect(await unread()).toHaveLength(52);
+	expect((await db.collections.customers.findOne('extra').exec())!.toJSON()).not.toHaveProperty(
+		'payload.billing.email'
+	);
+});
+
+it.each([
+	{ action: 'released', appliedRecordIds: ['1'] },
+	{ action: 'serve-local', appliedRecordIds: ['1'] },
+	{ action: 'fetched', appliedRecordIds: ['2'] },
+] as const)('F3 lists a customer left unread by $action', async (outcome) => {
+	await db.collections.customers.insert(order);
+	jest
+		.spyOn(engine, 'require')
+		.mockReturnValue(answer({ ...outcome, appliedRecordIds: [...outcome.appliedRecordIds] }));
+	await clearer.start();
+	expect(await unread()).toEqual(['first']);
+});
+
+it('F3 counts applied and pruned remote ids individually', async () => {
+	await db.collections.customers.bulkInsert([
+		order,
+		engineOrder({ uuid: 'second', id: 2, billing }),
+		engineOrder({ uuid: 'third', id: 3, billing }),
+	]);
+	jest
+		.spyOn(engine, 'require')
+		.mockReturnValue(
+			answer({ action: 'fetched', appliedRecordIds: ['1'], prunedRecordIds: ['3'] })
+		);
+	await clearer.start();
+	expect(await unread()).toEqual(['second']);
+});
+
+it.each([true, false])(
+	'F4 retries at five minutes until empty or stopped (stop %s)',
+	async (stop) => {
+		await db.collections.customers.insert(order);
+		jest.useFakeTimers();
+		const passes = jest.spyOn(engine, 'whenActive');
+		const request = jest
+			.spyOn(engine, 'require')
+			.mockImplementationOnce(() => {
+				throw new Error('offline');
+			})
+			.mockReturnValue(answer({ action: 'fetched', appliedRecordIds: ['1'] }));
+		await clearer.start();
+		expect(await unread()).toEqual(['first']);
+		await jest.advanceTimersByTimeAsync(299999);
+		expect(request).toHaveBeenCalledTimes(1);
+		if (stop) await clearer.stop();
+		await jest.advanceTimersByTimeAsync(1);
+		expect(request).toHaveBeenCalledTimes(stop ? 1 : 2);
+		expect(await unread()).toEqual(stop ? ['first'] : []);
+		await jest.advanceTimersByTimeAsync(300000);
+		expect(passes).toHaveBeenCalledTimes(stop ? 1 : 2);
+	}
+);
+
+it('F4 a timed-out retry stays listed and warns only once per start', async () => {
+	await db.collections.customers.insert(order);
+	jest.useFakeTimers();
+	const request = jest
+		.spyOn(engine, 'require')
+		.mockImplementationOnce(() => {
+			throw new Error('offline');
+		})
+		.mockReturnValue({ ready: new Promise(() => {}), queryKey: null, release: jest.fn() });
+	await clearer.start();
+	await jest.advanceTimersByTimeAsync(315000);
+	expect(request).toHaveBeenCalledTimes(2);
+	expect(logger.warn).toHaveBeenCalledTimes(1);
+	expect(await unread()).toEqual(['first']);
+	await jest.advanceTimersByTimeAsync(285000);
+	expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('F5 drops a missing resident and waits for local work before reading', async () => {
+	const doc = await db.collections.customers.insert({
+		...order,
+		payload: {},
+		local: { dirty: true },
+	});
+	await addUnreadCustomers(storeDB, scopeId, ['first', 'gone']);
+	const request = jest
+		.spyOn(engine, 'require')
+		.mockReturnValue(answer({ action: 'fetched', appliedRecordIds: ['1'] }));
+	await clearer.start();
+	expect(request).not.toHaveBeenCalled();
+	expect(await unread()).toEqual(['first']);
+	await clearer.stop();
+	await doc.incrementalPatch({ local: order.local });
+	await clearer.start();
+	expect(request).toHaveBeenCalledTimes(1);
+	expect(await unread()).toEqual([]);
+});
+
+it('F7 retries a listed conflict once, even if resolving throws on the first pass', async () => {
+	await db.collections.customers.bulkInsert([
+		{ ...order, payload: {} },
+		engineOrder({ uuid: 'other', id: 2 }),
+		engineOrder({ uuid: 'rejected', id: 3 }),
+	]);
+	await addUnreadCustomers(storeDB, scopeId, ['first', 'rejected']);
+	const resolve = jest.spyOn(engine, 'resolveConflict').mockRejectedValueOnce(new Error('busy'));
+	const request = jest.spyOn(engine, 'require');
+	const queue = db.collections.recordMutations;
+	const row = {
+		collectionName: 'customers',
+		operation: 'update',
+		origin: 'minted',
+		payload: {},
+		baseRevision: '1',
+		queuedAt: new Date().toISOString(),
+		status: 'conflicted',
+	};
+	await queue.bulkInsert([
+		{ ...row, mutationId: 'edit', recordId: 'first' },
+		{ ...row, mutationId: 'other', recordId: 'other' },
+		{ ...row, mutationId: 'order', recordId: 'first', collectionName: 'orders' },
+		{ ...row, mutationId: 'rejected', recordId: 'rejected', status: 'rejected' },
+	]);
+	await clearer.start();
+	expect(logger.warn).toHaveBeenCalledTimes(1);
+	expect(await unread()).toEqual(['first', 'rejected']);
+	expect(request).not.toHaveBeenCalled();
+	await (await queue.findOne('other').exec())!.incrementalPatch({ attempts: 1 });
+	await settle();
+	expect(resolve.mock.calls).toEqual(Array(2).fill(['edit', 'retry-with-server-base']));
+	expect(await unread()).toEqual(['rejected']);
+	const edit = (await queue.findOne('edit').exec())!;
+	await edit.incrementalPatch({ status: 'pending' });
+	await edit.incrementalPatch({ status: 'conflicted', attempts: 2 });
+	await settle();
+	expect(resolve).toHaveBeenCalledTimes(2);
+	expect(request).not.toHaveBeenCalled();
+	expect((await queue.find().exec()).map((doc) => doc.toJSON().status).sort()).toEqual([
+		'conflicted',
+		'conflicted',
+		'conflicted',
+		'rejected',
+	]);
+});
+
+it('F9 a list write failure leaves the whole chunk intact', async () => {
+	const docs = await db.collections.customers.bulkInsert([
+		order,
+		engineOrder({ uuid: 'two', id: 2, billing }),
+	]);
+	jest.spyOn(storeDB, 'insertLocal').mockRejectedValueOnce(new Error('full'));
+	await expect(clearer.start()).rejects.toThrow('full');
+	for (const doc of docs.success)
+		expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email');
 });
 
 it('E10 a contact changed between read and modifier is kept', async () => {
@@ -142,6 +312,7 @@ it('E3 stopping during a customer refresh prevents any subsequent deletion', asy
 	const stopped = clearer.stop();
 	resume();
 	await Promise.all([stopped, pass]);
+	expect(await unread()).toEqual([]);
 	expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
 	expect(await read()).toHaveProperty('payload.billing.email', billing.email);
 });
