@@ -11,6 +11,10 @@ export type SchedulerTaskSeederRepository = {
 		expectedState: PersistedSchedulerTaskState,
 		queuedState: PersistedSchedulerTaskState
 	): Promise<boolean>;
+	raiseRunningOrReseed(
+		expectedInFlight: PersistedSchedulerTaskState,
+		reseededState: PersistedSchedulerTaskState
+	): Promise<'raised' | 'requeued' | 'skipped'>;
 	requestRerunOrReseed(
 		expectedInFlight: PersistedSchedulerTaskState,
 		reseededState: PersistedSchedulerTaskState,
@@ -40,6 +44,7 @@ export type SeedPersistedSchedulerTasksInput = {
 	/** Explicit refresh can retry failed work immediately instead of waiting for backoff. */
 	wakeFailed?: boolean;
 	raisePriority?: boolean;
+	owedPriority?: number;
 };
 
 export type SeedPersistedSchedulerTasksResult = {
@@ -138,6 +143,11 @@ export async function seedPersistedSchedulerTasks(
 			continue;
 		}
 
+		// A closure still waits for an unfinished owed fetch after requeueing.
+		const { priority, status } = existing;
+		const owed = input.owedPriority !== undefined && priority >= input.owedPriority;
+		const reseed =
+			owed && status !== 'completed' && priority > task.priority ? { ...task, priority } : task;
 		if (existing.status === 'completed' || (input.wakeFailed && existing.status === 'failed')) {
 			// A non-positive window disables completed-dedupe (so a same-millisecond
 			// completion is NOT treated as a duplicate); otherwise skip within the window.
@@ -152,7 +162,7 @@ export async function seedPersistedSchedulerTasks(
 
 			const requeued = await input.repository.claim(
 				existing,
-				queuedStateFromTask(task, input.nowMs, existing.attempt)
+				queuedStateFromTask(reseed, input.nowMs, existing.attempt)
 			);
 			if (requeued) result.requeued += 1;
 			else result.claimLost += 1;
@@ -175,10 +185,16 @@ export async function seedPersistedSchedulerTasks(
 				if (isOwnerFromAnotherBoot(existing.ownerId) || leaseExpired) {
 					const requeued = await input.repository.claim(
 						existing,
-						queuedStateFromTask(task, input.nowMs, existing.attempt)
+						queuedStateFromTask(reseed, input.nowMs, existing.attempt)
 					);
 					if (requeued) result.requeued += 1;
 					else result.claimLost += 1;
+					continue;
+				}
+				if (input.raisePriority) {
+					const queued = queuedStateFromTask(task, input.nowMs, existing.attempt);
+					const outcome = await input.repository.raiseRunningOrReseed(existing, queued);
+					result[outcome === 'requeued' ? 'requeued' : 'skippedActive'] += 1;
 					continue;
 				}
 				result.skippedActive += 1;

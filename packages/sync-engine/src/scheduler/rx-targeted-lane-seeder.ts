@@ -56,6 +56,7 @@ export type TargetedLaneDescriptor = {
 export type SeedTargetedLaneInput = {
 	wakeFailed?: boolean;
 	raisePriority?: boolean;
+	owedPriority?: number;
 	remoteIds: RemoteId[];
 	priority?: number;
 	batchSize?: number;
@@ -175,6 +176,7 @@ export async function seedTargetedLane(
 				coalesceInFlight: input.coalesceInFlight ?? false,
 				wakeFailed: input.wakeFailed,
 				raisePriority: input.raisePriority,
+				owedPriority: input.owedPriority,
 			}),
 	});
 }

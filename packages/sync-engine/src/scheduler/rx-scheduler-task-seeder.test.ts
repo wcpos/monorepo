@@ -54,6 +54,7 @@ function repository(
 		readForTaskIds: vi.fn(async () => existingStates),
 		claimNew: vi.fn(async () => true),
 		claim: vi.fn(async () => true),
+		raiseRunningOrReseed: vi.fn(async () => 'raised' as const),
 		requestRerunOrReseed: vi.fn(async () => rerunOutcome),
 	};
 }
@@ -364,6 +365,51 @@ describe('seedPersistedSchedulerTasks', () => {
 		expect(result).toMatchObject({ skippedRunnable: 1, claimLost: 0 });
 	});
 
+	it.each([
+		{ priority: 1000, raisePriority: true, outcome: 'raised' },
+		{ priority: 1000, raisePriority: true, outcome: 'requeued' },
+		{ priority: 1000, raisePriority: true, outcome: 'skipped' },
+		{ priority: 1000, raisePriority: undefined, outcome: null },
+		{ priority: 600, raisePriority: true, outcome: 'raised' },
+		{ priority: 500, raisePriority: true, outcome: 'raised' },
+	] as const)('handles a live claim for %o', async ({ priority, raisePriority, outcome }) => {
+		const existing = state({
+			taskId: 'orders:42',
+			requirementId: 'orders.targeted.42',
+			status: 'in-flight',
+			priority: 600,
+			ownerId: 'runner',
+			claimedUntilMs: 20_000,
+			attempt: 2,
+		});
+		const repo = repository([existing]);
+		if (outcome) vi.mocked(repo.raiseRunningOrReseed).mockResolvedValueOnce(outcome);
+
+		const result = await seedPersistedSchedulerTasks({
+			repository: repo,
+			tasks: [task({ id: existing.taskId, requirementId: existing.requirementId, priority })],
+			nowMs: 10_000,
+			completedDedupeForMs: 0,
+			raisePriority,
+		});
+
+		if (outcome) {
+			expect(repo.raiseRunningOrReseed).toHaveBeenCalledTimes(1);
+			expect(repo.raiseRunningOrReseed).toHaveBeenCalledWith(
+				existing,
+				expect.objectContaining({ status: 'queued', priority, attempt: 2, ownerId: null })
+			);
+		} else {
+			expect(repo.raiseRunningOrReseed).not.toHaveBeenCalled();
+		}
+		expect(repo.claim).not.toHaveBeenCalled();
+		expect(repo.requestRerunOrReseed).not.toHaveBeenCalled();
+		expect(result).toMatchObject({
+			requeued: outcome === 'requeued' ? 1 : 0,
+			skippedActive: outcome === 'requeued' ? 0 : 1,
+		});
+	});
+
 	it('counts a lost priority raise as claimLost', async () => {
 		const repo = repository([
 			state({ taskId: 'orders:42', requirementId: 'orders.targeted.42', priority: 500 }),
@@ -527,6 +573,7 @@ function storedRepository(rows: PersistedSchedulerTaskState[]) {
 			stored.set(next.taskId, { ...next });
 			return true;
 		}),
+		raiseRunningOrReseed: vi.fn(async () => 'raised' as const),
 		requestRerunOrReseed: vi.fn(async () => 'rerun-requested' as const),
 	};
 	return { repo, stored };
