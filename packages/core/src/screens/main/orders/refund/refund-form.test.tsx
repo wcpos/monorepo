@@ -1179,6 +1179,13 @@ describe('RefundOrderForm', () => {
 			}
 			const posted = (id: number, refund_total: string) =>
 				expect.objectContaining({ id, quantity: 1, refund_total });
+			// The rounding fee refunded as its own line, so the lines add up to the amount.
+			const rounding = (refund_total: string) => ({
+				id: 90,
+				quantity: 0,
+				refund_total,
+				refund_tax: [],
+			});
 
 			beforeEach(() => history());
 
@@ -1186,15 +1193,15 @@ describe('RefundOrderForm', () => {
 				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02')])} />);
 				await select(0);
 				await labelReads('orders.submit_refund_cash:€10.05');
-				await refunds('10.05', [posted(81, '10.03')]);
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
 			});
 
-			it('order 377543: every item of a rounded-down sale refunds the cash taken', async () => {
+			it('order 378863: every item of a rounded-down sale refunds the cash taken', async () => {
 				render(<RefundOrderForm order={sale('10.00', [line(81, '10.02')], [fee('-0.02')])} />);
 				await select(0);
 				await labelReads('orders.submit_refund_cash:€10.00');
 				expect(processButton()).toBeEnabled();
-				await refunds('10.00', [posted(81, '10.02')]);
+				await refunds('10.00', [posted(81, '10.02'), rounding('-0.02')]);
 			});
 
 			it('a partial refund of a rounded sale stays the item amount', async () => {
@@ -1205,22 +1212,29 @@ describe('RefundOrderForm', () => {
 				);
 				await select(0);
 				await labelReads('orders.submit_refund_cash:€5.01');
+				await refunds('5.01', [posted(81, '5.01')]);
 			});
 
-			it('the last item of a partly refunded rounded sale carries the rounding', async () => {
-				const earlier = [{ id: 7, total: '-5.01', line_items: [{ id: 81, quantity: -1 }] }];
-				history(earlier);
-				render(
-					<RefundOrderForm
-						order={sale('10.05', [line(81, '5.01'), line(82, '5.02')], [fee('0.02')], {
-							refunds: [{ id: 7, total: '-5.01' }],
-						})}
-					/>
-				);
-				await select(1);
-				await labelReads('orders.submit_refund_cash:€5.04');
-				await refunds('5.04', [posted(82, '5.02')]);
-			});
+			it.each([
+				['0.02', '10.05', '5.04', '5.02'],
+				['-0.02', '10.00', '4.99', '5.01'],
+			])(
+				'the last item of a partly refunded rounded sale (fee %s) carries the rounding',
+				async (feeTotal, saleTotal, amount, lastItem) => {
+					const earlier = [{ id: 7, total: '-5.01', line_items: [{ id: 81, quantity: -1 }] }];
+					history(earlier);
+					render(
+						<RefundOrderForm
+							order={sale(saleTotal, [line(81, '5.01'), line(82, lastItem)], [fee(feeTotal)], {
+								refunds: [{ id: 7, total: '-5.01' }],
+							})}
+						/>
+					);
+					await select(1);
+					await labelReads(`orders.submit_refund_cash:€${amount}`);
+					await refunds(amount, [posted(82, lastItem), rounding(feeTotal)]);
+				}
+			);
 
 			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
 				// prettier-ignore
@@ -1245,7 +1259,7 @@ describe('RefundOrderForm', () => {
 				);
 				await select(0);
 				await labelReads('orders.submit_refund_cash:€10.05');
-				await refunds('10.05', [posted(81, '10.03')]);
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
 			});
 
 			it('a provider refusal stops offering cash once the rounding share moves', async () => {
@@ -1295,6 +1309,27 @@ describe('RefundOrderForm', () => {
 
 			it('another fee is not rounding: every item refunds the item amount, as before', async () => {
 				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02', null)])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
+
+			it('a rounding fee an earlier refund returned takes no share again', async () => {
+				// Goods 10.03, rounding 0.02 and a service fee 0.02; the rounding fee went back first.
+				const returned = {
+					id: 5,
+					total: '-0.02',
+					meta_data: [{ key: '_refunded_item_id', value: 90 }],
+				};
+				history([{ id: 7, total: '-0.02', line_items: [], fee_lines: [returned] }]);
+				const service = { ...fee('0.02', null), id: 91 };
+				render(
+					<RefundOrderForm
+						order={sale('10.07', [line(81, '10.03')], [fee('0.02'), service], {
+							refunds: [{ id: 7, total: '-0.02' }],
+						})}
+					/>
+				);
 				await select(0);
 				await labelReads('orders.submit_refund_cash:€10.03');
 				await refunds('10.03', [posted(81, '10.03')]);

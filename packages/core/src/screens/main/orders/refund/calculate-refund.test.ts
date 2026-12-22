@@ -6,6 +6,7 @@ import {
 	calculateRefundTotal,
 	computeMaxRefundable,
 	computeRefundAmount,
+	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatRefundUnitPrice,
 } from './calculate-refund';
@@ -520,23 +521,44 @@ describe('computeRefundAmount', () => {
 			maxRefundable,
 			roundingFee,
 			dp: 2,
-		});
+		}).amount;
+	// The rounding fee line's own refund_total, so the refund's lines add up to its amount.
+	const rounding = (
+		items: ReturnType<typeof item>[],
+		maxRefundable: number,
+		roundingFee?: string
+	) =>
+		computeRefundAmount({
+			lineItems: items.map((i) => i.line),
+			lineItemRefunds: items.map((i) => i.refund),
+			customAmount: '',
+			maxRefundable,
+			roundingFee,
+			dp: 2,
+		}).rounding;
 
 	it('a full refund of a rounded-up cash sale returns the rounding with the goods', () => {
 		expect(amount([item('10.03')], 10.05, '0.02')).toBe('10.05');
+		expect(rounding([item('10.03')], 10.05, '0.02')).toBe('0.02');
+		// After a 0.01 refund by amount, only the rounding still unrefunded.
+		expect(rounding([item('10.03')], 10.04, '0.02')).toBe('0.01');
 	});
 
 	it('a full refund of a rounded-down cash sale returns what was taken', () => {
 		expect(amount([item('10.02')], 10, '-0.02')).toBe('10.00');
+		expect(rounding([item('10.02')], 10, '-0.02')).toBe('-0.02');
 	});
 
 	it('a partial refund stays the goods amount', () => {
 		expect(amount([item('5.01'), item('5.02', 0)], 10.05, '0.02')).toBe('5.01');
+		expect(rounding([item('5.01'), item('5.02', 0)], 10.05, '0.02')).toBeNull();
 	});
 
 	it('the last line of a partly refunded rounded sale carries the rounding', () => {
 		expect(amount([item('5.01', 0, 0), item('5.02')], 5.04, '0.02')).toBe('5.04');
+		expect(rounding([item('5.01', 0, 0), item('5.02')], 5.04, '0.02')).toBe('0.02');
 		expect(amount([item('5.01', 0, 0), item('5.01')], 4.99, '-0.02')).toBe('4.99');
+		expect(rounding([item('5.01', 0, 0), item('5.01')], 4.99, '-0.02')).toBe('-0.02');
 	});
 
 	it('an order without a rounding fee refunds the goods, as before', () => {
@@ -550,6 +572,8 @@ describe('computeRefundAmount', () => {
 		expect(amount([item('10.03')], 10.03, '0.02')).toBe('10.03');
 		expect(amount([item('10.03')], 10.1, '0.02')).toBe('10.03');
 		expect(amount([item('10.02')], 10.04, '-0.02')).toBe('10.02');
+		expect(rounding([item('10.03')], 10.03, '0.02')).toBeNull();
+		expect(rounding([item('10.03')], 10.05)).toBeNull();
 	});
 
 	it('nothing selected refunds nothing, and a custom amount adds on top', () => {
@@ -560,5 +584,30 @@ describe('computeRefundAmount', () => {
 	it('a custom amount typed beside every item is the cashier’s amount, as before', () => {
 		expect(amount([item('10.03')], 10.05, '0.02', '0.01')).toBe('10.04');
 		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.03');
+	});
+});
+
+describe('computeRemainingFeeTotal', () => {
+	const returned = (total: string, feeId = 90) => ({
+		fee_lines: [{ id: 5, total, meta_data: [{ key: '_refunded_item_id', value: String(feeId) }] }],
+	});
+
+	it('a fee no refund names is all still refundable', () => {
+		expect(computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [] })).toBe('0.02');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('-0.02', 91)] })
+		).toBe('-0.02');
+	});
+
+	it('a fee an earlier refund returned has nothing left, in either direction', () => {
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.01')] })
+		).toBe('0.01');
 	});
 });

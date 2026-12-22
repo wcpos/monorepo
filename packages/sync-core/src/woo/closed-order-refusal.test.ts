@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { POS_META_KEYS } from '../pos-carrier/carrier';
-import { isClosedOrderStatus, roundingFeeAmount } from './closed-order-refusal';
+import { isClosedOrderStatus, roundingFeeAmount, roundingFeeLine } from './closed-order-refusal';
 
 describe('isClosedOrderStatus (Sentry POS-338)', () => {
 	it.each(['processing', 'completed', 'cancelled', 'refunded'])('%s is closed', (status) => {
@@ -62,5 +62,10 @@ describe('roundingFeeAmount (Sentry POS-338)', () => {
 
 	it('returns undefined for malformed posData JSON', () => {
 		expect(roundingFeeAmount({ fee_lines: [fee({}, '{"rounding":')] })).toBeUndefined();
+	});
+
+	it('roundingFeeLine returns the rounding fee line itself, with its store id', () => {
+		const rounding = fee({ id: 90, total: '-0.02' }, { rounding: true });
+		expect(roundingFeeLine({ fee_lines: [fee({ id: 89 }), rounding] })).toBe(rounding);
 	});
 });
