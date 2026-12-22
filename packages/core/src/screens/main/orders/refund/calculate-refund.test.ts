@@ -323,6 +323,20 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 		).toBe('0.00');
 	});
 
+	it('a line its earlier rounded-up shares already cover refunds nothing more, never a negative', () => {
+		const runs = refundInSteps(
+			{ quantity: 4, total: '0.02', taxes: [{ id: 1, total: '0.02' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.01', '0.01', '0.01', '0.00']);
+		expect(runs.map((r) => r.refund.refund_tax[0].refund_total)).toEqual([
+			'0.01',
+			'0.01',
+			'0.01',
+			'0.00',
+		]);
+	});
+
 	it('a cent-sized line refunded unit by unit returns its cent on the last unit', () => {
 		const runs = refundInSteps({ quantity: 3, total: '0.01', taxes: [] }, [1, 1, 1]);
 		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.00', '0.00', '0.01']);

@@ -63,11 +63,14 @@ export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
 		);
 	});
 	if (!lines.length || !exact) return share;
-	const left = (sold: string, refunded: (line: RefundLineItemLike) => string | undefined) =>
-		fromMinor(
-			lines.reduce((sum, line) => sum + toMinor(refunded(line), dp), toMinor(sold, dp)),
-			dp
+	// Earlier shares rounded up can already cover the line: nothing is left, never a negative refund.
+	const left = (sold: string, refunded: (line: RefundLineItemLike) => string | undefined) => {
+		const leftMinor = lines.reduce(
+			(sum, line) => sum + toMinor(refunded(line), dp),
+			toMinor(sold, dp)
 		);
+		return fromMinor(leftMinor * toMinor(sold, dp) < 0 ? 0 : leftMinor, dp);
+	};
 	return {
 		refund_total: left(total, (line) => line.total),
 		refund_tax: taxes.map((tax) => ({
