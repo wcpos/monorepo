@@ -24,6 +24,8 @@ import {
 import {
 	currentSession,
 	isLiveMovement,
+	saleCount,
+	saleSession,
 	SESSION_SET_ASIDE,
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
@@ -720,5 +722,97 @@ describe('merges the store’s sales count by the orders it counted', () => {
 		await refreshWith({ order_ids: [1] });
 		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
 		expect(snapshot.session?.server_order_ids).toEqual([1]);
+	});
+});
+
+describe('the last payment decides the sale: the case table shared with the plugin (#4271)', () => {
+	const cash = { status: 'captured', kind: 'cash', method_id: 'cash' };
+	const s1 = { ...cash, id: 'leg-1', session_id: 's1', amount: '0.50' };
+	const s2 = { ...cash, id: 'leg-2', session_id: 's2', amount: '0.59' };
+	const first = { ...s1, created_at_gmt: '2026-09-11T09:00:00Z' };
+	const second = { ...s2, created_at_gmt: '2026-09-11T10:00:00Z' };
+	const correction = { ...s1, entry: 'tender_correction', created_at_gmt: '2026-09-11T11:00:00Z' };
+
+	// The plugin runs the same table, so change both or neither.
+	// If a time without a zone is read as local, 8a fails west of UTC and 8b east of UTC.
+	it.each([
+		{
+			id: '1',
+			payments: [
+				{ ...s1, created_at_gmt: '2026-09-11T09:00:00.900Z' },
+				{ ...s2, created_at_gmt: '2026-09-11T09:00:00.100Z' },
+			],
+			session: 's1',
+		},
+		{
+			id: '2',
+			payments: [
+				{ ...s1, created_at_gmt: '2026-09-11T09:00:00.500Z' },
+				{ ...s2, created_at_gmt: '2026-09-11T09:00:00.500Z' },
+			],
+			session: 's2',
+		},
+		{ id: '3', payments: [first, s2], session: 's2' },
+		{ id: '4', payments: [s1, s2], session: 's2' },
+		{
+			id: '5',
+			payments: [
+				first,
+				second,
+				{ ...correction, id: 'leg-3', amount: '-0.50', reverses: first.id },
+				{ ...correction, id: 'leg-4', kind: 'card', method_id: 'card', corrects: first.id },
+			],
+			session: 's2',
+		},
+		{
+			id: '6',
+			payments: [
+				{ ...first, amount: '0.30' },
+				{ ...second, amount: '0.30' },
+			],
+			session: 's2',
+		},
+		{
+			id: '7',
+			payments: [
+				{ ...s1, amount: '0.30', created_at_gmt: '2026-09-11T09:00:05Z' },
+				{ ...s2, amount: '0.30' },
+				{
+					...cash,
+					id: 'leg-3',
+					session_id: 's3',
+					amount: '0.49',
+					created_at_gmt: '2026-09-11T09:00:03Z',
+				},
+			],
+			session: 's3',
+		},
+		{
+			id: '8a',
+			payments: [{ ...s1, created_at_gmt: '2026-09-11T09:00:00' }, second],
+			session: 's2',
+		},
+		{
+			id: '8b',
+			payments: [first, { ...s2, created_at_gmt: '2026-09-11T10:00:00' }],
+			session: 's2',
+		},
+	])('case $id awards the sale to $session', ({ payments, session }) => {
+		const payload = {
+			status: 'completed' as const,
+			total: '1.09',
+			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+		};
+		expect({
+			session: saleSession(payload),
+			counts: {
+				s1: saleCount(payload, 's1'),
+				s2: saleCount(payload, 's2'),
+				s3: saleCount(payload, 's3'),
+			},
+		}).toEqual({
+			session,
+			counts: { s1: 0, s2: 0, s3: 0, [session]: 1 },
+		});
 	});
 });
