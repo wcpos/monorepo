@@ -977,6 +977,18 @@ describe('gateway session attribution on retry', () => {
 			expect(await persist(meta, 'pos-partial', 'gateway')).toEqual(meta);
 		}
 	);
+	it.each([
+		['voided', 'released'],
+		['failed', 'reader_session_lost'],
+	] as const)(
+		'a gateway press after %s with reason %s retains session A',
+		async (status, failure_reason) => {
+			const meta = withLedger(original, [
+				{ ...row, status, failure_reason, session_id: 'session-A' },
+			]);
+			expect(await persist(meta, 'pos-open', 'gateway')).toEqual(meta);
+		}
+	);
 	it.each(['completed', 'processing', 'on-hold'])(
 		'a gateway press on a %s order retains session A',
 		async (status) => {

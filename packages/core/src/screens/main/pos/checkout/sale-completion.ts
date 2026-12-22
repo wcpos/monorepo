@@ -93,6 +93,14 @@ export async function recordSaleAttempt(
 		});
 }
 
+function mayHoldMoney(row: PaymentRow): boolean {
+	return (
+		isLivePaymentStatus(row.status) ||
+		row.failure_reason === 'released' ||
+		row.failure_reason === 'reader_session_lost'
+	);
+}
+
 /** An order that holds or may hold money keeps the session its first press stamped. */
 export function manualPressMeta(
 	latest: OrderPayload,
@@ -102,12 +110,7 @@ export function manualPressMeta(
 		!press.sessionId ||
 		press.owesAnswer ||
 		isCompletingStatus(latest.status ?? '') ||
-		readLedger(latest.meta_data).some(
-			({ status, failure_reason }) =>
-				isLivePaymentStatus(status) ||
-				failure_reason === 'released' ||
-				failure_reason === 'reader_session_lost'
-		) ||
+		readLedger(latest.meta_data).some(mayHoldMoney) ||
 		readGatewayAttempts(latest.meta_data).unanswered !== null
 	)
 		return press.extraMeta;
@@ -129,7 +132,7 @@ export async function persistSaleProvenance(
 ): Promise<void> {
 	const latest = input.order.getLatest().payload;
 	// Unpaid pay-page sales can move sessions. A new tender gateway press can also move
-	// the sale if no leg is live and no attempt is unanswered.
+	// the sale if no leg may hold money and no attempt is unanswered.
 	if (
 		input.online &&
 		(input.source === 'gateway-contract' ||
@@ -137,8 +140,8 @@ export async function persistSaleProvenance(
 			(input.source === 'gateway' && readGatewayAttempts(latest.meta_data).unanswered === null)) &&
 		input.sessionId &&
 		!isCompletingStatus(latest.status ?? '') &&
-		!readLedger(latest.meta_data).some(({ status }) =>
-			input.source === 'gateway' ? isLivePaymentStatus(status) : status === 'captured'
+		!readLedger(latest.meta_data).some(
+			input.source === 'gateway' ? mayHoldMoney : ({ status }) => status === 'captured'
 		)
 	) {
 		// The counter is the order's identity for the day; the session is where the money will land.
