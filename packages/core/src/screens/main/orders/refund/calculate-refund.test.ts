@@ -259,6 +259,33 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 			).toEqual({ refund_total: '10.00', refund_tax: [{ id: 1, refund_total: '1.00' }] });
 		}
 	});
+
+	it('a cent-sized line keeps its share after a unit returned with no money', () => {
+		const line = { quantity: 2, total: '0.02', taxes: [{ id: 1, total: '0.02' }], refundQty: 1 };
+		for (const row of [{}, { total: '0.00', taxes: [{ id: 1, total: '0.00' }] }]) {
+			const refunds = [
+				{
+					line_items: [
+						{
+							id: 500,
+							quantity: -1,
+							meta_data: [{ key: '_refunded_item_id', value: '81' }],
+							...row,
+						},
+					],
+				},
+			];
+			expect(calculateLineItemRefund({ ...line, id: 81, remainingQuantity: 1, refunds })).toEqual({
+				refund_total: '0.01',
+				refund_tax: [{ id: 1, refund_total: '0.01' }],
+			});
+		}
+	});
+
+	it('a cent-sized line refunded unit by unit returns its cent on the last unit', () => {
+		const runs = refundInSteps({ quantity: 3, total: '0.01', taxes: [] }, [1, 1, 1]);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.00', '0.00', '0.01']);
+	});
 });
 
 describe('calculateRefundTotal', () => {
