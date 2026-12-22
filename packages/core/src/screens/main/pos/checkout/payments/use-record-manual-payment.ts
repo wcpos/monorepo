@@ -20,7 +20,7 @@ import { mirrorAnswer } from '../../commands/land-answer';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { usePaymentMethods } from '../../../hooks/use-payment-methods';
 import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
-import { completionMetaFor, persistSaleProvenance } from '../sale-completion';
+import { completionMetaFor, manualPressMeta, persistSaleProvenance } from '../sale-completion';
 import { commandProvenance } from '../provenance/command-provenance';
 import { useSaleContext } from '../hooks/use-sale-context';
 import { recordFailure, sayMoneyReport } from '../money-outcome';
@@ -125,6 +125,12 @@ export function useRecordManualPayment(): (
 				sessionId,
 				persistProvenance: async ({ push }) => {
 					try {
+						const awaiting = await readAwaitingAnswer(storeDB, order.uuid);
+						const latest = order.getLatest().payload;
+						const extraMeta = manualPressMeta(latest, {
+							...facts,
+							owesAnswer: awaiting.length > 0,
+						});
 						// Offline the stamp is saved, not pushed: the deferred record's provenance is read
 						// from it, and its re-send pushes it first (ADR 0040 Decided 1 rule 3).
 						if (push)
@@ -132,11 +138,13 @@ export function useRecordManualPayment(): (
 								order,
 								sessionId,
 								online: true,
-								extraMeta: input.extraMeta,
+								extraMeta,
 							});
 						else {
-							const latest = cloneDeep(order.getLatest().payload.meta_data ?? []);
-							const meta = await completionMetaFor(ctx, latest, facts);
+							const meta = await completionMetaFor(ctx, cloneDeep(latest.meta_data ?? []), {
+								...facts,
+								extraMeta,
+							});
 							if (!(await stampCompletion(order, meta))) throw new Error('provenance_save_failed');
 						}
 					} catch (error) {
