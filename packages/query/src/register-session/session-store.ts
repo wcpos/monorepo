@@ -46,6 +46,7 @@ import {
 	countRecorded,
 	currentSession,
 	isSessionOrder,
+	isSessionSale,
 	isUnsyncedMovement,
 	type ReleasedPayment,
 	saleCount,
@@ -517,7 +518,8 @@ export async function writeClosure({
 		});
 		return existing;
 	}
-	const bound = orders.filter((order) => isSessionOrder(order, session.id));
+	const bound = orders.filter((order) => isSessionSale(order, session.id));
+	const sessionOrders = bound.filter((order) => isSessionOrder(order, session.id));
 	const orderIds = bound.map((order) => order.uuid);
 	const extraOrderIds = new Set([...awaitingOrderIds, ...released.map((r) => r.order_uuid)]);
 	for (const id of orderIds) extraOrderIds.delete(id);
@@ -545,8 +547,8 @@ export async function writeClosure({
 			4
 		);
 	const methodName = (method: string) =>
-		bound.find((order) => order.payload.payment_method === method)?.payload.payment_method_title ??
-		'';
+		sessionOrders.find((order) => order.payload.payment_method === method)?.payload
+			.payment_method_title ?? '';
 	const payment_methods: Record<
 		string,
 		{ method: string; name: string; sales: string; refunds: string }
@@ -607,7 +609,7 @@ export async function writeClosure({
 	// A refused movement is cash the server's ledger does not hold: the closure records it (#3271).
 	const dirtyMovements = entries.filter(isUnsyncedMovement);
 
-	const counters = bound
+	const counters = sessionOrders
 		.map((order) =>
 			Number(order.payload.meta_data?.find(({ key }) => key === '_wcpos_sale_counter')?.value)
 		)
@@ -724,7 +726,7 @@ export async function writeClosure({
 			refund_count: refunds.count,
 			cashiers: [
 				...new Set(
-					bound
+					sessionOrders
 						.map((order) =>
 							String(order.payload.meta_data?.find(({ key }) => key === '_pos_user')?.value ?? '')
 						)

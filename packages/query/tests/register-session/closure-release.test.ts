@@ -283,6 +283,20 @@ function expectFigures(row: Awaited<ReturnType<typeof stored>>, figures: typeof 
 	expect(breakdowns).not.toHaveProperty('incomplete');
 }
 
+it('a closure waits for a sale completed again here without a payment', async () => {
+	const earlier = { ...payment, session_id: 's0' };
+	const first = { session: 's0', reopened_at_gmt: '2026-10-28T14:05:00' };
+	const last = { session: 's1', reopened_at_gmt: null };
+	await seed([earlier], 's0', 101, [
+		{ key: '_wcpos_session', value: 's0' },
+		{ key: '_wcpos_completions', value: [first, last] },
+	]);
+	await journal(earlier, 'void');
+	const closure = await close('s1');
+	expect(closure.breakdowns.incomplete).toMatchObject({ reason: 'payment' });
+	expect(closure.order_ids).toEqual([uuid]);
+});
+
 it('1. Refused offline cash payment 1.09 on order N, order gone from the store listing', async () => {
 	await refused();
 	const order = (await resident()).toJSON(true);

@@ -249,7 +249,7 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 			expect(closure.period_sales_total).toBe('60.0000');
 			expect(closure.breakdowns.payment_methods).toMatchObject({ cash: { sales: '60.0000' } });
 		}
-		expect(closureA.breakdowns.transaction_count).toBe(attribution === 'latest completion' ? 1 : 0);
+		expect(closureA.breakdowns.transaction_count).toBe(0);
 		expect(closureB.breakdowns.transaction_count).toBe(1);
 		expect(closureA.breakdowns.tax_rates).toEqual({});
 		expect(closureA.breakdowns.discounts).toEqual({ count: 0, amount: '0.0000' });
@@ -421,7 +421,7 @@ describe('sale facts start at completion (#4258)', () => {
 		expectFigures(row, '0.0000', { ...noSale, items_sold: '2', transaction_count: 1 });
 	});
 
-	it('S9: two completions here count twice but contribute sale facts once', async () => {
+	it('S9: two completions here are one sale', async () => {
 		const input = await seed();
 		const session = input.session.id;
 		const meta_data = [
@@ -429,9 +429,69 @@ describe('sale facts start at completion (#4258)', () => {
 			{ key: '_wcpos_completions', value: [{ session }, { session }] },
 		];
 		const orders = [{ uuid: 'reopened', payload: { ...goods, status: 'completed', meta_data } }];
-		expectFigures(await writeClosure({ ...input, orders }), '1.0900', {
-			...sold,
-			transaction_count: 2,
+		expectFigures(await writeClosure({ ...input, orders }), '1.0900', sold);
+	});
+
+	it('a sale completed again here without a payment adds only its facts', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const payload = {
+			status: 'completed',
+			total: '1.09',
+			line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+			tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+			payment_method: 'cash',
+		};
+		const first = { session: 'other', reopened_at_gmt: '2026-09-16T14:10:00' };
+		const last = { session, reopened_at_gmt: null, at_gmt: '2026-09-16T14:30:00' };
+		const row = await writeClosure({
+			...input,
+			movements: [],
+			orders: [
+				{
+					uuid: 'again',
+					local: { dirty: true },
+					payload: {
+						...payload,
+						payment_method_title: 'Other title',
+						meta_data: [
+							payments(cash('other', '1.09')),
+							{ key: '_wcpos_session', value: 'other' },
+							{ key: '_wcpos_completions', value: [first, last] },
+							{ key: '_wcpos_sale_counter', value: '3' },
+							{ key: '_pos_user', value: '9' },
+						],
+					},
+				},
+				{
+					uuid: 'here',
+					payload: {
+						...payload,
+						payment_method_title: 'Cash',
+						meta_data: [
+							payments(cash(session, '1.09')),
+							{ key: '_wcpos_session', value: session },
+							{ key: '_wcpos_completions', value: [last] },
+							{ key: '_wcpos_sale_counter', value: '8' },
+							{ key: '_pos_user', value: '7' },
+						],
+					},
+				},
+			],
+		});
+		expect(row.breakdowns.payment_methods).toEqual({
+			cash: { method: 'cash', name: 'Cash', sales: '1.0900', refunds: '0.0000' },
+		});
+		expect(row.first_sale_counter).toBe(8);
+		expect(row.last_sale_counter).toBe(8);
+		expect(row.breakdowns.cashiers).toEqual([expect.objectContaining({ id: 7 })]);
+		expect(row.order_ids).toEqual(['again', 'here']);
+		expect(row.unsynced_count).toBe(1);
+		expect(row.unsynced_total).toBe('0.0000');
+		expect(row.breakdowns.transaction_count).toBe(2);
+		expect(row.breakdowns.items_sold).toBe('2');
+		expect(row.breakdowns.tax_rates).toEqual({
+			'1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' },
 		});
 	});
 
