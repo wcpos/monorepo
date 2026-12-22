@@ -5,6 +5,7 @@ import { readCustomerByWooId } from '@wcpos/query/record-readers';
 
 import { useMutation } from '../../hooks/mutations/use-mutation';
 import { useWithholdContactBlanks } from '../../hooks/use-withheld-contact-details';
+import { dropWithheldBlanks } from '../../hooks/withheld-contact-details';
 
 type SaveCustomerAddressesResult =
 	| { status: 'saved'; customer: EngineRecord<'customers'> }
@@ -33,6 +34,7 @@ export function useCartCustomerRecord() {
 		): Promise<SaveCustomerAddressesResult> => {
 			const customer = await readCustomerByWooId(runtime.engine, wooId);
 			if (!customer) return { status: 'not-found' };
+			data = dropWithheldBlanks(data, customer.payload);
 			const savedDoc = await patchRecord({
 				document: customer,
 				data: withhold({

@@ -178,6 +178,7 @@ export const findByProductVariationID = (
 /**
  * @NOTE - we have to be careful here because if a property is undefined or null, it will be ingnored when
  * we send the data to the server.
+ * The copy omits missing contact keys and counts the account email as a billing email.
  */
 type CustomerJSON = import('@wcpos/query').CustomerPayload;
 export const transformCustomerJSONToOrderJSON = (
@@ -214,7 +215,9 @@ export const transformCustomerJSONToOrderJSON = (
 		},
 		tax_ids: snapshotCustomerTaxIds(customer),
 	};
-	return options?.contactDetails === false ? dropWithheldBlanks(result) : result;
+	const { billing, email, shipping } = customer;
+	const carried = 'email' in customer ? { billing: { email, ...billing }, shipping } : customer;
+	return dropWithheldBlanks(result, options?.contactDetails === false ? undefined : carried);
 };
 
 /**

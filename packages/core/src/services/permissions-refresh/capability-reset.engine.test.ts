@@ -695,18 +695,123 @@ describe('the shipped contact row through the engine', () => {
 		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
 	});
 
-	it('E6 an unsent order edit keeps contact details until sent', async () => {
+	it('E6 an unsent name edit lets the order email go immediately', async () => {
 		harness.connectivity.set('offline');
 		await edit('orders', sale);
 		allowed = false;
 		server.seed(sale, { id: 42, revision: restricted, collection: 'orders' });
 		await reconcile();
-		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
+		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
 		harness.connectivity.set('online');
 		await expect(harness.engine.sync('write-drain')).resolves.toMatchObject({ pushed: 1 });
 		await settle();
 		expect(await queue()).toHaveLength(0);
 		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+	});
+
+	it('V1 keeps only the typed order email until its single push', async () => {
+		harness.connectivity.set('offline');
+		const doc = (await harness.collection<OrderDocument>('orders').findOne(sale).exec())!;
+		const original = doc.toJSON().payload;
+		server.seed(sale, { id: 42, revision, collection: 'orders', payload: original });
+		const billing = { email: 'typed@example.test' };
+		await doc.incrementalPatch({
+			payload: { ...original, billing: { ...address, ...details, ...billing } },
+		});
+		await harness.engine.write({
+			collection: 'orders',
+			recordId: sale,
+			operation: 'update',
+			payload: { billing },
+		});
+		allowed = false;
+		await reconcile();
+		expect(await resident('orders', sale)).toHaveProperty('payload.billing', {
+			...address,
+			...billing,
+		});
+		harness.connectivity.set('online');
+		await harness.engine.sync('write-drain');
+		await settle();
+		expect(server.received).toMatchObject([{ recordId: sale, payload: { billing } }]);
+		expect(await queue()).toHaveLength(0);
+		const after = await resident('orders', sale);
+		expect(after.payload).toEqual(strip(after.payload as Record<string, unknown>));
+	});
+
+	const conflict = {
+		kind: 'conflict',
+		current: { id: 42, billing: { ...address, ...details } },
+		currentRevision: restricted,
+	} as const;
+
+	it.each([
+		['V2', 'conflicted', conflict],
+		['V3', 'rejected', { kind: 'invalid_param' }],
+	] as const)(
+		'%s keeps a %s order edit while clearing store contacts',
+		async (_, status, fault) => {
+			server.script(() => fault);
+			const { mutationId } = await edit('orders', sale);
+			await harness.engine.sync('write-drain');
+			const before = (await queue())[0].toJSON();
+			expect(before).toMatchObject({ mutationId, status });
+			if (status === 'conflicted') expect(before.conflictDocument).toEqual(conflict.current);
+			const pushes = server.received.length;
+			allowed = false;
+			await reconcile();
+			const after = (await queue())[0].toJSON();
+			expect(after).toMatchObject({ mutationId, status });
+			expect(JSON.stringify(after.payload)).toBe(JSON.stringify(before.payload));
+			if (status === 'conflicted') {
+				expect(after.conflictDocument).toEqual({ id: 42, billing: address });
+			}
+			await expectContacts(false);
+			expect(server.received).toHaveLength(pushes);
+		}
+	);
+
+	it('V4 unknown permission leaves unsent edits and the store copy intact', async () => {
+		server.script(() => conflict);
+		await edit('orders', sale);
+		await harness.engine.sync('write-drain');
+		harness.connectivity.set('offline');
+		await edit('customers', customer);
+		const before = await queue();
+		expect(before).toHaveLength(2);
+		expect(before.map((row) => row.toJSON())).toContainEqual(
+			expect.objectContaining({ status: 'conflicted', conflictDocument: conflict.current })
+		);
+		const orderBefore = await resident('orders', sale);
+		const customerBefore = await resident('customers', customer);
+		allowed = false;
+		await reconcile(false);
+		expect(await resident('orders', sale)).toEqual(orderBefore);
+		expect(await resident('customers', customer)).toEqual(customerBefore);
+		expect((await queue()).map((row) => row.toJSON())).toEqual(before.map((row) => row.toJSON()));
+	});
+
+	it('V5 the automatic revert of a refused customer edit gives the next edit the restricted base', async () => {
+		server.seed(customer, { id: 7, revision: restricted, collection: 'customers' });
+		server.script(() => ({ kind: 'invalid_param' }));
+		const { mutationId } = await edit('customers', customer);
+		allowed = false;
+		await reconcile();
+		await expectContacts(false);
+		expect(await resident('customers', customer)).not.toHaveProperty('payload.email');
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([]);
+		await harness.engine.sync('write-drain');
+		expect(server.received).toMatchObject([{ mutationId }]);
+		await settle();
+		expect(await queue()).toHaveLength(0);
+		const reverted = await resident('customers', customer);
+		expect(reverted).not.toHaveProperty('payload.email');
+		expect(reverted).toHaveProperty('sync.revision', restricted);
+		expect(await readUnreadCustomers(storeDB, scopeId)).toEqual([]);
+		server.script(() => undefined);
+		await edit('customers', customer);
+		await harness.engine.sync('write-drain');
+		expect(server.received[1]).toMatchObject({ recordId: customer, baseRevision: restricted });
 	});
 
 	it('F6 a 409 after a failed read sends the same edit again on the store revision', async () => {

@@ -141,27 +141,20 @@ describe('Utilities', () => {
 				shipping: {},
 			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
 			const transformed = transformCustomerJSONToOrderJSON(customer, 'CA');
-			expect(transformed).toEqual({
+			expect(transformed).toStrictEqual({
 				customer_id: 1,
 				billing: {
 					first_name: 'John',
 					last_name: 'Doe',
-					company: '',
-					address_1: '',
-					address_2: '',
 					city: '',
 					state: '',
 					postcode: '',
 					country: 'US',
 					email: 'test@example.com',
-					phone: '',
 				},
 				shipping: {
 					first_name: '',
 					last_name: '',
-					company: '',
-					address_1: '',
-					address_2: '',
 					city: '',
 					state: '',
 					postcode: '',
@@ -201,12 +194,33 @@ describe('Utilities', () => {
 			});
 		});
 
+		it('with contactDetails false a blank contact key is left out even when the record carries it', () => {
+			const customer = {
+				email: '',
+				billing: {
+					email: '',
+					phone: '',
+					company: '',
+					address_1: '',
+					address_2: '',
+					city: 'Austin',
+				},
+				shipping: { company: '', address_1: '', address_2: '' },
+			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
+			const transformed = transformCustomerJSONToOrderJSON(customer, 'CA', {
+				contactDetails: false,
+			});
+			const keys = ['first_name', 'last_name', 'city', 'state', 'postcode', 'country'].sort();
+			expect(Object.keys(transformed.billing).sort()).toEqual(keys);
+			expect(Object.keys(transformed.shipping).sort()).toEqual(keys);
+		});
+
 		it('transformCustomerJSONToOrderJSON without options returns today’s object', () => {
 			const customer = {
 				id: 1,
 				email: 'test@example.com',
 				first_name: 'John',
-				billing: { country: 'US' },
+				billing: { country: 'US', phone: '', company: '', address_1: '', address_2: '' },
 				shipping: {},
 			} as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
 			expect(transformCustomerJSONToOrderJSON(customer, 'CA')).toEqual(
@@ -219,6 +233,27 @@ describe('Utilities', () => {
 				address_1: '',
 				address_2: '',
 			});
+		});
+
+		it('a contact key the record carries as an empty string stays an empty string', () => {
+			const shipping = { company: '', address_1: '', address_2: '' };
+			const billing = { ...shipping, email: '', phone: '' };
+			const customer = { billing, shipping } as Parameters<
+				typeof transformCustomerJSONToOrderJSON
+			>[0];
+			expect(transformCustomerJSONToOrderJSON(customer, 'CA')).toMatchObject({ billing, shipping });
+		});
+
+		it('the billing email falls back to the account email and is left out only when neither exists', () => {
+			const customer = { billing: {} } as Parameters<typeof transformCustomerJSONToOrderJSON>[0];
+			for (const email of ['ada@example.com', '']) {
+				expect(transformCustomerJSONToOrderJSON({ ...customer, email }, 'CA').billing.email).toBe(
+					email
+				);
+			}
+			expect(Object.keys(transformCustomerJSONToOrderJSON(customer, 'CA').billing)).not.toContain(
+				'email'
+			);
 		});
 
 		it('should snapshot customer tax_ids by value', () => {
