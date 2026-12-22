@@ -1695,14 +1695,20 @@ export function createRxdbSyncEngine(
 		onActivityChange: changeCollectionActivity,
 		barcodeSelectorsFor,
 		persistOrderRepull: async ({ database, remoteIds, nowMs: repullNowMs }) => {
-			await seedTargetedOrderSchedulerTask({
+			const repull = {
 				remoteIds,
 				priority: 1_000,
 				raisePriority: true,
 				completedDedupeForMs: 0,
 				...(repullNowMs === undefined ? {} : { nowMs: repullNowMs }),
 				database,
-			});
+			};
+			// A lost write leaves another seed's lower priority, so a closure would not wait.
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				const result = await seedTargetedOrderSchedulerTask(repull);
+				if (result.claimLost === 0) return;
+			}
+			throw new Error('The order re-pull could not be queued');
 		},
 		repullOrdersNow: async ({ remoteIds, reason }) => {
 			await requirePlane.require({
