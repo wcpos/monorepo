@@ -6,6 +6,7 @@ import * as React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { BehaviorSubject, map, take } from 'rxjs';
 
+import { readLedger } from '@wcpos/order-math';
 import { getLogger } from '@wcpos/utils/logger';
 import { recordCompletionAttempt } from '@wcpos/query/store-local';
 
@@ -457,6 +458,9 @@ describe('pay-page session gate', () => {
 				value: 'session-B',
 			});
 			expect(view.result.current.paymentURL).toContain('/order-pay/42');
+			const url = new URL(view.result.current.paymentURL!);
+			expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-B']);
+			expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-B']);
 			expect(logger.info).toHaveBeenCalledTimes(open ? 0 : 1);
 			view.unmount();
 			expect(rows.observed).toBe(false);
@@ -514,6 +518,8 @@ describe('pay-page session gate', () => {
 				selector: { id: 'session-B', status: 'open', sync_status: { $ne: 'failed' } },
 			});
 			expect(view.result.current.paymentURL).toContain('/order-pay/42');
+			const url = new URL(view.result.current.paymentURL!);
+			expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-B']);
 			expect(mockLocalPatch.mock.calls[0][0].data.meta_data).toContainEqual({
 				key: '_wcpos_session',
 				value: 'session-B',
@@ -628,6 +634,88 @@ describe('pay-page session gate', () => {
 			value: 'session-42',
 		});
 		expect(mockPushDocument).toHaveBeenCalledTimes(1);
+	});
+	it('the prepared pay link names the register and session the sale commit returned', async () => {
+		mockRegisterId = 'register-A';
+		mockSessions.findOne.mockReturnValue({
+			exec: async () => ({ id: 'session-42', incrementalPatch: async () => undefined }),
+			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
+		});
+		const { result } = renderPreparation({
+			order: makeOrder(undefined, [{ key: '_wcpos_sale_counter', value: '7' }]),
+		});
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
+		expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-42']);
+		expect(url.pathname).toContain('/order-pay/42');
+	});
+	it('a part-paid sale from session A paid in session B names session B', async () => {
+		mockRegisterId = 'register-A';
+		mockSessions.findOne.mockReturnValue({
+			exec: async () => ({ id: 'session-B', incrementalPatch: async () => undefined }),
+			$: new BehaviorSubject({ id: 'session-B', status: 'open' }),
+		});
+		const meta = [
+			{ key: '_wcpos_sale_counter', value: '7' },
+			{ key: '_wcpos_session', value: 'session-A' },
+			{
+				key: '_wcpos_payments',
+				value: JSON.stringify({
+					schema: 1,
+					payments: [{ id: 'leg', status: 'captured', amount: '9', refunded_amount: '0' }],
+				}),
+			},
+		];
+		expect(readLedger(meta)).toMatchObject([{ status: 'captured' }]);
+		const { result } = renderPreparation({ order: makeOrder(undefined, meta) });
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-B']);
+		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
+		for (const [{ data }] of mockLocalPatch.mock.calls) {
+			expect(data.meta_data).not.toContainEqual(
+				expect.objectContaining({ key: '_wcpos_session', value: 'session-B' })
+			);
+		}
+	});
+	it('with sessions off the prepared pay link names the register and no session', async () => {
+		mockSessionsOn = false;
+		mockRegisterId = 'register-A';
+		const { result } = renderPreparation({
+			order: makeOrder(
+				'https://shop.example.com/wcpos-checkout/order-pay/42?pay_for_order=true&key=wc_order_abc&wcpos_register=stale&wcpos_session=stale',
+				[{ key: '_wcpos_sale_counter', value: '7' }]
+			),
+		});
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_register')).toEqual(['register-A']);
+		expect(url.searchParams.has('wcpos_session')).toBe(false);
+		expect(url.searchParams.get('pay_for_order')).toBe('true');
+		expect(url.searchParams.get('key')).toBe('wc_order_abc');
+	});
+	it('an unprepared pay link carries neither', () => {
+		mockSessionsOn = false;
+		mockOnlineStatus = 'offline';
+		const { result } = renderPreparation({ order: makeOrder() });
+		expect(result.current.paymentURL).not.toContain('wcpos_register');
+		expect(result.current.paymentURL).not.toContain('wcpos_session');
+	});
+	it('a link that already names a session gets the committed one, once', async () => {
+		mockRegisterId = 'register-A';
+		mockSessions.findOne.mockReturnValue({
+			exec: async () => ({ id: 'session-42', incrementalPatch: async () => undefined }),
+			$: new BehaviorSubject({ id: 'session-42', status: 'open' }),
+		});
+		const { result } = renderPreparation({
+			order: makeOrder('https://shop.example.com/wcpos-checkout/order-pay/42?wcpos_session=stale', [
+				{ key: '_wcpos_sale_counter', value: '7' },
+			]),
+		});
+		await waitFor(() => expect(result.current.prepared).toBe('ready'));
+		const url = new URL(result.current.paymentURL!);
+		expect(url.searchParams.getAll('wcpos_session')).toEqual(['session-42']);
 	});
 	it('offline with sessions off: exposes the frame immediately without preparation or a toast', async () => {
 		mockSessionsOn = false;
