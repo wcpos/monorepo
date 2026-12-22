@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from '@testing-library/react';
 
-import { type PaymentMethodDescriptor, withLedger } from '@wcpos/order-math';
+import { type PaymentMethodDescriptor, type PaymentRow, withLedger } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
 
+import { row } from './device/fixtures.test-utils';
 import { useRecordManualPayment } from './use-record-manual-payment';
 
 import type { RecordManualPaymentInput } from './record-manual-payment';
@@ -678,6 +679,78 @@ it('stamps the session on manual payments', async () => {
 	const { result } = renderHook(() => useRecordManualPayment());
 	await act(() => result.current(order, method, { session: gateSession(), lane, amount: 40 }));
 	expect(mockPost.mock.calls[0][1].payment.session_id).toBe('session');
+});
+
+describe('session of the completing press (#4259)', () => {
+	const saleTime = '2026-09-18T08:00:00Z';
+	const original = [
+		{ key: '_wcpos_sale_counter', value: '7' },
+		{ key: '_wcpos_sale_time', value: saleTime },
+		{ key: '_wcpos_register', value: 'register-A' },
+		{ key: '_wcpos_session', value: 'session-A' },
+	];
+	const journaled = {
+		id: 'unanswered-row',
+		method_id: 'pos_cash',
+		amount: '100.00',
+		status: 'captured',
+		session_id: 'session-A',
+	};
+
+	for (const [prior, session, amount, expected] of [
+		['failed', 'session-B', 100, 'session-B'],
+		['failed', 'session-A', 100, 'session-A'],
+		['record', 'session-B', 100, 'session-A'],
+		['intent', 'session-B', 100, 'session-A'],
+		['pending', 'session-B', 100, 'session-A'],
+		['authorized', 'session-B', 100, 'session-A'],
+		['captured', 'session-B', 60, 'session-A'],
+	] as const) {
+		it.each(['online', 'settles-later'] as const)(
+			`%s after ${prior} in A, pressing in ${session} completes in ${expected}`,
+			async (pressLane) => {
+				lane = pressLane;
+				mockSessionsOn = true;
+				mockSessionId = session;
+				order.payload.meta_data = original;
+				if (prior === 'record') mockAwaiting = [{ kind: 'record', row: journaled }];
+				else if (prior === 'intent') mockAwaiting = [{ kind: 'intent', row: null }];
+				else
+					order.payload.meta_data = withLedger(original, [
+						{
+							...row,
+							status: prior,
+							amount: prior === 'failed' ? '100.00' : '40.00',
+							session_id: 'session-A',
+						},
+					]);
+				if (lane === 'online')
+					mockPost.mockImplementationOnce(answer({ status: 'completed', balance: '0.00' }));
+				const { result } = renderHook(() => useRecordManualPayment());
+				await act(() => result.current(order, method, { session: gateSession(), lane, amount }));
+
+				const sent = lane === 'online' ? mockPost : mockDefer;
+				expect(mockLocalPatch).toHaveBeenCalled();
+				expect(mockLocalPatch.mock.invocationCallOrder[0]).toBeLessThan(
+					sent.mock.invocationCallOrder[0]
+				);
+				const { payment } = sent.mock.calls.at(-1)![1] as { payment: PaymentRow };
+				expect(payment).toEqual(
+					prior === 'record' ? journaled : expect.objectContaining({ session_id: session })
+				);
+				const provenance = await mockPosterInput.mock.calls.at(-1)![0].provenance({
+					kind: 'record',
+					target: payment.id,
+					body: { payment },
+				});
+				expect(provenance).toMatchObject({
+					session_id: expected,
+					register_id: 'register-A',
+					sale_time: saleTime,
+				});
+			}
+		);
+	}
 });
 
 jest.mock('../sale-completion', () => {

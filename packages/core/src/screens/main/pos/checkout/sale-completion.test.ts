@@ -9,6 +9,7 @@ import {
 	type MetaDataEntry,
 	type OrderPaymentSummary,
 	withAwaitingCustomer,
+	withGatewayAttempt,
 	withLedger,
 } from '@wcpos/order-math';
 import {
@@ -28,6 +29,7 @@ import {
 	completionMetaFor,
 	isSaleComplete,
 	isSettledOrderStatus,
+	manualPressMeta,
 	persistSaleProvenance,
 	recordSaleAttempt,
 } from './sale-completion';
@@ -937,7 +939,7 @@ describe('gateway session attribution on retry', () => {
 		return (jest.mocked(mockPatch).mock.calls.at(-1)![0].data as { meta_data: MetaDataEntry[] })
 			.meta_data;
 	};
-	it.each(['gateway-contract', 'gateway-snapshot'] as const)(
+	it.each(['gateway-contract', 'gateway-snapshot', 'gateway'] as const)(
 		'%s retry in B replaces only session A',
 		async (source) => {
 			const stamped = await completionMetaFor(ctx, [], { sessionId: 'session-A' });
@@ -948,7 +950,7 @@ describe('gateway session attribution on retry', () => {
 			]);
 		}
 	);
-	it.each(['gateway-contract', 'gateway-snapshot'] as const)(
+	it.each(['gateway-contract', 'gateway-snapshot', 'gateway'] as const)(
 		'%s pre-change counter without session gains B',
 		async (source) => {
 			const preChange = original.filter(({ key }) => key !== '_wcpos_session');
@@ -968,9 +970,121 @@ describe('gateway session attribution on retry', () => {
 		const meta = withLedger(original, [{ ...row, status: 'captured', session_id: 'session-A' }]);
 		expect(await persist(meta, 'pos-partial', 'gateway-snapshot')).toEqual(meta);
 	});
+	it.each(['captured', 'pending', 'authorized'] as const)(
+		'a gateway press with a %s leg retains session A',
+		async (status) => {
+			const meta = withLedger(original, [{ ...row, status, session_id: 'session-A' }]);
+			expect(await persist(meta, 'pos-partial', 'gateway')).toEqual(meta);
+		}
+	);
+	it.each([
+		['voided', 'released'],
+		['failed', 'reader_session_lost'],
+	] as const)(
+		'a gateway press after %s with reason %s retains session A',
+		async (status, failure_reason) => {
+			const meta = withLedger(original, [
+				{ ...row, status, failure_reason, session_id: 'session-A' },
+			]);
+			expect(await persist(meta, 'pos-open', 'gateway')).toEqual(meta);
+		}
+	);
+	it.each(['completed', 'processing', 'on-hold'])(
+		'a gateway press on a %s order retains session A',
+		async (status) => {
+			expect(await persist(original, status, 'gateway')).toEqual(original);
+		}
+	);
+	it.each([
+		['sent', null, 'session-A'],
+		['paid', null, 'session-A'],
+		['cancelled', null, 'session-B'],
+		['refused', null, 'session-B'],
+		['superseded', null, 'session-B'],
+		['sent', { destination: 'buyer@example.com', at_gmt: '2026-09-18T08:00:00Z' }, 'session-B'],
+	] as const)(
+		'a gateway press after %s with awaiting %j takes %s',
+		async (fate, awaiting, session) => {
+			const meta = withGatewayAttempt(original, 'attempt-1', {
+				method_id: 'wcpos_email_invoice',
+				fate,
+				awaiting,
+			});
+			const saved = await persist(meta, 'pos-open', 'gateway');
+			expect(saved.find(({ key }) => key === '_wcpos_session')?.value).toBe(session);
+		}
+	);
 	it('tender provenance retains session A', async () => {
 		expect(await persist(original, 'pos-open')).toEqual(original);
 		expect(await completionMetaFor(ctx, original, { sessionId: 'session-B' })).toEqual(original);
+	});
+});
+
+describe('manual press session (#4259)', () => {
+	const original = [
+		{ key: '_wcpos_sale_counter', value: '7' },
+		{ key: '_wcpos_sale_time', value: '2026-09-18T08:00:00Z' },
+		{ key: '_wcpos_register', value: 'register-A' },
+		{ key: '_wcpos_session', value: 'session-A' },
+	];
+	const latest = { status: 'pos-open', meta_data: original };
+	const press = { sessionId: 'session-B', owesAnswer: false };
+	const sessionB = [{ key: '_wcpos_session', value: 'session-B' }];
+	const extraMeta = [{ key: '_wcpos_split', value: 'split' }];
+
+	it.each([null, 'failed', 'voided'] as const)('moves after %s with no money held', (status) => {
+		const meta_data = withLedger(
+			original,
+			status ? [{ ...row, status, failure_reason: null }] : []
+		);
+		expect(manualPressMeta({ ...latest, meta_data }, press)).toEqual(sessionB);
+	});
+
+	it('keeps unrelated extra metadata alongside the new session', () => {
+		expect(manualPressMeta(latest, { ...press, extraMeta })).toEqual([...extraMeta, ...sessionB]);
+	});
+
+	it.each(['pending', 'authorized', 'captured'] as const)('keeps A for a %s row', (status) => {
+		const meta_data = withLedger(original, [{ ...row, status, session_id: 'session-A' }]);
+		expect(manualPressMeta({ ...latest, meta_data }, { ...press, extraMeta })).toBe(extraMeta);
+	});
+
+	it.each([
+		['sent', null, 'session-A'],
+		['paid', null, 'session-A'],
+		['cancelled', null, 'session-B'],
+		['refused', null, 'session-B'],
+		['superseded', null, 'session-B'],
+		['sent', { destination: 'buyer@example.com', at_gmt: '2026-09-18T08:00:00Z' }, 'session-B'],
+	] as const)('after %s with awaiting %j takes %s', (fate, awaiting, session) => {
+		const meta_data = withGatewayAttempt(original, 'attempt-1', {
+			method_id: 'wcpos_email_invoice',
+			fate,
+			awaiting,
+		});
+		expect(manualPressMeta({ ...latest, meta_data }, press)).toEqual(
+			session === 'session-B' ? sessionB : undefined
+		);
+	});
+
+	it.each([
+		['voided', 'released'],
+		['failed', 'reader_session_lost'],
+	] as const)('keeps A for a %s row with reason %s', (status, failure_reason) => {
+		const meta_data = withLedger(original, [{ ...row, status, failure_reason }]);
+		expect(manualPressMeta({ ...latest, meta_data }, press)).toBeUndefined();
+	});
+
+	it.each(['completed', 'processing', 'on-hold'])('keeps A on a %s order', (status) => {
+		expect(manualPressMeta({ ...latest, status }, press)).toBeUndefined();
+	});
+
+	it('keeps the stamp when sessions are off', () => {
+		expect(manualPressMeta(latest, { ...press, sessionId: null })).toBeUndefined();
+	});
+
+	it('keeps A while a command owes an answer', () => {
+		expect(manualPressMeta(latest, { ...press, owesAnswer: true })).toBeUndefined();
 	});
 });
 

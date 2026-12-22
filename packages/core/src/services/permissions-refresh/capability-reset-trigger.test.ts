@@ -60,7 +60,11 @@ const plain = (plan: CapabilityResetPlan) => ({
 
 function contactDeps() {
 	return {
-		contacts: { start: jest.fn(async () => {}), stop: jest.fn(async () => {}) },
+		contacts: {
+			start: jest.fn(async () => {}),
+			stop: jest.fn(async () => {}),
+			remember: jest.fn(async () => {}),
+		},
 		marks: {
 			mark: jest.fn(async () => {}),
 			unmark: jest.fn(async () => {}),
@@ -72,7 +76,7 @@ function contactDeps() {
 describe('clearedInPlace', () => {
 	const held = new Map([['cap_c', true]]);
 	const absent = new Map([['cap_c', false]]);
-	function create() {
+	function create(extra: CapabilityResets = {}) {
 		const deps = {
 			...contactDeps(),
 			reset: jest.fn(async (_plan: CapabilityResetPlan) => {}),
@@ -81,10 +85,41 @@ describe('clearedInPlace', () => {
 		};
 		const trigger = createCapabilityResetTrigger({
 			...deps,
-			resets: { cap_c: { targets: ['customers'], clearedInPlace: true } },
+			resets: { ...extra, cap_c: { targets: ['customers'], clearedInPlace: true } },
 		});
 		return { ...deps, ...trigger };
 	}
+
+	it.each([true, false])(
+		'T1 remembers between stop and reset only on loss (confirmed %s)',
+		async (confirmed) => {
+			const t = create();
+			t.observe(held, true);
+			await t.idle();
+			t.contacts.stop.mockClear();
+			t.observe(absent, confirmed);
+			await t.idle();
+			expect(t.contacts.remember).toHaveBeenCalledTimes(1);
+			const [call] = t.contacts.remember.mock.invocationCallOrder;
+			expect(t.contacts.stop.mock.invocationCallOrder.at(-1)).toBeLessThan(call);
+			expect(call).toBeLessThan(t.reset.mock.invocationCallOrder[0]);
+			t.observe(held, true);
+			await t.idle();
+			expect(t.contacts.remember).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it('T2 remembers before an ordinary loss resets orders while contacts are withheld', async () => {
+		const t = create({ cap_b: resets.cap_b });
+		t.observe(new Map(absent).set('cap_b', true), true);
+		await t.idle();
+		t.observe(new Map(absent).set('cap_b', false), true);
+		await t.idle();
+		expect(t.contacts.remember).toHaveBeenCalledTimes(1);
+		expect(t.contacts.remember.mock.invocationCallOrder[0]).toBeLessThan(
+			t.reset.mock.invocationCallOrder[0]
+		);
+	});
 
 	it('E3 stops on unknown or unconfirmed and restarts only on a new confirmed snapshot', async () => {
 		const t = create();
