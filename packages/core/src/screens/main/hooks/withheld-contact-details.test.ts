@@ -141,10 +141,11 @@ describe('blankLeftOut', () => {
 		expect({ address, order, customer }).toStrictEqual(snapshot);
 	});
 
-	it('leaves shipping phone out when the customer carries it', () => {
-		const customer = { id: 7, shipping: { phone: '123' } };
+	it('leaves a key out when the customer carries it', () => {
+		const customer = { id: 7, shipping: { company: 'Engines' } };
 		const result = blankLeftOut({ billing: {}, shipping: {} }, { id: 99 }, customer);
-		expect(result.shipping).not.toHaveProperty('phone');
+		expect(result.shipping).not.toHaveProperty('company');
+		expect(result.shipping).toHaveProperty('address_1', '');
 	});
 
 	it('writes blanks for empty strings and whitespace on an unsent order', () => {
