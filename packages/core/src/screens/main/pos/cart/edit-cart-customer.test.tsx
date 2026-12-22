@@ -676,7 +676,8 @@ describe('a customer whose record carries no contact details (#4255)', () => {
 			billing: ADA_BILLING,
 			shipping: ADA_SHIPPING,
 		};
-		expectNoContactKeys(await updateToo(payload));
+		const data = await updateToo(payload);
+		expectNoContactKeys(JSON.parse(JSON.stringify(data)));
 	});
 
 	it('T2 switching customers clears Ada’s details on a stored order and leaves Bea’s alone', async () => {

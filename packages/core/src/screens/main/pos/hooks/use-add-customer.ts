@@ -61,6 +61,7 @@ export const useAddCustomer = () => {
 				// A born-local customer picked before its create is acknowledged has no id yet; the
 				// order keeps its customer and takes the addresses, as it always did.
 				customerId: customer_id,
+				picked: data as Record<string, unknown>,
 				billing,
 				shipping,
 				taxIds: tax_ids,
