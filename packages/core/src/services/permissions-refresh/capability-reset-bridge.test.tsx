@@ -1,13 +1,22 @@
 /** @jest-environment jsdom */
+import { webcrypto } from 'node:crypto';
+import { TextEncoder } from 'node:util';
+
 import * as React from 'react';
 
 import { act, render } from '@testing-library/react';
+import { addRxPlugin, createRxDatabase } from 'rxdb';
+import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 
 import { Toast } from '@wcpos/components/toast';
 import { resetCashierCollections, scopeHoldsField } from '@wcpos/query';
 import { hasWithheldData } from '@wcpos/query/store-local';
+import { createEngineDatabase, createFakeEngine, engineOrder } from '@wcpos/query/testing';
 import { clearCashierCapabilities, recordCashierProfile } from '@wcpos/query/user-db';
+import { recordMutationQueueSchema } from '@wcpos/sync-core';
 
+import { createContactClearer } from '../../../../query/src/withheld-contacts';
 import { COST_FIELD } from '../../screens/main/contexts/withheld-fields';
 import { readCashierPermissions } from './read-cashier-permissions';
 import { CapabilityResetBridge } from './capability-reset-bridge';
@@ -309,6 +318,58 @@ describe('the shipped contact row', () => {
 			await clearCashierCapabilities(credentials as never);
 		});
 		expect(mockContacts.stop).toHaveBeenCalled();
+	});
+
+	it('H2 an upgrade waits for a new list before clearing contacts in place', async () => {
+		Object.assign(globalThis, { TextEncoder });
+		Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
+		addRxPlugin(RxDBLocalDocumentsPlugin);
+		const db = await createEngineDatabase(['customers', 'orders']);
+		await db.addCollections({ recordMutations: { schema: recordMutationQueueSchema } });
+		const storeDB = await createRxDatabase({
+			name: 'upgrade',
+			storage: getRxStorageMemory(),
+			localDocuments: true,
+			multiInstance: false,
+		});
+		const billing = { email: 'pat@example.test' };
+		const doc = await db.collections.orders.insert(engineOrder({ uuid: 'sale', id: 1, billing }));
+		const engine = createFakeEngine(db);
+		const scopeId = mockActive.scopeId;
+		jest.spyOn(engine, 'status').mockReturnValue({ ...engine.status(), activeScopeId: scopeId });
+		const clearer = createContactClearer({ engine, storeDB, scopeId, logger: { warn: jest.fn() } });
+		mockContacts.start.mockImplementationOnce(clearer.start);
+		const credentials = { uuid: 'h2', capabilities: [cost], incrementalPatch: jest.fn() };
+		mockSession.wpCredentials = credentials;
+		const record = (registry: boolean) =>
+			recordCashierProfile(
+				{} as never,
+				credentials as never,
+				{ capabilities: [cost] },
+				{ userUuid: 'user', siteUuid: 'site', registry }
+			);
+		const version = mockSession.site.wcpos_version;
+		try {
+			mockSession.site.wcpos_version = '2.0.5';
+			await record(false);
+			const view = mount();
+			await flush();
+			mockSession.site.wcpos_version = '2.1.0';
+			view.rerender(<CapabilityResetBridge storeId={7} cashierId={42} />);
+			await flush();
+			expect(mockContacts.start).not.toHaveBeenCalled();
+			expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
+			await act(() => record(true));
+			await flush();
+			expect(mockContacts.start).toHaveBeenCalledTimes(1);
+			await mockContacts.start.mock.results[0].value;
+			expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.billing.email');
+		} finally {
+			mockSession.site.wcpos_version = version;
+			await clearer.stop();
+			await db.close();
+			await storeDB.remove();
+		}
 	});
 
 	it('F10 an old store must answer before a held contact mark triggers a reset', async () => {

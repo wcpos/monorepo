@@ -267,6 +267,35 @@ it('F7 retries a listed conflict once, even if resolving throws on the first pas
 	]);
 });
 
+it('H1 retries a listed update but leaves a listed delete conflicted at start and five minutes', async () => {
+	await db.collections.customers.bulkInsert([order, engineOrder({ uuid: 'second', id: 2 })]);
+	await addUnreadCustomers(storeDB, scopeId, ['first', 'second']);
+	const queue = db.collections.recordMutations;
+	const row = {
+		collectionName: 'customers',
+		origin: 'minted',
+		payload: {},
+		baseRevision: '1',
+		queuedAt: new Date().toISOString(),
+		status: 'conflicted',
+	};
+	await queue.bulkInsert([
+		{ ...row, mutationId: 'remove', recordId: 'first', operation: 'delete' },
+		{ ...row, mutationId: 'edit', recordId: 'second', operation: 'update' },
+	]);
+	const resolve = jest.spyOn(engine, 'resolveConflict');
+	const passes = jest.spyOn(engine, 'whenActive');
+	jest.useFakeTimers();
+	await clearer.start();
+	expect(resolve.mock.calls).toEqual([['edit', 'retry-with-server-base']]);
+	expect(await unread()).toEqual(['first']);
+	await jest.advanceTimersByTimeAsync(300000);
+	expect(passes).toHaveBeenCalledTimes(2);
+	expect(resolve.mock.calls).toEqual([['edit', 'retry-with-server-base']]);
+	expect(await unread()).toEqual(['first']);
+	expect((await queue.findOne('remove').exec())!.toJSON().status).toBe('conflicted');
+});
+
 it('G1 a failed resolution waits five minutes despite claim and release writes', async () => {
 	await db.collections.customers.insert({ ...order, payload: {} });
 	await addUnreadCustomers(storeDB, scopeId, ['first']);
@@ -312,6 +341,32 @@ it('F9 a list write failure leaves the whole chunk intact', async () => {
 	await expect(clearer.start()).rejects.toThrow('full');
 	for (const doc of docs.success)
 		expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email');
+});
+
+it('H3 a queue row arriving during the customer read protects the unchanged email until discard', async () => {
+	const doc = await db.collections.customers.insert(order);
+	const queue = db.collections.recordMutations;
+	const request = engine.require;
+	jest.spyOn(engine, 'require').mockImplementationOnce((input) => {
+		const handle = request(input);
+		const inserted = queue.insert({
+			mutationId: 'edit',
+			collectionName: 'customers',
+			recordId: 'first',
+			operation: 'update',
+			origin: 'minted',
+			payload: { billing },
+			baseRevision: '1',
+			queuedAt: new Date().toISOString(),
+			status: 'pending',
+		});
+		return { ...handle, ready: inserted.then(() => handle.ready) };
+	});
+	await clearer.start();
+	expect(doc.getLatest().toJSON()).toHaveProperty('payload.billing.email', billing.email);
+	await (await queue.findOne('edit').exec())!.remove();
+	await settle();
+	expect(doc.getLatest().toJSON()).not.toHaveProperty('payload.billing.email');
 });
 
 it('E10 a contact changed between read and modifier is kept', async () => {

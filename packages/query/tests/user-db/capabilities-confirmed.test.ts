@@ -14,8 +14,14 @@ it('E3 F10 any list written this session confirms that cashier, even if unchange
 			expect(result.current).toBe(false);
 		}),
 	};
-	const { result } = renderHook(() => useCapabilitiesConfirmed(credentials as never));
-	const other = renderHook(() => useCapabilitiesConfirmed({ uuid: 'two' } as never));
+	const { result, rerender } = renderHook(
+		(registry: boolean) => useCapabilitiesConfirmed(credentials as never, registry),
+		{ initialProps: false }
+	);
+	const other = renderHook(
+		(registry: boolean) => useCapabilitiesConfirmed({ uuid: 'two' } as never, registry),
+		{ initialProps: false }
+	);
 	const record = (registry: boolean) =>
 		recordCashierProfile(
 			{} as never,
@@ -31,13 +37,22 @@ it('E3 F10 any list written this session confirms that cashier, even if unchange
 	await act(() => record(false));
 	expect(result.current).toBe(true);
 	expect(other.result.current).toBe(false);
+	rerender(true);
+	expect(result.current).toBe(false);
+	rerender(false);
+	expect(result.current).toBe(true);
 	await act(async () => {
 		expect(await clearCashierCapabilities(credentials as never)).toBe(false);
 	});
 	expect(result.current).toBe(false);
+	rerender(true);
+	other.rerender(true);
 	await act(() => record(true));
 	expect(result.current).toBe(true);
 	expect(other.result.current).toBe(false);
+	rerender(false);
+	expect(result.current).toBe(false);
+	rerender(true);
 	await act(async () => {
 		expect(await clearCashierCapabilities(credentials as never)).toBe(false);
 	});

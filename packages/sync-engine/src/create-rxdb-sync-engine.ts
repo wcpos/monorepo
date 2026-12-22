@@ -1711,6 +1711,7 @@ export function createRxdbSyncEngine(
 				kind: 'targeted-records',
 				remoteIds,
 				forceRefresh: true,
+				readopt: true,
 				priority: 1_000,
 			}).ready;
 		},

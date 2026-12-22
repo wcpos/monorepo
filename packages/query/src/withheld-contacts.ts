@@ -149,8 +149,9 @@ export function createContactClearer({
 				if (listed.size) {
 					const keep = new Set(docs.map((doc) => doc.primary));
 					for (const row of queued) {
-						const { status, mutationId, recordId } = row.toJSON();
+						const { status, mutationId, recordId, operation } = row.toJSON();
 						if (status !== 'conflicted' || !listed.has(recordId)) continue;
+						if (operation === 'delete') continue;
 						if (failedResolutions.has(mutationId)) continue;
 						if (!active()) return;
 						try {
@@ -241,7 +242,10 @@ export function createContactClearer({
 						const result = await doc.incrementalModify((data) => {
 							const { values, clean } = splitContacts(data.payload, customer);
 							skipped =
-								hasPendingLocalWork(data) || data.remoteId === null || !deepEqual(before, values);
+								hasPendingLocalWork(data) ||
+								data.remoteId === null ||
+								candidates[name].has(data.uuid) ||
+								!deepEqual(before, values);
 							return !active() || skipped ? data : { ...data, payload: clean };
 						});
 						if (skipped) pending.set(doc.primary, result.revision);

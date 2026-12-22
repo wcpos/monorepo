@@ -187,16 +187,17 @@ export function credentialsTokenOwner(
 
 const appLogger = getLogger(['wcpos', 'app', 'validation']);
 
-const confirmed = new BehaviorSubject(new Set<string>());
+const confirmed = new BehaviorSubject(new Map<string, boolean>());
 const subscribe = (notify: () => void) => {
 	const subscription = confirmed.subscribe(notify);
 	return () => subscription.unsubscribe();
 };
 
 export function useCapabilitiesConfirmed(
-	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument
+	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument,
+	registry: boolean
 ): boolean {
-	const read = () => !!credentials.uuid && confirmed.value.has(credentials.uuid);
+	const read = () => !!credentials.uuid && confirmed.value.get(credentials.uuid) === registry;
 	return React.useSyncExternalStore(subscribe, read, read);
 }
 
@@ -273,7 +274,7 @@ export async function recordCashierProfile(
 		if (Object.keys(updateData).length > 0) {
 			await wpUser.incrementalPatch(updateData);
 			if (Array.isArray(data.capabilities) && wpUser.uuid)
-				confirmed.next(confirmed.value.add(wpUser.uuid));
+				confirmed.next(confirmed.value.set(wpUser.uuid, registry));
 			appLogger.debug('User data updated successfully', {
 				context: {
 					userId,

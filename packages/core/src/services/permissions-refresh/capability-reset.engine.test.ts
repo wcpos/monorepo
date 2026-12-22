@@ -564,6 +564,34 @@ describe('the shipped contact row through the engine', () => {
 			payload: { first_name: 'Lee' },
 		});
 
+	it('H4 discarding a rejected edit after a gain restores the same-revision order email', async () => {
+		const { engine } = harness;
+		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
+		allowed = false;
+		expect(await reconcile()).not.toHaveBeenCalled();
+		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+		server.script(() => ({ kind: 'invalid_param' }));
+		const { mutationId } = await edit('orders', sale);
+		await engine.sync('write-drain');
+		expect((await queue()).map((row) => row.toJSON())).toMatchObject([
+			{ mutationId, recordId: sale, status: 'rejected' },
+		]);
+
+		allowed = true;
+		expect(await reconcile()).toHaveBeenCalledTimes(1);
+		expect((await queue()).map((row) => row.toJSON())).toMatchObject([
+			{ mutationId, status: 'rejected' },
+		]);
+		expect(await resident('orders', sale)).toHaveProperty('sync.revision', revision);
+		expect(await resident('orders', sale)).not.toHaveProperty('payload.billing.email');
+		const before = harness.requests.length;
+		await engine.resolveConflict(mutationId, 'discard');
+		expect(await queue()).toHaveLength(0);
+		expect(harness.requests.slice(before).some(({ path }) => path.endsWith('/orders'))).toBe(true);
+		expect(await resident('orders', sale)).toHaveProperty('sync.revision', revision);
+		expect(await resident('orders', sale)).toHaveProperty('payload.billing.email', details.email);
+	});
+
 	it('E6 an unsent order edit keeps contact details until sent', async () => {
 		harness.connectivity.set('offline');
 		await edit('orders', sale);
