@@ -9,6 +9,7 @@ import {
 	type MetaDataEntry,
 	type OrderPaymentSummary,
 	withAwaitingCustomer,
+	withGatewayAttempt,
 	withLedger,
 } from '@wcpos/order-math';
 import {
@@ -937,7 +938,7 @@ describe('gateway session attribution on retry', () => {
 		return (jest.mocked(mockPatch).mock.calls.at(-1)![0].data as { meta_data: MetaDataEntry[] })
 			.meta_data;
 	};
-	it.each(['gateway-contract', 'gateway-snapshot'] as const)(
+	it.each(['gateway-contract', 'gateway-snapshot', 'gateway'] as const)(
 		'%s retry in B replaces only session A',
 		async (source) => {
 			const stamped = await completionMetaFor(ctx, [], { sessionId: 'session-A' });
@@ -948,7 +949,7 @@ describe('gateway session attribution on retry', () => {
 			]);
 		}
 	);
-	it.each(['gateway-contract', 'gateway-snapshot'] as const)(
+	it.each(['gateway-contract', 'gateway-snapshot', 'gateway'] as const)(
 		'%s pre-change counter without session gains B',
 		async (source) => {
 			const preChange = original.filter(({ key }) => key !== '_wcpos_session');
@@ -968,6 +969,38 @@ describe('gateway session attribution on retry', () => {
 		const meta = withLedger(original, [{ ...row, status: 'captured', session_id: 'session-A' }]);
 		expect(await persist(meta, 'pos-partial', 'gateway-snapshot')).toEqual(meta);
 	});
+	it.each(['captured', 'pending', 'authorized'] as const)(
+		'a gateway press with a %s leg retains session A',
+		async (status) => {
+			const meta = withLedger(original, [{ ...row, status, session_id: 'session-A' }]);
+			expect(await persist(meta, 'pos-partial', 'gateway')).toEqual(meta);
+		}
+	);
+	it.each(['completed', 'processing', 'on-hold'])(
+		'a gateway press on a %s order retains session A',
+		async (status) => {
+			expect(await persist(original, status, 'gateway')).toEqual(original);
+		}
+	);
+	it.each([
+		['sent', null, 'session-A'],
+		['paid', null, 'session-A'],
+		['cancelled', null, 'session-B'],
+		['refused', null, 'session-B'],
+		['superseded', null, 'session-B'],
+		['sent', { destination: 'buyer@example.com', at_gmt: '2026-09-18T08:00:00Z' }, 'session-B'],
+	] as const)(
+		'a gateway press after %s with awaiting %j takes %s',
+		async (fate, awaiting, session) => {
+			const meta = withGatewayAttempt(original, 'attempt-1', {
+				method_id: 'wcpos_email_invoice',
+				fate,
+				awaiting,
+			});
+			const saved = await persist(meta, 'pos-open', 'gateway');
+			expect(saved.find(({ key }) => key === '_wcpos_session')?.value).toBe(session);
+		}
+	);
 	it('tender provenance retains session A', async () => {
 		expect(await persist(original, 'pos-open')).toEqual(original);
 		expect(await completionMetaFor(ctx, original, { sessionId: 'session-B' })).toEqual(original);

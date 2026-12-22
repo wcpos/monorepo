@@ -4781,6 +4781,7 @@ describe('provider completion provenance before intent', () => {
 		});
 		expect(persistProvenanceSpy).toHaveBeenCalledTimes(1);
 		expect(persistProvenanceSpy.mock.calls[0][1]).toHaveProperty('extraMeta', undefined);
+		expect(persistProvenanceSpy.mock.calls[0][1]).not.toHaveProperty('source');
 		expect(mockPushDocument).toHaveBeenCalledWith(order);
 		expect(mockLocalPatch.mock.invocationCallOrder[0]).toBeLessThan(
 			mockPushDocument.mock.invocationCallOrder[0]
@@ -5350,6 +5351,94 @@ describe('gateway capture mode (contract 1.2)', () => {
 		mockManualMirror.mockResolvedValue(undefined);
 		mockCompleteOrderFlow.mockResolvedValue(undefined);
 		mockGatewaysGet.mockResolvedValue({ data: [] });
+	});
+
+	it.each([
+		{ press: 'new', session: 'session-B' },
+		{ press: 'resend', session: 'session-A' },
+		{ press: 'synced invoice', session: 'session-B' },
+	])('$press in B submits the original sale with $session', async ({ press, session }) => {
+		const previousPayload = mockPayload;
+		const previousSessionsOn = mockSessionsOn;
+		const previousSessionId = mockSessionId;
+		const previousUuid = mockUuid;
+		const posterCount = mockPosterInputs.length;
+		const previousPersist = persistProvenanceSpy.getMockImplementation()!;
+		const previousPatch = mockLocalPatch.getMockImplementation()!;
+		const previousPost = mockManualPost.getMockImplementation();
+		try {
+			mockSessionsOn = true;
+			mockSessionId = press === 'new' ? 'session-B' : 'session-A';
+			mockPayload = {
+				...mockPayload,
+				meta_data: [
+					{ key: '_wcpos_register', value: 'register-A' },
+					{ key: '_wcpos_sale_time', value: '2026-09-18T08:00:00Z' },
+					{ key: '_wcpos_sale_tz', value: 'UTC' },
+					{ key: '_wcpos_sale_counter', value: '7' },
+					{ key: '_wcpos_session', value: 'session-A' },
+				],
+			};
+			persistProvenanceSpy.mockImplementation(
+				jest.requireActual('../sale-completion').persistSaleProvenance
+			);
+			mockLocalPatch.mockImplementation(async ({ data }) => {
+				mockPayload = { ...mockPayload, ...data };
+				return order;
+			});
+			mockManualPost.mockResolvedValue({
+				data: { outcome: 'sent', payment: null, order: summary('pending') },
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+			if (press !== 'new') {
+				mockManualPost.mockRejectedValueOnce(
+					Object.assign(new Error('down'), { response: { status: 503 } })
+				);
+				await act(async () => result.current.commands.takeTender());
+				const { attempt_id } = mockManualPost.mock.calls[0][1] as { attempt_id: string };
+				expect(attempt_id).toBeTruthy();
+				if (press === 'synced invoice') {
+					mockPayload.meta_data = withAwaitingCustomer(mockPayload.meta_data, {
+						...stamp,
+						attempt_id,
+					});
+				}
+				mockSessionId = 'session-B';
+				rerender();
+			}
+			await act(async () => result.current.commands.takeTender());
+			const ids = mockManualPost.mock.calls.map(
+				([, body]) => (body as { attempt_id: string }).attempt_id
+			);
+			expect(ids).toHaveLength(press === 'new' ? 1 : 2);
+			expect(ids.at(-1)).toBeTruthy();
+			if (press === 'resend') expect(ids[1]).toBe(ids[0]);
+			if (press === 'synced invoice') expect(ids[1]).not.toBe(ids[0]);
+			const poster = mockPosterInputs.at(-1)! as Parameters<
+				typeof import('@wcpos/query').moneyCommandPoster
+			>[0];
+			const submitted = await poster.provenance!({
+				kind: 'submit',
+				target: 'wcpos_email_invoice',
+				body: {},
+			});
+			expect(submitted).toMatchObject({
+				session_id: session,
+				sale_time: '2026-09-18T08:00:00Z',
+				register_id: 'register-A',
+			});
+		} finally {
+			mockPayload = previousPayload;
+			mockSessionsOn = previousSessionsOn;
+			mockSessionId = previousSessionId;
+			mockUuid = previousUuid;
+			mockPosterInputs.length = posterCount;
+			persistProvenanceSpy.mockImplementation(previousPersist);
+			mockLocalPatch.mockImplementation(previousPatch);
+			mockManualPost.mockReset();
+			if (previousPost) mockManualPost.mockImplementation(previousPost);
+		}
 	});
 
 	// Nothing was submitted: a throw before the send is "nothing was taken", even on a gateway tile.
