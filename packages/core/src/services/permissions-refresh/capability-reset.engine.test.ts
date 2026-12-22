@@ -8,10 +8,10 @@ import {
 	dropCustomerLink,
 	hasWithheldData,
 	markWithheldData,
-	readUnreadCustomers,
 	recordCustomerLink,
 	unmarkWithheldData,
 } from '@wcpos/query/store-local';
+import { readUnreadCustomers } from '@wcpos/query/testing';
 import type { OrderDocument, QueuedMutation } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import { MUTATION_QUEUE_RXDB_COLLECTION } from '@wcpos/sync-engine';
