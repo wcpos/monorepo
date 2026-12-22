@@ -167,7 +167,7 @@ function deriveDrawer(
 							return typeof at === 'string' && afterBaseline(at, session.server_expected_at);
 						})
 					)
-				: sales(orders),
+				: sales(records),
 		/** § 4.9 invariant 1: a seeded session's figures are unknown until the server's baseline. */
 		figuresPending:
 			!!session &&

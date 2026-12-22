@@ -148,8 +148,10 @@ const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['pa
 	return due > 0 && captured >= due;
 };
 
-/** Count each sale once in the session that owns its facts. */
+/** Count each completion here, or one sale here for the last captured payment without history. */
 export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {
+	const history = readCompletions(payload.meta_data);
+	if (history.length) return history.filter((c) => c.session === sessionId).length;
 	return saleSession(payload) === sessionId ? 1 : 0;
 }
 

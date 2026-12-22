@@ -389,7 +389,7 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
-// Count a sale once at its latest completion. Without history, only the last captured payment's session
+// Each completion here counts. Without history, only the last captured payment's session
 // counts the completed order. Tender corrections do not move the sale.
 describe('counts sales by the store’s rule', () => {
 	const leg = (id: number, status: string) => ({
@@ -438,7 +438,7 @@ describe('counts sales by the store’s rule', () => {
 			order(5, 'pos-open', [payments(leg(5, 'voided'))]),
 			order(6, 'cancelled', [payments(leg(6, 'voided'))]),
 			order(7, 'checkout-draft', []),
-			// Reopened and completed again in this session: still one sale.
+			// Reopened and completed again in this session: both completions count.
 			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
 			// Only s2 captured payment, so the voided leg adds no sale to s1.
 			order(9, 'completed', [
@@ -543,7 +543,7 @@ describe('counts sales by the store’s rule', () => {
 		await insert();
 		await session();
 		const snapshot = await drawer();
-		expect(snapshot.salesCount).toBe(4);
+		expect(snapshot.salesCount).toBe(5);
 	});
 
 	it('beside the store baseline: what it counted plus the sales it has not seen', async () => {
@@ -554,7 +554,7 @@ describe('counts sales by the store’s rule', () => {
 		});
 		await session();
 		const snapshot = await drawer();
-		expect(snapshot.salesCount).toBe(4);
+		expect(snapshot.salesCount).toBe(5);
 	});
 });
 
@@ -604,7 +604,7 @@ describe('a sale completed again (#4262)', () => {
 		sales: '1.0900',
 		methods: { cash: { method: 'cash', name: '', sales: '1.0900', refunds: '0.0000' } },
 	};
-	const noFacts = { count: 0, items: '0', rates: {} };
+	const noFacts = { count: 1, items: '0', rates: {} };
 	const facts = {
 		count: 1,
 		items: '1',
@@ -633,6 +633,7 @@ describe('a sale completed again (#4262)', () => {
 			history: [reopenedHere, last],
 			...payment,
 			...facts,
+			count: 2,
 		},
 		{
 			test: 'A4: completed again elsewhere before this session closed',
@@ -654,6 +655,13 @@ describe('a sale completed again (#4262)', () => {
 			...again,
 			payload: { ...goods, status: 'pos-open' },
 			history: [reopened, { ...last, reopened_at_gmt: '2026-10-28T15:00:00' }],
+			...noPayment,
+			...noFacts,
+		},
+		{
+			test: 'A7: paid elsewhere, completed here, then completed again elsewhere',
+			...again,
+			history: [reopened, reopenedHere, { ...last, session: 'other' }],
 			...noPayment,
 			...noFacts,
 		},

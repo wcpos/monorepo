@@ -198,7 +198,7 @@ describe('sale facts of a late sale (#4265, #4262)', () => {
 	const movedFigures = {
 		...noTenders,
 		sale_facts: {
-			transaction_count: -1,
+			transaction_count: 0,
 			items_sold: '-1',
 			tax_rates: { '1': { ...storeRate, net: '-0.9900', tax: '-0.1000', gross: '-1.0900' } },
 		},
@@ -222,11 +222,15 @@ describe('sale facts of a late sale (#4265, #4262)', () => {
 		{ id: 'F2', sales: '0.0000', items: '1', rate: sale, total: '1.0900' },
 		{ id: 'F3', sales: '1.0900', items: '2', rate: twice, total: '2.1800' },
 	])(
-		'$id: counts a sale completed again only in its last closure',
+		'$id: a sale completed again keeps its first count and gives its facts to its last closure',
 		({ sales, items, rate, total }) => {
 			const { settled, touched } = settle(paid, moved);
 			expect(settled.period_sales_total).toBe('1.0900');
-			expect(settled.breakdowns).toEqual(empty);
+			expect(settled.breakdowns).toEqual({
+				...empty,
+				transaction_count: 1,
+				average_sale: '1.0900',
+			});
 			expect([...touched]).toEqual([]);
 			const second = {
 				...recorded,
@@ -239,7 +243,7 @@ describe('sale facts of a late sale (#4265, #4262)', () => {
 				Number(rate.tax)
 			);
 			expect(Number(first.items_sold) + Number(last.items_sold)).toBe(Number(items));
-			expect(first.transaction_count + last.transaction_count).toBe(1);
+			expect(first.transaction_count + last.transaction_count).toBe(2);
 			expect(Number(settled.period_sales_total) + Number(second.period_sales_total)).toBe(
 				Number(total)
 			);

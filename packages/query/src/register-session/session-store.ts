@@ -50,6 +50,7 @@ import {
 	isSessionSale,
 	isUnsyncedMovement,
 	type ReleasedPayment,
+	saleCount,
 	saleSession,
 	SESSION_SET_ASIDE,
 	unaccepted,
@@ -632,7 +633,10 @@ export async function writeClosure({
 		)
 		.filter((value) => value > 0);
 	const period_sales_total = sum(rows.map((row) => row.amount));
-	const transaction_count = completedHere.length;
+	const transaction_count = orders.reduce(
+		(sum, order) => sum + saleCount(order.payload, session.id),
+		0
+	);
 	const draft: ClosureRow = {
 		id: session.id,
 		session_id: session.id,

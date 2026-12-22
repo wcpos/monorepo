@@ -249,7 +249,7 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 			expect(closure.period_sales_total).toBe('60.0000');
 			expect(closure.breakdowns.payment_methods).toMatchObject({ cash: { sales: '60.0000' } });
 		}
-		expect(closureA.breakdowns.transaction_count).toBe(0);
+		expect(closureA.breakdowns.transaction_count).toBe(attribution === 'latest completion' ? 1 : 0);
 		expect(closureB.breakdowns.transaction_count).toBe(1);
 		expect(closureA.breakdowns.tax_rates).toEqual({});
 		expect(closureA.breakdowns.discounts).toEqual({ count: 0, amount: '0.0000' });
@@ -316,7 +316,8 @@ describe('sale facts start at completion (#4258)', () => {
 	function expectFigures(
 		row: Awaited<ReturnType<typeof writeClosure>>,
 		amount: string,
-		facts: typeof noSale
+		facts: typeof noSale,
+		countedSalesLength = facts.transaction_count
 	) {
 		expect(row.period_sales_total).toBe(amount);
 		expect(row.breakdowns.payment_methods).toEqual(
@@ -328,7 +329,7 @@ describe('sale facts start at completion (#4258)', () => {
 		expect(row.breakdowns.items_sold).toBe(facts.items_sold);
 		expect(row.breakdowns.discounts).toEqual(facts.discounts);
 		expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
-		expect(row.breakdowns.counted_sales).toHaveLength(facts.transaction_count);
+		expect(row.breakdowns.counted_sales).toHaveLength(countedSalesLength);
 	}
 
 	it('S1: a part-paid order contributes only the captured cash', async () => {
@@ -423,7 +424,7 @@ describe('sale facts start at completion (#4258)', () => {
 		expectFigures(row, '0.0000', { ...noSale, items_sold: '2', transaction_count: 1 });
 	});
 
-	it('S9: two completions here are one sale', async () => {
+	it('S9: two completions here count twice but contribute sale facts once', async () => {
 		const input = await seed();
 		const session = input.session.id;
 		const meta_data = [
@@ -432,7 +433,7 @@ describe('sale facts start at completion (#4258)', () => {
 		];
 		const orders = [{ uuid: 'reopened', payload: { ...goods, status: 'completed', meta_data } }];
 		const row = await writeClosure({ ...input, orders });
-		expectFigures(row, '1.0900', sold);
+		expectFigures(row, '1.0900', { ...sold, transaction_count: 2 }, 1);
 		expect(row.breakdowns.counted_sales).toEqual([{ order_uuid: 'reopened', count: 2 }]);
 	});
 
@@ -552,18 +553,20 @@ describe('sale facts start at completion (#4258)', () => {
 			},
 		];
 		const { breakdowns } = await writeClosure({ ...input, orders });
+		expect(breakdowns.transaction_count).toBe(4);
 		expect(breakdowns.counted_sales).toStrictEqual([
 			{ order_uuid: 'changed', count: 2, counted_facts: counted },
 			{ order_uuid: 'unchanged', count: 2 },
 		]);
 	});
 
-	it('counts a paid sale without history once and excludes a sale completed again elsewhere', async () => {
+	it('counts a paid sale without history once and keeps only the count of a sale completed again elsewhere', async () => {
 		const first = await seed();
 		const payload = { ...goods, status: 'completed' };
 		const meta_data = [payments(cash(first.session.id, '1.09'))];
 		const orders = [{ uuid: 'paid', payload: { ...payload, meta_data } }];
 		const paid = await writeClosure({ ...first, orders });
+		expect(paid.breakdowns.transaction_count).toBe(1);
 		expect(paid.breakdowns.counted_sales).toEqual([{ order_uuid: 'paid', count: 1 }]);
 
 		const second = await seed();
@@ -578,6 +581,8 @@ describe('sale facts start at completion (#4258)', () => {
 				},
 			],
 		});
+		expect(moved.breakdowns.transaction_count).toBe(1);
+		expect(moved.breakdowns.items_sold).toBe('0');
 		expect(moved.breakdowns.counted_sales).toEqual([]);
 	});
 
