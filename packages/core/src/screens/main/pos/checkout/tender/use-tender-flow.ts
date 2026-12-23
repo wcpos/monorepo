@@ -698,11 +698,12 @@ export function useTenderFlow(
 	/**
 	 * The ledger can change under an open tender: the session's recovery lands a void or a record
 	 * this tender did not send, or another till does. Its split follows, as after its own (no
-	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
-	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
-	 * share or pick the cashier entered is theirs: an outside landing re-plans only if the entry is
-	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166): still
-	 * mounted, and under the plan its split commands were made with.
+	 * toast: the cashier asked for nothing). The tender's own commands follow themselves (marked in
+	 * `landedHere`); a change landing while one runs is judged once it ends; a terminal leg's
+	 * capture is its service's. An amount, share or pick the cashier entered is theirs: an outside
+	 * landing re-plans only if the entry is untouched at the moment of the re-plan, after every
+	 * await (Codex, CodeRabbit on #4166): still mounted, and under the plan its split commands were
+	 * made with.
 	 */
 	const seenLive = React.useRef(liveRows);
 	const entryNow = React.useRef({ state, picked, mounted: true });
@@ -723,8 +724,8 @@ export function useTenderFlow(
 	}, []);
 	React.useEffect(() => {
 		const before = seenLive.current;
-		seenLive.current = liveRows;
 		if (before === liveRows || busyNow()) return;
+		seenLive.current = liveRows;
 		const elsewhere = (change: string, { id }: PaymentRow) =>
 			!landedHere.current.has(`${change} ${id}`);
 		const voided = before.filter(
@@ -759,7 +760,7 @@ export function useTenderFlow(
 				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
 			}
 		})();
-	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, untouchedEntry]);
+	}, [liveRows, rows, busy, busyNow, storeDB, order, dp, recordLedger, splitting, untouchedEntry]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(

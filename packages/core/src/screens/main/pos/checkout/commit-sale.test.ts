@@ -1,5 +1,6 @@
 import { withLedger } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
+import { pushRecord } from '@wcpos/query/mutations';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 
 import {
@@ -15,6 +16,7 @@ import {
 } from '../hooks/order-mutation-queue';
 import {
 	commitSale,
+	PRESS_REFRESH_TIMEOUT_MS,
 	type SaleAmounts,
 	type SaleCommitContext,
 	type SaleCommitRequest,
@@ -24,6 +26,10 @@ import {
 import { row } from './payments/device/fixtures.test-utils';
 import { readStoreCreditFacts } from './store-credit-facts';
 
+jest.mock('@wcpos/query/mutations', () => ({
+	...jest.requireActual('@wcpos/query/mutations'),
+	pushRecord: jest.fn(),
+}));
 jest.mock('./store-credit-facts', () => {
 	const actual = jest.requireActual('./store-credit-facts');
 	return { ...actual, readStoreCreditFacts: jest.fn(actual.readStoreCreditFacts) };
@@ -34,9 +40,14 @@ const readCatalog = jest.fn();
 const patchSession = jest.fn();
 let openSession: { id: string; incrementalPatch: typeof patchSession } | null;
 let payload: EngineRecord<'orders'>['payload'];
-const order = { uuid: 'order', getLatest: () => ({ payload }) } as EngineRecord<'orders'>;
+let local: { dirty?: boolean; pendingMutationIds?: string[] };
+const order = {
+	uuid: 'order',
+	getLatest: () => ({ payload, local }),
+} as unknown as EngineRecord<'orders'>;
+const readopt = jest.fn();
 const ctx: SaleCommitContext = {
-	runtime: {} as SaleCommitContext['runtime'],
+	runtime: { engine: { orderRevision: { readopt } } } as unknown as SaleCommitContext['runtime'],
 	storeCalculatedTypes: new Set<string>(),
 	actionCtx: createActionContext({
 		log: jest.fn(),
@@ -72,6 +83,8 @@ beforeEach(() => {
 		total: '10.00',
 		meta_data: withLedger([], [{ ...row, amount: '4.00', status: 'captured' }]),
 	};
+	local = { dirty: false, pendingMutationIds: [] };
+	readopt.mockResolvedValue(false);
 	openSession = { id: 'session', incrementalPatch: patchSession };
 	resolveSession.mockResolvedValue({ registerId: 'register', sessionId: 'session' });
 	readCatalog.mockResolvedValue({ manage_stock: true, stock_quantity: 1, backorders: 'no' });
@@ -493,5 +506,182 @@ it('the writer receives the lane, the id and the balance from the order as the s
 		orderId: 42,
 		balanceMinor: 700,
 		remainingMinor: 500,
+	});
+});
+
+// Observed live: a 5.00 card leg on a 15.00 sale was voided from outside the till; the open
+// checkout kept 10.00 due and a cashier Take of 10.00 went in against that stale plan.
+describe('an online press reads its order from the store first', () => {
+	const entry: SaleAmounts = {
+		kind: 'entry',
+		expectedBalanceMinor: 600,
+		amountMinor: 600,
+		tenderedMinor: 600,
+		captureMode: 'manual',
+		reachable: true,
+	};
+	const voided = () => withLedger([], [{ ...row, amount: '4.00', status: 'voided' }]);
+
+	it('a refresh that lands a void refuses the stale plan as a changed order; nothing is written', async () => {
+		readopt.mockImplementation(async () => {
+			payload = { ...payload, meta_data: voided() };
+			return true;
+		});
+		await expect(commitSale(ctx, { ...request, amounts: entry }, write)).resolves.toEqual({
+			deny: {
+				reasonKey: 'pos_checkout.order_changed_retry',
+				detail: { balanceMinor: 600, latestBalanceMinor: 1000 },
+			},
+		});
+		expect(readopt).toHaveBeenCalledWith(42);
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it('the whole balance is the store copy the refresh landed', async () => {
+		readopt.mockImplementation(async () => {
+			payload = { ...payload, meta_data: voided() };
+			return true;
+		});
+		await commitSale(ctx, request, write);
+		expect(write.mock.calls[0][0]).toMatchObject({ amountMinor: 1000, balanceMinor: 1000 });
+	});
+
+	it('an offline press never asks the store and never waits', async () => {
+		const offline = { ...entry, reachable: false };
+		await commitSale(ctx, { ...request, reachable: false, amounts: offline }, write);
+		await commitSale(ctx, { ...request, reachable: false }, write);
+		expect(readopt).not.toHaveBeenCalled();
+		expect(pushRecord).not.toHaveBeenCalled();
+		expect(write).toHaveBeenCalledTimes(2);
+	});
+
+	it('an order the store has not created is not read', async () => {
+		payload = { ...payload, id: undefined };
+		await commitSale(ctx, { ...request, amounts: entry }, write);
+		expect(readopt).not.toHaveBeenCalled();
+		expect(write).toHaveBeenCalledTimes(1);
+	});
+
+	it('retained captures are not read', async () => {
+		await commitSale(ctx, { ...request, amounts: { kind: 'retained-captures' } }, write);
+		expect(readopt).not.toHaveBeenCalled();
+	});
+
+	// The bound covers the read and the push it needs: the press never waits longer for either.
+	it.each([
+		['a read unanswered', () => readopt.mockReturnValue(new Promise(() => {}))],
+		['a push unanswered', () => jest.mocked(pushRecord).mockReturnValue(new Promise(() => {}))],
+	])(`%s after ${PRESS_REFRESH_TIMEOUT_MS} ms lets the press write as before`, async (_n, hang) => {
+		jest.useFakeTimers();
+		try {
+			hang();
+			local = { dirty: true };
+			const outcome = commitSale(ctx, { ...request, amounts: entry }, write);
+			await jest.advanceTimersByTimeAsync(PRESS_REFRESH_TIMEOUT_MS - 1);
+			expect(write).not.toHaveBeenCalled();
+			await jest.advanceTimersByTimeAsync(1);
+			await expect(outcome).resolves.not.toHaveProperty('deny');
+			expect(write).toHaveBeenCalledTimes(1);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('a read answered after the bound starts no push under the press', async () => {
+		jest.useFakeTimers();
+		try {
+			let answer!: (adopted: boolean) => void;
+			readopt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+			local = { dirty: true };
+			const outcome = commitSale(ctx, { ...request, amounts: entry }, write);
+			await jest.advanceTimersByTimeAsync(PRESS_REFRESH_TIMEOUT_MS);
+			await outcome;
+			answer(true);
+			await jest.advanceTimersByTimeAsync(0);
+			// The money command's own pre-flight pushes, as it did before this read.
+			expect(pushRecord).not.toHaveBeenCalled();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('a refresh that fails lets the press write as before', async () => {
+		readopt.mockRejectedValue(new Error('offline'));
+		await expect(
+			commitSale(ctx, { ...request, amounts: entry }, write)
+		).resolves.not.toHaveProperty('deny');
+		expect(write).toHaveBeenCalledTimes(1);
+	});
+
+	it('unsent changes, which the pull cannot apply over, are pushed before the balance is read', async () => {
+		local = { dirty: true, pendingMutationIds: ['m1'] };
+		jest.mocked(pushRecord).mockImplementation(async () => {
+			// The push's answer is the store's document, with the void it holds.
+			local = { dirty: false, pendingMutationIds: [] };
+			payload = { ...payload, meta_data: voided() };
+			return order as never;
+		});
+		await expect(commitSale(ctx, { ...request, amounts: entry }, write)).resolves.toMatchObject({
+			deny: { reasonKey: 'pos_checkout.order_changed_retry' },
+		});
+		expect(pushRecord).toHaveBeenCalledWith(ctx.runtime, order);
+		expect(readopt.mock.invocationCallOrder[0]).toBeLessThan(
+			jest.mocked(pushRecord).mock.invocationCallOrder[0]
+		);
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it('a push that fails lets the press go on to its own pre-flight', async () => {
+		local = { dirty: true };
+		jest.mocked(pushRecord).mockRejectedValue(new Error('push failed'));
+		await commitSale(ctx, { ...request, amounts: entry }, write);
+		expect(write).toHaveBeenCalledTimes(1);
+	});
+
+	it('held open-cart changes the refresh retired against a paid order are not pushed', async () => {
+		// The settled-sale discarder (order-pull-guard.ts) retires the held rows, then the paid
+		// document is adopted: no local work is left to push over it.
+		payload = { ...payload, status: 'pos-open' };
+		local = { dirty: true, pendingMutationIds: ['held'] };
+		readopt.mockImplementation(async () => {
+			local = { dirty: false, pendingMutationIds: [] };
+			payload = {
+				...payload,
+				status: 'completed',
+				date_paid_gmt: '2026-12-23T10:00:00',
+				meta_data: withLedger([], [{ ...row, amount: '10.00', status: 'captured' }]),
+			};
+			return true;
+		});
+		await expect(commitSale(ctx, { ...request, amounts: entry }, write)).resolves.toEqual({
+			deny: {
+				reasonKey: 'pos_checkout.order_changed_retry',
+				detail: { balanceMinor: 600, latestBalanceMinor: 0 },
+			},
+		});
+		expect(pushRecord).not.toHaveBeenCalled();
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['an entry', { amounts: entry }],
+		['a whole-balance press', {}],
+	])('%s on a clean copy adds exactly one request', async (_name, changes) => {
+		await commitSale(ctx, { ...request, ...changes }, write);
+		expect(readopt).toHaveBeenCalledTimes(1);
+		expect(pushRecord).not.toHaveBeenCalled();
+		expect(write).toHaveBeenCalledTimes(1);
+	});
+
+	it('the refresh runs inside the order slot, after a queued edit', async () => {
+		let release!: () => void;
+		const edit = enqueueOrderMutation(order.uuid, () => new Promise<void>((r) => (release = r)));
+		const outcome = commitSale(ctx, { ...request, amounts: entry }, write);
+		await Promise.resolve();
+		expect(readopt).not.toHaveBeenCalled();
+		release();
+		await edit;
+		await outcome;
+		expect(readopt).toHaveBeenCalledTimes(1);
 	});
 });

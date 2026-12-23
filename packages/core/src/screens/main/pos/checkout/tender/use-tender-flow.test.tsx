@@ -211,8 +211,15 @@ let mockUseRealCompletion = false;
 const mockSetCurrentOrderID = jest.fn();
 const mockRequire = jest.fn();
 const mockAdjustStock = jest.fn();
+// A press's refresh (commit-sale.ts): the store's copy is already the resident's unless a test lands one.
+const mockReadopt = jest.fn(async (_id: number) => false);
 const mockRuntime = {
-	engine: { require: mockRequire, db$: () => () => {}, events: () => () => {} },
+	engine: {
+		require: mockRequire,
+		db$: () => () => {},
+		events: () => () => {},
+		orderRevision: { readopt: (id: number) => mockReadopt(id) },
+	},
 };
 let mockAutoShowReceipt = true;
 let mockAutoPrintReceipt = false;
@@ -2610,6 +2617,58 @@ describe('useTenderFlow', () => {
 			await act(async () => release(new Set()));
 			expect(result.current.balanceMinor).toBe(1800);
 			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		// Observed live: a leg voided outside the till left the open checkout's plan stale, and a Take
+		// went in against it. The press's refresh lands the void inside the slot, while busy.
+		const pressOverRefreshedVoid = async (typed?: number) => {
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			if (typed !== undefined)
+				act(() => hook.result.current.commands.dispatch({ type: 'set-entry', minor: typed }));
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				hook.rerender();
+			});
+			expect(hook.result.current.busy).toBe(true);
+			await act(async () => {
+				release();
+				await taking;
+			});
+			expect(mockReadopt).toHaveBeenCalledWith(42);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(mockActionLog).toHaveBeenCalledWith(
+				'warn',
+				'pos_checkout.order_changed_retry',
+				expect.objectContaining({
+					showToast: true,
+					context: expect.objectContaining({ balanceMinor: 900, latestBalanceMinor: 1800 }),
+				})
+			);
+			expect(hook.result.current.busy).toBe(false);
+			return hook.result;
+		};
+
+		it('a void the press refresh lands is refused as a changed order, then re-plans the entry', async () => {
+			const result = await pressOverRefreshedVoid();
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		it('a void the press refresh lands leaves an amount the cashier typed alone', async () => {
+			const result = await pressOverRefreshedVoid(500);
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(500);
 		});
 
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
