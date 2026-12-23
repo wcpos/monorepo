@@ -4,7 +4,7 @@
 
 import { derive } from './derive';
 import { readLedger, withLedger } from './ledger';
-import { readOrderPayments, takenLegs } from './order-payments';
+import { hasOfflineCashLeg, readOrderPayments, takenLegs } from './order-payments';
 
 import type { PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -164,5 +164,23 @@ describe('takenLegs', () => {
 		expect(takenLegs(readLedger(meta_data))).toEqual(
 			readOrderPayments({ total: '10.00', meta_data }).taken
 		);
+	});
+});
+
+describe('hasOfflineCashLeg', () => {
+	const offline = row({ id: 'cash', recorded_offline: true });
+	const has = (rows: PaymentRow[]) => hasOfflineCashLeg(withLedger([], rows));
+
+	it('is cash captured while the store could not hear it', () => {
+		expect(has([offline])).toBe(true);
+		expect(hasOfflineCashLeg([])).toBe(false);
+		expect(has([row()])).toBe(false);
+	});
+
+	it('is never a voided or reversed leg, nor an offline device authorization', () => {
+		expect(has([{ ...offline, status: 'voided' }])).toBe(false);
+		expect(has([offline, row({ id: 'minus', amount: '-10.00', reverses: 'cash' })])).toBe(false);
+		const authorization = { ...offline, capture_mode: 'device', status: 'authorized' } as const;
+		expect(has([authorization])).toBe(false);
 	});
 });

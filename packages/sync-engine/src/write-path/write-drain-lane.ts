@@ -58,6 +58,7 @@ import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
 import { scopeBoundFailureStreak } from '../failure-streak';
 import { deadLetterOutcomesForTick } from './dead-letter-outcome';
+import { claimOfflineCoupons } from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
 
@@ -139,6 +140,28 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 		{ serverLinesComplete: true }
 	);
 	return grafted === payload ? mutation : { ...mutation, payload: grafted };
+}
+
+/**
+ * The offline coupon claim, decided as a never-sent order row is about to go: the queued Pay save
+ * is frozen before the cash press, so the claim cannot be stored on it. Before the identity graft,
+ * so a line the row named without an id is still recognisable; a row sent before is never
+ * prepared again (POS-2PN), so a retry is byte-identical, claim or not.
+ */
+async function withOfflineCouponClaim<T extends QueuedMutation>(
+	database: RxDatabase,
+	mutation: T,
+	cashTakenOffline: WriteDrainLaneDeps['cashTakenOffline']
+): Promise<T> {
+	if (!cashTakenOffline || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
+		return mutation;
+	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
+	const order = (resident?.toJSON() as { payload?: unknown } | undefined)?.payload;
+	if (typeof order !== 'object' || order === null || !cashTakenOffline(order as never))
+		return mutation;
+	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
+	const claimed = claimOfflineCoupons(payload);
+	return claimed === payload ? mutation : { ...mutation, payload: claimed };
 }
 
 /**
@@ -325,6 +348,8 @@ export type WriteDrainLaneDeps = {
 	diagnostics: SyncObserver;
 	/** Read the store's declared coupon types at the order ack. */
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
+	/** Whether the resident order's ledger holds cash recorded offline (`offline-coupon-claim.ts`). */
+	cashTakenOffline?: (order: Record<string, unknown>) => boolean;
 	onActivityChange?: (collection: SyncCollectionName, delta: 1 | -1) => void;
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent) => void;
 	/** Restore server truth for a refused catalogue change (#1082): Store health's discard. */
@@ -601,7 +626,11 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 								}));
 								return revision;
 							},
-							prepareOutbound: (mutation) => withGraftedLineIdentity(database, mutation),
+							prepareOutbound: async (mutation) =>
+								withGraftedLineIdentity(
+									database,
+									await withOfflineCouponClaim(database, mutation, deps.cashTakenOffline)
+								),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);
 								const outbound =
