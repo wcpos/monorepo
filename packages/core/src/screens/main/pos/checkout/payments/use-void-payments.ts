@@ -10,6 +10,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useRestHttpClient } from '../../../hooks/use-rest-http-client';
+import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { sweepDeadRounding } from './rounding-sweep';
 import { voidPayments } from './void-payments';
 
@@ -61,8 +62,11 @@ export function useVoidPayments(): (
 			);
 			// Reversing a cash leg reverses its rounding: the one sweep after every settle. The store
 			// has already answered for the legs, so a failed drop must not read as a failed void, which
-			// would hide the legs it did void; the next settle's sweep finishes it.
-			await sweepDeadRounding(storeDB, order, dp, enqueue).catch((error: unknown) =>
+			// would hide the legs it did void; the next settle's sweep finishes it. Swept in the order's
+			// slot, as the tender flow's sweep is (#4166): a sale committing there keeps the fee it wrote.
+			await enqueueOrderMutation(order.uuid, () =>
+				sweepDeadRounding(storeDB, order, dp, enqueue)
+			).catch((error: unknown) =>
 				logger.warn('Rounding fee not removed after the void; the next void removes it', {
 					context: {
 						orderId: payload.id ?? null,
