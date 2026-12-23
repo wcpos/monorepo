@@ -232,6 +232,29 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 		expect(events.some((event) => event.type === 'queue.write.conflict-transition')).toBe(false);
 	});
 
+	it('hands the policy the 409 document, and a refusal parks it without a re-push', async () => {
+		const { queue, server, push } = await harness(mut());
+		const current = { id: 900, status: 'completed' };
+		server.script(() => ({ kind: 'conflict', current, currentRevision: 'sha256:server-moved' }));
+		const autoRecoverConflict = vi.fn(
+			(_mutation: RecordMutation, doc: Record<string, unknown> | null) =>
+				doc?.status !== 'completed'
+		);
+
+		const result = await drainMutationQueue({ queue, push, autoRecoverConflict });
+
+		expect(autoRecoverConflict).toHaveBeenCalledWith(
+			expect.objectContaining({ mutationId: 'm1' }),
+			current
+		);
+		expect(server.received).toHaveLength(1);
+		expect(result.conflicts).toHaveLength(1);
+		expect((await queue.all())[0]).toMatchObject({
+			status: 'conflicted',
+			conflictDocument: current,
+		});
+	});
+
 	it('parks conflicted on the SECOND consecutive conflict, carrying the fresher server truth', async () => {
 		const { queue, server, events, push } = await harness(mut());
 		server.seed('order-A', { id: 900, revision: 'sha256:server-moved', collection: 'orders' });

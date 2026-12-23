@@ -53,6 +53,7 @@ import {
 import { compareOrderMoneyAtAck, type StoreCalculatedCouponLine } from './store-calculated-coupons';
 import { rejectionSuggestsServerRecord } from './conflict-resolution';
 import { isOpenCartHoldCandidate, OPEN_CART_ORDER_STATUS } from './open-cart-hold';
+import { conflictRepushReopensClosedOrder } from './order-pull-guard';
 import { tillAggregateFor } from './order-till-aggregate';
 import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
@@ -551,8 +552,11 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							// Orders only: an open cart is single-writer in practice (the till
 							// owns it, the write plane is leader-serialized), so a 409 on it is
 							// server-side bookkeeping churn — not a competing edit. Every other
-							// collection keeps parking on the first conflict.
-							autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
+							// collection keeps parking on the first conflict, and so does an order
+							// row whose re-push would reopen what the store closed meanwhile.
+							autoRecoverConflict: (mutation, current) =>
+								mutation.collectionName === 'orders' &&
+								!conflictRepushReopensClosedOrder(mutation, current),
 							reconcileConflict: async (mutation, current) => {
 								const facet = writeFacetFor(mutation.collectionName);
 								if (!facet?.graftAckIdentity || mutation.operation === 'delete') return;

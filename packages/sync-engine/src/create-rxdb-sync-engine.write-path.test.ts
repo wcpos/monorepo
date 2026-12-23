@@ -2894,6 +2894,70 @@ describe('write() + sync("write-drain") through the public handle', () => {
 		}
 	});
 
+	// Observed 2026-12-23: the one re-push sent a stale `pos-open` over an order the store had
+	// closed, and the server took it as a reopen. The cashier's Re-open still recovers from churn.
+	it.each([
+		{
+			label: 'parks a reopen the store settled meanwhile, without a re-push',
+			current: { id: 42, status: 'completed', date_paid_gmt: '2026-12-23T04:48:30' },
+			pushes: 1,
+		},
+		{
+			label: 'still re-pushes a reopen of an order the store still holds unpaid',
+			current: { id: 42, status: 'cancelled' },
+			pushes: 2,
+		},
+	])('$label', async ({ current, pushes }) => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		const sent: unknown[] = [];
+		const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+			if (!url.includes('/push/')) return server.fetch(url, init as never);
+			sent.push(url);
+			return sent.length === 1
+				? Response.json({ current, currentRevision: 'sha256:server-r2' }, { status: 409 })
+				: server.fetch(url, init as never);
+		};
+		const engine = engineWith({ fetch });
+		const events: EngineEvent[] = [];
+		engine.events((event) => events.push(event));
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'cancelled',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'pos-open' },
+				explicit: true,
+			});
+			await engine.sync('write-drain');
+
+			expect(sent).toHaveLength(pushes);
+			const outcome = events.find(
+				(event) =>
+					'mutationId' in event &&
+					event.mutationId === receipt.mutationId &&
+					['write-acknowledged', 'write-conflict', 'write-rejected'].includes(event.type)
+			);
+			if (pushes === 1) {
+				expect(outcome?.type).toBe('write-conflict');
+				expect(await queueRows(engine)).toEqual([
+					expect.objectContaining({ status: 'conflicted', conflictDocument: current }),
+				]);
+			} else {
+				expect(outcome?.type).toBe('write-acknowledged');
+				expect(await queueRows(engine)).toEqual([]);
+			}
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('starts a fresh push streak after a parked conflict is retried on the server base', async () => {
 		const server = createFakeWriteServer();
 		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });

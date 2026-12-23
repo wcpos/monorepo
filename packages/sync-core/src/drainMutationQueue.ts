@@ -474,8 +474,14 @@ export async function drainMutationQueue(input: {
 	 * parks the row with the fresher server truth, byte-for-byte the pre-#1204
 	 * behaviour. The recovery is bounded per attempt-pair, so a record the server
 	 * conflicts every time still parks on its first drain rather than looping.
+	 *
+	 * `current` is the 409's server document (null when the 409 carried none), so
+	 * the host can refuse a re-push the store's copy proves is not churn.
 	 */
-	autoRecoverConflict?: (mutation: RecordMutation) => boolean;
+	autoRecoverConflict?: (
+		mutation: RecordMutation,
+		current: Record<string, unknown> | null
+	) => boolean;
 	/** Reconcile server line identity before the automatic retry, without adopting values. */
 	reconcileConflict?: (mutation: RecordMutation, current: Record<string, unknown>) => Promise<void>;
 }): Promise<DrainResult> {
@@ -1112,7 +1118,10 @@ export async function drainMutationQueue(input: {
 			const serverRevision = result.conflict?.currentRevision ?? result.currentRevision;
 			const serverDocument = result.conflict?.current;
 			let recovered = false;
-			if (serverRevision && input.autoRecoverConflict?.(draining) === true) {
+			if (
+				serverRevision &&
+				input.autoRecoverConflict?.(draining, serverDocument ?? null) === true
+			) {
 				const reanchored = { ...draining, baseRevision: serverRevision };
 				// A re-anchored push that throws settles exactly as a first attempt
 				// would (a 428 is owed one refresh per push it re-anchors), never
