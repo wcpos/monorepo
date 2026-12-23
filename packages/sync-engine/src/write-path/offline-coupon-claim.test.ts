@@ -18,8 +18,11 @@ const ORDER = '81111111-1111-4111-8111-111111111111';
 const LINE = '82222222-2222-4222-8222-222222222222';
 const UUID_KEY = '_woocommerce_pos_uuid';
 const CLAIM = { key: REFUSED_COUPON_CLAIM_KEY, value: true };
-/** The host's ledger read is order-math's `hasOfflineCashLeg`; the engine only sees its answer. */
-const OFFLINE_CASH = '_test_offline_cash';
+/**
+ * The host's ledger read is order-math's `hasOfflineCashLeg`; the engine only sees its answer. The
+ * stub keys on the ledger's own meta key, which a whole-order answer replaces with the store's.
+ */
+const OFFLINE_CASH = '_wcpos_payments';
 const cashTakenOffline = (order: Record<string, unknown>) =>
 	(order.meta_data as { key?: string }[]).some((entry) => entry.key === OFFLINE_CASH);
 
@@ -122,9 +125,12 @@ function payOffline(engine: RxdbSyncEngine, coupons: object[], explicit = true) 
 
 describe('claimOfflineCoupons', () => {
 	it('claims a live line without a server id and keeps its uuid, discount and discount_tax', () => {
-		expect(claimOfflineCoupons({ coupon_lines: [coupon()] }).coupon_lines).toEqual([
-			{ ...coupon(), meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] },
-		]);
+		expect(claimOfflineCoupons({ coupon_lines: [coupon()] })).toEqual({
+			payload: {
+				coupon_lines: [{ ...coupon(), meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] }],
+			},
+			uuids: [LINE],
+		});
 	});
 
 	it('leaves a line the store accepted, a removal and a claimed line as they are', () => {
@@ -135,9 +141,11 @@ describe('claimOfflineCoupons', () => {
 				coupon({ meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] }),
 			],
 		};
-		expect(claimOfflineCoupons(payload)).toBe(payload);
+		expect(claimOfflineCoupons(payload).payload).toBe(payload);
 		const none = { line_items: lineItems };
-		expect(claimOfflineCoupons(none)).toBe(none);
+		expect(claimOfflineCoupons(none).payload).toBe(none);
+		const other = { coupon_lines: [coupon()] };
+		expect(claimOfflineCoupons(other, new Set(['another-line'])).payload).toBe(other);
 	});
 });
 
@@ -203,6 +211,32 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 		}
 	});
 
+	it("keeps the claim on a later row after a whole-order answer replaced the ledger with the store's", async () => {
+		const { engine, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				const response = await server.fetch(url, init as never);
+				if (!url.includes('/push/') || !response.ok) return response;
+				const body = (await response.json()) as { document: Record<string, unknown> };
+				// The store has the order, not the deferred payment: its ledger holds no cash yet.
+				const whole = { total: '9.90', currency: 'USD', status: 'pending', date_paid: null };
+				const document = { ...body.document, ...whole, payment_method: '' };
+				return Response.json({ ...body, document }, { status: response.status });
+			},
+		});
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			// The deferred record's pre-flight: pending order work is pushed first, behind Pay.
+			await payOffline(engine, [coupon()]);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('POS-2PN: a row sent once before the cash press is re-sent byte-identical, unclaimed', async () => {
 		let pushes = 0;
 		const { engine, connectivity, clock, updates } = await setup({
@@ -229,7 +263,7 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 
 describe("the store's answer to a claim", () => {
 	const pushed = {
-		...claimOfflineCoupons({ id: 42, line_items: lineItems, coupon_lines: [coupon()] }),
+		...claimOfflineCoupons({ id: 42, line_items: lineItems, coupon_lines: [coupon()] }).payload,
 		total: '9.90',
 		discount_total: '1.00',
 		discount_tax: '0.10',
@@ -264,7 +298,7 @@ describe("the store's answer to a claim", () => {
 		expect(check(acked)).toEqual({ kind: 'clean' });
 		const adopted = preserveEquivalentLocalPrecision(pushed, acked);
 		expect(adopted).toMatchObject({ total: '9.90', discount_total: '1.00', discount_tax: '0.10' });
-		expect(claimOfflineCoupons(adopted)).toBe(adopted);
+		expect(claimOfflineCoupons(adopted).payload).toBe(adopted);
 	});
 
 	it('a coupon the store accepts is clean, echoed claim or not, and is never re-claimed', () => {
@@ -280,7 +314,7 @@ describe("the store's answer to a claim", () => {
 				meta_data: meta,
 			});
 			expect(check(acked)).toEqual({ kind: 'clean' });
-			expect(claimOfflineCoupons(acked)).toBe(acked);
+			expect(claimOfflineCoupons(acked).payload).toBe(acked);
 		}
 	});
 });
