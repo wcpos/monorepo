@@ -566,6 +566,11 @@ describe('calculateLineItemRefunds: an order part-paid by stored value', () => {
 		expect(refund(two, { maxRefundable: 25 })).toEqual(covered('50.00', ['30.00', '20.00']));
 	});
 
+	it('no money left to refund: the lines are not covered', () => {
+		const result = refund(two, { storedValue: '50.00', maxRefundable: 0 });
+		expect(result).toEqual(covered('50.00', ['30.00', '20.00']));
+	});
+
 	it('row 17: the last units of a line return what is left of the money', () => {
 		const earlier = { id: 81, quantity: -1, total: '-3.33', taxes: [] };
 		const units = {
