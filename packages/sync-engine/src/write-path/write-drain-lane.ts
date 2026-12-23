@@ -554,9 +554,10 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							// server-side bookkeeping churn — not a competing edit. Every other
 							// collection keeps parking on the first conflict, and so does an order
 							// row whose re-push would reopen what the store closed meanwhile.
-							autoRecoverConflict: (mutation, current) =>
+							autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
+							refuseConflictRetry: (mutation, current) =>
 								mutation.collectionName === 'orders' &&
-								!conflictRepushReopensClosedOrder(mutation, current),
+								conflictRepushReopensClosedOrder(mutation, current),
 							reconcileConflict: async (mutation, current) => {
 								const facet = writeFacetFor(mutation.collectionName);
 								if (!facet?.graftAckIdentity || mutation.operation === 'delete') return;

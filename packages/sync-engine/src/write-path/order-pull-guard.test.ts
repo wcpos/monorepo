@@ -390,8 +390,9 @@ describe('order conflict re-push — never over an order the store closed', () =
 					resolveEndpoint: pushEndpointResolver('https://example.test/wp-json/wcpos/v2'),
 					fetcher: server.fetch,
 				}),
-			autoRecoverConflict: (mutation, doc) =>
-				mutation.collectionName === 'orders' && !conflictRepushReopensClosedOrder(mutation, doc),
+			autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
+			refuseConflictRetry: (mutation, doc) =>
+				mutation.collectionName === 'orders' && conflictRepushReopensClosedOrder(mutation, doc),
 		});
 
 		expect(server.received).toHaveLength(pushes);

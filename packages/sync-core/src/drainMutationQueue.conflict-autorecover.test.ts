@@ -232,28 +232,43 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 		expect(events.some((event) => event.type === 'queue.write.conflict-transition')).toBe(false);
 	});
 
-	it('hands the policy the 409 document, and a refusal parks it without a re-push', async () => {
-		const { queue, server, push } = await harness(mut());
-		const current = { id: 900, status: 'completed' };
-		server.script(() => ({ kind: 'conflict', current, currentRevision: 'sha256:server-moved' }));
-		const autoRecoverConflict = vi.fn(
-			(_mutation: RecordMutation, doc: Record<string, unknown> | null) =>
-				doc?.status !== 'completed'
-		);
+	// A pushed-before row whose resident moved on (a payment answer stamped it) would otherwise
+	// take the POS-2PN re-stamp instead, and land on the store's current revision all the same.
+	it.each([
+		{ label: 'the #1204 re-push', row: mut(), autoRecoverConflict: (): boolean => true },
+		{
+			label: 'the pushed-before re-stamp',
+			row: { ...mut(), attempts: 1 },
+			autoRecoverConflict: (): boolean => false,
+		},
+	])(
+		'a refused retry parks on the first 409, without $label',
+		async ({ row, autoRecoverConflict }) => {
+			const { queue, server, push } = await harness(row);
+			const current = { id: 900, status: 'completed' };
+			server.script(() => ({ kind: 'conflict', current, currentRevision: 'sha256:server-moved' }));
+			const refuseConflictRetry = vi.fn(() => true);
 
-		const result = await drainMutationQueue({ queue, push, autoRecoverConflict });
+			const result = await drainMutationQueue({
+				queue,
+				push,
+				autoRecoverConflict,
+				refuseConflictRetry,
+				currentRevision: async () => 'sha256:resident-moved',
+			});
 
-		expect(autoRecoverConflict).toHaveBeenCalledWith(
-			expect.objectContaining({ mutationId: 'm1' }),
-			current
-		);
-		expect(server.received).toHaveLength(1);
-		expect(result.conflicts).toHaveLength(1);
-		expect((await queue.all())[0]).toMatchObject({
-			status: 'conflicted',
-			conflictDocument: current,
-		});
-	});
+			expect(refuseConflictRetry).toHaveBeenCalledWith(
+				expect.objectContaining({ mutationId: 'm1' }),
+				current
+			);
+			expect(server.received).toHaveLength(1);
+			expect(result.conflicts).toHaveLength(1);
+			expect((await queue.all())[0]).toMatchObject({
+				status: 'conflicted',
+				conflictDocument: current,
+			});
+		}
+	);
 
 	it('parks conflicted on the SECOND consecutive conflict, carrying the fresher server truth', async () => {
 		const { queue, server, events, push } = await harness(mut());
