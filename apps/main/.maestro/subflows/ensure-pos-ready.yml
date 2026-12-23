@@ -233,10 +233,14 @@ appId: com.wcpos.main.dev
             visible:
               id: "register-picker-row-.*"
           commands:
-            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking the suite register')}"
+            # Each device sells on its own register, created by e2e-native-seed.mjs, so
+            # the web suite's cleanup cannot close it under a flow (#4316). No fallback:
+            # without its row the tap fails. No DEVICE_CLASS (a local run) means phone.
+            - evalScript: "${output.laneRegister = typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'tablet' ? (maestro.platform === 'ios' ? 'E2E iPad' : 'E2E Android tablet') : (maestro.platform === 'ios' ? 'E2E iPhone' : 'E2E Android phone')}"
+            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking ' + output.laneRegister)}"
             - tapOn:
                 id: "register-picker-row-.*"
-                text: "Register, .*"
+                text: "${output.laneRegister}, .*"
             - extendedWaitUntil:
                 notVisible:
                   id: "register-picker-row-.*"
