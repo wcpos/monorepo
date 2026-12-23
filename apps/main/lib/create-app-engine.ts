@@ -32,7 +32,7 @@ import { forceFreeDatabaseRegistration } from '@wcpos/database/plugins/rx-databa
 import { markStorageTerminallyFailed } from '@wcpos/database/plugins/wrapped-error-handler-storage';
 import { reportNetworkResponse } from '@wcpos/hooks';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
-import { hasOfflineManualLeg } from '@wcpos/order-math';
+import { readOfflineManualLeg } from '@wcpos/order-math';
 import {
 	composeObservers,
 	DRAINABLE_SCOPE_DATABASE_GENERATION,
@@ -671,7 +671,7 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 			hostVisible: hostIsVisible,
 			pullsPaused: getPullsPaused,
 			storeCalculatedCouponTypes: getStoreCalculatedCouponTypes,
-			cashTakenOffline: (order) => hasOfflineManualLeg(order.meta_data as never),
+			offlineManualLeg: (order) => readOfflineManualLeg(order.meta_data as never),
 			onHostVisibilityChange,
 			diagnostics: composeObservers(
 				appMetricsObserver,

@@ -4,7 +4,7 @@
 
 import { derive } from './derive';
 import { readLedger, withLedger } from './ledger';
-import { hasOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
+import { readOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
 
 import type { PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -167,20 +167,27 @@ describe('takenLegs', () => {
 	});
 });
 
-describe('hasOfflineManualLeg', () => {
+describe('readOfflineManualLeg', () => {
 	const offline = row({ id: 'cash', recorded_offline: true });
-	const has = (rows: PaymentRow[]) => hasOfflineManualLeg(withLedger([], rows));
+	const read = (rows: PaymentRow[]) => readOfflineManualLeg(withLedger([], rows));
 
-	it('is cash captured while the store could not hear it', () => {
-		expect(has([offline])).toBe(true);
-		expect(hasOfflineManualLeg([])).toBe(false);
-		expect(has([row()])).toBe(false);
+	it('is taken while manual money captured offline stands', () => {
+		expect(read([offline])).toBe('taken');
+		expect(read([row({ id: 'cheque', kind: 'other', recorded_offline: true })])).toBe('taken');
 	});
 
-	it('is never a voided or reversed leg, nor an offline device authorization', () => {
-		expect(has([{ ...offline, status: 'voided' }])).toBe(false);
-		expect(has([offline, row({ id: 'minus', amount: '-10.00', reverses: 'cash' })])).toBe(false);
+	it('is revoked once every offline manual leg is voided, refused or reversed', () => {
+		expect(read([{ ...offline, status: 'voided' }])).toBe('revoked');
+		expect(read([{ ...offline, status: 'failed' }])).toBe('revoked');
+		expect(read([offline, row({ id: 'minus', amount: '-10.00', reverses: 'cash' })])).toBe(
+			'revoked'
+		);
+	});
+
+	it('is none without offline manual money', () => {
+		expect(readOfflineManualLeg([])).toBeNull();
+		expect(read([row()])).toBeNull();
 		const authorization = { ...offline, capture_mode: 'device', status: 'authorized' } as const;
-		expect(has([authorization])).toBe(false);
+		expect(read([authorization])).toBeNull();
 	});
 });

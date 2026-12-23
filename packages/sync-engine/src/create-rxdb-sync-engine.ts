@@ -301,8 +301,8 @@ export type RxdbSyncEnginePorts = {
 	pullsPaused?: () => boolean;
 	/** The coupon types the store declares `calc:"store"`, or null while unknown. Read at each order ack. */
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
-	/** Whether an order's payment ledger holds cash recorded offline: the drain's offline coupon claim. */
-	cashTakenOffline?: (order: Record<string, unknown>) => boolean;
+	/** An order's offline manual money, from its payment ledger: the drain's offline coupon claim. */
+	offlineManualLeg?: (order: Record<string, unknown>) => 'taken' | 'revoked' | null;
 	/**
 	 * The host's authored default product sort (initial-settings), for the work
 	 * the engine does BEFORE any grid declares a window: the boot browse-window
@@ -1667,7 +1667,7 @@ export function createRxdbSyncEngine(
 		now: nowMs,
 		diagnostics,
 		storeCalculatedCouponTypes: ports.storeCalculatedCouponTypes,
-		cashTakenOffline: ports.cashTakenOffline,
+		offlineManualLeg: ports.offlineManualLeg,
 		onStatusChanged: scheduleStatusChange,
 		connectivity: () => {
 			try {

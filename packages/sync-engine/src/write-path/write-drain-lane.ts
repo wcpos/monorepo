@@ -58,7 +58,11 @@ import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
 import { scopeBoundFailureStreak } from '../failure-streak';
 import { deadLetterOutcomesForTick } from './dead-letter-outcome';
-import { claimedCouponUuids, claimOfflineCoupons } from './offline-coupon-claim';
+import {
+	claimedCouponUuids,
+	claimOfflineCoupons,
+	type OfflineManualLeg,
+} from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
 
@@ -145,31 +149,33 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 /**
  * The offline coupon claim, decided as a never-sent order row is about to go: the queued Pay save
  * is frozen before the cash press, so the claim cannot be stored on it. While the resident's
- * ledger holds offline cash, its own id-less coupon lines are stamped (resident only, never
- * queued): that proof outlives the store's whole-order answer, which replaces the ledger before
- * the deferred payment lands, and an app restart. A row's id-less line is claimed on the ledger,
- * or when the resident's line with its uuid carries the claim. Before the identity graft, so a line
- * the row named without an id is still recognisable; a row sent before is never prepared again
+ * ledger holds offline manual money, its own id-less coupon lines are stamped (resident only,
+ * never queued): that proof outlives the store's whole-order answer, which replaces the ledger
+ * before the deferred payment lands, and an app restart. A voided, reversed or refused leg takes the
+ * stamp off. A row's id-less line is claimed on the ledger, or when the resident's line with its
+ * uuid carries the claim; a removed line never carries it. Before the identity graft, so a line the
+ * row named without an id is still recognisable; a row sent before is never prepared again
  * (POS-2PN), so a retry is byte-identical, claim or not.
  */
 async function withOfflineCouponClaim<T extends QueuedMutation>(
 	database: RxDatabase,
 	mutation: T,
-	cashTakenOffline: WriteDrainLaneDeps['cashTakenOffline']
+	offlineManualLeg: WriteDrainLaneDeps['offlineManualLeg']
 ): Promise<T> {
-	if (!cashTakenOffline || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
+	if (!offlineManualLeg || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
 		return mutation;
 	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
 	const order = (resident?.toJSON() as { payload?: Record<string, unknown> } | undefined)?.payload;
 	if (!resident || typeof order !== 'object' || order === null) return mutation;
-	const proven = cashTakenOffline(order);
-	if (proven && claimOfflineCoupons(order) !== order)
+	const leg = offlineManualLeg(order);
+	const stamp = leg === 'taken' ? 'all' : 'none';
+	if (leg !== null && claimOfflineCoupons(order, stamp) !== order)
 		await resident.incrementalModify((data: Record<string, unknown>) => ({
 			...data,
-			payload: claimOfflineCoupons((data.payload ?? {}) as Record<string, unknown>),
+			payload: claimOfflineCoupons((data.payload ?? {}) as Record<string, unknown>, stamp),
 		}));
 	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
-	const next = claimOfflineCoupons(payload, proven ? undefined : claimedCouponUuids(order));
+	const next = claimOfflineCoupons(payload, leg === null ? claimedCouponUuids(order) : stamp);
 	return next === payload ? mutation : { ...mutation, payload: next };
 }
 
@@ -357,8 +363,8 @@ export type WriteDrainLaneDeps = {
 	diagnostics: SyncObserver;
 	/** Read the store's declared coupon types at the order ack. */
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
-	/** Whether the resident order's ledger holds cash recorded offline (`offline-coupon-claim.ts`). */
-	cashTakenOffline?: (order: Record<string, unknown>) => boolean;
+	/** The resident order's offline manual money, read from its ledger (`offline-coupon-claim.ts`). */
+	offlineManualLeg?: (order: Record<string, unknown>) => OfflineManualLeg;
 	onActivityChange?: (collection: SyncCollectionName, delta: 1 | -1) => void;
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent) => void;
 	/** Restore server truth for a refused catalogue change (#1082): Store health's discard. */
@@ -638,7 +644,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							prepareOutbound: async (mutation) =>
 								withGraftedLineIdentity(
 									database,
-									await withOfflineCouponClaim(database, mutation, deps.cashTakenOffline)
+									await withOfflineCouponClaim(database, mutation, deps.offlineManualLeg)
 								),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);
