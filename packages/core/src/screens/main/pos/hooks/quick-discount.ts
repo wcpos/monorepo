@@ -87,6 +87,16 @@ export function quickDiscountLabel(
 		: t('pos_cart.discount');
 }
 
+/** Store-written (woocommerce-pos `Refused_Coupon`): the coupon it refused, recorded as this manual discount. */
+export const REFUSED_COUPON_META_KEY = '_wcpos_refused_coupon';
+
+/** The code of the coupon the store refused for this row; null when it refused none. */
+export function readRefusedCouponCode(line: IntentLine): string | null {
+	const value = line.meta_data?.find((meta) => meta.key === REFUSED_COUPON_META_KEY)?.value;
+	const code = value && typeof value === 'object' ? (value as { code?: unknown }).code : null;
+	return typeof code === 'string' && code !== '' ? code : null;
+}
+
 /** A minimal number formatter for contexts without the store hooks (receipt builder). */
 export function decimalSeparatorFormatter(separator: string | undefined) {
 	return (value: number) => String(value).replace('.', separator || '.');

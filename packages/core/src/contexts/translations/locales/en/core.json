@@ -1188,6 +1188,7 @@
 	"pos_cart.discount_amount_invalid": "Enter an amount greater than zero",
 	"pos_cart.discount_percent": "Discount ({percent}%)",
 	"pos_cart.discount_percent_invalid": "Enter a percentage above 0 and up to 100",
+	"pos_cart.discount_refused_coupon": "Discount ({code})",
 	"pos_cart.discount_removed": "Discount removed",
 	"pos_cart.edit_customer_address": "Edit Customer Address",
 	"pos_cart.new_customer_not_saved_title": "{name} was not saved to the store",

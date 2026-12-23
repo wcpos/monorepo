@@ -1197,6 +1197,56 @@ it.each([
 	);
 });
 
+it('names the refused coupon on its recorded discount row, as the store does', async () => {
+	const i18n = createInstance();
+	await i18n.init({
+		lng: 'en',
+		keySeparator: false,
+		resources: { en: { translation: en } },
+		interpolation: { prefix: '{', suffix: '}', escapeValue: false },
+	});
+	setI18n(i18n);
+	const intent = {
+		key: '_wcpos_quick_discount',
+		value: { discount_type: 'fixed_cart', amount: '1.6' },
+	};
+	const receipt = buildReceiptData(
+		{
+			...mockOrder,
+			coupon_lines: [
+				{
+					code: 'pos-discount',
+					discount: '1.6',
+					discount_tax: '0',
+					meta_data: [
+						intent,
+						{ key: '_wcpos_refused_coupon', value: { code: 'save10', reason: 'Expired.' } },
+					],
+				},
+				{ code: 'pos-discount-2', discount: '1.6', discount_tax: '0', meta_data: [intent] },
+				{ code: 'valid5', discount: '5', discount_tax: '0' },
+			],
+		},
+		mockStore
+	);
+	// The shape woocommerce-pos Receipt_Data_Builder serves for the row (wcpos/woocommerce-pos#3149).
+	expect(
+		receipt.discounts.map(({ label, code, cashier_label }) => ({ label, code, cashier_label }))
+	).toEqual([
+		{ label: 'Discount (save10)', code: 'pos-discount', cashier_label: 'Discount (save10)' },
+		{ label: 'Discount', code: undefined, cashier_label: undefined },
+		{ label: 'valid5', code: undefined, cashier_label: undefined },
+	]);
+	const printed = ReceiptDataSchema.parse(
+		mapReceiptData(receipt as unknown as Record<string, unknown>)
+	);
+	expect(printed.discounts.map((row) => [row.label, row.cashier_label])).toEqual([
+		['Discount (save10)', 'Discount (save10)'],
+		['Discount', undefined],
+		['valid5', undefined],
+	]);
+});
+
 it.each(['incl', 'excl'])(
 	'prints historical negative fees with signed totals (%s)',
 	(tax_display_cart) => {
