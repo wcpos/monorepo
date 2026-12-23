@@ -1128,6 +1128,214 @@ describe('RefundOrderForm', () => {
 			});
 		});
 
+		describe('cash rounding', () => {
+			// The checkout's rounding fee: a posData `rounding` naming the cash row it rounds.
+			const fee = (total: string, rounding: object | null = { payment_ref: 'cash-row' }) => ({
+				id: 90,
+				name: 'Rounding',
+				total,
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify({ rounding }) }],
+			});
+			const line = (id: number, total: string) => ({
+				id,
+				name: `Item ${id}`,
+				quantity: 1,
+				total,
+				total_tax: '0.00',
+				taxes: [],
+			});
+			const sale = (total: string, lines: object[], fees: object[], extra: object = {}) =>
+				({
+					...order,
+					payment_method: 'pos_cash',
+					total,
+					refunds: [],
+					line_items: lines,
+					fee_lines: fees,
+					...extra,
+				}) as never;
+			const history = (data: object[] = []) =>
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			async function select(index: number) {
+				const qty = await screen.findByTestId(`line_items.${index}.refund_qty`);
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '1' } });
+			}
+			async function refunds(amount: string, lineItems: object[]) {
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ amount, lineItems })
+					)
+				);
+			}
+			const posted = (id: number, refund_total: string) =>
+				expect.objectContaining({ id, quantity: 1, refund_total });
+			// The rounding fee refunded as its own line, so the lines add up to the amount.
+			const rounding = (refund_total: string) => ({
+				id: 90,
+				quantity: 0,
+				refund_total,
+				refund_tax: [],
+			});
+
+			beforeEach(() => history());
+
+			it('order 377537: every item of a rounded-up sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
+			});
+
+			it('order 378863: every item of a rounded-down sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.00', [line(81, '10.02')], [fee('-0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.00');
+				expect(processButton()).toBeEnabled();
+				await refunds('10.00', [posted(81, '10.02'), rounding('-0.02')]);
+			});
+
+			it('a partial refund of a rounded sale stays the item amount', async () => {
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '5.01'), line(82, '5.02')], [fee('0.02')])}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€5.01');
+				await refunds('5.01', [posted(81, '5.01')]);
+			});
+
+			it.each([
+				['0.02', '10.05', '5.04', '5.02'],
+				['-0.02', '10.00', '4.99', '5.01'],
+			])(
+				'the last item of a partly refunded rounded sale (fee %s) carries the rounding',
+				async (feeTotal, saleTotal, amount, lastItem) => {
+					const earlier = [{ id: 7, total: '-5.01', line_items: [{ id: 81, quantity: -1 }] }];
+					history(earlier);
+					render(
+						<RefundOrderForm
+							order={sale(saleTotal, [line(81, '5.01'), line(82, lastItem)], [fee(feeTotal)], {
+								refunds: [{ id: 7, total: '-5.01' }],
+							})}
+						/>
+					);
+					await select(1);
+					await labelReads(`orders.submit_refund_cash:€${amount}`);
+					await refunds(amount, [posted(82, lastItem), rounding(feeTotal)]);
+				}
+			);
+
+			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
+				// prettier-ignore
+				const leg = (id: string, method_id: string, kind: string, amount: string) => ({
+					id, source: 'app', order_id: order.id, method_id, provider: null, kind,
+					capture_mode: 'manual', transport: null, recorded_offline: false, amount,
+					currency: 'EUR', tendered: null, change: null, tip: null, status: 'captured',
+					failure_reason: null, refunded_amount: '0.00', refunds: [], provider_refs: {},
+					receipt: {}, cashier_id: 1, store_id: null, events: [], created_at_gmt: '',
+					captured_at_gmt: '', updated_at_gmt: '',
+				});
+				const payments = [
+					leg('card-row', 'pos_card', 'card', '5.00'),
+					leg('cash-row', 'pos_cash', 'cash', '5.05'),
+				];
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+							meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
+			});
+
+			it('a provider refusal stops offering cash once the rounding share moves', async () => {
+				const refused = {
+					response: {
+						status: 422,
+						data: {
+							code: 'wcpos_refund_refused',
+							message: 'Declined.',
+							data: { status: 422, reason: 'provider_refused' },
+						},
+					},
+				};
+				const refund = jest.fn().mockRejectedValueOnce(refused);
+				mockUseRefundMutation.mockReturnValue(refund);
+				let refundRows: object[] = [];
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? supportedGateway
+							: { data: refundRows, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				const rounded = (refunds: object[]) =>
+					sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+						payment_method: order.payment_method,
+						refunds,
+					});
+				const { rerender } = render(<RefundOrderForm order={rounded([])} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_original:€10.05');
+				fireEvent.click(processButton());
+				await act(async () => {
+					fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				});
+				expect(screen.getByTestId('refund-provider-refused')).toBeInTheDocument();
+
+				// Another register refunds 0.01 by amount: the same selection now refunds 10.04.
+				refundRows = [{ id: 9, total: '-0.01', line_items: [] }];
+				rerender(<RefundOrderForm order={rounded([{ id: 9, total: '-0.01' }])} />);
+				await labelReads('orders.submit_refund_original:€10.04');
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+			});
+
+			it('another fee is not rounding: every item refunds the item amount, as before', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02', null)])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
+
+			it('a rounding fee an earlier refund returned takes no share again', async () => {
+				// Goods 10.03, rounding 0.02 and a service fee 0.02; the rounding fee went back first.
+				const returned = {
+					id: 5,
+					total: '-0.02',
+					meta_data: [{ key: '_refunded_item_id', value: 90 }],
+				};
+				history([{ id: 7, total: '-0.02', line_items: [], fee_lines: [returned] }]);
+				const service = { ...fee('0.02', null), id: 91 };
+				render(
+					<RefundOrderForm
+						order={sale('10.07', [line(81, '10.03')], [fee('0.02'), service], {
+							refunds: [{ id: 7, total: '-0.02' }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
+		});
+
 		describe('record only', () => {
 			const cardOrder = { ...order, payment_method: 'pos_card', payment_method_title: 'Card' };
 			const cardGateways = {

@@ -99,7 +99,11 @@ export {
 	PAYMENT_ROW_REFUSALS,
 	type PaymentRowRefusal,
 } from './woo/moneyCommandAnswer';
-export { isClosedOrderStatus, roundingFeeAmount } from './woo/closed-order-refusal';
+export {
+	isClosedOrderStatus,
+	roundingFeeAmount,
+	roundingFeeLine,
+} from './woo/closed-order-refusal';
 export {
 	PERMISSION_REFUSALS,
 	type PermissionRefusal,
