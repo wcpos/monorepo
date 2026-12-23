@@ -143,7 +143,7 @@ async function refusedTill() {
 	});
 }
 
-type Mark = 'sale' | 'payment' | 'no_answer';
+type Mark = 'sale' | 'payment' | 'no_answer' | 'missing';
 async function closeB(waits?: Mark) {
 	const ctx: CloseContext = {
 		storeDB,
@@ -588,4 +588,81 @@ it('F6: the close leaves a joined sale with plain meta values as stored', async 
 	figures(closure);
 	expect(closure.order_ids).toEqual(['order-2']);
 	expect(await stored()).toBe(original);
+});
+
+/** The same movement answered to a cashier who may not see expected cash. */
+const blind = (patch: Partial<ServerMovementRow> = {}) =>
+	answered({ ...patch, amount: undefined, reason: undefined });
+const unknownAmount = {
+	reason: 'no_answer',
+	order_ids: [],
+	refund_ids: [],
+	ledger_row_ids: [],
+	tries: 0,
+	next_try_at: null,
+	final: true,
+};
+
+it.each([
+	['G1', 'A', 'paid_in'],
+	['G1', 'B', 'paid_in'],
+	['G2', 'A', 'paid_out'],
+	['G2', 'B', 'paid_out'],
+] as const)('%s: a blind %s %s only the store holds marks it', async (_, session_id, type) => {
+	answerMovements(blind({ session_id, type }));
+	const closure = await close({}, 'no_answer');
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closure.movement_ids).toEqual(['in']);
+	expect(closureIncomplete(closure)).toEqual(unknownAmount);
+});
+
+it('G3: a paid-in made on this till keeps its amount and the closure is unmarked', async () => {
+	const { actor, ...movement } = answered();
+	await storeDB.cash_movements.insert({
+		...movement,
+		created_by: actor,
+		sync_status: 'synced',
+		sync_attempts: 0,
+	});
+	answerMovements(blind());
+	const closure = await close();
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it.each([
+	['G4: a blind no-sale', [blind({ type: 'no_sale' })]],
+	[
+		'G5: a blind paid-in and its void',
+		[blind({ voided_by: 'void' }), blind({ id: 'void', type: 'void', voids: 'in' })],
+	],
+])('%s leaves the closure unmarked', async (_, movements) => {
+	answerMovements(...movements);
+	const closure = await close();
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it('G6: no answer still holds the closure, and a good one completes the amount', async () => {
+	await storeDB.cash_movements.insert({
+		id: 'in',
+		session_id: 'B',
+		type: 'paid_in',
+		sync_status: 'synced',
+		sync_attempts: 0,
+		created_at_gmt: '2026-10-28T11:00:00Z',
+	});
+	http.get.mockRejectedValue(new Error('offline'));
+	const held = await close({}, 'no_answer');
+	expect(closureIncomplete(held)).toMatchObject({ final: false, tries: 0 });
+	answerMovements(answered({ session_id: 'B' }));
+	const closure = await closeB();
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it('G7: a missing sale still holds the closure beside a blind paid-in', async () => {
+	http.get.mockResolvedValue({ data: { ...listing, movements: [blind()] } });
+	const closure = await close({}, 'missing');
+	expect(closureIncomplete(closure)).toMatchObject({ order_ids: [1], final: false });
 });

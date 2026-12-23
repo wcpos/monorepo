@@ -15,6 +15,7 @@ import {
 	closureIncomplete,
 	closureReleased,
 	countRecorded,
+	isLiveMovement,
 	isSessionSale,
 } from './drawer-rules';
 import { asOneSession } from './joined';
@@ -255,13 +256,25 @@ async function closeOnce(
 	);
 	if (shown && reason) throw new ClosureReleaseError('changed');
 	const ids = missing ?? { order_ids: [], refund_ids: [], ledger_row_ids: [] };
+	// Read after the accounting's wait and the store's answer, so a movement either brought is in
+	// the closure.
+	const { cash_movements: cash } = registerCollections(storeDB);
+	for (const movement of listing?.movements ?? []) await adoptMovementRow(cash, movement);
+	const stored = await cash.find({ selector: { session_id: { $in: sessionIds } } }).exec();
+	const unknownCash = stored.some(
+		(row) =>
+			['paid_in', 'paid_out'].includes(row.type) &&
+			row.amount == null &&
+			isLiveMovement(row, stored)
+	);
 	let incomplete: ClosureIncomplete | null = null;
 	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
-	else if (!listing || missing) {
+	else if (!listing || missing || unknownCash) {
 		const tries = completing ? closureIncomplete(written)!.tries + 1 : 0;
-		const final = tries >= COMPLETE_WAITS_MS.length + 1;
+		// The store withholds the amount from this cashier on every try, so that alone is final at once.
+		const final = (!!listing && !missing) || tries >= COMPLETE_WAITS_MS.length + 1;
 		incomplete = {
-			reason: listing ? 'missing' : 'no_answer',
+			reason: missing ? 'missing' : 'no_answer',
 			...ids,
 			tries,
 			next_try_at:
@@ -269,11 +282,6 @@ async function closeOnce(
 			final,
 		};
 	}
-	// Read after the accounting's wait and the store's answer, so a movement either brought is in
-	// the closure.
-	const { cash_movements: cash } = registerCollections(storeDB);
-	for (const movement of listing?.movements ?? []) await adoptMovementRow(cash, movement);
-	const stored = await cash.find({ selector: { session_id: { $in: sessionIds } } }).exec();
 	const { movements } = asOneSession(sessionId, joined, { movements: stored });
 	const closure = await writeClosure({
 		storeDB,
