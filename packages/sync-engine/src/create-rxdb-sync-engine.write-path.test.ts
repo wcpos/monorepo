@@ -2993,7 +2993,11 @@ describe('write() + sync("write-drain") through the public handle', () => {
 			const resident = await (
 				scope.database.collections.orders as {
 					findOne(id: string): {
-						exec(): Promise<{ incrementalModify(fn: (d: any) => any): Promise<unknown> }>;
+						exec(): Promise<{
+							incrementalModify(
+								fn: (d: Record<string, unknown>) => Record<string, unknown>
+							): Promise<unknown>;
+						}>;
 					};
 				}
 			)
