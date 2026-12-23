@@ -4,7 +4,7 @@ import type { RegisterSessionRow } from '@wcpos/database';
 
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { recordRegisterFact } from './audit';
-import { type JoinedSession, setJoinedSessions } from './joined';
+import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import {
 	adoptMovementRow,
 	adoptSessionRow,
@@ -56,7 +56,7 @@ export async function refreshSessions({
 			terms?: RegisterSessionRow['server_terms'];
 			sales_count?: number;
 		};
-		setJoinedSessions(row.id, detail.joined_sessions ?? []);
+		setJoinedSessions(row.id, answeredRows(detail.joined_sessions, 'joined_sessions'));
 		// Capture the server snapshot boundary before any local persistence awaits.
 		const boundary = detail.as_of_gmt
 			? detail.as_of_gmt.replace(/Z?$/, 'Z')

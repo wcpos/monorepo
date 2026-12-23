@@ -10,11 +10,11 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { failureFacts } from './failure-facts';
 import { isoGmt } from './register-document';
 import { afterBaseline, type ClosureRefund } from './baseline';
+import { answeredRows, type JoinedSession } from './joined';
 import { observeEngineQuery } from '../engine-query';
 import { mergeAnsweredRow } from '../mutations/money-answer';
 
-import type { JoinedSession } from './joined';
-import type { SessionHttp } from './queue';
+import type { ServerMovementRow, SessionHttp } from './queue';
 import type { settleSessionAccounting } from './reads';
 import type { ClosureOrder } from './session-store';
 import type { PayloadOf } from '../records/engine-record';
@@ -25,6 +25,7 @@ const SESSION_RECORDS_WAIT_MS = 15_000;
 
 export type SessionListing = {
 	joined: JoinedSession[];
+	movements: ServerMovementRow[];
 	orderIds: number[];
 	refundIds: number[];
 	ledgerRows: { id: string; updated_at_gmt?: string | null }[];
@@ -167,6 +168,7 @@ export async function fetchSessionRecords(
 		});
 		const detail = data as {
 			joined_sessions?: JoinedSession[];
+			movements?: ServerMovementRow[];
 			order_ids?: number[];
 			sale_order_ids?: number[];
 			refund_ids?: number[];
@@ -183,8 +185,16 @@ export async function fetchSessionRecords(
 			}));
 		if (!current()) return;
 		const trashed: SessionListing['trashed'] = { orders: [], refunds: [] };
-		const joined = detail.joined_sessions ?? [];
-		listing = { joined, orderIds, refundIds: [...new Set(refundIds)], ledgerRows, trashed };
+		const joined = answeredRows(detail.joined_sessions, 'joined_sessions');
+		const movements = answeredRows(detail.movements, 'movements');
+		listing = {
+			joined,
+			movements,
+			orderIds,
+			refundIds: [...new Set(refundIds)],
+			ledgerRows,
+			trashed,
+		};
 		if (!orderIds.length && !refundIds.length) return;
 
 		const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);

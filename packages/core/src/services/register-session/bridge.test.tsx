@@ -377,15 +377,10 @@ it.each([
 });
 
 it.each([
-	[true, 1, '1.0900', 'Your 1 sale (£1.09) from before that is included in the drawer count.'],
-	[false, 1, '1.0900', 'Your 1 sale (£1.09) from before that is not included in the drawer count.'],
-	[true, 2, '3.1800', 'Your 2 sales (£3.18) from before that are included in the drawer count.'],
-	[
-		false,
-		2,
-		'3.1800',
-		'Your 2 sales (£3.18) from before that are not included in the drawer count.',
-	],
+	[true, 1, '1.0900', "Your 1 earlier sale (£1.09) is included in this register's totals."],
+	[false, 1, '1.0900', "Your 1 earlier sale (£1.09) is not included in this register's totals."],
+	[true, 2, '3.1800', "Your 2 earlier sales (£3.18) are included in this register's totals."],
+	[false, 2, '3.1800', "Your 2 earlier sales (£3.18) are not included in this register's totals."],
 ] as const)(
 	'keeps the refused till’s sales visible until dismissed (joined %s, count %i)',
 	async (joined, count, total, description) => {

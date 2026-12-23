@@ -26,6 +26,7 @@ import {
 	releaseItems,
 	releaseLedgerRows,
 } from './release';
+import { adoptMovementRow } from './queue';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
 import { fetchSessionRecords, missingSessionRecords, withTrashed } from './session-records';
@@ -268,10 +269,11 @@ async function closeOnce(
 			final,
 		};
 	}
-	// Read after the accounting's wait, so a movement a refresh stored during it is in the closure.
-	const stored = await registerCollections(storeDB)
-		.cash_movements.find({ selector: { session_id: { $in: sessionIds } } })
-		.exec();
+	// Read after the accounting's wait and the store's answer, so a movement either brought is in
+	// the closure.
+	const { cash_movements: cash } = registerCollections(storeDB);
+	for (const movement of listing?.movements ?? []) await adoptMovementRow(cash, movement);
+	const stored = await cash.find({ selector: { session_id: { $in: sessionIds } } }).exec();
 	const { movements } = asOneSession(sessionId, joined, { movements: stored });
 	const closure = await writeClosure({
 		storeDB,

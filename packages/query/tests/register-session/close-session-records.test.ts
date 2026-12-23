@@ -656,6 +656,7 @@ describe('trashed orders', () => {
 				refundIds: [],
 				ledgerRows: [],
 				joined: [],
+				movements: [],
 				trashed: { orders: [held, other], refunds: [] },
 			}
 		);
@@ -791,6 +792,7 @@ describe('trashed orders', () => {
 				refundIds: [],
 				ledgerRows: [],
 				joined: [],
+				movements: [],
 				trashed: { orders: [trashed], refunds: [] },
 			}
 		);
@@ -953,6 +955,7 @@ describe('trashed orders', () => {
 					refundIds: [30],
 					ledgerRows,
 					joined: [],
+					movements: [],
 					trashed: { orders: [{ uuid, payload: trashed }], refunds: [child] },
 				}
 			);
@@ -1016,6 +1019,7 @@ describe('trashed orders', () => {
 				refundIds: [],
 				ledgerRows: [],
 				joined: [],
+				movements: [],
 				trashed: { orders: [trashed], refunds: [] },
 			}
 		);
@@ -1118,6 +1122,7 @@ describe('trashed orders', () => {
 					refundIds: [30],
 					ledgerRows: [],
 					joined: [],
+					movements: [],
 					trashed: { orders: [trashed as never], refunds: [refunds.get(30)!] },
 				}
 			);
@@ -1148,6 +1153,7 @@ describe('trashed orders', () => {
 				refundIds: [],
 				ledgerRows: [],
 				joined: [],
+				movements: [],
 				trashed: { orders: [trashed as never], refunds: [] },
 			}
 		);
@@ -1177,6 +1183,7 @@ describe('trashed orders', () => {
 					refundIds: [],
 					ledgerRows: [],
 					joined: [],
+					movements: [],
 					trashed: { orders: [trashed as never], refunds: [] },
 				}
 			);

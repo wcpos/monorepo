@@ -19,6 +19,16 @@ export const joinedSessions = new BehaviorSubject<ReadonlyMap<string, readonly J
 	new Map()
 );
 
+/** A list of rows as the store answered it: none when it sent none, an error when it is malformed. */
+export function answeredRows<T extends { id: string }>(
+	rows: T[] | null | undefined,
+	field: string
+): T[] {
+	if (rows == null) return [];
+	if (Array.isArray(rows) && rows.every((row) => typeof row?.id === 'string')) return rows;
+	throw new Error(`The store answered a malformed ${field}`);
+}
+
 export function setJoinedSessions(sessionId: string, joined: readonly JoinedSession[]): void {
 	const current = joinedSessions.value;
 	if (!deepEqual(current.get(sessionId), joined))
