@@ -8,7 +8,9 @@ import { mintSearchProbeToken } from './search-probe';
 test('preserves MY in cold and warm Georgian all-term searches', async ({
 	posPage: page,
 }, testInfo) => {
-	const probe = mintSearchProbeToken(testInfo.workerIndex);
+	// The probe embeds Date.now() in base36, which reads "my…" from 2026-12-23T10:36Z to 2027-01-17T15:16Z.
+	// The M3 decoy carries the probe, so the probe must never contain the MY qualifier it is meant to lack.
+	const probe = mintSearchProbeToken(testInfo.workerIndex).replaceAll('my', 'mz');
 	const searchTerms = `MY საბარგული ${probe}`;
 	const offset = 900_000_000 + Math.floor(Math.random() * 90_000_000);
 	const names = [
