@@ -136,6 +136,7 @@ import {
 } from './tiles';
 import { writeZeroBalanceCompletion } from '../../commands/zero-balance-completion';
 import { useCloseSale } from '../../commands/close-sale';
+import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import {
 	answerOf,
 	landAnswer,
@@ -743,9 +744,10 @@ export function useTenderFlow(
 		if (voided.length === 0 && added.length === 0) return;
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
+			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
 			if (voided.length > 0)
-				await sweepDeadRounding(storeDB, order, dp, (changes) =>
-					recordLedger(order, changes)
+				await enqueueOrderMutation(order.uuid, () =>
+					sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes))
 				).catch(() => undefined);
 			if (!untouched) return;
 			for (const { id } of voided) await splitting.legVoided(id, replans);

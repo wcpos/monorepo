@@ -2733,6 +2733,53 @@ describe('useTenderFlow', () => {
 				expect(result.current.state[field]).toBe(value);
 			}
 		);
+
+		// CodeRabbit on #4166: a sale committing in the order's slot keeps the rounding fee it wrote.
+		it("an outside void's sweep waits for a commit in the order's slot and keeps its fee", async () => {
+			const fee = (id: number, ref: string) => ({
+				id,
+				name: 'Rounding',
+				total: '0.02',
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: ref } } }],
+			});
+			const legB = payment({ id: 'b', amount: '4.00', tendered: null });
+			const fees = (...lines: object[]) => ({ fee_lines: lines }) as Partial<typeof mockPayload>;
+			mockPayload = {
+				id: 42,
+				total: '18.02',
+				meta_data: withLedger([], [leg]),
+				...fees(fee(7, 'a')),
+			};
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			let release!: () => void;
+			const commit = enqueueOrderMutation(
+				order.uuid,
+				() => new Promise<void>((r) => (release = r))
+			);
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				rerender();
+			});
+			// The commit in the slot writes its own leg's fee and moves the total by it.
+			mockPayload = {
+				...mockPayload,
+				total: '18.04',
+				meta_data: withLedger([], [{ ...leg, status: 'voided' }, legB]),
+				...fees(fee(7, 'a'), fee(0, 'b')),
+			};
+			await act(async () => {
+				release();
+				await commit;
+			});
+			const sweeps = mockLocalPatch.mock.calls.filter(
+				([arg]) => arg?.data && 'fee_lines' in arg.data
+			);
+			expect(sweeps.map(([arg]) => arg.data)).toEqual([
+				{ fee_lines: [{ ...fee(7, 'a'), name: null }, fee(0, 'b')], total: '18.02' },
+			]);
+		});
 	});
 
 	it('cancelOnePayment leaves a typed amount alone (CodeRabbit on #3405)', async () => {
