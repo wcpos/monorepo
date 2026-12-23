@@ -55,6 +55,7 @@ async function setup(
 			server: ReturnType<typeof createFakeWriteServer>
 		) => (url: string, init?: RequestInit) => Promise<Response>;
 		residentCoupons?: object[];
+		leg?: typeof offlineManualLeg;
 	} = {}
 ) {
 	const server = createFakeWriteServer();
@@ -73,7 +74,7 @@ async function setup(
 			now: () => clock.nowMs,
 			connectivitySignal: connectivity.signal,
 			routes: { '/changes/config-fingerprint': { fingerprints: {} } },
-			ports: { offlineManualLeg },
+			ports: { offlineManualLeg: options.leg ?? offlineManualLeg },
 			awaitReady: false,
 		}).engine;
 		await opened.ready;
@@ -348,6 +349,23 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 			clock.nowMs += 120_000;
 			await engine.sync('write-drain');
 			expect(pushedCoupons(1)).toEqual([coupon()]);
+			expect(await residentCoupons(engine)).toEqual([coupon()]);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('a void landing between the read and the stamp write is honoured on both', async () => {
+		let reads = 0;
+		const leg = (order: Record<string, unknown>) =>
+			offlineManualLeg(order) && (++reads === 1 ? 'taken' : 'revoked');
+		const { engine, connectivity, pushedCoupons } = await setup({ leg });
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			await engine.sync('write-drain');
+			expect(pushedCoupons(0)).toEqual([coupon()]);
 			expect(await residentCoupons(engine)).toEqual([coupon()]);
 		} finally {
 			await engine.dispose();

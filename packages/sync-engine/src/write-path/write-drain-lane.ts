@@ -167,15 +167,22 @@ async function withOfflineCouponClaim<T extends QueuedMutation>(
 	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
 	const order = (resident?.toJSON() as { payload?: Record<string, unknown> } | undefined)?.payload;
 	if (!resident || typeof order !== 'object' || order === null) return mutation;
-	const leg = offlineManualLeg(order);
-	const stamp = leg === 'taken' ? 'all' : 'none';
-	if (leg !== null && claimOfflineCoupons(order, stamp) !== order)
-		await resident.incrementalModify((data: Record<string, unknown>) => ({
-			...data,
-			payload: claimOfflineCoupons((data.payload ?? {}) as Record<string, unknown>, stamp),
-		}));
+	let leg = offlineManualLeg(order);
+	let stamped = order;
+	const stampOf = (state: typeof leg) => (state === 'taken' ? 'all' : 'none');
+	if (leg !== null && claimOfflineCoupons(order, stampOf(leg)) !== order)
+		await resident.incrementalModify((data: Record<string, unknown>) => {
+			// Classified again on the document written: a void landing since the read is honoured.
+			const current = (data.payload ?? {}) as Record<string, unknown>;
+			leg = offlineManualLeg(current);
+			stamped = leg === null ? current : claimOfflineCoupons(current, stampOf(leg));
+			return stamped === current ? data : { ...data, payload: stamped };
+		});
 	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
-	const next = claimOfflineCoupons(payload, leg === null ? claimedCouponUuids(order) : stamp);
+	const next = claimOfflineCoupons(
+		payload,
+		leg === null ? claimedCouponUuids(stamped) : stampOf(leg)
+	);
 	return next === payload ? mutation : { ...mutation, payload: next };
 }
 
