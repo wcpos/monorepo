@@ -18,10 +18,10 @@ function marksRounding(value: unknown): boolean {
 	}
 }
 
-/** The `total` of the payload's first rounding fee line; a `name: null` fee is a sweep tombstone. */
-export function roundingFeeAmount(payload: unknown): string | undefined {
+/** The payload's first rounding fee line; a `name: null` fee is a sweep tombstone. */
+export function roundingFeeLine(payload: unknown): { id?: number; total?: unknown } | undefined {
 	const feeLines = (payload as { fee_lines?: unknown } | null)?.fee_lines;
-	const fee = (Array.isArray(feeLines) ? feeLines : []).find(
+	return (Array.isArray(feeLines) ? feeLines : []).find(
 		(line) =>
 			line?.name !== null &&
 			line?.meta_data?.some?.(
@@ -29,5 +29,10 @@ export function roundingFeeAmount(payload: unknown): string | undefined {
 					m?.key === POS_META_KEYS.posData && marksRounding(m?.value)
 			)
 	);
+}
+
+/** The `total` of the payload's first rounding fee line. */
+export function roundingFeeAmount(payload: unknown): string | undefined {
+	const fee = roundingFeeLine(payload);
 	return fee?.total === undefined ? undefined : String(fee.total);
 }
