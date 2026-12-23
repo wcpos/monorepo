@@ -133,6 +133,7 @@ import {
 	initTenderState,
 	planLegs,
 	type TenderFlowAction,
+	type TenderPlan,
 	tenderReducer,
 	type TenderState,
 } from './tender-state';
@@ -146,6 +147,7 @@ import {
 } from './tiles';
 import { writeZeroBalanceCompletion } from '../../commands/zero-balance-completion';
 import { useCloseSale } from '../../commands/close-sale';
+import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import {
 	answerOf,
 	landAnswer,
@@ -703,8 +705,11 @@ export function useTenderFlow(
 		]
 	);
 
+	// The payments this tender landed itself: its own paths re-plan them (`seenLive` skips them).
+	const landedHere = React.useRef(new Set<string>()); // `${'recorded' | 'voided'} ${row id}`
 	const tenderRecorded = React.useCallback(
 		(row: PaymentRow, via?: 'online' | 'offline') => {
+			landedHere.current.add(`recorded ${row.id}`);
 			if (via) sayPaymentRecorded(row, via, { actor, orderContext });
 			splitting.legRecorded(row);
 		},
@@ -712,7 +717,10 @@ export function useTenderFlow(
 	);
 	/** A payment the store voided, its answer first time or through Try again: its row. */
 	const paymentVoided = React.useCallback(
-		(row: PaymentRow) => sayPaymentVoided(row, { actor, orderContext }),
+		(row: PaymentRow) => {
+			landedHere.current.add(`voided ${row.id}`);
+			sayPaymentVoided(row, { actor, orderContext });
+		},
 		[actor, orderContext]
 	);
 	/** One cancelled payment's units are unpaid again, the next payment is re-planned, and it is said. */
@@ -727,6 +735,71 @@ export function useTenderFlow(
 		},
 		[splitting, t, actor, orderContext]
 	);
+	/**
+	 * The ledger can change under an open tender: the session's recovery lands a void or a record
+	 * this tender did not send, or another till does. Its split follows, as after its own (no
+	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
+	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
+	 * share or pick the cashier entered is theirs: an outside landing re-plans only if the entry is
+	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166): still
+	 * mounted, and under the plan its split commands were made with.
+	 */
+	const seenLive = React.useRef(liveRows);
+	const entryNow = React.useRef({ state, picked, mounted: true });
+	React.useLayoutEffect(() => {
+		entryNow.current = { state, picked, mounted: true };
+		return () => void (entryNow.current.mounted = false);
+	});
+	const untouchedEntry = React.useCallback((plan: TenderPlan | null) => {
+		const { state: entry, picked: picks, mounted } = entryNow.current;
+		return (
+			mounted &&
+			entry.plan === plan &&
+			!entry.entryDirty &&
+			entry.extraMinor === null &&
+			entry.entryMode === 'money' &&
+			Object.keys(picks).length === 0
+		);
+	}, []);
+	React.useEffect(() => {
+		const before = seenLive.current;
+		seenLive.current = liveRows;
+		if (before === liveRows || busyNow()) return;
+		const elsewhere = (change: string, { id }: PaymentRow) =>
+			!landedHere.current.has(`${change} ${id}`);
+		const voided = before.filter(
+			(leg) =>
+				elsewhere('voided', leg) && rows.some((row) => row.id === leg.id && row.status === 'voided')
+		);
+		const added = liveRows.filter(
+			(row) =>
+				elsewhere('recorded', row) &&
+				row.capture_mode === 'manual' &&
+				!before.some(({ id }) => id === row.id)
+		);
+		// The plan `splitting` was made with (this commit's state): a re-plan writes it.
+		const { plan } = entryNow.current.state;
+		const replans = () => untouchedEntry(plan);
+		const untouched = replans();
+		if (voided.length === 0 && added.length === 0) return;
+		void (async () => {
+			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
+			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
+			if (voided.length > 0)
+				await enqueueOrderMutation(order.uuid, () =>
+					sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes))
+				).catch(() => undefined);
+			if (!untouched) return;
+			for (const { id } of voided) await splitting.legVoided(id, replans);
+			if (!replans()) return;
+			// Each as it stands now: one voided while the sweep ran is not counted (Codex on #4166).
+			const now = readLedger(order.getLatest().payload.meta_data);
+			for (const { id } of added) {
+				const row = now.find((candidate) => candidate.id === id);
+				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
+			}
+		})();
+	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, untouchedEntry]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(
