@@ -482,8 +482,9 @@ export async function drainMutationQueue(input: {
 	 * 409, the document kept as `conflictDocument`), with neither the #1204
 	 * re-push nor the pushed-before re-stamp below, since either would land it on
 	 * the store's current revision. A refusal, not a parked conflict: a parked row
-	 * keeps the record from adopting the store's copy. Never asked when the 409
-	 * carried no document.
+	 * keeps the record from adopting the store's copy. The record's queued rows it
+	 * also refuses over that document are dead-lettered with it. Never asked when
+	 * the 409 carried no document.
 	 */
 	refuseConflictRetry?: (mutation: RecordMutation, current: Record<string, unknown>) => boolean;
 	/** Reconcile server line identity before the automatic retry, without adopting values. */
@@ -1126,6 +1127,17 @@ export async function drainMutationQueue(input: {
 				// A refusal, not a parked conflict: see `refuseConflictRetry`. The store's
 				// document rides on the dead letter so a recovery can apply the same rule.
 				await deadLetter({ ...sent, conflictDocument: serverDocument }, { status: 409 });
+				// The same verdict for every row queued behind it that the policy refuses over
+				// the same document: a refused row frees its record, so a later one would
+				// otherwise push on the next drain, where no 409 asks the policy again.
+				for (const later of await input.queue.pending()) {
+					if (recordKey(later) !== recordKey(mutation) || later.mutationId === mutation.mutationId)
+						continue;
+					if (input.refuseConflictRetry(later, serverDocument) !== true) continue;
+					const taken = { ...later, status: 'claimed' as const, ...lease };
+					if (await input.queue.claim(taken, now()))
+						await deadLetter({ ...taken, conflictDocument: serverDocument }, { status: 409 });
+				}
 				continue;
 			} else if (serverRevision && input.autoRecoverConflict?.(draining) === true) {
 				const reanchored = { ...draining, baseRevision: serverRevision };

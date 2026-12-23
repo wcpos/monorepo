@@ -6,6 +6,7 @@ import { createFakeWriteServer } from './fakeWriteServer';
 import { drainMutationQueue } from './drainMutationQueue';
 
 import type { RecordMutation } from './recordMutation';
+import type { PushResult } from './recordPushAdapter';
 import type { SyncEvent } from './telemetry';
 
 /**
@@ -275,6 +276,60 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			expect(await queue.pending()).toEqual([]);
 		}
 	);
+
+	// A refused row frees its record, and on a later drain nothing 409s to ask the policy
+	// again: a row the policy refuses that waits behind it is refused in the same drain.
+	it("refuses the record's queued rows the policy refuses; a status-free edit meets the store's own verdict", async () => {
+		const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+		await queue.enqueue(mut());
+		await queue.enqueue(mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }));
+		await queue.enqueue(
+			mut({
+				mutationId: 'm3',
+				payload: { id: 900, line_items: [{ id: 11, quantity: 2 }] },
+				queuedAt: '2026-08-14T00:02:00.000Z',
+			})
+		);
+		const current = { id: 900, status: 'completed' };
+		const sent: RecordMutation[] = [];
+		const push = async (m: RecordMutation): Promise<PushResult> => {
+			sent.push(m);
+			if (m.mutationId === 'm1')
+				return {
+					outcome: 'conflict',
+					mutation: m,
+					document: null,
+					currentRevision: null,
+					conflict: { current, currentRevision: 'sha256:server-moved' },
+				};
+			// The plugin's answer to a line change on a closed order (`Order_Writer::money_gate()`).
+			throw Object.assign(new Error('HTTP 422'), { status: 422, reason: 'reopen_required' });
+		};
+		const policy = {
+			queue,
+			push,
+			autoRecoverConflict: (): boolean => true,
+			refuseConflictRetry: (m: RecordMutation) => m.payload.status === 'pos-open',
+		};
+
+		const first = await drainMutationQueue(policy);
+		const later = await drainMutationQueue(policy);
+
+		// m2 never reaches the store, on this drain or the next; m3 goes out on the next.
+		expect(sent.map((m) => m.mutationId)).toEqual(['m1', 'm3']);
+		expect(
+			[...first.rejected, ...later.rejected].map((r) => [r.mutation.mutationId, r.status, r.reason])
+		).toEqual([
+			['m1', 409, undefined],
+			['m2', 409, undefined],
+			['m3', 422, 'reopen_required'],
+		]);
+		expect(await queue.all()).toEqual([
+			expect.objectContaining({ mutationId: 'm1', status: 'rejected', conflictDocument: current }),
+			expect.objectContaining({ mutationId: 'm2', status: 'rejected', conflictDocument: current }),
+			expect.objectContaining({ mutationId: 'm3', status: 'rejected', rejectedStatus: 422 }),
+		]);
+	});
 
 	it('parks conflicted on the SECOND consecutive conflict, carrying the fresher server truth', async () => {
 		const { queue, server, events, push } = await harness(mut());

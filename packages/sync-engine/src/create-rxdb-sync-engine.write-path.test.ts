@@ -2968,6 +2968,54 @@ describe('write() + sync("write-drain") through the public handle', () => {
 		}
 	});
 
+	// The drain stores the refusal, then the lane clears the resident's marker. A crash in
+	// between must not leave the order protected from every pull for good.
+	it("clears a dead letter's leftover pending marker on the next tick", async () => {
+		const server = createFakeWriteServer();
+		const engine = engineWith({ fetch: async (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const refused = await queue.enqueue({
+				mutationId: 'refused-reopen',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { status: 'pos-open' },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-12-23T04:48:00.000Z',
+			});
+			await queue.replace({ ...refused, status: 'rejected', rejectedStatus: 409 });
+			const resident = await (
+				scope.database.collections.orders as {
+					findOne(id: string): {
+						exec(): Promise<{ incrementalModify(fn: (d: any) => any): Promise<unknown> }>;
+					};
+				}
+			)
+				.findOne(UUID_A)
+				.exec();
+			await resident.incrementalModify((data) => ({
+				...data,
+				local: { dirty: true, pendingMutationIds: ['refused-reopen'] },
+			}));
+
+			await engine.sync('write-drain');
+
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			expect(server.received).toEqual([]);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('still re-pushes a reopen of an order the store still holds unpaid', async () => {
 		const server = createFakeWriteServer();
 		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });

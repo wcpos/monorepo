@@ -76,6 +76,18 @@ const SESSION_PROBE_MAX_MS = 300_000;
 /** Below the 60 s claim lease, but allows a slow store's order create to finish. */
 const WRITE_DRAIN_REQUEST_TIMEOUT_MS = 30_000;
 
+/** Drop a dead letter's id from a resident's pending marker (#507 D); dirty only while ids remain. */
+function withoutPendingId(mutationId: string) {
+	return (data: Record<string, unknown>): Record<string, unknown> => {
+		const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
+		const pendingMutationIds = (local.pendingMutationIds ?? []).filter((id) => id !== mutationId);
+		return {
+			...data,
+			local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
+		};
+	};
+}
+
 /** The wire body of a grafting collection's create: the queue row keeps its line ids. */
 function withoutCreateLineIds<T extends QueuedMutation>(mutation: T): T {
 	if (!writeFacetFor(mutation.collectionName)?.graftAckIdentity) return mutation;
@@ -923,17 +935,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 									fn: (data: Record<string, unknown>) => Record<string, unknown>
 								): Promise<unknown>;
 							} | null;
-							if (doc)
-								await doc.incrementalModify((data) => {
-									const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
-									const pendingMutationIds = (local.pendingMutationIds ?? []).filter(
-										(id) => id !== dead.mutationId
-									);
-									return {
-										...data,
-										local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
-									};
-								});
+							if (doc) await doc.incrementalModify(withoutPendingId(dead.mutationId));
 							// Use the same server-existence evidence as conflict resolution: a
 							// CREATE is born-local only when neither the resident nor queued payload
 							// has a remote id and the rejection does not indicate a server match.
@@ -962,6 +964,19 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 								...(data ? { data } : {}),
 							});
 							outcomes.settle(dead.mutationId, { bornLocalCreate });
+						}
+						// The drain stores a dead letter before the cleanup above runs: a crash in
+						// between leaves its id on the resident, and the order repository then
+						// protects that order from every pull. Each tick clears any such leftover.
+						const settled = new Set(result.rejected.map(({ mutation }) => mutation.mutationId));
+						for (const dead of await queue.all()) {
+							if (dead.status !== 'rejected' || settled.has(dead.mutationId)) continue;
+							const doc = await database.collections[dead.collectionName]
+								?.findOne(dead.recordId)
+								.exec();
+							const local = (doc?.toJSON().local ?? {}) as { pendingMutationIds?: string[] };
+							if (local.pendingMutationIds?.includes(dead.mutationId))
+								await doc!.incrementalModify(withoutPendingId(dead.mutationId));
 						}
 						deps.setQueueDepth(stillPending.size);
 						report = {
