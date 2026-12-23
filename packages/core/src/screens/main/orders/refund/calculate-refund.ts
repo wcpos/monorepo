@@ -8,6 +8,10 @@ interface LineItemInput {
 	taxes: { id: number; total: string }[];
 	refundQty: number;
 	dp?: number;
+	/** The sold line's id, its quantity not yet refunded, and the store's refunds naming it. */
+	id?: number;
+	remainingQuantity?: number;
+	refunds?: RefundLike[] | null;
 }
 
 type RefundLineItemLike = {
@@ -15,6 +19,7 @@ type RefundLineItemLike = {
 	item_id?: number;
 	quantity?: number | string;
 	total?: string;
+	taxes?: { id?: number; total?: string }[];
 	meta_data?: { key?: string; value?: unknown }[];
 };
 
@@ -29,9 +34,80 @@ export interface LineItemRefund {
 }
 
 /**
- * Calculate proportional refund amounts for a line item based on refund quantity.
+ * Calculate proportional refund amounts for a line item based on refund quantity. The line's last
+ * units take what the store has not yet refunded on it, total and each tax, so refunding unit by
+ * unit returns the line exactly; only while every earlier refund of the line recorded the rounded
+ * share of its own quantity, total and each tax, so a line refunded for another amount, or a
+ * quantity returned with no money (or no recorded amount), keeps the share for the whole line. A
+ * line sold for a negative total or tax keeps the share too.
  */
 export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
+	const share = calculateLineItemShare(input);
+	const { id, remainingQuantity, refunds, total, taxes, refundQty, dp = 2 } = input;
+	if (id === undefined || !remainingQuantity || refundQty < remainingQuantity) return share;
+	if ([total, ...taxes.map((tax) => tax.total)].some((sold) => toMinor(sold, dp) < 0)) return share;
+	const lines = (refunds || [])
+		.flatMap((refund) => (Array.isArray(refund.line_items) ? refund.line_items : []))
+		.filter((line) => getRefundLineOriginalId(line) === id);
+	const taxOf = (line: RefundLineItemLike, taxId: number) =>
+		line.taxes?.find((lineTax) => lineTax.id === taxId)?.total;
+	// WooCommerce stores a refund line's total and taxes negative; a missing amount is not a zero.
+	const recorded = (amount: string | undefined, shared: string) =>
+		amount !== undefined && amount !== '' && toMinor(amount, dp) === -toMinor(shared, dp);
+	const exact = lines.every((line) => {
+		const own = calculateLineItemShare({
+			...input,
+			refundQty: Math.abs(Number(line.quantity) || 0),
+		});
+		return (
+			recorded(line.total, own.refund_total) &&
+			taxes.every((tax, index) => recorded(taxOf(line, tax.id), own.refund_tax[index].refund_total))
+		);
+	});
+	if (!lines.length || !exact) return share;
+	const left = (sold: string, refunded: (line: RefundLineItemLike) => string | undefined) =>
+		lines.reduce((sum, line) => sum + toMinor(refunded(line), dp), toMinor(sold, dp));
+	const parts = [left(total, (line) => line.total)].concat(
+		taxes.map((tax) => left(tax.total, (line) => taxOf(line, tax.id)))
+	);
+	// Earlier shares rounded up can cover a part already: it refunds nothing, never a negative, and
+	// its excess comes off the line's other parts (the total first), so the line's sum stays exact.
+	let excess = parts.reduce((sum, part) => sum + Math.max(0, -part), 0);
+	const [totalLeft, ...taxesLeft] = parts.map((part) => {
+		const take = Math.min(Math.max(0, part), excess);
+		excess -= take;
+		return fromMinor(Math.max(0, part) - take, dp);
+	});
+	return {
+		refund_total: totalLeft,
+		refund_tax: taxes.map((tax, index) => ({ id: tax.id, refund_total: taxesLeft[index] })),
+	};
+}
+
+/**
+ * Every line's refund. The last units' remainders are used only while together they fit what is
+ * still refundable: money refunded by amount alone (a custom amount) can already have returned part
+ * of a line's remainder, and then the rounded shares, which the form allowed before, are used.
+ * The refund's amount (computeRefundAmount: the custom amount and the rounding fee's share counted)
+ * is what must fit, and it comes back with the lines.
+ */
+export function calculateLineItemRefunds(
+	items: LineItemInput[],
+	input: Omit<Parameters<typeof computeRefundAmount>[0], 'lineItemRefunds'>
+): { lineItemRefunds: LineItemRefund[]; amount: string; rounding: string | null } {
+	const refund = (lineItemRefunds: LineItemRefund[]) => ({
+		lineItemRefunds,
+		...computeRefundAmount({ ...input, lineItemRefunds }),
+	});
+	const fits = ({ amount }: { amount: string }) =>
+		toMinor(amount, input.dp ?? 2) <= toMinor(input.maxRefundable, input.dp ?? 2);
+	const remainders = refund(items.map(calculateLineItemRefund));
+	if (fits(remainders)) return remainders;
+	const shares = refund(items.map(calculateLineItemShare));
+	return fits(shares) ? shares : remainders;
+}
+
+function calculateLineItemShare(input: LineItemInput): LineItemRefund {
 	const { quantity, total, taxes, refundQty, dp = 2 } = input;
 
 	const zeroPad = (0).toFixed(dp);
