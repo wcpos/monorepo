@@ -4,7 +4,7 @@
 
 import { derive } from './derive';
 import { readLedger, withLedger } from './ledger';
-import { hasOfflineCashLeg, readOrderPayments, takenLegs } from './order-payments';
+import { hasOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
 
 import type { PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -167,13 +167,13 @@ describe('takenLegs', () => {
 	});
 });
 
-describe('hasOfflineCashLeg', () => {
+describe('hasOfflineManualLeg', () => {
 	const offline = row({ id: 'cash', recorded_offline: true });
-	const has = (rows: PaymentRow[]) => hasOfflineCashLeg(withLedger([], rows));
+	const has = (rows: PaymentRow[]) => hasOfflineManualLeg(withLedger([], rows));
 
 	it('is cash captured while the store could not hear it', () => {
 		expect(has([offline])).toBe(true);
-		expect(hasOfflineCashLeg([])).toBe(false);
+		expect(hasOfflineManualLeg([])).toBe(false);
 		expect(has([row()])).toBe(false);
 	});
 

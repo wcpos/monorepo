@@ -58,7 +58,7 @@ import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
 import { scopeBoundFailureStreak } from '../failure-streak';
 import { deadLetterOutcomesForTick } from './dead-letter-outcome';
-import { claimOfflineCoupons } from './offline-coupon-claim';
+import { claimedCouponUuids, claimOfflineCoupons } from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
 
@@ -144,30 +144,33 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 
 /**
  * The offline coupon claim, decided as a never-sent order row is about to go: the queued Pay save
- * is frozen before the cash press, so the claim cannot be stored on it. Before the identity graft,
- * so a line the row named without an id is still recognisable; a row sent before is never
- * prepared again (POS-2PN), so a retry is byte-identical, claim or not. `claimed` keeps the proof
- * for the same lines on the record's later rows: the store's whole-order answer replaces the
- * resident's ledger before the deferred payment reaches it.
+ * is frozen before the cash press, so the claim cannot be stored on it. While the resident's
+ * ledger holds offline cash, its own id-less coupon lines are stamped (resident only, never
+ * queued): that proof outlives the store's whole-order answer, which replaces the ledger before
+ * the deferred payment lands, and an app restart. A row's id-less line is claimed on the ledger,
+ * or when the resident's line with its uuid carries the claim. Before the identity graft, so a line
+ * the row named without an id is still recognisable; a row sent before is never prepared again
+ * (POS-2PN), so a retry is byte-identical, claim or not.
  */
 async function withOfflineCouponClaim<T extends QueuedMutation>(
 	database: RxDatabase,
 	mutation: T,
-	cashTakenOffline: WriteDrainLaneDeps['cashTakenOffline'],
-	claimed: Map<string, Set<string>>
+	cashTakenOffline: WriteDrainLaneDeps['cashTakenOffline']
 ): Promise<T> {
 	if (!cashTakenOffline || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
 		return mutation;
 	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
-	const order = (resident?.toJSON() as { payload?: unknown } | undefined)?.payload;
-	const proven = typeof order === 'object' && order !== null && cashTakenOffline(order as never);
-	const earlier = claimed.get(mutation.recordId);
-	if (!proven && !earlier) return mutation;
+	const order = (resident?.toJSON() as { payload?: Record<string, unknown> } | undefined)?.payload;
+	if (!resident || typeof order !== 'object' || order === null) return mutation;
+	const proven = cashTakenOffline(order);
+	if (proven && claimOfflineCoupons(order) !== order)
+		await resident.incrementalModify((data: Record<string, unknown>) => ({
+			...data,
+			payload: claimOfflineCoupons((data.payload ?? {}) as Record<string, unknown>),
+		}));
 	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
-	const next = claimOfflineCoupons(payload, proven ? undefined : earlier);
-	if (next.payload === payload) return mutation;
-	claimed.set(mutation.recordId, new Set([...(earlier ?? []), ...next.uuids]));
-	return { ...mutation, payload: next.payload };
+	const next = claimOfflineCoupons(payload, proven ? undefined : claimedCouponUuids(order));
+	return next === payload ? mutation : { ...mutation, payload: next };
 }
 
 /**
@@ -385,8 +388,6 @@ export type WriteDrainLane = {
  */
 export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 	let restoredScope: string | null = null;
-	// Order uuid -> coupon line uuids this lane claimed on offline cash (`withOfflineCouponClaim`).
-	const claimedOffline = new Map<string, Set<string>>();
 	let sessionHold: { scopeId: string; probeAt: number; delayMs: number } | null = null;
 	// Thrown ticks in a row, stamped on queue.write.tick.error: the next tick
 	// re-runs the drain, so the log treats one crash as an attempt and only a
@@ -637,12 +638,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							prepareOutbound: async (mutation) =>
 								withGraftedLineIdentity(
 									database,
-									await withOfflineCouponClaim(
-										database,
-										mutation,
-										deps.cashTakenOffline,
-										claimedOffline
-									)
+									await withOfflineCouponClaim(database, mutation, deps.cashTakenOffline)
 								),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);

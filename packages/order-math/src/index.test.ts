@@ -21,7 +21,7 @@ test('public value surface is exactly the spec', () => {
 		'fromMinor',
 		'getNetPaymentTotal',
 		'hasLiveSettlementLeg',
-		'hasOfflineCashLeg',
+		'hasOfflineManualLeg',
 		// Added 2026-12-09 (architecture cleanup S5): the order's "refundable?" question, asked once.
 		'hasRefundableBalance',
 		'hasRefundableMoney',

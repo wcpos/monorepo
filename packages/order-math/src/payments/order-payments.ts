@@ -33,8 +33,8 @@ export function takenLegs(rows: readonly PaymentRow[]): PaymentRow[] {
 	return effectiveRows(rows).filter(isSettledPaymentRow);
 }
 
-/** Cash a till took offline: a manual leg captured while the store could not hear it, not reversed. */
-export function hasOfflineCashLeg(meta: readonly MetaDataEntry[] | null | undefined): boolean {
+/** Money a till took offline: a manual leg (cash or another manual method) captured while the store could not hear it, not reversed. */
+export function hasOfflineManualLeg(meta: readonly MetaDataEntry[] | null | undefined): boolean {
 	return takenLegs(readLedger(meta)).some(
 		(row) => row.capture_mode === 'manual' && row.status === 'captured' && row.recorded_offline
 	);

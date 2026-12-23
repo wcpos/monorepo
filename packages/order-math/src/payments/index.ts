@@ -30,7 +30,7 @@ export {
 	hasUnverifiedMoney,
 	isCompletingStatus,
 } from './derive';
-export { hasOfflineCashLeg, readOrderPayments, takenLegs } from './order-payments';
+export { hasOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
 export type { OrderPayments } from './order-payments';
 export {
 	correctionOf,
