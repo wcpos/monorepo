@@ -2895,28 +2895,90 @@ describe('write() + sync("write-drain") through the public handle', () => {
 	});
 
 	// Observed 2026-12-23: the one re-push sent a stale `pos-open` over an order the store had
-	// closed, and the server took it as a reopen. The cashier's Re-open still recovers from churn.
-	it.each([
-		{
-			label: 'parks a reopen the store settled meanwhile, without a re-push',
-			current: { id: 42, status: 'completed', date_paid_gmt: '2026-12-23T04:48:30' },
-			pushes: 1,
-		},
-		{
-			label: 'still re-pushes a reopen of an order the store still holds unpaid',
-			current: { id: 42, status: 'cancelled' },
-			pushes: 2,
-		},
-	])('$label', async ({ current, pushes }) => {
+	// closed, and the server took it as a reopen. Ruled: a refusal, not a parked conflict.
+	it('refuses a reopen the store settled meanwhile: no re-push, the store copy adopts, Send again names no pos-open', async () => {
 		const server = createFakeWriteServer();
 		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
-		const sent: unknown[] = [];
+		const paid = { status: 'completed', date_paid_gmt: '2026-12-23T04:48:30' };
+		const { state, fetch: routed } = routedFetch(server, () => ({
+			number: '1042',
+			...paid,
+			total: '10.00',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-12-23T04:48:31',
+			customer_id: 0,
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		let pushes = 0;
 		const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
-			if (!url.includes('/push/')) return server.fetch(url, init as never);
-			sent.push(url);
-			return sent.length === 1
-				? Response.json({ current, currentRevision: 'sha256:server-r2' }, { status: 409 })
-				: server.fetch(url, init as never);
+			if (url.includes('/push/') && (pushes += 1) === 1)
+				return Response.json(
+					{ current: { id: 42, ...paid }, currentRevision: 'sha256:server-r2' },
+					{ status: 409 }
+				);
+			return routed(url, init);
+		};
+		const engine = engineWith({ fetch });
+		const events: EngineEvent[] = [];
+		engine.events((event) => events.push(event));
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'on-hold',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'pos-open' },
+				explicit: true,
+			});
+			await engine.sync('write-drain');
+
+			expect(pushes).toBe(1);
+			expect(
+				events.filter((event) => 'mutationId' in event && event.mutationId === receipt.mutationId)
+			).toContainEqual(expect.objectContaining({ type: 'write-rejected', status: 409 }));
+			expect(await queueRows(engine)).toEqual([
+				expect.objectContaining({ status: 'rejected', rejectedStatus: 409 }),
+			]);
+			// Nothing parked holds the record, so the store's paid copy can land (the undo's readopt).
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			expect(await engine.orderRevision.readopt(42)).toBe(true);
+			expect(state.orderPulls).toEqual([[42]]);
+			expect(await orderJson(engine, UUID_A)).toMatchObject({
+				status: 'completed',
+				payload: expect.objectContaining(paid),
+			});
+
+			// Store health's Send again rebuilds from the resident and never names the refused status.
+			await engine.resolveConflict(receipt.mutationId, 'requeue-rebuilt');
+			const [requeued] = await queueRows(engine);
+			expect(requeued).toMatchObject({ status: 'pending', requeuedFrom: receipt.mutationId });
+			expect((requeued.payload as Record<string, unknown>).status).toBeUndefined();
+			await engine.sync('write-drain');
+			expect(server.received.map((envelope) => envelope.payload?.status)).not.toContain('pos-open');
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('still re-pushes a reopen of an order the store still holds unpaid', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		let pushes = 0;
+		const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+			if (url.includes('/push/') && (pushes += 1) === 1)
+				return Response.json(
+					{ current: { id: 42, status: 'cancelled' }, currentRevision: 'sha256:server-r2' },
+					{ status: 409 }
+				);
+			return server.fetch(url, init as never);
 		};
 		const engine = engineWith({ fetch });
 		const events: EngineEvent[] = [];
@@ -2937,22 +2999,11 @@ describe('write() + sync("write-drain") through the public handle', () => {
 			});
 			await engine.sync('write-drain');
 
-			expect(sent).toHaveLength(pushes);
-			const outcome = events.find(
-				(event) =>
-					'mutationId' in event &&
-					event.mutationId === receipt.mutationId &&
-					['write-acknowledged', 'write-conflict', 'write-rejected'].includes(event.type)
+			expect(pushes).toBe(2);
+			expect(events).toContainEqual(
+				expect.objectContaining({ type: 'write-acknowledged', mutationId: receipt.mutationId })
 			);
-			if (pushes === 1) {
-				expect(outcome?.type).toBe('write-conflict');
-				expect(await queueRows(engine)).toEqual([
-					expect.objectContaining({ status: 'conflicted', conflictDocument: current }),
-				]);
-			} else {
-				expect(outcome?.type).toBe('write-acknowledged');
-				expect(await queueRows(engine)).toEqual([]);
-			}
+			expect(await queueRows(engine)).toEqual([]);
 		} finally {
 			await engine.dispose();
 		}

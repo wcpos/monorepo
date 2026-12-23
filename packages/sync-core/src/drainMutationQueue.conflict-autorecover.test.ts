@@ -242,7 +242,7 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			autoRecoverConflict: (): boolean => false,
 		},
 	])(
-		'a refused retry parks on the first 409, without $label',
+		'a refused retry is rejected on the first 409, without $label',
 		async ({ row, autoRecoverConflict }) => {
 			const { queue, server, push } = await harness(row);
 			const current = { id: 900, status: 'completed' };
@@ -262,11 +262,17 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 				current
 			);
 			expect(server.received).toHaveLength(1);
-			expect(result.conflicts).toHaveLength(1);
-			expect((await queue.all())[0]).toMatchObject({
-				status: 'conflicted',
-				conflictDocument: current,
-			});
+			// A refusal, not a parked conflict: it leaves pending() and nothing holds the record.
+			expect(result.conflicts).toEqual([]);
+			expect(result.rejected).toEqual([expect.objectContaining({ status: 409 })]);
+			expect(await queue.all()).toEqual([
+				expect.objectContaining({
+					status: 'rejected',
+					rejectedStatus: 409,
+					conflictDocument: current,
+				}),
+			]);
+			expect(await queue.pending()).toEqual([]);
 		}
 	);
 

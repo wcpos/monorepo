@@ -397,10 +397,12 @@ describe('order conflict re-push — never over an order the store closed', () =
 
 		expect(server.received).toHaveLength(pushes);
 		if (pushes === 1) {
-			// The store's copy stands: the row parks with it for the existing conflict surface.
-			expect(result.conflicts).toHaveLength(1);
+			// The store's copy stands: the row is refused (dead-lettered), never parked.
+			expect(result.rejected).toHaveLength(1);
+			expect(result.conflicts).toEqual([]);
 			expect((await queue.all())[0]).toMatchObject({
-				status: 'conflicted',
+				status: 'rejected',
+				rejectedStatus: 409,
 				conflictDocument: current,
 			});
 		} else {

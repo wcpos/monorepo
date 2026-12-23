@@ -477,16 +477,15 @@ export async function drainMutationQueue(input: {
 	 */
 	autoRecoverConflict?: (mutation: RecordMutation) => boolean;
 	/**
-	 * True when the 409's server document (`current`, null when the 409 carried
-	 * none) proves a conflicted row must not be pushed again in this drain: it
-	 * parks 'conflicted' on its FIRST 409, with neither the #1204 re-push nor the
-	 * pushed-before re-stamp below, since either would land it on the store's
-	 * current revision.
+	 * True when the 409's server document (`current`) proves the row must never
+	 * reach the store: it is dead-lettered 'rejected' on its FIRST 409 (status
+	 * 409, the document kept as `conflictDocument`), with neither the #1204
+	 * re-push nor the pushed-before re-stamp below, since either would land it on
+	 * the store's current revision. A refusal, not a parked conflict: a parked row
+	 * keeps the record from adopting the store's copy. Never asked when the 409
+	 * carried no document.
 	 */
-	refuseConflictRetry?: (
-		mutation: RecordMutation,
-		current: Record<string, unknown> | null
-	) => boolean;
+	refuseConflictRetry?: (mutation: RecordMutation, current: Record<string, unknown>) => boolean;
 	/** Reconcile server line identity before the automatic retry, without adopting values. */
 	reconcileConflict?: (mutation: RecordMutation, current: Record<string, unknown>) => Promise<void>;
 }): Promise<DrainResult> {
@@ -1123,8 +1122,11 @@ export async function drainMutationQueue(input: {
 			const serverRevision = result.conflict?.currentRevision ?? result.currentRevision;
 			const serverDocument = result.conflict?.current;
 			let recovered = false;
-			if (input.refuseConflictRetry?.(draining, serverDocument ?? null) === true) {
-				// Parked below as it stands: see `refuseConflictRetry`.
+			if (serverDocument && input.refuseConflictRetry?.(draining, serverDocument) === true) {
+				// A refusal, not a parked conflict: see `refuseConflictRetry`. The store's
+				// document rides on the dead letter so a recovery can apply the same rule.
+				await deadLetter({ ...sent, conflictDocument: serverDocument }, { status: 409 });
+				continue;
 			} else if (serverRevision && input.autoRecoverConflict?.(draining) === true) {
 				const reanchored = { ...draining, baseRevision: serverRevision };
 				// A re-anchored push that throws settles exactly as a first attempt
