@@ -40,8 +40,8 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import {
 	calculateLineItemRefund,
+	calculateLineItemRefunds,
 	computeMaxRefundable,
-	computeRefundAmount,
 	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatLineItemRefundWithTax,
@@ -473,26 +473,29 @@ export function RefundOrderForm({ order }: Props) {
 		control: form.control,
 		name: 'refund_destination',
 	});
-	const lineItemRefunds = React.useMemo(() => {
-		return watchedLineItems.map((item) =>
-			calculateLineItemRefund({
-				quantity: item.quantity,
-				total: item.total,
-				taxes: item.taxes,
-				refundQty: item.refund_qty,
-				dp,
-			})
-		);
-	}, [watchedLineItems, dp]);
-
-	const { amount: refundTotal } = computeRefundAmount({
-		lineItems: watchedLineItems,
-		lineItemRefunds,
-		customAmount: watchedCustomAmount || '',
-		maxRefundable,
-		roundingFee,
-		dp,
-	});
+	const { lineItemRefunds, amount: refundTotal } = React.useMemo(
+		() =>
+			calculateLineItemRefunds(
+				watchedLineItems.map((item) => ({
+					quantity: item.quantity,
+					total: item.total,
+					taxes: item.taxes,
+					refundQty: item.refund_qty,
+					dp,
+					id: item.id,
+					remainingQuantity: item.remaining_quantity,
+					refunds: refundDetails,
+				})),
+				{
+					lineItems: watchedLineItems,
+					customAmount: watchedCustomAmount || '',
+					maxRefundable,
+					roundingFee,
+					dp,
+				}
+			),
+		[watchedLineItems, watchedCustomAmount, dp, refundDetails, maxRefundable, roundingFee]
+	);
 
 	// The notice promises the same amount, so show it only while the form holds what was refused;
 	// the refundable balance can move the amount (the rounding share) under the same entries.
@@ -555,24 +558,26 @@ export function RefundOrderForm({ order }: Props) {
 		let freshRefundTotal = '';
 
 		try {
-			const freshLineItemRefunds = values.line_items.map((item) =>
-				calculateLineItemRefund({
+			const fresh = calculateLineItemRefunds(
+				values.line_items.map((item) => ({
 					quantity: item.quantity,
 					total: item.total,
 					taxes: item.taxes,
 					refundQty: item.refund_qty,
 					dp,
-				})
+					id: item.id,
+					remainingQuantity: item.remaining_quantity,
+					refunds: refundDetails,
+				})),
+				{
+					lineItems: values.line_items,
+					customAmount: values.custom_amount || '',
+					maxRefundable,
+					roundingFee,
+					dp,
+				}
 			);
-
-			const fresh = computeRefundAmount({
-				lineItems: values.line_items,
-				lineItemRefunds: freshLineItemRefunds,
-				customAmount: values.custom_amount || '',
-				maxRefundable,
-				roundingFee,
-				dp,
-			});
+			const freshLineItemRefunds = fresh.lineItemRefunds;
 			freshRefundTotal = fresh.amount;
 
 			const refundLineItems = values.line_items
@@ -676,6 +681,7 @@ export function RefundOrderForm({ order }: Props) {
 		dp,
 		format,
 		maxRefundable,
+		refundDetails,
 		roundingFee,
 		roundingFeeId,
 	]);
