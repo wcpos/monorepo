@@ -1273,6 +1273,70 @@ describe('RefundOrderForm', () => {
 				await refunds(amount, [posted(81, amount)]);
 			});
 
+			it.each([
+				[
+					'a custom amount typed beside it keeps the share',
+					'10.03',
+					[],
+					'0.00',
+					'0.01',
+					'3.35',
+					'3.34',
+					[],
+				],
+				[
+					'a rounded-down sale returns the line and the fee',
+					'11.01',
+					[fee('-0.02')],
+					'-0.33',
+					'',
+					'3.67',
+					'3.35',
+					[rounding('-0.02')],
+				],
+			])(
+				'the last unit of a line refunded unit by unit: %s',
+				async (_, saleTotal, fees, taxRefunded, custom, amount, lastUnit, extra) => {
+					const taxes = taxRefunded === '0.00' ? [] : [{ id: 1, total: '1.00' }];
+					const unit = (id: number) => ({
+						id,
+						total: (-3.34 + Number(taxRefunded)).toFixed(2),
+						line_items: [
+							{
+								id: 500 + id,
+								quantity: -1,
+								total: '-3.34',
+								taxes: taxes.length ? [{ id: 1, total: taxRefunded }] : [],
+								meta_data: [{ key: '_refunded_item_id', value: '81' }],
+							},
+						],
+					});
+					const earlier = [unit(7), unit(8)];
+					history(earlier);
+					const sold = {
+						...line(81, '10.03'),
+						quantity: 3,
+						total_tax: taxes.length ? '1.00' : '0.00',
+						taxes,
+					};
+					render(
+						<RefundOrderForm
+							order={sale(saleTotal, [sold], fees, {
+								refunds: earlier.map(({ id, total }) => ({ id, total })),
+							})}
+						/>
+					);
+					await select(0);
+					if (custom) {
+						fireEvent.change(screen.getByTestId('refund-custom-amount'), {
+							target: { value: custom },
+						});
+					}
+					await labelReads(`orders.submit_refund_cash:€${amount}`);
+					await refunds(amount, [posted(81, lastUnit), ...extra]);
+				}
+			);
+
 			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
 				// prettier-ignore
 				const leg = (id: string, method_id: string, kind: string, amount: string) => ({

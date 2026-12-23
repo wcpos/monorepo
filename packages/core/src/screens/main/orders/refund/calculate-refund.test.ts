@@ -361,38 +361,78 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
 	});
 
-	it('the remainders give way to the shares when a custom amount already returned the cent', () => {
-		const unit = (id: number) => ({
-			total: '-3.34',
+	describe('calculateLineItemRefunds: the remainders only while the refund fits', () => {
+		// Two earlier unit refunds of a 3-unit line, as the store holds them.
+		const unit = (id: number, total: string, tax?: string) => ({
+			total: (Number(total) + Number(tax ?? 0)).toFixed(2),
 			line_items: [
 				{
 					id,
 					quantity: -1,
-					total: '-3.34',
-					taxes: [],
+					total,
+					taxes: tax === undefined ? [] : [{ id: 1, total: tax }],
 					meta_data: [{ key: '_refunded_item_id', value: '81' }],
 				},
 			],
 		});
-		const last = (refunds: { total: string; line_items: object[] }[]) =>
+		const last = (
+			sold: { orderTotal: string; taxes: { id: number; total: string }[] },
+			refunds: { total: string; line_items: object[] }[],
+			customAmount = '',
+			roundingFee?: string
+		) =>
 			refundCalc.calculateLineItemRefunds(
 				[
 					{
 						quantity: 3,
 						total: '10.03',
-						taxes: [],
+						taxes: sold.taxes,
 						refundQty: 1,
 						id: 81,
 						remainingQuantity: 1,
 						refunds,
 					},
 				],
-				computeMaxRefundable('10.03', refunds),
-				2
-			)[0].refund_total;
-		expect(last([unit(500), unit(501)])).toBe('3.35');
-		// 0.01 refunded by amount alone leaves 3.34: the share, which fits, as before.
-		expect(last([unit(500), unit(501), { total: '-0.01', line_items: [] }])).toBe('3.34');
+				{
+					lineItems: [{ refund_qty: 1, remaining_quantity: 1 }],
+					customAmount,
+					maxRefundable: computeMaxRefundable(sold.orderTotal, refunds),
+					roundingFee,
+					dp: 2,
+				}
+			);
+		const untaxed = { orderTotal: '10.03', taxes: [] };
+
+		it('a custom amount that already returned the cent leaves the share, which fits', () => {
+			expect(last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34')]).amount).toBe('3.35');
+			const byAmount = { total: '-0.01', line_items: [] };
+			const refund = last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34'), byAmount]);
+			expect(refund.lineItemRefunds[0].refund_total).toBe('3.34');
+			expect(refund.amount).toBe('3.34');
+		});
+
+		it('a custom amount typed beside the last unit is counted: the share, which fits', () => {
+			const refund = last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34')], '0.01');
+			expect(refund.lineItemRefunds[0].refund_total).toBe('3.34');
+			expect(refund.amount).toBe('3.35');
+		});
+
+		it('a rounded-down sale returns the remainders with the rounding fee, which fit', () => {
+			// 10.03 + 1.00 tax, rounded down by 0.02 to 11.01; two units of 3.34 + 0.33 refunded.
+			const taxed = { orderTotal: '11.01', taxes: [{ id: 1, total: '1.00' }] };
+			const refund = last(
+				taxed,
+				[unit(500, '-3.34', '-0.33'), unit(501, '-3.34', '-0.33')],
+				'',
+				'-0.02'
+			);
+			expect(refund.lineItemRefunds[0]).toEqual({
+				refund_total: '3.35',
+				refund_tax: [{ id: 1, refund_total: '0.34' }],
+			});
+			expect(refund.rounding).toBe('-0.02');
+			expect(refund.amount).toBe('3.67');
+		});
 	});
 
 	it('a line sold for a negative total keeps its share on the last unit, as before', () => {
