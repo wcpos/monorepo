@@ -452,6 +452,178 @@ describe('calculateLineItemRefund: the last units of a line', () => {
 	});
 });
 
+describe('calculateLineItemRefunds: an order part-paid by stored value', () => {
+	type Sold = Partial<Parameters<typeof calculateLineItemRefund>[0]> & { total: string };
+	const tax = (total: string) => [{ id: 1, total }];
+	// Every remaining unit of every line selected, unless a line says otherwise.
+	const refund = (
+		sold: Sold[],
+		input: Partial<Parameters<typeof refundCalc.calculateLineItemRefunds>[1]>
+	) => {
+		const dp = input.dp ?? 2;
+		const items = sold.map((line) => ({
+			quantity: 1,
+			taxes: [],
+			refundQty: 1,
+			remainingQuantity: 1,
+			dp,
+			...line,
+		}));
+		const result = refundCalc.calculateLineItemRefunds(items, {
+			lineItems: items.map((item) => ({
+				refund_qty: item.refundQty,
+				remaining_quantity: item.remainingQuantity,
+			})),
+			customAmount: '',
+			maxRefundable: 30,
+			storedValue: '20.00',
+			...input,
+			dp,
+		});
+		const taxes = result.lineItemRefunds.flatMap((line) => line.refund_tax);
+		return {
+			amount: result.amount,
+			rounding: result.rounding,
+			nets: result.lineItemRefunds.map((line) => line.refund_total),
+			taxes: taxes.map((line) => line.refund_total),
+			// What WooCommerce adds up: every line sent, the rounding fee's own line included.
+			sent: calculateRefundTotal({
+				lineItemRefunds: result.lineItemRefunds,
+				customAmount: result.rounding ?? '',
+				dp,
+			}),
+		};
+	};
+	const two: Sold[] = [{ total: '30.00' }, { total: '20.00' }];
+	const covered = (amount: string, nets: string[], rounding: string | null = null) => ({
+		amount,
+		nets,
+		rounding,
+		taxes: [],
+		sent: amount,
+	});
+
+	it('row 1: every item refunds the money paid, the card’s part off the lines', () => {
+		expect(refund(two, {})).toEqual(covered('30.00', ['18.00', '12.00']));
+	});
+
+	it.each([undefined, '', '0.00'])('stored value %p: the lines stay full', (storedValue) => {
+		expect(refund(two, { storedValue })).toEqual(covered('50.00', ['30.00', '20.00']));
+		expect(refund(two, { storedValue, maxRefundable: 50 }).amount).toBe('50.00');
+	});
+
+	it('row 7: a partial selection worth more than the money is not shrunk to fit', () => {
+		const one = [{ total: '30.00', refundQty: 0 }, { total: '20.00' }];
+		expect(refund(one, { storedValue: '40.00', maxRefundable: 10 })).toEqual(
+			covered('20.00', ['0.00', '20.00'])
+		);
+		// One of two units left behind is a partial selection too.
+		const unitLeft = [{ total: '30.00' }, { total: '20.00', quantity: 2, remainingQuantity: 2 }];
+		expect(refund(unitLeft, {})).toEqual(covered('40.00', ['30.00', '10.00']));
+	});
+
+	it('row 10: the sale kept its full tax, so the tax goes back in full', () => {
+		const taxed = [
+			{ total: '25.00', taxes: tax('5.00') },
+			{ total: '16.67', taxes: tax('3.33') },
+		];
+		expect(refund(taxed, {})).toEqual({
+			...covered('30.00', ['13.00', '8.67']),
+			taxes: ['5.00', '3.33'],
+		});
+	});
+
+	it('row 11: the odd cent comes off the earlier of equal lines', () => {
+		const three = [{ total: '10.00' }, { total: '10.00' }, { total: '10.00' }];
+		expect(refund(three, { storedValue: '10.00', maxRefundable: 20 })).toEqual(
+			covered('20.00', ['6.66', '6.67', '6.67'])
+		);
+	});
+
+	it('row 12: a card covering more than the nets takes the rest off the taxes', () => {
+		const taxed = [{ total: '10.00', taxes: tax('2.00') }];
+		expect(refund(taxed, { storedValue: '11.00', maxRefundable: 1 })).toEqual({
+			...covered('1.00', ['0.00']),
+			taxes: ['1.00'],
+		});
+	});
+
+	it.each([
+		['13: down', '-0.02', 29.98, '29.98'],
+		['14: up', '0.02', 30.02, '30.02'],
+	])('row %s: a rounded sale returns the cash taken', (_, roundingFee, maxRefundable, amount) => {
+		expect(refund(two, { roundingFee, maxRefundable })).toEqual(
+			covered(amount, ['18.00', '12.00'], roundingFee)
+		);
+	});
+
+	it('row 15: a custom amount beside every item is the cashier’s own figure', () => {
+		const result = refund(two, { customAmount: '5.00' });
+		expect(result).toMatchObject({ amount: '55.00', nets: ['30.00', '20.00'] });
+	});
+
+	it('row 16: money already refunded by amount is not the card’s part', () => {
+		expect(refund(two, { maxRefundable: 25 })).toEqual(covered('50.00', ['30.00', '20.00']));
+	});
+
+	it('row 17: the last units of a line return what is left of the money', () => {
+		const earlier = { id: 81, quantity: -1, total: '-3.33', taxes: [] };
+		const units = {
+			id: 81,
+			total: '10.00',
+			quantity: 3,
+			refundQty: 2,
+			remainingQuantity: 2,
+			refunds: [{ line_items: [earlier] }],
+		};
+		expect(refund([units], { storedValue: '4.00', maxRefundable: 2.67 })).toEqual(
+			covered('2.67', ['2.67'])
+		);
+	});
+
+	it('row 18: a service fee paid in money goes back with the items', () => {
+		expect(refund(two, { maxRefundable: 35 })).toEqual(covered('35.00', ['21.00', '14.00']));
+	});
+
+	it('row 20: whole and three-decimal currencies', () => {
+		const whole = [{ total: '30' }, { total: '20' }];
+		expect(refund(whole, { dp: 0, storedValue: '20' })).toEqual(covered('30', ['18', '12']));
+		const three = [{ total: '30.000' }, { total: '20.000' }];
+		expect(refund(three, { dp: 3, storedValue: '20.000' })).toEqual(
+			covered('30.000', ['18.000', '12.000'])
+		);
+	});
+
+	it('row 21: a free item takes nothing', () => {
+		expect(refund([...two, { total: '0.00' }], {})).toEqual(
+			covered('30.00', ['18.00', '12.00', '0.00'])
+		);
+	});
+
+	it('a line sold for a negative total is left alone', () => {
+		expect(refund([...two, { total: '-5.00' }], { maxRefundable: 25 })).toEqual(
+			covered('25.00', ['18.00', '12.00', '-5.00'])
+		);
+	});
+
+	it('a gap larger than the lines hold is not covered', () => {
+		const result = refund([{ total: '3.00' }], { roundingFee: '5.00', maxRefundable: 1 });
+		expect(result).toEqual(covered('3.00', ['3.00']));
+	});
+
+	it('amounts whose products pass 2^53 still split exactly, never below zero', () => {
+		const large = [
+			{ total: '3000000001', taxes: tax('100') },
+			{ total: '2000000007' },
+			{ total: '1500000003' },
+		];
+		expect(refund(large, { dp: 0, storedValue: '6500000071', maxRefundable: 40 })).toEqual({
+			...covered('40', ['0', '0', '0']),
+			taxes: ['40'],
+		});
+	});
+});
+
 describe('calculateRefundTotal', () => {
 	it('sums line item refunds and custom amount', () => {
 		const result = calculateRefundTotal({

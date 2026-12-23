@@ -63,6 +63,10 @@ import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentGateways } from '../../hooks/use-payment-gateways';
 import { useRestHttpClient } from '../../hooks/use-rest-http-client';
 import { isStorageBlockedError, useStorageMoneyPathGuard } from '../../hooks/use-storage-health';
+import {
+	orderStoredValue,
+	storeHeldOf,
+} from '../../pos/checkout/payments/stored-value/order-stored-value';
 
 const refundLogger = getLogger(['wcpos', 'mutations', 'refund']);
 
@@ -323,6 +327,12 @@ export function RefundOrderForm({ order }: Props) {
 				: undefined,
 		[roundingFeeId, roundingLine, refundDetails, dp]
 	);
+	// What gift cards and store credit paid: off the order's total, never off its items' prices.
+	const storedValue = React.useMemo(
+		() =>
+			storeHeldOf(orderStoredValue(orderData as { stored_value?: unknown }), dp)?.totalReduction,
+		[orderData, dp]
+	);
 
 	const initialLineItems = React.useMemo(() => {
 		const quantitiesUnknown = refundDetailsLoading || linesLocked;
@@ -491,10 +501,19 @@ export function RefundOrderForm({ order }: Props) {
 					customAmount: watchedCustomAmount || '',
 					maxRefundable,
 					roundingFee,
+					storedValue,
 					dp,
 				}
 			),
-		[watchedLineItems, watchedCustomAmount, dp, refundDetails, maxRefundable, roundingFee]
+		[
+			watchedLineItems,
+			watchedCustomAmount,
+			dp,
+			refundDetails,
+			maxRefundable,
+			roundingFee,
+			storedValue,
+		]
 	);
 
 	// The notice promises the same amount, so show it only while the form holds what was refused;
@@ -574,6 +593,7 @@ export function RefundOrderForm({ order }: Props) {
 					customAmount: values.custom_amount || '',
 					maxRefundable,
 					roundingFee,
+					storedValue,
 					dp,
 				}
 			);
@@ -684,6 +704,7 @@ export function RefundOrderForm({ order }: Props) {
 		refundDetails,
 		roundingFee,
 		roundingFeeId,
+		storedValue,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),

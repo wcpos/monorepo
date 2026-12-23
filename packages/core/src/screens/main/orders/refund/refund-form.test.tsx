@@ -1437,6 +1437,200 @@ describe('RefundOrderForm', () => {
 			});
 		});
 
+		describe('stored value on the order', () => {
+			// A gift card or store credit lowers the order total; the items keep their full price.
+			const line = (id: number, total: string) => ({
+				id,
+				name: `Item ${id}`,
+				quantity: 1,
+				total,
+				total_tax: '0.00',
+				taxes: [],
+			});
+			const entry = (order_shape: string, kind: string, code: string, amount = '20.00') => ({
+				extension: 'test/stored-value',
+				order_shape,
+				kind,
+				line_id: '418',
+				code,
+				display: `••••${code}`,
+				amount,
+			});
+			const sale = (total: string, extra: object = {}) =>
+				({
+					...order,
+					currency: 'EUR',
+					payment_method: 'pos_cash',
+					total,
+					refunds: [],
+					line_items: [line(81, '30.00'), line(82, '20.00')],
+					...extra,
+				}) as never;
+			const giftCard = { stored_value: [entry('reduces_total', 'gift_card', 'H3TB')] };
+			const storeCredit = {
+				stored_value: [entry('coupon_line', 'coupon', 'K7M2')],
+				coupon_lines: [{ id: 418, code: 'K7M2', discount: '20.00', discount_tax: '0.00' }],
+				discount_total: '20.00',
+			};
+			// prettier-ignore
+			const leg = (method_id: string, kind: string, amount: string, status = 'captured') => ({
+				id: `${method_id}-row`, source: 'app', order_id: order.id, method_id, provider: null, kind,
+				capture_mode: 'manual', transport: null, recorded_offline: false, amount,
+				currency: 'EUR', tendered: null, change: null, tip: null, status,
+				failure_reason: null, refunded_amount: '0.00', refunds: [], provider_refs: {},
+				receipt: {}, cashier_id: 1, store_id: null, events: [], created_at_gmt: '',
+				captured_at_gmt: '', updated_at_gmt: '',
+			});
+			const paidBy = (...payments: object[]) => ({
+				...giftCard,
+				meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+			});
+			const history = (data: object[] = []) =>
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			// Selects the item, then proves the quantity took: its row shows what the refund sends for it.
+			async function select(index: number, amount: string) {
+				const qty = await screen.findByTestId(`line_items.${index}.refund_qty`);
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '1' } });
+				await waitFor(() => {
+					const row = screen.getAllByRole('row')[index + 1];
+					expect(within(row).getAllByRole('cell').at(-1)).toHaveTextContent(amount);
+				});
+			}
+			async function offers(amount: string) {
+				await waitFor(() => expect(processButton()).toBeEnabled());
+				await labelReads(`orders.submit_refund_cash:€${amount}`);
+			}
+			async function refuses() {
+				await labelReads('orders.process_refund');
+				expect(processButton()).toBeDisabled();
+			}
+			async function refunds(amount: string, lineItems: object[]) {
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ amount, lineItems })
+					)
+				);
+			}
+			const posted = (id: number, refund_total: string) => ({
+				id,
+				quantity: 1,
+				refund_total,
+				refund_tax: [],
+			});
+
+			beforeEach(() => history());
+
+			it.each([
+				['T1 gift card', '30.00', giftCard, '18.00', '12.00'],
+				['T2 store credit', '30.00', storeCredit, '18.00', '12.00'],
+				['T3 no stored value', '50.00', {}, '30.00', '20.00'],
+			])('%s: every item refunds the %s paid', async (_name, total, extra, first, second) => {
+				render(<RefundOrderForm order={sale(total, extra)} />);
+				await select(0, '30.00');
+				await select(1, second);
+				await offers(total);
+				await refunds(total, [posted(81, first), posted(82, second)]);
+			});
+
+			it('T4 gift card: one item within the total refunds its price', async () => {
+				render(<RefundOrderForm order={sale('30.00', giftCard)} />);
+				await select(1, '20.00');
+				await offers('20.00');
+			});
+
+			it('T5 gift card: a custom amount refunds the total with no items selected', async () => {
+				render(<RefundOrderForm order={sale('30.00', giftCard)} />);
+				enterAmount('30.00');
+				await offers('30.00');
+			});
+
+			it('T6 gift card: the last item after an earlier refund refunds what is left', async () => {
+				history([{ id: 7, total: '-20.00', line_items: [{ id: 82, quantity: -1 }] }]);
+				render(
+					<RefundOrderForm
+						order={sale('30.00', { ...giftCard, refunds: [{ id: 7, total: '-20.00' }] })}
+					/>
+				);
+				await select(0, '10.00');
+				await offers('10.00');
+				await refunds('10.00', [posted(81, '10.00')]);
+			});
+
+			it('one item worth more than the money left stays blocked', async () => {
+				const card = { stored_value: [entry('reduces_total', 'gift_card', 'H3TB', '40.00')] };
+				render(<RefundOrderForm order={sale('10.00', card)} />);
+				await select(1, '20.00');
+				await refuses();
+			});
+
+			it('cash and card tenders beside the gift card: every item refunds both', async () => {
+				const tenders = paidBy(leg('pos_cash', 'cash', '10.00'), leg('pos_card', 'card', '20.00'));
+				render(<RefundOrderForm order={sale('30.00', tenders)} />);
+				await select(0, '30.00');
+				await select(1, '12.00');
+				await offers('30.00');
+				await refunds('30.00', [posted(81, '18.00'), posted(82, '12.00')]);
+			});
+
+			it('a tender that was never captured is not the gift card’s part', async () => {
+				const tenders = paidBy(
+					leg('pos_cash', 'cash', '10.00'),
+					leg('pos_card', 'card', '20.00', 'failed')
+				);
+				render(<RefundOrderForm order={sale('30.00', tenders)} />);
+				await select(0, '30.00');
+				await select(1, '20.00');
+				await refuses();
+			});
+
+			it('a rounded-down sale refunds the cash taken, the rounding as its own line', async () => {
+				const posData = JSON.stringify({ rounding: { payment_ref: 'cash-row' } });
+				const fee = {
+					id: 90,
+					name: 'Rounding',
+					total: '-0.02',
+					total_tax: '0.00',
+					meta_data: [{ key: '_woocommerce_pos_data', value: posData }],
+				};
+				render(<RefundOrderForm order={sale('29.98', { ...giftCard, fee_lines: [fee] })} />);
+				await select(0, '30.00');
+				await select(1, '12.00');
+				await offers('29.98');
+				const rounding = { id: 90, quantity: 0, refund_total: '-0.02', refund_tax: [] };
+				await refunds('29.98', [posted(81, '18.00'), posted(82, '12.00'), rounding]);
+			});
+
+			it('a gift card and store credit on one order are taken together', async () => {
+				const both = {
+					stored_value: [
+						entry('reduces_total', 'gift_card', 'H3TB', '12.00'),
+						entry('coupon_line', 'coupon', 'K7M2', '8.00'),
+					],
+				};
+				render(<RefundOrderForm order={sale('30.00', both)} />);
+				await select(0, '30.00');
+				await select(1, '12.00');
+				await offers('30.00');
+			});
+
+			it('a malformed stored-value field counts as none', async () => {
+				const malformed = { stored_value: [{ ...giftCard.stored_value[0], amount: 20 }] };
+				render(<RefundOrderForm order={sale('30.00', malformed)} />);
+				await select(0, '30.00');
+				await select(1, '20.00');
+				await refuses();
+			});
+		});
+
 		describe('record only', () => {
 			const cardOrder = { ...order, payment_method: 'pos_card', payment_method_title: 'Card' };
 			const cardGateways = {
