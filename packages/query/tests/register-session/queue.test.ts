@@ -15,7 +15,7 @@ import type {
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
-import { readRegister } from '@wcpos/query/register-session';
+import { joinedSessions, readRegister, sessionJoined } from '@wcpos/query/register-session';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import {
@@ -41,7 +41,12 @@ import {
 	voidMovement,
 	writeClosure,
 } from '../../src/register-session/session-store';
-import { SESSION_SET_ASIDE, sessionUnreachable } from '../../src/register-session/drawer-rules';
+import {
+	currentSession,
+	SESSION_JOINED,
+	SESSION_SET_ASIDE,
+	sessionUnreachable,
+} from '../../src/register-session/drawer-rules';
 import {
 	adoptCounters,
 	isoGmt,
@@ -203,6 +208,8 @@ it('marks a losing create failed and adopts the server session', async () => {
 		sessionId: 'winner',
 		registerId: 'register',
 		countedFloat: '100.0000',
+		joined: false,
+		refused: { id: row.id, opened_at_gmt: row.opened_at_gmt },
 	});
 	expect(row.getLatest().sync_status).toBe('failed');
 	const adopted = (await db.register_sessions.findOne('winner').exec())?.toJSON();
@@ -227,6 +234,184 @@ it('marks a losing create failed and adopts the server session', async () => {
 	expect(failures[0][1]?.terminal).toMatchObject({ outcome: 'recovered' });
 	expect(failures[0][1]?.context).not.toHaveProperty('type');
 });
+async function refusedOpen(joined: boolean) {
+	const row = await open('50');
+	const refused = { id: row.id, opened_at_gmt: row.opened_at_gmt };
+	const winner = { ...row.toJSON(), id: 'B', counted_float: '100' };
+	const movement = await recordMovement(db, {
+		sessionId: row.id,
+		type: 'paid_in',
+		amount: '10',
+		reason: '',
+		actor: 7,
+	});
+	const data = { status: 409, session_id: 'B', ...(joined && { joined }) };
+	http.post
+		.mockRejectedValueOnce({
+			response: { status: 409, data: { code: 'wcpos_session_already_open', data } },
+		})
+		.mockResolvedValue({ data: serverMovementRow(movement.toJSON()) });
+	http.get.mockResolvedValue({ data: winner });
+	const event = jest.fn();
+	const subscription = sessionAlreadyOpen.subscribe(event);
+	await drain();
+	subscription.unsubscribe();
+	return { row, movement, refused, winner, event };
+}
+
+it('Q1, Q4: posts the joined movement under the refused id and announces the join', async () => {
+	const { row, movement, refused, event } = await refusedOpen(true);
+	expect(row.getLatest()).toMatchObject({ sync_status: 'failed', sync_error: SESSION_JOINED });
+	expect(sessionJoined(row.getLatest())).toBe(true);
+	expect(event).toHaveBeenCalledWith({
+		sessionId: 'B',
+		registerId: 'register',
+		countedFloat: '100',
+		joined: true,
+		refused,
+	});
+	expect(http.post).toHaveBeenCalledWith(
+		'movements',
+		expect.objectContaining({
+			id: movement.id,
+			session_id: row.id,
+		})
+	);
+	expect(movement.getLatest().sync_status).toBe('synced');
+});
+
+it('Q2, Q4: without joined the refused movement fails and the event says false', async () => {
+	const { row, movement, refused, event } = await refusedOpen(false);
+	expect(sessionJoined(row.getLatest())).toBe(false);
+	expect(event).toHaveBeenCalledWith(expect.objectContaining({ joined: false, refused }));
+	expect(http.post).toHaveBeenCalledTimes(1);
+	expect(movement.getLatest()).toMatchObject({
+		sync_status: 'failed',
+		sync_error: 'wcpos_session_already_open',
+	});
+});
+
+it('Q3: a closure waits for its joined movement by id and sends once it syncs', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	const movement = await recordMovement(db, {
+		sessionId: 'A',
+		type: 'paid_out',
+		amount: '5',
+		reason: '',
+		actor: 7,
+	});
+	await row.incrementalPatch({ movement_ids: [movement.id] });
+	await drain();
+	expect(http.post).not.toHaveBeenCalled();
+	await movement.incrementalPatch({ sync_status: 'synced' });
+	http.post.mockResolvedValue({ data: row.getLatest().toJSON() });
+	await drain();
+	await drain();
+	expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+	expect(row.getLatest().sync_status).toBe('synced');
+});
+
+const cashInA = () =>
+	recordMovement(db, { sessionId: 'A', type: 'paid_in', amount: '5', reason: '', actor: 7 });
+
+it('N6: B’s close waits for the joined cash its closure names', async () => {
+	const { session, row } = await closure();
+	await db.register_sessions.insert({
+		...session.toMutableJSON(),
+		id: 'A',
+		status: 'open',
+		server_status: null,
+		pending_status: null,
+		sync_status: 'failed',
+		sync_error: SESSION_JOINED,
+	});
+	const movement = await cashInA();
+	await row.incrementalPatch({ movement_ids: [movement.id] });
+	http.post.mockImplementation(async (url, body) => ({
+		data:
+			url === 'movements'
+				? serverMovementRow(movement.toJSON())
+				: url === 'closures'
+					? row.getLatest().toJSON()
+					: { ...session.toJSON(), status: body.status },
+	}));
+	await drain();
+	expect(http.post.mock.calls).toEqual([
+		['movements', expect.objectContaining({ id: movement.id, session_id: 'A' })],
+	]);
+	await drain();
+	const status = `sessions/${session.id}/status`;
+	expect(http.post.mock.calls.slice(1)).toEqual([
+		[status, expect.objectContaining({ status: 'counting' })],
+		[status, expect.objectContaining({ status: 'closed' })],
+		['closures', expect.objectContaining({ id: row.id })],
+	]);
+});
+
+it('N7: a till without the joined session voids its cash, then sends the closure', async () => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	const target = await cashInA();
+	await target.incrementalPatch({ sync_status: 'synced' });
+	const reversal = await voidMovement(db, target.id, 7);
+	await row.incrementalPatch({ movement_ids: [target.id, reversal.id] });
+	http.post.mockImplementation(async (url) => ({
+		data: url === 'movements' ? serverMovementRow(reversal.toJSON()) : row.getLatest().toJSON(),
+	}));
+	await drain();
+	expect(http.post.mock.calls[0]).toEqual([
+		'movements',
+		expect.objectContaining({ id: reversal.id, session_id: 'A', voids: target.id }),
+	]);
+	expect(reversal.getLatest().sync_status).toBe('synced');
+	await drain();
+	expect(http.post.mock.calls.map(([url]) => url)).toEqual(['movements', 'closures']);
+	expect(row.getLatest().sync_status).toBe('synced');
+});
+
+it('N8, N9: without the joined session its cash stays pending and a void waits for it', async () => {
+	const target = await cashInA();
+	const reversal = await voidMovement(db, target.id, 7);
+	await drain();
+	expect(http.post).not.toHaveBeenCalled();
+	expect(target.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+	expect(reversal.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+	await target.incrementalPatch({ sync_status: 'failed', sync_error: 'movement_refused' });
+	await drain();
+	expect(http.post).not.toHaveBeenCalled();
+	expect(reversal.getLatest()).toMatchObject({
+		sync_status: 'failed',
+		sync_error: 'movement_refused',
+	});
+});
+
+it('Q5: refreshing B keeps the refused till on B and emits only changed joins', async () => {
+	const { row, winner, refused } = await refusedOpen(true);
+	const changes = jest.fn();
+	const subscription = joinedSessions.subscribe(changes);
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [winner] : { ...winner, joined_sessions: [refused] },
+	}));
+	for (let i = 0; i < 2; i++) {
+		await refreshSessions({ registerId: 'register', storeDB: db, http });
+		const active = await db.register_sessions.find().exec();
+		expect(currentSession({ active, closed: [] }, [])?.id).toBe('B');
+		expect(row.getLatest()).toMatchObject({ sync_status: 'failed', sync_error: SESSION_JOINED });
+		expect(joinedSessions.value.get('B')).toEqual([refused]);
+	}
+	subscription.unsubscribe();
+	expect(changes).toHaveBeenCalledTimes(2);
+});
+
 it('does not announce a winning session that closed before it was fetched', async () => {
 	const row = await open();
 	http.post.mockRejectedValue({

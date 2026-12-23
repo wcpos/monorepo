@@ -62,6 +62,9 @@ export const unaccepted = (closure: { sync_status: string } | null | undefined) 
 
 /** The marker a set-aside row carries (#3753): kept on the device, never sent again. */
 export const SESSION_SET_ASIDE = 'set_aside:wcpos_session_not_found';
+export const SESSION_JOINED = 'joined:wcpos_session_already_open';
+export const sessionJoined = (row: { sync_error?: string | null }) =>
+	row.sync_error === SESSION_JOINED;
 const setAside = (row: { sync_error?: string | null }) => row.sync_error === SESSION_SET_ASIDE;
 /** The store answered 404 for the session (#3753): no retry will ever land; set it aside. */
 export const sessionUnreachable = (row: { sync_status: string; sync_error?: string | null }) =>

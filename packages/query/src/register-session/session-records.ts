@@ -8,10 +8,12 @@ import type { EngineRequirement, RequirementHandle, RxdbSyncEngine } from '@wcpo
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { failureFacts } from './failure-facts';
+import { isoGmt } from './register-document';
 import { afterBaseline, type ClosureRefund } from './baseline';
 import { observeEngineQuery } from '../engine-query';
 import { mergeAnsweredRow } from '../mutations/money-answer';
 
+import type { JoinedSession } from './joined';
 import type { SessionHttp } from './queue';
 import type { settleSessionAccounting } from './reads';
 import type { ClosureOrder } from './session-store';
@@ -22,6 +24,7 @@ const logger = getLogger(['wcpos', 'registerSession']);
 const SESSION_RECORDS_WAIT_MS = 15_000;
 
 export type SessionListing = {
+	joined: JoinedSession[];
 	orderIds: number[];
 	refundIds: number[];
 	ledgerRows: { id: string; updated_at_gmt?: string | null }[];
@@ -163,6 +166,7 @@ export async function fetchSessionRecords(
 			return { data: {} };
 		});
 		const detail = data as {
+			joined_sessions?: JoinedSession[];
 			order_ids?: number[];
 			sale_order_ids?: number[];
 			refund_ids?: number[];
@@ -179,7 +183,8 @@ export async function fetchSessionRecords(
 			}));
 		if (!current()) return;
 		const trashed: SessionListing['trashed'] = { orders: [], refunds: [] };
-		listing = { orderIds, refundIds: [...new Set(refundIds)], ledgerRows, trashed };
+		const joined = detail.joined_sessions ?? [];
+		listing = { joined, orderIds, refundIds: [...new Set(refundIds)], ledgerRows, trashed };
 		if (!orderIds.length && !refundIds.length) return;
 
 		const refunds: RefundDocumentType[] = await held(engine, 'refunds', refundIds);
@@ -252,7 +257,8 @@ export async function fetchSessionRecords(
 		}
 		if (missing.length && current()) {
 			try {
-				const opened = Date.parse(session.opened_at_gmt.replace(/Z?$/, 'Z'));
+				const starts = [session, ...joined].map((row) => isoGmt(row.opened_at_gmt));
+				const opened = Date.parse(starts.sort()[0].replace(/Z?$/, 'Z'));
 				await demand({
 					id: 'register-session:session-refunds',
 					collection: 'refunds',

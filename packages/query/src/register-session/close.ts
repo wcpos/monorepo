@@ -17,6 +17,7 @@ import {
 	countRecorded,
 	isSessionSale,
 } from './drawer-rules';
+import { asOneSession } from './joined';
 import {
 	ClosureReleaseError,
 	countedPayment,
@@ -184,21 +185,26 @@ async function closeOnce(
 			: listing?.ledgerRows;
 	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
-	let settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
+	const joined = listing?.joined ?? [];
+	const settle = () => settleSessionAccounting(ctx.engine, closed, trashedOrderIds, joined);
+	let settled = await settle();
 	if (listing && missing) {
 		missing = await missingSessionRecords(ctx.engine, listing);
-		if (!missing) settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
+		if (!missing) settled = await settle();
 	}
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
 		throw new Error('The store changed while the close was settling; the closure was not written');
 	const after = await readOrderWaits(active?.database, storeDB);
-	const accounting = withTrashed(settled, listing);
+	const { refundSources, ...records } = withTrashed(settled, listing);
+	// Every rule below matches on one session id, so the joined tills' records become this one's here.
+	const accounting = asOneSession(sessionId, joined, records);
+	const sessionIds = [sessionId, ...joined.map(({ id }) => id)];
 	const bound = accounting.orders
 		.filter((order) => isSessionSale(order, sessionId))
 		.map((order) => order.uuid);
 	const awaiting = [...before.awaiting, ...after.awaiting]
-		.filter((entry) => entry.sessionId === sessionId)
+		.filter((entry) => sessionIds.includes(entry.sessionId!))
 		.map((entry) => entry.orderUuid);
 	const previousIds = shown ? written!.order_ids : [];
 	const candidates = [...new Set([...bound, ...awaiting, ...previousIds])];
@@ -263,9 +269,10 @@ async function closeOnce(
 		};
 	}
 	// Read after the accounting's wait, so a movement a refresh stored during it is in the closure.
-	const movements = await registerCollections(storeDB)
-		.cash_movements.find({ selector: { session_id: sessionId } })
+	const stored = await registerCollections(storeDB)
+		.cash_movements.find({ selector: { session_id: { $in: sessionIds } } })
 		.exec();
+	const { movements } = asOneSession(sessionId, joined, { movements: stored });
 	const closure = await writeClosure({
 		storeDB,
 		userDB,
@@ -280,7 +287,7 @@ async function closeOnce(
 		},
 		session: closed,
 		// The session as it stands after the wait: a refresh may have moved the server's snapshot.
-		baseline: { session: closed.getLatest(), refundSources: accounting.refundSources },
+		baseline: { session: closed.getLatest(), refundSources },
 		counted: own ? own.cash : count.counted.cash,
 		note: own ? (closed.count_note ?? '') : (count.note ?? closed.count_note ?? ''),
 		denominations: own
