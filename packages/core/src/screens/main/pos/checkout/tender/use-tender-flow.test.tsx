@@ -1200,6 +1200,24 @@ describe('useTenderFlow', () => {
 		expect(getCheckoutModeSnapshot().tenderMethods.get(order.uuid)).toBe('pos_cash');
 	});
 
+	it('a percent typed 1, 2, 5 takes 12 percent, never the whole balance (#4324)', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		act(() => result.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+		for (const key of ['1', '2', '5'] as const)
+			act(() => result.current.commands.dispatch({ type: 'key', key }));
+		expect(result.current.figures.enteredLegMinor).toBe(1115);
+		await act(async () => {
+			await result.current.commands.takeTender();
+		});
+		expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+		expect(mockRecordManualPayment).toHaveBeenCalledWith(
+			order,
+			cash,
+			expect.objectContaining({ amount: '11.15' })
+		);
+	});
+
 	it('blocks method selection and recording while saving', async () => {
 		markOrderSaving(order.uuid);
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));

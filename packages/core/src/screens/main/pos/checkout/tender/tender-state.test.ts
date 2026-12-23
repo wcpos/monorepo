@@ -17,7 +17,7 @@ import {
 	unitsMinor,
 } from './tender-state';
 
-import type { TenderAction, TenderState } from './tender-state';
+import type { TenderAction, TenderKey, TenderState } from './tender-state';
 
 describe('split V1 money rules', () => {
 	it.each([
@@ -147,6 +147,50 @@ describe('split V1 entry', () => {
 			expect(open[key]).toBe(true);
 			expect(tenderReducer(open, { type })[key]).toBe(false);
 		}
+	});
+	// wcpos/monorepo#4324: there is no decimal key, so 12.5 % typed as 1, 2, 5 must not become 125.
+	const percentEntry = tenderReducer(state, { type: 'set-entry-mode', mode: 'percent' });
+	const typeKeys = (from: TenderState, keys: string) =>
+		[...keys].reduce(
+			(next, key) => tenderReducer(next, { type: 'key', key: key as TenderKey }),
+			from
+		);
+	it.each([
+		['125', 12],
+		['100', 100],
+		['101', 10],
+		['1000', 100],
+		['999', 99],
+	])('a typed percent never passes 100: %s leaves %i', (keys, want) => {
+		expect(typeKeys(percentEntry, keys)).toMatchObject({ entryMode: 'percent', entryMinor: want });
+	});
+	it('a digit that would pass 100 percent returns the same state, and the entry stays editable', () => {
+		const twelve = typeKeys(percentEntry, '12');
+		const refused = typeKeys(twelve, '5');
+		expect(refused).toBe(twelve);
+		const one = tenderReducer(refused, { type: 'key', key: 'backspace' });
+		expect(one.entryMinor).toBe(1);
+		expect(typeKeys(one, '5').entryMinor).toBe(15);
+	});
+	it.each([
+		[25, '3', 25],
+		[10, '0', 100],
+	])('a digit after the %i percent chip obeys the same limit: %s leaves %i', (chip, key, want) => {
+		const chosen = tenderReducer(percentEntry, { type: 'set-entry', minor: chip });
+		expect(typeKeys(chosen, key).entryMinor).toBe(want);
+	});
+	it('the percent limit leaves a money entry and "+ amount" alone', () => {
+		const money = tenderReducer(percentEntry, { type: 'set-entry-mode', mode: 'money' });
+		expect(typeKeys(money, '125')).toMatchObject({ entryMode: 'money', entryMinor: 125 });
+		const armed = tenderReducer(tenderReducer(state, { type: 'arm-extra' }), {
+			type: 'set-entry-mode',
+			mode: 'percent',
+		});
+		expect(typeKeys(armed, '125')).toMatchObject({
+			entryMode: 'percent',
+			extraMinor: 125,
+			entryMinor: 0,
+		});
 	});
 	it.each<TenderAction>([
 		{ type: 'tender-started' },

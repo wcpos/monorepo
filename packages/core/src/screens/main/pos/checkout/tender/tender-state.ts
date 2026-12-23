@@ -80,6 +80,8 @@ export type TenderFlowAction =
 	TenderAction | { type: 'pick-units'; lineId: TenderLineId; units: number } | { type: 'split-on' };
 /** $9,999,999.99 at two decimals — a till will never legitimately take more, and it stops a stuck key running the display off the screen. */
 export const MAX_TENDER_MINOR = 999999999;
+/** There is no decimal key: a cashier after 12.5 % types 1, 2, 5, and 125 would take the whole rest. */
+const MAX_PERCENT = 100;
 const emptyPickedEntry = {
 	extraMinor: null,
 	entryMode: 'money' as const,
@@ -171,7 +173,9 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				return { ...state, [field]: digit, entryDirty: true };
 			}
 			const entryMinor = current * 10 + digit;
-			return entryMinor > MAX_TENDER_MINOR ? state : { ...state, [field]: entryMinor };
+			const percentTyped = field === 'entryMinor' && state.entryMode === 'percent';
+			const limit = percentTyped ? MAX_PERCENT : MAX_TENDER_MINOR;
+			return entryMinor > limit ? state : { ...state, [field]: entryMinor };
 		}
 		case 'set-entry':
 			return {
