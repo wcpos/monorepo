@@ -197,12 +197,12 @@ const storeAnswersWithoutCash =
 	};
 
 /** The store's answer to a revision refresh: the order at the revision it holds. */
-function revisionRoute(url: string): Response {
+function revisionRoute(url: string, revision = 'sha256:claim-r1'): Response {
 	if (!new URL(url).pathname.endsWith('/orders')) throw new Error(`unexpected ${url}`);
 	return Response.json([
 		{
 			id: 42,
-			_rxdb_revision: 'sha256:claim-r1',
+			_rxdb_revision: revision,
 			number: '1042',
 			status: 'pending',
 			total: '9.90',
@@ -537,6 +537,48 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
 			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
 			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it("a preparation that fails in a 428's recovery never sends the old claim on the fresh base", async () => {
+		let pushes = 0;
+		let failPreparation = false;
+		const leg = (order: Record<string, unknown>) => {
+			if (!failPreparation) return offlineManualLeg(order);
+			failPreparation = false;
+			throw new Error('storage unavailable');
+		};
+		const { engine, server, connectivity, clock, updates } = await setup({
+			leg,
+			fetch: (server) => async (url, init) => {
+				if (!url.includes('/push/')) return revisionRoute(url, 'sha256:claim-r2');
+				if (++pushes === 1) {
+					await recordCashOffline(engine, 'revoked');
+					failPreparation = true;
+				}
+				return server.fetch(url, init as never);
+			},
+		});
+		// The store is at r2: the till's r1 base is refused with 428, only r2 is accepted.
+		server.seed(ORDER, { id: 42, revision: 'sha256:claim-r2' });
+		server.script((env) =>
+			env.baseRevision === 'sha256:claim-r1' ? { kind: 'precondition_required' } : undefined
+		);
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			await engine.sync('write-drain');
+			clock.nowMs += 600_000;
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			const freshBase = updates().filter((env) => env.baseRevision === 'sha256:claim-r2');
+			expect(freshBase.length).toBeGreaterThan(0);
+			for (const env of freshBase)
+				expect(
+					(env.payload as { coupon_lines: { meta_data: object[] }[] }).coupon_lines[0].meta_data
+				).not.toContainEqual(CLAIM);
 		} finally {
 			await engine.dispose();
 		}
