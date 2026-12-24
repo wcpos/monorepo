@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 
+import { useObservableState } from 'observable-hooks';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { Button, ButtonText } from '@wcpos/components/button';
@@ -29,7 +30,7 @@ import { Text } from '@wcpos/components/text';
 import { TileGrid } from '@wcpos/components/tile-grid';
 import { fromMinor } from '@wcpos/order-math';
 import { isSentAwayFromTill, useDocField } from '@wcpos/query';
-import { type CloseResult, countRecorded } from '@wcpos/query/register-session';
+import { type CloseResult, countRecorded, joinedSessions } from '@wcpos/query/register-session';
 
 import { useOpenOrdersHandle } from '../contexts/current-order/use-open-orders-handle';
 import { recordRegisterFact, useRegisterActor } from '../../../../services/register-session/audit';
@@ -80,6 +81,7 @@ export function RegisterCount({
 		refusedCash: refusedRows,
 		allowed,
 	} = useRegisterSession();
+	const joined = useObservableState(joinedSessions);
 	const { store, wpCredentials } = useStoreSession();
 	const openOrders = useOpenOrdersHandle(wpCredentials.id, store.id, binding.registerId);
 	// A sent invoice has left the till (#3999): it is not a cart still open here.
@@ -452,6 +454,19 @@ export function RegisterCount({
 					title={t('register.unsynced_sales_closure_records', { count: unsyncedCount })}
 				/>
 			)}
+			{session &&
+				joined
+					.get(session.id)
+					?.map(({ id, counted_float }) =>
+						counted_float != null ? (
+							<Notice
+								key={id}
+								tone="info"
+								testID="count-joined-float"
+								title={t('register.joined_float', { amount: format(Number(counted_float)) })}
+							/>
+						) : null
+					)}
 			{carts > 0 && (
 				<Notice
 					tone="warning"

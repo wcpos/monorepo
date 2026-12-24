@@ -126,7 +126,8 @@ function seed(
 	sessionMeta = [
 		{ key: '_wcpos_session', value: session },
 		{ key: '_wcpos_completions', value: [{ session }] },
-	]
+	],
+	modified = '2026-10-28T14:10:00'
 ) {
 	return engineDB.collections.orders.insert(
 		engineOrder({
@@ -135,7 +136,7 @@ function seed(
 			number: 'N',
 			status: 'completed',
 			total: '1.09',
-			date_modified_gmt: '2026-10-28T14:10:00',
+			date_modified_gmt: modified,
 			payment_method: 'cash',
 			payment_method_title: 'Cash',
 			line_items: [{ product_id: 7, quantity: 2, total: '1', taxes: [{ id: 1, total: '0.09' }] }],
@@ -397,6 +398,60 @@ it('5. Two orders, one unresolved', async () => {
 		transaction_count: 1,
 		released: [leftOut],
 	});
+});
+
+it('N4: a joined till’s unanswered card payment leaves with the sale it completed', async () => {
+	const card = { ...payment, id: 'card-1', session_id: 'A', kind: 'card', method_id: 'card' };
+	const own = { ...payment, id: 'cash-2' };
+	const order = await seed([card], 'A');
+	await journal(card);
+	const { payload } = order.toMutableJSON();
+	await engineDB.collections.orders.insert(
+		engineOrder({
+			...payload,
+			uuid: 'order-102',
+			id: 102,
+			meta_data: [
+				{ key: '_woocommerce_pos_uuid', value: 'order-102' },
+				{ key: '_wcpos_session', value: 's1' },
+				{ key: '_wcpos_completions', value: [{ session: 's1' }] },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [own] } },
+			],
+		})
+	);
+	answers['sessions/s1'] = {
+		joined_sessions: [{ id: 'A', opened_at_gmt: '2026-10-28 13:00:00', opened_by: 7 }],
+		order_ids: [102],
+		ledger_row_ids: ['cash-2'],
+	};
+	const closure = await close();
+	expect(closure.breakdowns).toMatchObject({
+		incomplete: { reason: 'payment' },
+		transaction_count: 2,
+	});
+	expect(closure.order_ids.sort()).toEqual([uuid, 'order-102']);
+	const after = await release();
+	expectFigures(after, {
+		...paid,
+		released: [{ ...leftOut, command_id: 'card-1', payment_id: 'card-1' }],
+	});
+	expect(after.breakdowns.counted_sales).toEqual([{ order_uuid: 'order-102', count: 1 }]);
+	expect(get.mock.calls.map(([url]) => url)).not.toContain('sessions/A');
+	expect((await resident()).toJSON(true)).toEqual(order.toJSON(true));
+});
+
+it('N13: a joined till’s payment the store holds stays counted when it predates this session', async () => {
+	const joined = { ...payment, session_id: 'A' };
+	await seed([joined], 'A', 101, undefined, '2026-10-28T12:30:00');
+	await journal(joined);
+	answers['sessions/s1'] = {
+		joined_sessions: [{ id: 'A', opened_at_gmt: '2026-10-28 12:00:00', opened_by: 7 }],
+		order_ids: [101],
+		ledger_row_ids: ['cash-1'],
+	};
+	const closure = await close();
+	expect(closure.breakdowns.incomplete).toMatchObject({ reason: 'payment' });
+	expectFigures(await release(), { ...paid, released: [{ ...leftOut, counted: true }] });
 });
 
 it('6. The store session listing holds the payment', async () => {

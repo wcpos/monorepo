@@ -41,6 +41,8 @@ export async function releaseLedgerRows(
 			entry.kind === 'record' &&
 			sessionId &&
 			sessionId !== session.id &&
+			// This session's listing already carries its joined sessions' rows.
+			!listing.joined.some(({ id }) => id === sessionId) &&
 			orderIds.includes(orderUuid)
 		)
 			others.add(sessionId);
@@ -142,7 +144,8 @@ export async function readClosureRelease(ctx: CloseContext, sessionId: string) {
 	const settled = await settleSessionAccounting(
 		ctx.engine,
 		session,
-		listing.trashed.orders.map((o) => o.payload.id!)
+		listing.trashed.orders.map((o) => o.payload.id!),
+		listing.joined
 	);
 	const orders = engineCollection(active?.database, 'orders');
 	const residents = await Promise.all(

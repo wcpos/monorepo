@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { debounceTime, filter } from 'rxjs';
+import { debounceTime, filter, mergeMap } from 'rxjs';
 
 import { Toast } from '@wcpos/components/toast';
 import { useQueryRuntime } from '@wcpos/query';
@@ -15,6 +15,7 @@ import {
 	findUnwrittenCloses,
 	isCloseInFlight,
 	observeRegisterSessionAvailability,
+	readSessionSales,
 	runRegisterSessionCycle,
 	sessionAlreadyOpen,
 	sessionRefreshRequests,
@@ -59,16 +60,35 @@ export function RegisterSessionBridge() {
 	// The id replaces the typed float message and the duration restarts its time on screen.
 	React.useEffect(() => {
 		const alreadyOpen = sessionAlreadyOpen
-			.pipe(filter((event) => event.registerId === registerId))
-			.subscribe(({ countedFloat }) => {
+			.pipe(
+				filter((event) => event.registerId === registerId),
+				mergeMap(async (event) => ({
+					...event,
+					sales: await readSessionSales(runtime.engine, event.refused).catch(() => null),
+				}))
+			)
+			.subscribe(({ countedFloat, joined, sales }) => {
 				const title =
 					countedFloat === null || !caps.canViewExpectedCash
 						? t('register.already_open_toast_no_amount')
 						: t('register.already_open_toast', { amount: format(Number(countedFloat)) });
-				Toast.show({ id: 'register-open', type: 'info', duration: ALREADY_OPEN_DURATION, title });
+				const toast = { id: 'register-open', type: 'info', title } as const;
+				if (!sales || sales.count === 0) {
+					Toast.show({ ...toast, duration: ALREADY_OPEN_DURATION });
+					return;
+				}
+				const values = { count: sales.count, amount: format(Number(sales.total)) };
+				Toast.show({
+					...toast,
+					description: joined
+						? t('register.already_open_included', values)
+						: t('register.already_open_not_included', values),
+					duration: Infinity,
+					closeButton: true,
+				});
 			});
 		return () => alreadyOpen.unsubscribe();
-	}, [registerId, caps.canViewExpectedCash, format, t]);
+	}, [registerId, runtime.engine, caps.canViewExpectedCash, format, t]);
 	// What a manual close passes `closeRegister`; a recovered close needs no cashier input.
 	const closeRef = React.useRef({ site, credentials: wpCredentials, timezone, registerName });
 	React.useEffect(() => {
