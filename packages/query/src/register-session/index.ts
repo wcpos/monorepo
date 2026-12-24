@@ -20,7 +20,7 @@ export type { ClosureRow, RegisterSessionRow } from '@wcpos/database';
 export { recordRegisterFact, type RegisterFact } from './audit';
 export { failureFacts } from './failure-facts';
 export { sessionRefreshRequests } from './refresh';
-export { joinedSessions, type JoinedSession } from './joined';
+export { joinedSessions } from './joined';
 export {
 	findOpenSession,
 	findUnwrittenCloses,
@@ -60,7 +60,6 @@ export {
 	closureReleased,
 	countRecorded,
 	isLiveMovement,
-	sessionJoined,
 	SESSION_SET_ASIDE,
 } from './drawer-rules';
 export { abandonCount, beginCount } from './count';

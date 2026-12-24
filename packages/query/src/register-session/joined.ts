@@ -2,6 +2,7 @@ import { BehaviorSubject } from 'rxjs';
 import { deepEqual } from 'rxdb/plugins/utils';
 
 import type { CashMovementDocument } from '@wcpos/database';
+import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { LEDGER_META_KEY } from '@wcpos/order-math';
 import { POS_META_KEYS } from '@wcpos/sync-core';
 
@@ -19,13 +20,32 @@ export const joinedSessions = new BehaviorSubject<ReadonlyMap<string, readonly J
 	new Map()
 );
 
+const text = (value: unknown) => typeof value === 'string';
+const movementTypes: readonly unknown[] = cashMovementsLiteral.properties.type.enum;
+/** What a closure needs of each row. The store may withhold other fields from a cashier. */
+const NEEDED: Record<
+	'joined_sessions' | 'movements',
+	Record<string, (value: unknown) => boolean>
+> = {
+	// The opening time starts the accounting window: without it earlier sales can be missed.
+	joined_sessions: { id: text, opened_at_gmt: text },
+	movements: {
+		id: text,
+		session_id: text,
+		type: (value) => movementTypes.includes(value),
+		created_at_gmt: text,
+	},
+};
+
 /** A list of rows as the store answered it: none when it sent none, an error when it is malformed. */
 export function answeredRows<T extends { id: string }>(
 	rows: T[] | null | undefined,
-	field: string
+	field: keyof typeof NEEDED
 ): T[] {
 	if (rows == null) return [];
-	if (Array.isArray(rows) && rows.every((row) => typeof row?.id === 'string')) return rows;
+	const needed = Object.entries(NEEDED[field]);
+	const valid = (row: T) => needed.every(([key, fits]) => fits(row?.[key as keyof T]));
+	if (Array.isArray(rows) && rows.every(valid)) return rows;
 	throw new Error(`The store answered a malformed ${field}`);
 }
 

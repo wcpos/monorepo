@@ -567,7 +567,14 @@ it.each([
 	{ joined_sessions: 'A' },
 	{ joined_sessions: false },
 	{ joined_sessions: ['A'] },
+	{ joined_sessions: [{ id: 'A' }] },
 	{ movements: { in: answered() } },
+	{ movements: [{ id: 'in' }] },
+	{ movements: [answered({ session_id: undefined })] },
+	{ movements: [answered({ type: undefined })] },
+	{ movements: [{ ...answered(), type: 'other' }] },
+	{ movements: [answered({ created_at_gmt: undefined })] },
+	{ movements: [answered(), answered({ id: 'next', session_id: undefined })] },
 ])('F5: a malformed answer %j marks the closure until a good one', async (malformed) => {
 	await engineDB.collections.orders.insert(sale());
 	http.get.mockResolvedValue({ data: { ...listing, ...malformed } });

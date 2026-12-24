@@ -15,7 +15,7 @@ import type {
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
-import { joinedSessions, readRegister, sessionJoined } from '@wcpos/query/register-session';
+import { joinedSessions, readRegister } from '@wcpos/query/register-session';
 import { recordMutationQueueSchema } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 import {
@@ -45,6 +45,7 @@ import {
 	currentSession,
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
+	sessionJoined,
 	sessionUnreachable,
 } from '../../src/register-session/drawer-rules';
 import {
@@ -412,20 +413,23 @@ it('Q5: refreshing B keeps the refused till on B and emits only changed joins', 
 	expect(changes).toHaveBeenCalledTimes(2);
 });
 
-it('F7: a refresh with a malformed joined list keeps the last good one', async () => {
-	const { winner, refused } = await refusedOpen(true);
-	let joined_sessions: unknown = [refused];
-	http.get.mockImplementation(async (url) => ({
-		data: url === 'sessions' ? [winner] : { ...winner, joined_sessions },
-	}));
-	const refresh = () => refreshSessions({ registerId: 'register', storeDB: db, http });
-	await refresh();
-	joined_sessions = [null];
-	const failure = await refresh().catch((error: Error) => error.message);
-	expect(joinedSessions.value.get('B')).toEqual([refused]);
-	expect(failure).toContain('joined_sessions');
-	joinedSessions.next(new Map());
-});
+it.each([{ malformed: [null] }, { malformed: [{ id: 'A' }] }])(
+	'F7: a refresh with a joined list %j keeps the last good one',
+	async ({ malformed }) => {
+		const { winner, refused } = await refusedOpen(true);
+		let joined_sessions: unknown = [refused];
+		http.get.mockImplementation(async (url) => ({
+			data: url === 'sessions' ? [winner] : { ...winner, joined_sessions },
+		}));
+		const refresh = () => refreshSessions({ registerId: 'register', storeDB: db, http });
+		await refresh();
+		joined_sessions = malformed;
+		const failure = await refresh().catch((error: Error) => error.message);
+		expect(joinedSessions.value.get('B')).toEqual([refused]);
+		expect(failure).toContain('joined_sessions');
+		joinedSessions.next(new Map());
+	}
+);
 
 it('does not announce a winning session that closed before it was fetched', async () => {
 	const row = await open();
