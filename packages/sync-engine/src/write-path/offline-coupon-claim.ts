@@ -36,8 +36,9 @@ export function claimedCouponUuids(payload: Record<string, unknown>): Set<string
 
 /**
  * Set the claim on the coupon lines the store never accepted (live, no server id): `'all'` claims
- * each, a set claims those whose uuid it holds, `'none'` takes the claim off each. A removed line
- * (`code: null`) never keeps it; a line with a server id is left as it is.
+ * each, a set claims exactly those whose uuid it holds and takes it off the rest, `'none'` takes
+ * the claim off each. A removed line (`code: null`) never keeps it; a line with a server id is left
+ * as it is.
  *
  * @returns The SAME reference when no line changed.
  */
@@ -59,8 +60,7 @@ export function claimOfflineCoupons<T extends Record<string, unknown>>(
 				...line,
 				meta_data: [...metaOf(line), { key: REFUSED_COUPON_CLAIM_KEY, value: true }],
 			};
-		const strip = !isLive(line) || claim === 'none';
-		return held && strip ? { ...line, meta_data: metaOf(line).filter((e) => !isClaim(e)) } : line;
+		return held && !wanted ? { ...line, meta_data: metaOf(line).filter((e) => !isClaim(e)) } : line;
 	});
 	return next.some((line, index) => line !== lines[index])
 		? { ...payload, coupon_lines: next }

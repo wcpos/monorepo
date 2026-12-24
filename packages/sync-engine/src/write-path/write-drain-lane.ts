@@ -164,9 +164,30 @@ async function withOfflineCouponClaim<T extends QueuedMutation>(
 ): Promise<T> {
 	if (!offlineManualLeg || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
 		return mutation;
-	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
+	const claim = await settleOfflineCouponStamp(database, mutation.recordId, offlineManualLeg);
+	if (!claim) return mutation;
+	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
+	const next = claimOfflineCoupons(payload, claim);
+	return next === payload ? mutation : { ...mutation, payload: next };
+}
+
+/**
+ * The resident's stamp follows its ledger whenever the ledger knows the offline money: taken
+ * stamps, revoked takes it off, none leaves it as the proof. Run before every write that can
+ * replace the ledger (a row's send, its whole-order answer, a conflict's re-anchor), so a void
+ * recorded since the stamp is not dropped with the ledger while the stamp survives.
+ *
+ * @returns The claim a row's id-less lines take (the ledger's, else the stamped uuids), or null
+ *   when no resident order.
+ */
+async function settleOfflineCouponStamp(
+	database: RxDatabase,
+	recordId: string,
+	offlineManualLeg: NonNullable<WriteDrainLaneDeps['offlineManualLeg']>
+): Promise<'all' | 'none' | ReadonlySet<string> | null> {
+	const resident = await database.collections.orders?.findOne(recordId).exec();
 	const order = (resident?.toJSON() as { payload?: Record<string, unknown> } | undefined)?.payload;
-	if (!resident || typeof order !== 'object' || order === null) return mutation;
+	if (!resident || typeof order !== 'object' || order === null) return null;
 	let leg = offlineManualLeg(order);
 	let stamped = order;
 	const stampOf = (state: typeof leg) => (state === 'taken' ? 'all' : 'none');
@@ -178,12 +199,7 @@ async function withOfflineCouponClaim<T extends QueuedMutation>(
 			stamped = leg === null ? current : claimOfflineCoupons(current, stampOf(leg));
 			return stamped === current ? data : { ...data, payload: stamped };
 		});
-	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
-	const next = claimOfflineCoupons(
-		payload,
-		leg === null ? claimedCouponUuids(stamped) : stampOf(leg)
-	);
-	return next === payload ? mutation : { ...mutation, payload: next };
+	return leg === null ? claimedCouponUuids(stamped) : stampOf(leg);
 }
 
 /**
@@ -603,6 +619,12 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							reconcileConflict: async (mutation, current) => {
 								const facet = writeFacetFor(mutation.collectionName);
 								if (!facet?.graftAckIdentity || mutation.operation === 'delete') return;
+								if (deps.offlineManualLeg && mutation.collectionName === 'orders')
+									await settleOfflineCouponStamp(
+										database,
+										mutation.recordId,
+										deps.offlineManualLeg
+									);
 								const doc = await database.collections[mutation.collectionName]
 									?.findOne(mutation.recordId)
 									.exec();
@@ -773,6 +795,8 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										// snapshot as new lines.
 										identityDocument: pushResult.document ?? null,
 									};
+									if (deps.offlineManualLeg && mutation.collectionName === 'orders')
+										await settleOfflineCouponStamp(database, recordId, deps.offlineManualLeg);
 									await facet.reconcile(database, ack, signal);
 									// R1: stage the save-time mirror check next to the outcome it
 									// belongs to. STAGED, not emitted, for the same reason as the

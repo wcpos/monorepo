@@ -355,6 +355,78 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 		}
 	});
 
+	it("a void recorded while the stamped row is in flight survives the store's whole-order answer", async () => {
+		let voidInFlight: (() => Promise<void>) | undefined;
+		const { engine, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				const recordVoid = url.includes('/push/') ? voidInFlight : undefined;
+				voidInFlight = recordVoid ? undefined : voidInFlight;
+				await recordVoid?.();
+				return storeAnswersWithoutCash(server)(url, init);
+			},
+		});
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			await payOffline(engine, [coupon()]);
+			voidInFlight = () => recordCashOffline(engine, 'revoked');
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it("a void recorded while the stamped row is in flight survives a 409's re-anchor", async () => {
+		let pushes = 0;
+		const { engine, server, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				if (url.includes('/push/') && ++pushes === 1) await recordCashOffline(engine, 'revoked');
+				return server.fetch(url, init as never);
+			},
+		});
+		const current = {
+			id: 42,
+			...{ total: '9.90', currency: 'USD', status: 'pending', date_paid: null, payment_method: '' },
+			coupon_lines: [coupon()],
+			meta_data: [{ key: UUID_KEY, value: ORDER }],
+		};
+		server.script(() =>
+			pushes === 1 ? { kind: 'conflict', current, currentRevision: 'sha256:claim-r1' } : undefined
+		);
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('a queued row that copied the stamped line sends no claim once a void took the stamp off', async () => {
+		const stamped = coupon({ meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] });
+		const { engine, connectivity, pushedCoupons } = await setup({
+			fetch: storeAnswersWithoutCash,
+			residentCoupons: [stamped],
+		});
+		try {
+			await payOffline(engine, [coupon()]);
+			await payOffline(engine, [stamped], false);
+			await recordCashOffline(engine, 'revoked');
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			expect(pushedCoupons(0)).toEqual([coupon()]);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('a void landing between the read and the stamp write is honoured on both', async () => {
 		let reads = 0;
 		const leg = (order: Record<string, unknown>) =>
