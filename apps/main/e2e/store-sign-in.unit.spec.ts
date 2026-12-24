@@ -94,13 +94,22 @@ test('keeps typed credentials out of the trace', async ({ context }, testInfo) =
 	const username = randomUUID();
 	const password = randomUUID();
 	const path = testInfo.outputPath('trace.zip');
-	await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
+	const requestPath = testInfo.outputPath('request-trace.zip');
+	// Playwright traces context.request separately from page traffic.
+	const options = { screenshots: true, snapshots: true, sources: true };
+	await context.tracing.start(options);
+	await context.request.tracing.start(options);
 	await signInToStore(context, authUrl, appOrigin, { username, password });
 	await context.tracing.stop({ path });
-	const trace = execFileSync('unzip', ['-p', path], { maxBuffer: 64 * 1024 * 1024 });
-	expect(trace.includes(nonce)).toBe(true);
-	expect(trace.includes(username)).toBe(false);
-	expect(trace.includes(password)).toBe(false);
+	await context.request.tracing.stop({ path: requestPath });
+	const [pageTrace, requestTrace] = [path, requestPath].map((zip) =>
+		execFileSync('unzip', ['-p', zip], { maxBuffer: 64 * 1024 * 1024 })
+	);
+	expect(pageTrace.includes(nonce)).toBe(true);
+	for (const trace of [pageTrace, requestTrace]) {
+		expect(trace.includes(username)).toBe(false);
+		expect(trace.includes(password)).toBe(false);
+	}
 });
 
 test('reports refusal without echoing credentials', async ({ context }) => {
