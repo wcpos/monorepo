@@ -5,6 +5,11 @@ import { act, render, renderHook } from '@testing-library/react';
 
 import { queueHeadlessPrint, resetCheckoutMode, useHeadlessPrints } from '../checkout-mode';
 import { HeadlessAutoPrintHost } from './headless-auto-print';
+import { useStoredValueBalances } from '../payments/stored-value/use-stored-value-balances';
+
+jest.mock('../payments/stored-value/use-stored-value-balances', () => ({
+	useStoredValueBalances: jest.fn(),
+}));
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
@@ -73,6 +78,15 @@ it('stays mounted until the print settles', async () => {
 	mockSettled = true;
 	await act(async () => rerender(<HeadlessAutoPrintHost />));
 	expect(mockUnmount.mock.calls).toEqual([['a'], ['b']]);
+});
+
+it("headless print carries the order's balances", async () => {
+	const balances = { '418': '0.00' };
+	jest.mocked(useStoredValueBalances).mockReturnValueOnce(balances);
+	render(<HeadlessAutoPrintHost />);
+	await act(async () => queueHeadlessPrint('paid'));
+	expect(useStoredValueBalances).toHaveBeenCalledWith('paid');
+	expect(mockOptions).toContainEqual(expect.objectContaining({ storedValueBalances: balances }));
 });
 
 it('a failed print offers Reprint', async () => {

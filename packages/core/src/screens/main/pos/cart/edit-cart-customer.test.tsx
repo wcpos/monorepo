@@ -3,12 +3,27 @@
  */
 import * as React from 'react';
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+	act,
+	fireEvent,
+	render,
+	renderHook,
+	screen,
+	waitFor,
+	within,
+} from '@testing-library/react';
 import { BehaviorSubject } from 'rxjs';
 
 import { useFormControlAria } from '@wcpos/components/form/aria';
 
 import { EditCartCustomerForm } from './edit-cart-customer';
+import { useAddCustomer } from '../hooks/use-add-customer';
+import {
+	WITHHELD_BILLING_KEYS,
+	WITHHELD_SHIPPING_KEYS,
+} from '../../hooks/withheld-contact-details';
+
+import type { CustomerData } from '../../hooks/use-customer-name-format/helpers';
 
 type Pressable = { onPress?: () => void; testID?: string };
 const formValues = {
@@ -24,6 +39,9 @@ const mockMarkSaved = jest.fn();
 let mockSavedName = '';
 const customerFindOne = jest.fn();
 let canEditCustomers = true;
+let orderId: number | undefined;
+let mockCanViewCustomerDetails = true;
+let mockRatesReady: () => Promise<boolean> = async () => true;
 const activeScope = () => ({
 	database: { collections: { customers: { findOne: customerFindOne } } },
 });
@@ -44,6 +62,7 @@ const currentOrderRecord = {
 	uuid: 'order-uuid',
 	get payload() {
 		return {
+			...(orderId !== undefined ? { id: orderId } : {}),
 			customer_id: currentOrder.customer_id$.value,
 			billing: currentOrder.billing$.value,
 			shipping: currentOrder.shipping$.value,
@@ -56,7 +75,7 @@ const currentOrderRecord = {
 };
 
 jest.mock('../commands/rates-ready-provider', () => ({
-	useWhenRatesReady: () => async () => true,
+	useWhenRatesReady: () => () => mockRatesReady(),
 }));
 jest.mock('observable-hooks', () => ({
 	useObservableEagerState: (observable: BehaviorSubject<unknown>) => observable.value,
@@ -175,24 +194,21 @@ jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string, options?: { label?: string }) =>
 		options?.label ? `${key}:${options.label}` : key,
 }));
-// Factories run before this file's constants exist, so each builds its own schema.
-function mockAddressSchema(root: 'billing' | 'shipping') {
-	const z = jest.requireActual('zod') as typeof import('zod');
-	const keys = ['first_name', 'last_name', 'company', 'phone', 'address_1', 'address_2', 'city'];
-	keys.push('state', 'postcode', 'country', ...(root === 'billing' ? ['email'] : []));
-	const address = z.object(Object.fromEntries(keys.map((key) => [key, z.string().optional()])));
-	return z.object({ [root]: address.optional() });
-}
+jest.mock('../../components/country-state-select/country-combobox', () => ({
+	CountryCombobox: () => null,
+}));
+jest.mock('../../components/country-state-select/state-forminput', () => ({
+	StateFormInput: () => null,
+}));
 /** A select part named the way the real field wrappers name it: by the enclosing item's label. */
 function MockPartControl() {
 	const { ariaProps } = useFormControlAria({});
 	return <button aria-labelledby={ariaProps['aria-labelledby']} />;
 }
 jest.mock('../../components/customer/address', () => ({
+	...jest.requireActual('../../components/customer/address'),
 	AddressCountryField: MockPartControl,
 	AddressStateField: MockPartControl,
-	billingAddressSchema: mockAddressSchema('billing'),
-	shippingAddressSchema: mockAddressSchema('shipping'),
 }));
 jest.mock('../../components/form-errors', () => ({ FormErrors: () => null }));
 jest.mock('../../hooks/mutations/use-local-mutation', () => ({
@@ -210,7 +226,10 @@ jest.mock('../../hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Ada' }),
 }));
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ caps: { canEditCustomers }, known: true }),
+	useUserCapabilities: () => ({
+		caps: { canEditCustomers, canViewCustomerDetails: mockCanViewCustomerDetails },
+		known: true,
+	}),
 }));
 const mockActionLog = jest.fn();
 jest.mock('../hooks/use-action-context', () => ({
@@ -523,6 +542,240 @@ describe('EditCartCustomerForm', () => {
 			'pos_cart.changes_save_to_order'
 		);
 	});
+});
+
+describe('a customer whose record carries no contact details (#4255)', () => {
+	const BARE = {
+		id: 7,
+		first_name: 'Bea',
+		last_name: 'Bare',
+		billing: {
+			first_name: 'Bea',
+			last_name: 'Bare',
+			city: 'Leeds',
+			state: '',
+			postcode: 'LS1',
+			country: 'GB',
+		},
+		shipping: { first_name: '', last_name: '', city: '', state: '', postcode: '', country: '' },
+		tax_ids: [],
+	};
+	const BLANK = {
+		...BARE,
+		email: '',
+		billing: { ...BARE.billing, email: '', phone: '', company: '', address_1: '', address_2: '' },
+		shipping: { ...BARE.shipping, phone: '', company: '', address_1: '', address_2: '' },
+	};
+	const ADA_BILLING = {
+		first_name: 'Ada',
+		last_name: 'Lovelace',
+		city: 'Sydney',
+		country: 'AU',
+		email: 'ada@example.com',
+		phone: '5551234',
+		company: 'Analytical Engines',
+		address_1: '12 High Street',
+		address_2: 'Suite 23',
+	};
+	const ADA_SHIPPING = {
+		first_name: 'Ada',
+		last_name: 'Lovelace',
+		company: 'Ada Labs',
+		address_1: '45 Park Road',
+		address_2: 'Unit 6',
+		phone: '5559876',
+	};
+	type Write = {
+		customer_id?: number;
+		billing: Record<string, string>;
+		shipping: Record<string, string>;
+	};
+	const defaultPatch = localPatch.getMockImplementation()!;
+
+	beforeEach(() => {
+		canEditCustomers = true;
+		mockCanViewCustomerDetails = true;
+		mockRatesReady = async () => true;
+		orderId = undefined;
+		jest.clearAllMocks();
+		(localPatch as jest.Mock).mockImplementation(async ({ data }) => {
+			for (const key of ['customer_id', 'billing', 'shipping', 'tax_ids'] as const) {
+				if (key in data) currentOrder[`${key}$`].next(data[key]);
+			}
+			return { changes: {}, document: {} };
+		});
+	});
+
+	afterEach(() => {
+		localPatch.mockImplementation(defaultPatch);
+		customerFindOne.mockReset();
+		mockCanViewCustomerDetails = true;
+		mockRatesReady = async () => true;
+		orderId = undefined;
+	});
+
+	async function pick(customer: CustomerData) {
+		const { result } = renderHook(() => useAddCustomer());
+		await act(async () => {
+			await result.current.addCustomer(customer);
+		});
+		return lastWrite() as Write;
+	}
+
+	async function updateToo(payload: CustomerData) {
+		const record = {
+			uuid: 'customer-uuid',
+			payload,
+			getLatest() {
+				return record;
+			},
+		};
+		customerFindOne.mockReturnValue({ exec: () => Promise.resolve(record) });
+		render(<EditCartCustomerForm />);
+		fireEvent.click(screen.getByRole('button', { name: 'pos_cart.update_customer_too' }));
+		await waitFor(() => expect(patchCustomer).toHaveBeenCalled());
+		return (patchCustomer as jest.Mock).mock.calls.at(-1)[0].data as Write;
+	}
+
+	function expectNoContactKeys(data: Write) {
+		for (const key of WITHHELD_BILLING_KEYS) expect(Object.keys(data.billing)).not.toContain(key);
+		for (const key of WITHHELD_SHIPPING_KEYS) expect(Object.keys(data.shipping)).not.toContain(key);
+	}
+
+	function expectBlank(data: Write, target: 'order' | 'customer' = 'order') {
+		for (const key of WITHHELD_BILLING_KEYS) expect(data.billing[key]).toBe('');
+		for (const key of WITHHELD_SHIPPING_KEYS) {
+			if (key !== 'phone') expect(data.shipping[key]).toBe('');
+		}
+		if (target === 'customer') expect(data.shipping.phone).toBe('');
+		else expect(Object.keys(data.shipping)).not.toContain('phone');
+	}
+
+	function openAda(id: number | undefined) {
+		orderId = id;
+		currentOrder.customer_id$.next(42);
+		open({ billing: ADA_BILLING, shipping: ADA_SHIPPING });
+	}
+
+	it('T1 a new cart never at the store leaves missing contact keys out of both writes', async () => {
+		currentOrder.customer_id$.next(0);
+		open({});
+		const order = await pick(BARE);
+		expect(order.customer_id).toBe(7);
+		expectNoContactKeys(order);
+		expect(order.billing.city).toBe('Leeds');
+		const customer = await updateToo(BARE);
+		expectNoContactKeys(customer);
+		expect(customer.billing.city).toBe('Leeds');
+	});
+
+	it('T1 form does not turn a missing key into a blank', async () => {
+		currentOrder.customer_id$.next(7);
+		open({ billing: BARE.billing, shipping: BARE.shipping });
+		const payload = {
+			id: 7,
+			email: ADA_BILLING.email,
+			billing: ADA_BILLING,
+			shipping: ADA_SHIPPING,
+		};
+		const data = await updateToo(payload);
+		expectNoContactKeys(JSON.parse(JSON.stringify(data)));
+	});
+
+	it('T2 switching customers clears Ada’s details on a stored order and leaves Bea’s alone', async () => {
+		openAda(99);
+		const { customer_id, billing, shipping } = await pick(BARE);
+		expect(customer_id).toBe(7);
+		expectBlank({ billing, shipping });
+		const written = JSON.stringify({ billing, shipping });
+		for (const value of [...Object.values(ADA_BILLING), ...Object.values(ADA_SHIPPING)]) {
+			expect(written).not.toContain(value);
+		}
+		expectNoContactKeys(await updateToo(BARE));
+	});
+
+	it('T3 clears a stored order even when the till lacks Ada’s contact keys', async () => {
+		orderId = 99;
+		currentOrder.customer_id$.next(42);
+		const { first_name, last_name, city, country } = ADA_BILLING;
+		const address = { first_name, last_name, city, country };
+		open({ billing: address, shipping: address });
+		expectBlank(await pick(BARE));
+		expectNoContactKeys(await updateToo(BARE));
+	});
+
+	it('T4 clears Ada’s details on an unsent order', async () => {
+		openAda(undefined);
+		expectBlank(await pick(BARE));
+		expectNoContactKeys(await updateToo(BARE));
+	});
+
+	it('T5 picking the same bare customer again on their own stored order clears an address typed on it', async () => {
+		orderId = 99;
+		currentOrder.customer_id$.next(7);
+		open({ billing: ADA_BILLING, shipping: ADA_SHIPPING });
+		expectBlank(await pick(BARE));
+	});
+
+	it.each([undefined, 99])('T6 keeps explicit blanks on order %s and the customer', async (id) => {
+		openAda(id);
+		const order = await pick(BLANK);
+		const { phone: _phone, ...shipping } = BLANK.shipping;
+		expect(order.billing).toEqual(BLANK.billing);
+		expect(order.shipping).toEqual(shipping);
+		expectBlank(await updateToo(BLANK), 'customer');
+	});
+
+	it.each([
+		['BARE', BARE],
+		['BLANK', BLANK],
+	])('T7 without permission both writes omit contact keys for %s', async (_, customer) => {
+		mockCanViewCustomerDetails = false;
+		openAda(99);
+		expectNoContactKeys(await pick(customer));
+		expectNoContactKeys(await updateToo(customer));
+	});
+
+	it('T8 two guests are not the same customer', async () => {
+		orderId = 99;
+		currentOrder.customer_id$.next(0);
+		open({ billing: ADA_BILLING, shipping: ADA_SHIPPING });
+		const order = await pick({ id: 0, first_name: 'Walk', billing: { first_name: 'Walk' } });
+		expect(order.customer_id).toBe(0);
+		expectBlank(order);
+	});
+
+	it('T9 clears an order with no customer_id when the customer has no id yet', async () => {
+		orderId = 99;
+		currentOrder.customer_id$.next(undefined as never);
+		open({ billing: ADA_BILLING, shipping: ADA_SHIPPING });
+		const { id: _id, ...customer } = BARE;
+		const order = await pick(customer);
+		expect(Object.keys(order)).not.toContain('customer_id');
+		expectBlank(order);
+	});
+
+	it('T10 reads the order as the write runs, not at the press', async () => {
+		currentOrder.customer_id$.next(42);
+		open({ billing: { first_name: 'Ada' }, shipping: {} });
+		mockRatesReady = async () => {
+			orderId = 99;
+			return true;
+		};
+		expectBlank(await pick(BARE));
+	});
+
+	it.each([BARE, { ...BARE, id: 8 }])(
+		'T11 keeps blanks on an unsent order when the second pick is bare customer $id',
+		async (customer) => {
+			openAda(undefined);
+			const { billing, shipping } = await pick(BARE);
+			currentOrder.customer_id$.next(7);
+			open({ billing, shipping });
+			localPatch.mockClear();
+			expectBlank(await pick(customer));
+		}
+	);
 });
 
 jest.mock('../hooks/use-cart-config', () => jest.requireActual('../../../../../jest/cart-write'));

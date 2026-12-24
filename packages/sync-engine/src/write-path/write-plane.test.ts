@@ -194,6 +194,7 @@ describe('write-plane resolution after a scope switch', () => {
 	// running when the cashier switches: nothing it logs may reach the incoming
 	// scope's observer.
 	async function orderDiscard(hooks: {
+		persist?: () => Promise<void>;
 		repull?: (manager: StoreScopeManager) => Promise<void>;
 		release?: (manager: StoreScopeManager) => Promise<void>;
 	}) {
@@ -253,13 +254,26 @@ describe('write-plane resolution after a scope switch', () => {
 			onStatusChanged: () => undefined,
 			connectivity: () => 'online',
 			emitWriteEvent: () => undefined,
-			persistOrderRepull: async () => undefined,
+			persistOrderRepull: hooks.persist ?? (async () => undefined),
 			repullOrdersNow: async () => hooks.repull?.(manager),
 			queueFor: () => queue,
 		});
 		await plane.resolveConflict('terminal', 'discard');
 		return { manager, diagnostics };
 	}
+
+	it('still resolves and re-pulls when the second persistence call fails', async () => {
+		const persist = vi
+			.fn<() => Promise<void>>()
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error('storage busy'));
+		const repull = vi.fn(async () => undefined);
+		const { diagnostics } = await orderDiscard({ persist, repull });
+
+		expect(persist).toHaveBeenCalledTimes(2);
+		expect(repull).toHaveBeenCalledOnce();
+		expect(diagnostics.map((event) => event.type)).toContain('queue.write.discard-repull-deferred');
+	});
 
 	it('logs no deferred re-pull into the incoming scope', async () => {
 		const { manager, diagnostics } = await orderDiscard({
@@ -383,6 +397,11 @@ describe('known-gone order discard', () => {
 				rejectedStatus: status,
 				rejectedReason: reason,
 			});
+			const snapshots: unknown[] = [];
+			persistOrderRepull.mockImplementation(async () => {
+				snapshots.push({ rows: (await queue.all()).length, local: data.local });
+				return undefined;
+			});
 			await plane.resolveConflict('terminal', 'discard');
 			expect(present).toBe(!removes);
 			expect(await queue.all()).toEqual([]);
@@ -393,7 +412,14 @@ describe('known-gone order discard', () => {
 				expect(bulkRemove).not.toHaveBeenCalled();
 				expect(removeRefunds).not.toHaveBeenCalled();
 			}
-			expect(persistOrderRepull).toHaveBeenCalledTimes(!removes && remoteId !== null ? 1 : 0);
+			expect(persistOrderRepull).toHaveBeenCalledTimes(!removes && remoteId !== null ? 2 : 0);
+			if (!removes && remoteId !== null) {
+				expect(snapshots).toEqual([
+					{ rows: 1, local: { dirty: true, pendingMutationIds: ['terminal'] } },
+					{ rows: 0, local: { dirty: false, pendingMutationIds: [] } },
+				]);
+				expect(persistOrderRepull.mock.calls[1]).toEqual(persistOrderRepull.mock.calls[0]);
+			}
 			expect(repullOrdersNow).toHaveBeenCalledTimes(!removes && remoteId !== null ? 1 : 0);
 		}
 	);

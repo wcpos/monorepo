@@ -70,7 +70,7 @@ function stampSecond(stamp: string | null | undefined): number {
 }
 
 /** The answered row replaces the resident's whole, or the resident's stays whole; arrays union. */
-function mergeAnsweredRow(resident: PaymentRow | undefined, answer: PaymentRow): PaymentRow {
+export function mergeAnsweredRow(resident: PaymentRow | undefined, answer: PaymentRow): PaymentRow {
 	if (!resident) return answer;
 	const answered = stampSecond(answer.updated_at_gmt);
 	const held = stampSecond(resident.updated_at_gmt);

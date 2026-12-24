@@ -762,6 +762,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 									recordId: mutation.recordId,
 									mutationId: mutation.mutationId,
 									currentRevision: pushResult.currentRevision,
+									...(pushResult.refused ? { refused: pushResult.refused } : {}),
 								});
 							},
 							onAcknowledged: (mutation) => {

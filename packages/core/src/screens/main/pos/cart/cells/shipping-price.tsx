@@ -7,6 +7,7 @@ import { AmountField } from '../../../components/amount-field';
 import { useShippingLineData } from '../../hooks/use-shipping-line-data';
 import { useUpdateCartLine } from '../../hooks/use-update-cart-line';
 import { useCurrentOrderCurrencyFormat } from '../../../hooks/use-current-order-currency-format';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { useCartTableReadOnly } from './read-only';
 
 type ShippingLine = import('@wcpos/query').OrderShippingLine;
@@ -40,6 +41,7 @@ function EditableShippingPrice({ row }: CellContext<Props, 'total'>) {
 	const { updateCartLine } = useUpdateCartLine();
 	const { getShippingLineData } = useShippingLineData();
 	const { amount } = getShippingLineData(item);
+	const { caps } = useUserCapabilities();
 
 	/**
 	 *
@@ -49,6 +51,8 @@ function EditableShippingPrice({ row }: CellContext<Props, 'total'>) {
 			kind="money"
 			look="quiet"
 			testID="cart-shipping-price"
+			// A shipping amount follows edit_woocommerce_pos_prices (§3).
+			disabled={!caps.canEditPrices}
 			value={amount}
 			textClassName="text-muted-foreground text-right"
 			onCommit={(amount) => updateCartLine('shipping_lines', uuid, { amount })}

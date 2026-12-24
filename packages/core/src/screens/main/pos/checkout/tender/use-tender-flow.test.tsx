@@ -37,8 +37,10 @@ import {
 	TENDER_COMMIT_EVENT,
 } from '../../../../../extensions/actions';
 import { cashRounding } from '../cash-rounding-hook';
+import { useStoredValueContract } from '../../../hooks/use-pos-contract';
 import { resetSaidRows } from '../payments/payment-rows';
 import { useTerminalPaymentsService } from '../payments/server/use-terminal-payments-service';
+import { createServerLeg } from '../payments/server/server-leg';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
 import { method as deviceMethod, row as deviceRow } from '../payments/device/fixtures.test-utils';
@@ -48,6 +50,7 @@ import {
 	enterReceipt,
 	getCheckoutModeSnapshot,
 	markOrderQueuedOffline,
+	markOrderSaveRejected,
 	markOrderSaving,
 	pickUnits,
 	resetCheckoutMode,
@@ -59,11 +62,14 @@ import {
 	useOrderCheckoutStage,
 } from '../checkout-mode';
 import * as checkoutMode from '../checkout-mode';
+import * as tenderCommand from '../commit-sale';
 import * as provenance from '../sale-completion';
+import * as storedPay from '../payments/stored-value/use-stored-value-pay';
 import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { useTenderFlow } from './use-tender-flow';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
+import { createTestT } from '../../../../../../jest/translate';
 
 import type {
 	TerminalLegState,
@@ -203,6 +209,22 @@ const mockRecordManualPayment = jest.fn();
 let mockUseRealManual = false;
 let mockUseRealVoid = false;
 const mockManualPost = jest.fn();
+type StoredPayInput = Parameters<typeof storedPay.useStoredValuePay>[0];
+const mockPay = jest.fn(async (_input: StoredPayInput) => {});
+const mockReady = jest.fn(async () => true);
+const mockSales$ = new BehaviorSubject<
+	NonNullable<ReturnType<typeof storedPay.useStoredValuePay>>['sales']
+>([]);
+jest.mock('../payments/stored-value/use-stored-value-pay', () => ({
+	__esModule: true,
+	useStoredValuePay: (input: StoredPayInput) =>
+		input.contract && {
+			sales: mockSales$.value,
+			canPay: Boolean(input.quote) || mockSales$.value.some(({ state }) => state === 'sent'),
+			pay: () => mockPay(input),
+			ready: mockReady,
+		},
+}));
 const mockGatewaysGet = jest.fn();
 const mockManualMirror = jest.fn();
 const mockVoidPayments = jest.fn();
@@ -368,6 +390,9 @@ jest.mock('../../../hooks/use-payment-methods', () => ({
 		loaded: mockMethodsLoaded,
 		unsupportedSchema: false,
 	}),
+}));
+jest.mock('../../../hooks/use-pos-contract', () => ({
+	useStoredValueContract: jest.fn(() => null),
 }));
 jest.mock('@wcpos/hooks/use-online-status', () => ({
 	useOnlineStatus: () => ({ status: mockOnlineStatus }),
@@ -536,6 +561,320 @@ describe('useTenderFlow', () => {
 		mockCompleteOrderFlow.mockResolvedValue(undefined);
 		mockLocalPatch.mockResolvedValue({ document: order });
 	});
+	it('no stored-value tile without the contract', () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.tiles.map(({ method }) => method.id)).not.toContain('wcpos_stored_value');
+		expect(result.current.storedValue).toBeNull();
+	});
+
+	describe('stored-value entry', () => {
+		afterEach(() => {
+			jest.mocked(useStoredValueContract).mockReturnValue(null);
+		});
+		async function checkCard() {
+			jest.mocked(useStoredValueContract).mockReturnValue({
+				rev: '1',
+				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
+			});
+			mockManualPost.mockResolvedValueOnce({
+				status: 200,
+				data: {
+					status: 'quoted',
+					instrument: {
+						unavailable: null,
+						display: 'Card',
+						applied: '30.00',
+						balance_after: '0.00',
+					},
+					amount_due: '92.95',
+					remaining_to_collect_now: '62.95',
+					order_rev: 'rev',
+				},
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			act(() => result.current.storedValue!.setCode('code'));
+			await act(async () => result.current.storedValue!.check());
+			return result;
+		}
+		it('a quote sets the entry to applied', async () => {
+			const result = await checkCard();
+			expect(result.current.state.entryMinor).toBe(3000);
+			expect(result.current.storedValue?.quote?.saleId).toBe(`${order.uuid}:sv:0`);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockPay).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		});
+		it('degraded storage refuses stored value before the debit', async () => {
+			const result = await checkCard();
+			mockBlockIfDegraded.mockReturnValue(true);
+			try {
+				await act(async () => result.current.commands.takeTender());
+				expect(mockBlockIfDegraded).toHaveBeenCalledWith('process-payment', {
+					orderId: order.uuid,
+				});
+				expect(mockPay).not.toHaveBeenCalled();
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			} finally {
+				mockBlockIfDegraded.mockReturnValue(false);
+			}
+		});
+		it.each([
+			[[1], 2],
+			[[0, 1], 2],
+		])('a check after a Remove takes an unused sale index (left %j)', async (left, next) => {
+			const sale = (index: number) => ({
+				orderUuid: order.uuid,
+				saleId: `${order.uuid}:sv:${index}`,
+				body: { confirm_key: `key-${index}` },
+				state: 'confirmed',
+			});
+			mockSales$.next(left.map(sale) as unknown as typeof mockSales$.value);
+			try {
+				const result = await checkCard();
+				expect(result.current.storedValue?.quote?.saleId).toBe(`${order.uuid}:sv:${next}`);
+			} finally {
+				mockSales$.next([]);
+			}
+		});
+		it.each([
+			[
+				'a closed register session',
+				() => mockResolveSession.mockRejectedValueOnce(new RegisterSessionRequiredError()),
+				'pos_checkout.open_register_first',
+			],
+			[
+				'stock that became unavailable',
+				() => {
+					mockPreventOverselling = true;
+					mockPayload.line_items = [
+						{
+							product_id: 5,
+							name: 'Belt',
+							quantity: 3,
+							total: '92.95',
+							meta_data: [{ key: '_woocommerce_pos_uuid', value: 'belt' }],
+						},
+					];
+					mockCatalog.mockImplementation(async () => ({ manage_stock: true, stock_quantity: 2 }));
+				},
+				'pos_cart.only_n_available',
+			],
+		])('%s refuses stored value before the debit', async (_name, arrange, sentence) => {
+			try {
+				arrange();
+				const result = await checkCard();
+				await act(async () => result.current.commands.takeTender());
+				expect(mockPay).not.toHaveBeenCalled();
+				expect(mockInfo).toHaveBeenCalledWith(
+					sentence,
+					expect.objectContaining({ showToast: true })
+				);
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			} finally {
+				mockPreventOverselling = false;
+				mockCatalog.mockReset().mockImplementation(async () => null);
+			}
+		});
+		it('stored value with money due and no quote does nothing on Pay', async () => {
+			jest.mocked(useStoredValueContract).mockReturnValue({
+				rev: '1',
+				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			expect(result.current.balanceMinor).toBeGreaterThan(0);
+			expect(result.current.storedValue?.quote).toBeNull();
+			const commit = jest.spyOn(tenderCommand, 'commitSale');
+			try {
+				await act(async () => result.current.commands.takeTender());
+				expect(mockPay).not.toHaveBeenCalled();
+				expect(commit).not.toHaveBeenCalled();
+				expect(mockManualPost).not.toHaveBeenCalled();
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+				expect(mockLocalPatch).not.toHaveBeenCalled();
+			} finally {
+				commit.mockRestore();
+			}
+		});
+		const closeAnswer = {
+			data: { order: { status: 'completed' }, completion: { n: 1, id: 'c1' } },
+		};
+		function expectNoGatewayClose() {
+			expect(provenance.recordSaleAttempt).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ source: 'zero-balance', settledOrderGateway: undefined })
+			);
+			expect(mockManualPost).toHaveBeenCalledWith('orders/42/close', {});
+			expect(mockCompleteOrderFlow).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		}
+		it('covering credit completes with no other tender', async () => {
+			const result = await checkCard();
+			mockManualPost.mockResolvedValueOnce(closeAnswer);
+			mockPay.mockImplementationOnce(async ({ onConfirmed }) => {
+				mockPayload = { ...mockPayload, total: '0.00' };
+				await onConfirmed('0.00', 'refreshed');
+			});
+			await act(async () => result.current.commands.takeTender());
+			expectNoGatewayClose();
+		});
+		it('a confirm whose refresh failed does not complete the sale at zero balance', async () => {
+			const result = await checkCard();
+			mockManualPost.mockClear();
+			mockPay.mockImplementationOnce(async ({ onConfirmed }) => {
+				mockPayload = { ...mockPayload, total: '0.00' };
+				await onConfirmed('0.00', 'failed');
+			});
+			await act(async () => result.current.commands.takeTender());
+			expect(result.current.state.view).toBe('select');
+			expect(mockManualPost).not.toHaveBeenCalled();
+			expect(provenance.recordSaleAttempt).not.toHaveBeenCalled();
+			expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
+		});
+		it('a partial credit returns to the tender', async () => {
+			const result = await checkCard();
+			mockPay.mockImplementationOnce(async ({ onConfirmed }) => {
+				mockPayload = { ...mockPayload, total: '62.95' };
+				await onConfirmed('62.95', 'refreshed');
+			});
+			await act(async () => result.current.commands.takeTender());
+			expect(result.current.balanceMinor).toBe(6295);
+			expect(result.current.state.view).toBe('select');
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			expect(result.current.storedValue?.quote).toBeNull();
+			expect(provenance.recordSaleAttempt).not.toHaveBeenCalled();
+		});
+		async function doneWithCredit() {
+			const result = await checkCard();
+			mockPayload = { ...mockPayload, total: '0.00' };
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			expect(result.current.balanceMinor).toBe(0);
+			mockManualPost.mockClear().mockResolvedValueOnce(closeAnswer);
+			return result;
+		}
+		it('Done at zero balance after a stored-value confirm completes with no gateway', async () => {
+			const result = await doneWithCredit();
+			await act(async () => result.current.commands.takeTender());
+			expect(mockPay).not.toHaveBeenCalled();
+			expectNoGatewayClose();
+		});
+		it('cash is refused with still_checking while a stored-value confirm is unsettled', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			mockReady.mockResolvedValueOnce(false);
+			const commit = jest.spyOn(tenderCommand, 'commitSale');
+			try {
+				await act(async () => result.current.commands.takeTender());
+				expect(mockReady).toHaveBeenCalledTimes(1);
+				expect(commit).not.toHaveBeenCalled();
+				expect(mockRecordManualPayment).not.toHaveBeenCalled();
+				expect(mockInfo).toHaveBeenCalledWith(
+					'pos_checkout.stored_value_still_checking',
+					expect.objectContaining({ showToast: true })
+				);
+			} finally {
+				commit.mockRestore();
+			}
+		});
+		it('cash goes through once the stored-value sale is settled', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			mockReady.mockResolvedValueOnce(true);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockReady).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ id: 'pos_cash' }),
+				expect.anything()
+			);
+		});
+		it('a quick-cash tile is refused with still_checking while ready is false', async () => {
+			const result = await checkCard();
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			act(() => result.current.commands.dispatch({ type: 'quick-tender', minor: 10000 }));
+			expect(result.current.state.entryMinor).toBe(10000);
+			mockReady.mockResolvedValueOnce(false);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				expect.objectContaining({ showToast: true })
+			);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		});
+		it('Try again is refused with still_checking while ready is false', async () => {
+			const result = await checkCard();
+			act(() => mockGate$.next(true));
+			mockManualPost.mockClear();
+			mockReady.mockResolvedValueOnce(false);
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				expect.objectContaining({ showToast: true })
+			);
+			expect(mockResend).not.toHaveBeenCalled();
+			expect(mockManualPost).not.toHaveBeenCalled();
+		});
+		it('Try again resends once ready is true', async () => {
+			const result = await checkCard();
+			act(() => mockGate$.next(true));
+			mockReady.mockResolvedValueOnce(true);
+			await act(async () => result.current.commands.retryCommand());
+			expect(mockReady).toHaveBeenCalledTimes(1);
+			expect(mockResend).toHaveBeenCalledTimes(1);
+		});
+		it('Remove is refused while a terminal leg is live', async () => {
+			const actual = jest.requireActual<typeof storedPay>(
+				'../payments/stored-value/use-stored-value-pay'
+			);
+			const pay = jest
+				.spyOn(storedPay, 'useStoredValuePay')
+				.mockImplementation(actual.useStoredValuePay);
+			try {
+				const result = await checkCard();
+				mockManualPost.mockClear();
+				mockLeg = terminalState({
+					captureFailed: true,
+					row: payment({ method_id: 'terminal', capture_mode: 'server', status: 'authorized' }),
+				});
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [mockLeg.row]) };
+				act(() => result.current.commands.dispatch({ type: 'back' }));
+				await act(async () => result.current.storedValuePay!.returnSale('original-key'));
+				expect(mockInfo).toHaveBeenCalledWith(
+					'pos_checkout.stored_value_tender_taken',
+					expect.objectContaining({ showToast: true })
+				);
+				expect(mockManualPost).not.toHaveBeenCalled();
+			} finally {
+				mockLeg = null;
+				pay.mockRestore();
+			}
+		});
+		it('zero balance still refuses with still_checking when ready is false', async () => {
+			const result = await doneWithCredit();
+			mockReady.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockReady).toHaveBeenCalledWith();
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				expect.objectContaining({ showToast: true })
+			);
+			expect(mockManualPost).not.toHaveBeenCalled();
+			expect(provenance.recordSaleAttempt).not.toHaveBeenCalled();
+			await act(async () => result.current.commands.takeTender());
+			expect(mockReady).toHaveBeenCalledTimes(2);
+			expect(mockPay).not.toHaveBeenCalled();
+			expectNoGatewayClose();
+		});
+		it('editing the code clears the entry', async () => {
+			const result = await checkCard();
+			expect(result.current.storedValue?.quote?.applied).toBe('30.00');
+			act(() => result.current.storedValue!.setCode('another'));
+			expect(result.current.storedValue?.quote).toBeNull();
+			expect(result.current.state.entryMinor).toBe(0);
+		});
+	});
+
 	it('a mounted tender is a checkout member; a confirmed receipt is not re-entered', () => {
 		renderHook(() => useTenderFlow(order, hostAtWidth()));
 		expect(getCheckoutModeSnapshot().checkoutOrders.has(order.uuid)).toBe(true);
@@ -1217,6 +1556,46 @@ describe('useTenderFlow', () => {
 		);
 		await act(async () => result.current.commands.takeTender());
 		expect(mockRecordManualPayment).not.toHaveBeenCalled();
+	});
+
+	it.each(['offline', 'queued offline'])(
+		'blocks cash without a server order id when %s',
+		async (status) => {
+			delete mockPayload.id;
+			if (status === 'offline') mockOnlineStatus = 'offline';
+			else {
+				markOrderSaving(order.uuid);
+				markOrderQueuedOffline(order.uuid, 'm');
+			}
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			expect(result.current.tiles.find((tile) => tile.method.id === 'pos_cash')).toMatchObject({
+				disabled: true,
+				reason: 'offline',
+			});
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => result.current.commands.takeTender());
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(mockManualPost).not.toHaveBeenCalled();
+		}
+	);
+
+	it('blocks method selection and recording after the store refuses the save', async () => {
+		markOrderSaveRejected(order.uuid, { status: 400, reason: 'refused', message: 'Invalid order' });
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.saveState?.kind).toBe('rejected');
+		act(() => result.current.commands.pickMethod('pos_card'));
+		expect(result.current.state.methodId).toBe('pos_cash');
+		act(() =>
+			result.current.commands.dispatch({
+				type: 'pick-method',
+				methodId: 'pos_cash',
+				prefillMinor: 9295,
+				readerId: null,
+			})
+		);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		expect(mockManualPost).not.toHaveBeenCalled();
 	});
 
 	it('treats a save queued offline as offline for tender, even once connectivity is back: only a record tile takes it, settling later', async () => {
@@ -3933,6 +4312,189 @@ describe('server tender', () => {
 	);
 });
 
+describe('reader-scoped checkboxes (contract 1.4, #3992)', () => {
+	const moto = {
+		component: 'checkbox' as const,
+		id: 'moto',
+		label: 'Phone order (MOTO)',
+		default: false,
+		prefill: null,
+		scope: 'reader',
+	};
+	const readers = [
+		{ id: 'r1', label: 'Front', status: 'online', default: true, fields: ['moto'] },
+		{ id: 'r2', label: 'Back', status: 'online', default: false },
+	];
+	const stripeTerminal: PaymentMethodDescriptor = {
+		...terminal,
+		id: 'stripe_terminal',
+		capture: {
+			...terminal.capture,
+			hardware: { discovery: 'server', readers, default_reader: 'r1', lock_to_default: false },
+		},
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [moto] },
+	};
+	const { scope: _scope, ...unscoped } = moto;
+	const olderStore: PaymentMethodDescriptor = {
+		...stripeTerminal,
+		capture: {
+			...stripeTerminal.capture,
+			hardware: {
+				discovery: 'server',
+				readers: readers.map(({ fields: _fields, ...rest }) => rest),
+				default_reader: 'r1',
+				lock_to_default: false,
+			},
+		},
+		fields: { schema: 1, verb: { kind: 'take', label: 'Take' }, components: [unscoped] },
+	};
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockLeg = null;
+		mockRealService = null;
+		mockMethods = [stripeTerminal];
+		mockOnlineStatus = 'online-website-available';
+		mockPayload = { id: 42, number: '42', total: '92.95', meta_data: [] };
+		mockBlockIfDegraded.mockReturnValue(false);
+		mockBegin.mockImplementation(({ row }) => {
+			mockLeg = terminalState({ row, phase: 'creating', reader: 'r1' });
+		});
+	});
+	function tickMoto(result: { current: ReturnType<typeof useTenderFlow> }) {
+		act(() =>
+			result.current.commands.dispatch({ type: 'set-reader-fields', values: { moto: true } })
+		);
+	}
+
+	it('a ticked box goes with the start', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		expect(result.current.state.readerId).toBe('r1');
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledWith(
+			expect.objectContaining({ reader: 'r1', fields: { moto: true } })
+		);
+	});
+	it('an unticked box sends no values, and the intent context is the reader alone', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledTimes(1);
+		const begun = mockBegin.mock.calls[0][0];
+		expect(begun).not.toHaveProperty('fields');
+		expect(begun).not.toHaveProperty('values');
+		const post = jest.fn(async (_url: string, _body: unknown) => ({
+			data: { payment: begun.row },
+		}));
+		const leg = createServerLeg(
+			{
+				get: jest.fn(),
+				post,
+				mirror: jest.fn(async () => {}),
+				now: Date.now,
+				setTimeout,
+				clearTimeout,
+			},
+			{
+				orderId: begun.orderId,
+				row: begun.row,
+				reader: begun.reader,
+				resume: false,
+				...(begun.fields ? { values: begun.fields } : {}),
+			}
+		);
+		await leg.start();
+		const body = post.mock.calls[0][1] as { context: Record<string, unknown> };
+		expect(Object.keys(body.context)).toEqual(['reader']);
+		leg.stop();
+	});
+	it('an older store sends no fields', async () => {
+		mockMethods = [olderStore];
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledTimes(1);
+		expect(mockBegin.mock.calls[0][0]).not.toHaveProperty('fields');
+	});
+	it('the tick does not carry to the next leg', async () => {
+		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 5000 }));
+		tickMoto(result);
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin.mock.calls[0][0].fields).toEqual({ moto: true });
+		// The first leg settles part of the sale; the method and reader stay chosen.
+		const captured = { ...mockLeg!.row, status: 'captured' as const };
+		mockLeg = terminalState({
+			row: captured,
+			phase: 'final',
+			outcome: 'captured',
+			reader: 'r1',
+		});
+		mockLeg.settlement = { payment: captured, outcome: 'captured', saleComplete: false };
+		rerender();
+		await act(async () => {});
+		expect(result.current.state).toMatchObject({ methodId: 'stripe_terminal', readerId: 'r1' });
+		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 4295 }));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin).toHaveBeenCalledTimes(2);
+		expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1' });
+		expect(mockBegin.mock.calls[1][0]).not.toHaveProperty('fields');
+	});
+	it('a retry needs a fresh tick', async () => {
+		const englishT = createTestT();
+		mockT.mockImplementation((key: string) => englishT(key));
+		try {
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('stripe_terminal'));
+			tickMoto(result);
+			await act(async () => result.current.commands.takeTender());
+			expect(mockBegin.mock.calls[0][0].fields).toEqual({ moto: true });
+			const failed = {
+				...mockLeg!.row,
+				status: 'failed' as const,
+				failure_reason: 'wcpos_invalid_field_values',
+			};
+			mockLeg = {
+				...mockLeg!,
+				row: failed,
+				phase: 'final',
+				outcome: 'failed',
+				error: { code: 'wcpos_invalid_field_values', message: 'Refused' },
+				settlement: { payment: failed, outcome: 'failed', saleComplete: false },
+			};
+			rerender();
+			expect(Toast.show).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'error',
+					title: 'This reader cannot take the requested payment options.',
+				})
+			);
+			act(() => result.current.terminal.retryTerminalLeg());
+			expect(result.current.state).toMatchObject({ readerId: 'r1', readerFieldValues: {} });
+			await act(async () => result.current.commands.takeTender());
+			expect(mockBegin).toHaveBeenCalledTimes(2);
+			expect(mockBegin.mock.calls[1][0]).toMatchObject({ reader: 'r1' });
+			expect(mockBegin.mock.calls[1][0]).not.toHaveProperty('fields');
+		} finally {
+			mockT.mockImplementation((key: string) => key);
+		}
+	});
+	it('changing reader clears the tick', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('stripe_terminal'));
+		tickMoto(result);
+		act(() => result.current.terminal.pickReader('r2'));
+		act(() => result.current.terminal.pickReader('r1'));
+		expect(result.current.state.readerId).toBe('r1');
+		await act(async () => result.current.commands.takeTender());
+		expect(mockBegin.mock.calls[0][0]).toMatchObject({ reader: 'r1' });
+		expect(mockBegin.mock.calls[0][0]).not.toHaveProperty('fields');
+	});
+});
+
 describe('device tender', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
@@ -4510,6 +5072,7 @@ describe('provider completion provenance before intent', () => {
 		});
 		expect(persistProvenanceSpy).toHaveBeenCalledTimes(1);
 		expect(persistProvenanceSpy.mock.calls[0][1]).toHaveProperty('extraMeta', undefined);
+		expect(persistProvenanceSpy.mock.calls[0][1]).not.toHaveProperty('source');
 		expect(mockPushDocument).toHaveBeenCalledWith(order);
 		expect(mockLocalPatch.mock.invocationCallOrder[0]).toBeLessThan(
 			mockPushDocument.mock.invocationCallOrder[0]
@@ -5008,6 +5571,8 @@ jest.mock('@wcpos/query/store-local', () => ({
 	awaitAdoption: jest.fn(async () => {}),
 	retainCompletionAttempt: jest.fn(async () => {}),
 	observeTenderGate: () => mockGate$,
+	observeStoredValueSales: () => mockSales$,
+	readStoredValueSales: async () => mockSales$.value,
 	readAwaitingAnswer: jest.fn(async () => []),
 	readJournaledRecordIds: jest.fn(async () => new Set()),
 	recordPaymentAttention: jest.fn(async () => {}),
@@ -5077,6 +5642,233 @@ describe('gateway capture mode (contract 1.2)', () => {
 		mockManualMirror.mockResolvedValue(undefined);
 		mockCompleteOrderFlow.mockResolvedValue(undefined);
 		mockGatewaysGet.mockResolvedValue({ data: [] });
+	});
+
+	it.each([
+		{ press: 'new', session: 'session-B' },
+		{ press: 'resend', session: 'session-A' },
+		{ press: 'synced invoice', session: 'session-B' },
+	])('$press in B submits the original sale with $session', async ({ press, session }) => {
+		const previousPayload = mockPayload;
+		const previousSessionsOn = mockSessionsOn;
+		const previousSessionId = mockSessionId;
+		const previousUuid = mockUuid;
+		const posterCount = mockPosterInputs.length;
+		const previousPersist = persistProvenanceSpy.getMockImplementation()!;
+		const previousPatch = mockLocalPatch.getMockImplementation()!;
+		const previousPost = mockManualPost.getMockImplementation();
+		try {
+			mockSessionsOn = true;
+			mockSessionId = press === 'new' ? 'session-B' : 'session-A';
+			mockPayload = {
+				...mockPayload,
+				meta_data: [
+					{ key: '_wcpos_register', value: 'register-A' },
+					{ key: '_wcpos_sale_time', value: '2026-09-18T08:00:00Z' },
+					{ key: '_wcpos_sale_tz', value: 'UTC' },
+					{ key: '_wcpos_sale_counter', value: '7' },
+					{ key: '_wcpos_session', value: 'session-A' },
+				],
+			};
+			persistProvenanceSpy.mockImplementation(
+				jest.requireActual('../sale-completion').persistSaleProvenance
+			);
+			mockLocalPatch.mockImplementation(async ({ data }) => {
+				mockPayload = { ...mockPayload, ...data };
+				return order;
+			});
+			mockManualPost.mockResolvedValue({
+				data: { outcome: 'sent', payment: null, order: summary('pending') },
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+			if (press !== 'new') {
+				mockManualPost.mockRejectedValueOnce(
+					Object.assign(new Error('down'), { response: { status: 503 } })
+				);
+				await act(async () => result.current.commands.takeTender());
+				const { attempt_id } = mockManualPost.mock.calls[0][1] as { attempt_id: string };
+				expect(attempt_id).toBeTruthy();
+				if (press === 'synced invoice') {
+					mockPayload.meta_data = withAwaitingCustomer(mockPayload.meta_data, {
+						...stamp,
+						attempt_id,
+					});
+				}
+				mockSessionId = 'session-B';
+				rerender();
+			}
+			await act(async () => result.current.commands.takeTender());
+			const ids = mockManualPost.mock.calls.map(
+				([, body]) => (body as { attempt_id: string }).attempt_id
+			);
+			expect(ids).toHaveLength(press === 'new' ? 1 : 2);
+			expect(ids.at(-1)).toBeTruthy();
+			if (press === 'resend') expect(ids[1]).toBe(ids[0]);
+			if (press === 'synced invoice') expect(ids[1]).not.toBe(ids[0]);
+			const poster = mockPosterInputs.at(-1)! as Parameters<
+				typeof import('@wcpos/query').moneyCommandPoster
+			>[0];
+			const submitted = await poster.provenance!({
+				kind: 'submit',
+				target: 'wcpos_email_invoice',
+				body: {},
+			});
+			expect(submitted).toMatchObject({
+				session_id: session,
+				sale_time: '2026-09-18T08:00:00Z',
+				register_id: 'register-A',
+			});
+		} finally {
+			mockPayload = previousPayload;
+			mockSessionsOn = previousSessionsOn;
+			mockSessionId = previousSessionId;
+			mockUuid = previousUuid;
+			mockPosterInputs.length = posterCount;
+			persistProvenanceSpy.mockImplementation(previousPersist);
+			mockLocalPatch.mockImplementation(previousPatch);
+			mockManualPost.mockReset();
+			if (previousPost) mockManualPost.mockImplementation(previousPost);
+		}
+	});
+
+	async function checkSecondPress(
+		firstError: Error,
+		session: string,
+		retry?: (attemptId: string) => void
+	) {
+		const previousPayload = mockPayload;
+		const previousSessionsOn = mockSessionsOn;
+		const previousSessionId = mockSessionId;
+		const previousUuid = mockUuid;
+		const posterCount = mockPosterInputs.length;
+		const previousPersist = persistProvenanceSpy.getMockImplementation()!;
+		const previousPatch = mockLocalPatch.getMockImplementation()!;
+		const previousPost = mockManualPost.getMockImplementation();
+		try {
+			mockSessionsOn = true;
+			mockSessionId = 'session-A';
+			mockPayload = {
+				...mockPayload,
+				meta_data: [
+					{ key: '_wcpos_register', value: 'register-A' },
+					{ key: '_wcpos_sale_time', value: '2026-09-18T08:00:00Z' },
+					{ key: '_wcpos_sale_tz', value: 'UTC' },
+					{ key: '_wcpos_sale_counter', value: '7' },
+					{ key: '_wcpos_session', value: 'session-A' },
+				],
+			};
+			persistProvenanceSpy.mockImplementation(
+				jest.requireActual('../sale-completion').persistSaleProvenance
+			);
+			mockLocalPatch.mockImplementation(async ({ data }) => {
+				mockPayload = { ...mockPayload, ...data };
+				return order;
+			});
+			mockManualPost.mockRejectedValueOnce(firstError).mockResolvedValue({
+				data: { outcome: 'sent', payment: null, order: summary('pending') },
+			});
+			const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+			await act(async () => result.current.commands.takeTender());
+			const first = mockManualPost.mock.calls[0][1] as { attempt_id: string };
+			expect(first.attempt_id).toBeTruthy();
+			if (retry) {
+				retry(first.attempt_id);
+				await act(async () => result.current.commands.retryCommand());
+				expect(mockResend).toHaveBeenCalledTimes(1);
+			}
+			mockSessionId = 'session-B';
+			rerender();
+			await act(async () => result.current.commands.takeTender());
+			expect(mockManualPost).toHaveBeenCalledTimes(2);
+			const second = mockManualPost.mock.calls[1][1] as { attempt_id: string };
+			const poster = mockPosterInputs.at(-1)! as Parameters<
+				typeof import('@wcpos/query').moneyCommandPoster
+			>[0];
+			const submitted = await poster.provenance!({
+				kind: 'submit',
+				target: 'wcpos_email_invoice',
+				body: second,
+			});
+			expect(submitted).toMatchObject({
+				session_id: session,
+				sale_time: '2026-09-18T08:00:00Z',
+				register_id: 'register-A',
+			});
+			expect(second.attempt_id).toBeTruthy();
+			if (session === 'session-A') expect(second.attempt_id).toBe(first.attempt_id);
+			else expect(second.attempt_id).not.toBe(first.attempt_id);
+		} finally {
+			mockPayload = previousPayload;
+			mockSessionsOn = previousSessionsOn;
+			mockSessionId = previousSessionId;
+			mockUuid = previousUuid;
+			mockPosterInputs.length = posterCount;
+			persistProvenanceSpy.mockImplementation(previousPersist);
+			mockLocalPatch.mockImplementation(previousPatch);
+			mockManualPost.mockReset();
+			if (previousPost) mockManualPost.mockImplementation(previousPost);
+		}
+	}
+
+	it.each([
+		{ status: 502, code: 'wcpos_provider_error' },
+		{ status: 409, code: 'wcpos_payment_conflict' },
+	])('a $status $code refusal leaves a new attempt in B', async ({ status, code }) => {
+		const error = Object.assign(new Error(code), {
+			response: { status, data: { code, message: 'Refused' } },
+		});
+		await checkSecondPress(error, 'session-B');
+	});
+
+	it.each([
+		{ reason: 'preflight_failed', phase: 'unsent', session: 'session-B' },
+		{ reason: 'revision_unavailable', phase: 'unsent', session: 'session-B' },
+		{ reason: 'order_changed', phase: 'unsent', session: 'session-B' },
+		{ reason: 'in_flight', phase: 'unsent', session: 'session-A' },
+		{ reason: 'in_flight', phase: 'unanswered', session: 'session-A' },
+		{ reason: 'order_changed', phase: 'unanswered', session: 'session-A' },
+	])('after $reason ($phase) the press in B uses $session', async ({ reason, phase, session }) => {
+		const { MoneyCommandError } = jest.requireMock('@wcpos/query');
+		const error = Object.assign(new MoneyCommandError(`money_command_${reason}`), {
+			reason,
+			phase,
+		});
+		await checkSecondPress(error, session);
+	});
+
+	it.each([
+		{ answer: 'sent then cancelled elsewhere', session: 'session-B' },
+		{ answer: 'refused', session: 'session-B' },
+		{ answer: 'another attempt refused', session: 'session-A' },
+		{ answer: 'unanswered', session: 'session-A' },
+		{ answer: 'record only', session: 'session-A' },
+	])('after Try again ($answer) the press in B uses $session', async ({ answer, session }) => {
+		const down = Object.assign(new Error('down'), { response: { status: 503 } });
+		await checkSecondPress(down, session, (attemptId) => {
+			if (answer === 'sent then cancelled elsewhere') {
+				mockResend.mockResolvedValueOnce([
+					{ kind: 'submit', data: { outcome: 'sent', order: summary('pos-open') } },
+				]);
+			} else if (answer === 'record only') {
+				const partial = { status: 'pos-partial', total: '92.95', paid: '50.00', balance: '42.95' };
+				mockResend.mockResolvedValueOnce([
+					{ kind: 'record', data: { payment: payment(), order: partial } },
+				]);
+			} else {
+				const anotherAttempt = answer === 'another attempt refused';
+				mockRefusedCommand.mockReturnValueOnce({
+					kind: 'submit',
+					target: anotherAttempt ? 'another_gateway' : 'wcpos_email_invoice',
+					body: { attempt_id: anotherAttempt ? 'another-attempt' : attemptId },
+				});
+				const conflict = Object.assign(new Error('conflict'), {
+					response: { status: 409, data: { code: 'wcpos_payment_conflict', message: 'Conflict' } },
+				});
+				mockResend.mockRejectedValueOnce(answer === 'refused' || anotherAttempt ? conflict : down);
+			}
+		});
 	});
 
 	// Nothing was submitted: a throw before the send is "nothing was taken", even on a gateway tile.

@@ -210,11 +210,17 @@ export interface ReceiptEmailPostResponse {
 	data?: { success?: boolean; message?: string } | null;
 }
 
-/** The receipt-email endpoint contract shared by every queue drain trigger. */
+/**
+ * The receipt-email endpoint contract shared by every queue drain trigger. An empty address
+ * posts `{}`: the store sends to the email it holds (contract §3, roadmap#633), and `save_to`
+ * never travels without `email`.
+ */
 export function receiptEmailPostRequest(
 	row: Pick<ReceiptEmailRow, 'orderId' | 'email' | 'saveTo'>
-): [string, { email: string; save_to: string }] {
-	return [`/orders/${row.orderId}/email`, { email: row.email, save_to: row.saveTo ?? '' }];
+): [string, { email?: string; save_to?: string }] {
+	const url = `/orders/${row.orderId}/email`;
+	if (row.email === '') return [url, {}];
+	return [url, { email: row.email, save_to: row.saveTo ?? '' }];
 }
 
 export interface DrainLogger {
@@ -287,6 +293,33 @@ function serializeQueueOperation<T>(
 		if (operationChains.get(collection) === settled) operationChains.delete(collection);
 	});
 	return result;
+}
+
+export async function findRowsWithStoredAddress(
+	collection: ReceiptEmailQueuePort,
+	orders: readonly { remoteId: string | null; email: unknown }[]
+): Promise<string[]> {
+	if (!orders.length) return [];
+	const emails = new Map(orders.map(({ remoteId, email }) => [remoteId, email]));
+	const rows = await collection.find({ selector: {} }).exec();
+	return rows
+		.filter((r) => r.status !== 'sent' && r.email && r.email === emails.get(String(r.orderId)))
+		.map((r) => r.localID);
+}
+
+export function clearQueuedAddress(
+	collection: ReceiptEmailQueuePort,
+	localID: string,
+	allowed: () => boolean
+): Promise<boolean> {
+	return serializeQueueOperation(collection, async () => {
+		const [row] = await collection.find({ selector: { localID: { $eq: localID } } }).exec();
+		if (!allowed()) return false;
+		// Even a tried row can change: each send re-reads it and delivery is already at-least-once.
+		if (row && !row.deleted && row.status !== 'sent')
+			await row.incrementalPatch({ email: '', saveTo: '' });
+		return true;
+	});
 }
 
 function claimRow(collection: ReceiptEmailQueuePort, localID: string): void {

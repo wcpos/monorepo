@@ -58,7 +58,13 @@ export function cacheTranslations(
 
 export function setExtraData(
 	storeDB: StoreDatabase,
-	key: 'taxClasses' | 'shippingMethods' | 'orderStatuses' | 'paymentMethods' | 'couponTypes',
+	key:
+		| 'taxClasses'
+		| 'shippingMethods'
+		| 'orderStatuses'
+		| 'paymentMethods'
+		| 'couponTypes'
+		| 'posContract',
 	value: unknown
 ): Promise<void> {
 	return storeDB.states.data_v2.set(key, () => value);

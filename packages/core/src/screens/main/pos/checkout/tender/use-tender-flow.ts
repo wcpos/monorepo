@@ -7,6 +7,7 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	activeAwaitingCustomer,
 	type DeclaredValues,
+	derive,
 	fromMinor,
 	type GatewayAttempt,
 	isLivePaymentStatus,
@@ -24,18 +25,25 @@ import {
 import {
 	answeredBefore,
 	type EngineRecord,
+	MoneyCommandError,
 	refusedCommand,
 	resendOpenCommands,
 	type ResentCommand,
 	useDocField,
 	useRecordField,
 } from '@wcpos/query';
-import { observeTenderGate, resolveCompletionAttempt } from '@wcpos/query/store-local';
+import {
+	observeStoredValueSales,
+	observeTenderGate,
+	resolveCompletionAttempt,
+} from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
+import { isDefinitiveMoneyRefusal, moneyRefusalOf } from '@wcpos/sync-core';
 import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { isActionRefusal } from '../../../../../extensions/actions';
+import { refusalText } from '../../../../../extensions/actions/present';
 import '../cash-rounding-hook';
 import { useActionContext } from '../../hooks/use-action-context';
 import { useCartConfig } from '../../hooks/use-cart-config';
@@ -77,6 +85,9 @@ import { useT } from '../../../../../contexts/translations';
 import { useCurrencyFormat } from '../../../hooks/use-currency-format';
 import { useExclusive } from '../../../hooks/use-exclusive';
 import { usePaymentMethods } from '../../../hooks/use-payment-methods';
+import { STORED_VALUE_METHOD_ID, useWithStoredValue } from '../payments/stored-value/method';
+import { useStoredValue } from '../payments/stored-value/use-stored-value';
+import { useStoredValuePay } from '../payments/stored-value/use-stored-value-pay';
 import { usePaymentGateways } from '../../../hooks/use-payment-gateways';
 import { useOrderLedgerWrite } from '../../commands/use-order-ledger-write';
 import { useStorageMoneyPathGuard } from '../../../hooks/use-storage-health';
@@ -223,6 +234,11 @@ export interface TenderFlow extends LedgerView {
 	fieldValues: DeclaredValues;
 	/** `wcpos_fields_invalid` lines keyed by component id, `_form` for the gateway's own. */
 	fieldErrors: Record<string, string>;
+	storedValue?:
+		| (NonNullable<ReturnType<typeof useStoredValue>> &
+				Pick<NonNullable<ReturnType<typeof useStoredValuePay>>, 'sales' | 'returnSale'>)
+		| null;
+	storedValuePay?: ReturnType<typeof useStoredValuePay>;
 
 	terminal: TenderTerminal;
 	commands: TenderCommands;
@@ -301,7 +317,12 @@ export function useTenderFlow(
 	const dp = useDocField(store, (value) => value.price_num_decimals) ?? 2;
 	const { format } = useCurrencyFormat({ currencySymbol: payload.currency_symbol });
 	const { confirm, dialog: confirmDialog, open: confirming } = useConfirm({ portalHost });
-	const { methods, byId, defaultMethodId } = usePaymentMethods();
+	const { methods: storeMethods, byId: storeById, defaultMethodId } = usePaymentMethods();
+	const {
+		methods,
+		byId,
+		contract: storedValueContract,
+	} = useWithStoredValue(storeMethods, storeById);
 	const titleOf = React.useCallback((id: string) => byId.get(id)?.title ?? id, [byId]);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const { blockIfDegraded } = useStorageMoneyPathGuard();
@@ -333,6 +354,7 @@ export function useTenderFlow(
 	// every action that opens or closes the keypad publishes the method back to the store.
 	const [initialState] = React.useState(() => {
 		const initialTiles = buildTenderTiles(methods, {
+			storedValue: storedValueContract !== null,
 			online: reachable,
 			readersInUse: service?.readersInUse(),
 			currentOrderUuid: order.uuid,
@@ -370,6 +392,11 @@ export function useTenderFlow(
 		};
 	});
 	const [state, reducerDispatch] = React.useReducer(tenderReducer, initialState);
+	const [seenBalance, setSeenBalance] = React.useState(balanceMinor);
+	if (seenBalance !== balanceMinor) {
+		setSeenBalance(balanceMinor);
+		reducerDispatch({ type: 'balance-changed', balanceMinor });
+	}
 	// Every row this flow writes names the order it is about. Without it the Logs
 	// screen cannot answer "what happened on order 1041?", which is the only question
 	// a merchant actually asks of a checkout row.
@@ -420,6 +447,7 @@ export function useTenderFlow(
 	// useTerminalLeg subscribes to the whole service snapshot, including other readers' holders.
 	const readersInUse = service?.readersInUse();
 	const tiles = buildTenderTiles(methods, {
+		storedValue: storedValueContract !== null,
 		online: reachable,
 		readersInUse,
 		currentOrderUuid: order.uuid,
@@ -602,6 +630,18 @@ export function useTenderFlow(
 			percentMinor,
 		]
 	);
+
+	const storedValue = useStoredValue({
+		observeSales: () => observeStoredValueSales(storeDB, order.uuid),
+		contract: storedValueContract,
+		selected: method?.id === STORED_VALUE_METHOD_ID,
+		orderUuid: order.uuid,
+		orderId: payload.id ?? null,
+		online: reachable,
+		http,
+		onQuoted: (applied) =>
+			dispatch({ type: 'set-entry', minor: applied ? toMinor(applied, dp) : 0 }),
+	});
 
 	// A local preference can arrive after the tile tap; leave a cashier's choice alone.
 	React.useEffect(() => {
@@ -839,6 +879,13 @@ export function useTenderFlow(
 				sayMoneyReport(logger, retryFailure(thrown, t), orderContext)
 			);
 			const command = refusedCommand(error);
+			// A lost answer still needs the held attempt for the next resend.
+			if (
+				command?.kind === 'submit' &&
+				command.body.attempt_id === attemptRef.current &&
+				isDefinitiveMoneyRefusal(moneyRefusalOf(error))
+			)
+				attemptRef.current = null;
 			let failure = error;
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
 			if (command?.kind === 'record')
@@ -875,6 +922,8 @@ export function useTenderFlow(
 		}
 		async function landAll(answers: ResentCommand[]) {
 			for (const resent of answers) {
+				// A submit answer settles the attempt even if its invoice was cancelled elsewhere.
+				if (resent.kind === 'submit') attemptRef.current = null;
 				const answer = answerOf(resent, order.getLatest().payload);
 				if (answer) {
 					const legMinor = answer.kind === 'recorded' ? toMinor(answer.row.amount, dp) : 0;
@@ -924,11 +973,8 @@ export function useTenderFlow(
 		paymentVoided,
 		paymentCancelled,
 	]);
-	const retryCommand = React.useCallback(
-		() => exclusive('retryCommand', runRetry),
-		[exclusive, runRetry]
-	);
 
+	const confirmedZero = React.useRef(false);
 	const runPress = React.useCallback(async () => {
 		if (
 			unansweredCommand ||
@@ -940,6 +986,7 @@ export function useTenderFlow(
 		// Only a tile that settles later asks (rule 1); a disabled one is refused below, with its reason.
 		// A zero-balance press takes no money: it goes straight to the close, which refuses offline itself.
 		if (
+			!confirmedZero.current &&
 			balanceMinor !== 0 &&
 			tiles.find((tile) => tile.method.id === method?.id)?.settlesLater &&
 			method
@@ -1000,14 +1047,20 @@ export function useTenderFlow(
 								: 'terminal',
 				completing: sale.completing,
 				settledOrderStatus,
-				settledOrderGateway: method?.id,
+				settledOrderGateway: method?.capture.mode === 'stored_value' ? undefined : method?.id,
 			};
-			const saveProvenance = async (paymentId?: string) => {
+			const saveProvenance = async (paymentId?: string, source?: 'gateway') => {
 				if (!sale.completing) return;
 				// A stamp the last leg left in flight lands before this leg's own provenance write.
 				const extraMeta = await leg.completionMeta(paymentId);
 				savingProvenance = sale.lane === 'online';
-				await persistSaleProvenance(ctx, { order, sessionId, online: savingProvenance, extraMeta });
+				await persistSaleProvenance(ctx, {
+					order,
+					sessionId,
+					online: savingProvenance,
+					extraMeta,
+					...(source ? { source } : {}),
+				});
 				savingProvenance = false;
 			};
 			// A cash due rounded to nothing completes here too, its fee in the same write.
@@ -1087,12 +1140,13 @@ export function useTenderFlow(
 					service,
 					deviceTransport,
 					readerId: state.readerId,
+					readerFieldValues: state.readerFieldValues,
 					approval,
 					currency,
 					dp,
 					cashierId: wpCredentials.id ?? 0,
 					storeId: store.id || null,
-					saveProvenance,
+					saveProvenance: (rowId) => saveProvenance(rowId),
 					legPressed: leg.legPressed,
 					intentRow,
 					t,
@@ -1118,7 +1172,11 @@ export function useTenderFlow(
 					});
 					return;
 				}
-				await saveProvenance();
+				// A synced invoice answers its attempt. Any ID left over means this press is a resend.
+				if (attemptRef.current && invoiceSent?.attempt_id === attemptRef.current)
+					attemptRef.current = null;
+				if (attemptRef.current === null) await saveProvenance(undefined, 'gateway');
+				else await saveProvenance();
 				// A leg can land while the provenance saves (a terminal elsewhere, a late mirror): a
 				// gateway runs the whole order and cannot become one leg beside money already held.
 				if (
@@ -1132,11 +1190,9 @@ export function useTenderFlow(
 					});
 					return;
 				}
-				if (attemptRef.current && invoiceSent?.attempt_id === attemptRef.current)
-					attemptRef.current = null;
 				attemptRef.current ??= uuidv4();
 				sentMoneyCommand = true;
-				const outcome = await gateway.submit(
+				const submission = gateway.submit(
 					order,
 					method.id,
 					{
@@ -1146,6 +1202,18 @@ export function useTenderFlow(
 					},
 					{ approval, sessionId }
 				);
+				const outcome = await submission.catch((error: unknown) => {
+					// These unsent failures drop the journal entry, so the next press starts fresh.
+					if (
+						error instanceof MoneyCommandError &&
+						error.phase === 'unsent' &&
+						(error.reason === 'preflight_failed' ||
+							error.reason === 'revision_unavailable' ||
+							error.reason === 'order_changed')
+					)
+						attemptRef.current = null;
+					throw error;
+				});
 				attemptRef.current = null;
 				if (outcome.kind === 'fields_invalid') {
 					setErrorsFor({ methodId: method.id, errors: outcome.errors });
@@ -1228,9 +1296,9 @@ export function useTenderFlow(
 					reachable,
 					amounts: {
 						kind: 'entry',
-						expectedBalanceMinor: balanceMinor,
-						amountMinor: enteredLegMinor,
-						tenderedMinor: entryMinor,
+						expectedBalanceMinor: confirmedZero.current ? 0 : balanceMinor,
+						amountMinor: confirmedZero.current ? 0 : enteredLegMinor,
+						tenderedMinor: confirmedZero.current ? 0 : entryMinor,
 						captureMode: method?.capture.mode ?? null,
 						reachable,
 					},
@@ -1302,6 +1370,7 @@ export function useTenderFlow(
 		splitting,
 		fixedAmount,
 		state.readerId,
+		state.readerFieldValues,
 		payload.id,
 		payload.number,
 		service,
@@ -1312,9 +1381,121 @@ export function useTenderFlow(
 		tiles,
 		liveRows,
 	]);
+	const zeroBalance = balanceMinor === 0 && !unansweredAttempt && !terminalLeg;
+	const onRefusal = React.useCallback(
+		(sentence: string) => logger.info(sentence, { showToast: true, context: orderContext }),
+		[orderContext]
+	);
+	const storedValuePay = useStoredValuePay({
+		contract: storedValueContract,
+		runtime: ctx.runtime,
+		storeDB,
+		http,
+		order,
+		latestPayload: () => order.getLatest().payload,
+		orderId: payload.id ?? null,
+		online: reachable,
+		zeroBalance,
+		rows,
+		hasLiveLeg: liveRows.length > 0,
+		quote: storedValue?.quote ?? null,
+		requote: () => storedValue?.check() ?? Promise.resolve(null),
+		onRefusal,
+		onConfirmed: async (remaining, refresh) => {
+			const latest = order.getLatest().payload;
+			if (
+				refresh === 'refreshed' &&
+				remaining.trim() &&
+				Number.isFinite(Number(remaining)) &&
+				toMinor(remaining, dp) === 0 &&
+				toMinor(derive(latest.total, readLedger(latest.meta_data), methods, { dp }).balance, dp) ===
+					0
+			) {
+				confirmedZero.current = true;
+				try {
+					return await runPress();
+				} finally {
+					confirmedZero.current = false;
+				}
+			}
+			storedValue?.clear();
+			splitting.leave({ type: 'back' });
+			setTenderMethod(order.uuid, null);
+		},
+	});
 	const takeTender = React.useCallback(
-		() => exclusive('takeTender', runPress),
-		[exclusive, runPress]
+		() =>
+			exclusive('takeTender', async () => {
+				if (!zeroBalance && storedValue) {
+					if (!(balanceMinor > 0 && storedValuePay?.canPay)) return;
+					if (blockIfDegraded('process-payment', { orderId: order.uuid })) return;
+					// The debit takes money: the commit's own guards refuse it first, with no write (#4067).
+					const sent = storedValuePay.sales.find(({ state }) => state === 'sent')?.body.redeem;
+					const amountMinor = toMinor(storedValue.quote?.applied ?? sent ?? '0', dp);
+					try {
+						const outcome = await commitSale(
+							{ ...ctx, actionCtx, actionActor, dp },
+							{
+								order,
+								methodId: method?.id ?? null,
+								bindingStatus: bindingStatus === 'unknown' ? 'none' : bindingStatus,
+								reachable,
+								amounts: {
+									kind: 'entry',
+									expectedBalanceMinor: balanceMinor,
+									captureMode: method?.capture.mode ?? null,
+									amountMinor,
+									tenderedMinor: amountMinor,
+									reachable,
+								},
+							},
+							async () => true
+						);
+						if (!isActionRefusal(outcome)) return storedValuePay.pay();
+						if (!outcome.deny.presented) onRefusal(refusalText(outcome.deny, actionCtx.t));
+					} catch (error) {
+						if (!(error instanceof RegisterSessionRequiredError)) throw error;
+						onRefusal(t('pos_checkout.open_register_first'));
+					}
+					return;
+				}
+				// Till tenders use the local balance; store checkout and the Legacy pay page use the store total.
+				if (storedValuePay && !(await storedValuePay.ready())) {
+					onRefusal(t('pos_checkout.stored_value_still_checking'));
+					return;
+				}
+				await runPress();
+			}),
+		[
+			exclusive,
+			zeroBalance,
+			storedValuePay,
+			onRefusal,
+			t,
+			storedValue,
+			balanceMinor,
+			blockIfDegraded,
+			runPress,
+			dp,
+			ctx,
+			actionCtx,
+			actionActor,
+			order,
+			method,
+			bindingStatus,
+			reachable,
+		]
+	);
+	const retryCommand = React.useCallback(
+		() =>
+			exclusive('retryCommand', async () => {
+				if (storedValuePay && !(await storedValuePay.ready())) {
+					onRefusal(t('pos_checkout.stored_value_still_checking'));
+					return;
+				}
+				await runRetry();
+			}),
+		[exclusive, storedValuePay, onRefusal, t, runRetry]
 	);
 
 	// A mounted tender is a checkout member: a restart restores the tender from a live ledger
@@ -1642,6 +1823,13 @@ export function useTenderFlow(
 			saveState,
 			fieldValues,
 			fieldErrors,
+			storedValue: storedValue &&
+				storedValuePay && {
+					...storedValue,
+					sales: storedValuePay.sales,
+					returnSale: storedValuePay.returnSale,
+				},
+			storedValuePay,
 			invoiceSent,
 			unansweredAttempt,
 			unansweredCommand,
@@ -1694,6 +1882,8 @@ export function useTenderFlow(
 			fieldValues,
 			setFieldValues,
 			fieldErrors,
+			storedValue,
+			storedValuePay,
 			invoiceSent,
 			cancelInvoice,
 			unansweredAttempt,

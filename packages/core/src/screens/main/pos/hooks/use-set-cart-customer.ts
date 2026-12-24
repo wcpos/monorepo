@@ -11,6 +11,8 @@ import { useWhenRatesReady } from '../commands/rates-ready-provider';
 import { retaxForCustomerWrite } from '../commands/retax-for-customer-write';
 import { refusesTaxLocationMove } from '../commands/tax-location-lock';
 import { useBaseTaxLocation } from '../../hooks/use-base-tax-location';
+import { useWithholdContactBlanks } from '../../hooks/use-withheld-contact-details';
+import { blankLeftOut } from '../../hooks/withheld-contact-details';
 import { useAppState } from '../../../../contexts/app-state';
 import { useCartCommand } from '../commands/use-cart-command';
 import { useReportEngineWarnings } from '../contexts/order-engine-warnings';
@@ -30,6 +32,8 @@ export interface CartCustomerFields {
 	 * event carries the id the order has as its queue slot starts.
 	 */
 	customerId?: number;
+	/** The record of a customer picked for the order: contact keys it does not carry are blanked where the order may hold someone else's. */
+	picked?: Plain;
 	/** An absent address is written as absent, as the forms always did. */
 	billing: Plain | undefined;
 	shipping: Plain | undefined;
@@ -54,6 +58,7 @@ export const useSetCartCustomer = () => {
 	const reportEngineWarnings = useReportEngineWarnings();
 	const runtime = useQueryRuntime();
 	const whenRatesReady = useWhenRatesReady();
+	const withhold = useWithholdContactBlanks();
 
 	return React.useCallback(
 		async (order: CurrentOrderRecord, fields: CartCustomerFields) => {
@@ -75,6 +80,9 @@ export const useSetCartCustomer = () => {
 						)
 					);
 					const setsCustomer = fields.customerId !== undefined;
+					const { picked } = fields;
+					if (picked)
+						fields = { ...fields, ...blankLeftOut(fields, target.getLatest().payload, picked) };
 					const input = {
 						customerId: setsCustomer ? fields.customerId! : (current ?? GUEST_CUSTOMER_ID),
 						previousCustomerId: current,
@@ -84,12 +92,13 @@ export const useSetCartCustomer = () => {
 						taxIds: fields.taxIds,
 					};
 					return dispatch(input, async (e, write) => {
-						const intent = {
+						// After the hooks: a blank one of them filled in is dropped too.
+						const intent = withhold({
 							...(setsCustomer ? { customer_id: e.payload.customerId } : {}),
 							billing: e.payload.billing ?? undefined,
 							shipping: e.payload.shipping ?? undefined,
 							...(e.payload.taxIds ? { tax_ids: e.payload.taxIds } : {}),
-						};
+						});
 						let warnings: readonly EngineWarning[] = [];
 						const data = (currentPayload: OrderPayload) => {
 							warnings = [];
@@ -122,6 +131,7 @@ export const useSetCartCustomer = () => {
 			base,
 			basis,
 			taxes,
+			withhold,
 		]
 	);
 };

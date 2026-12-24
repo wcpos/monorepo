@@ -24,6 +24,11 @@ import {
 	type RxdbSyncEnginePorts,
 	type StoreScopeIdentity,
 } from './create-rxdb-sync-engine';
+import { ordersAwaitingRepull, seedTargetedOrderSchedulerTask } from './scheduler';
+import {
+	SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX,
+	WRITE_PATH_ORDER_REPULL_PRIORITY,
+} from './scheduler/engine-scheduler-drain';
 import { createEngineHarness, memoryStringStore, remoteId, scriptedConnectivity } from './testing';
 import { EngineOrderRepository } from './write-path/engine-order-repository';
 import { withOrderReadopt } from './write-path/order-revision';
@@ -341,6 +346,114 @@ describe('createRxdbSyncEngine — scope lifecycle', () => {
 				.exec();
 			expect(docs.map((doc) => doc.toJSON().collectionName)).toEqual(['customers']);
 		}
+		await engine.dispose();
+	});
+
+	it('keeps the owed order fetch when the orders drop fails', async () => {
+		const engine = engineWith({ mode: 'manual' });
+		const scope = await engine.whenActive();
+		await seedTargetedOrderSchedulerTask({
+			database: scope.database,
+			remoteIds: [remoteId(42)],
+			priority: WRITE_PATH_ORDER_REPULL_PRIORITY,
+			raisePriority: true,
+			completedDedupeForMs: 0,
+		});
+		const remove = vi
+			.spyOn(scope.database.collections.orders, 'remove')
+			.mockRejectedValueOnce(new Error('drop failed'));
+		await expect(engine.scope.resetCollection('orders')).rejects.toThrow('drop failed');
+		expect(await ordersAwaitingRepull(scope.database)).toContain(remoteId(42));
+		remove.mockRestore();
+		await engine.dispose();
+	});
+
+	it('keeps only the owed order fetch and the products task after an orders reset', async () => {
+		const engine = engineWith({ mode: 'manual' });
+		const scope = await engine.whenActive();
+		const tasks = scope.database.collections.schedulerTaskStates;
+		const { taskIds } = await seedTargetedOrderSchedulerTask({
+			database: scope.database,
+			remoteIds: [remoteId(42)],
+			priority: WRITE_PATH_ORDER_REPULL_PRIORITY,
+			raisePriority: true,
+			completedDedupeForMs: 0,
+		});
+		for (const [collectionName, queryKey, priority, status] of [
+			['orders', `${SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX}43`, 500, 'queued'],
+			[
+				'orders',
+				`${SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX}44`,
+				WRITE_PATH_ORDER_REPULL_PRIORITY,
+				'completed',
+			],
+			['orders', 'orders:custom-pull', WRITE_PATH_ORDER_REPULL_PRIORITY, 'queued'],
+			['products', 'products:ids:45', 500, 'queued'],
+		] as const) {
+			await tasks.insert({
+				stateKey: queryKey,
+				taskId: queryKey,
+				requirementId: queryKey,
+				collectionName,
+				queryKey,
+				limit: 100,
+				priority,
+				mode: 'windowed',
+				status,
+				ownerId: null,
+				claimedUntilMs: null,
+				attempt: 1,
+				retryAfterMs: null,
+				updatedAtMs: 1,
+				schemaVersion: 0,
+			});
+		}
+
+		await expect(engine.scope.resetCollection('orders')).resolves.toBe('reset');
+		const remaining = await tasks
+			.find({ selector: { collectionName: { $in: ['orders', 'products'] } } })
+			.exec();
+		expect(remaining.map((doc) => doc.toJSON().taskId).sort()).toEqual(
+			[taskIds[0], 'products:ids:45'].sort()
+		);
+		expect(await ordersAwaitingRepull(scope.database)).toEqual(new Set([remoteId(42)]));
+		await engine.dispose();
+	});
+
+	it('removes a high-priority products task and keeps the owed order fetch on a products reset', async () => {
+		const engine = engineWith({ mode: 'manual' });
+		const scope = await engine.whenActive();
+		const tasks = scope.database.collections.schedulerTaskStates;
+		const { taskIds } = await seedTargetedOrderSchedulerTask({
+			database: scope.database,
+			remoteIds: [remoteId(42)],
+			priority: WRITE_PATH_ORDER_REPULL_PRIORITY,
+			raisePriority: true,
+			completedDedupeForMs: 0,
+		});
+		await tasks.insert({
+			stateKey: 'task-products',
+			taskId: 'task-products',
+			requirementId: 'requirement-products',
+			collectionName: 'products',
+			queryKey: `${SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX}43`,
+			limit: 100,
+			priority: WRITE_PATH_ORDER_REPULL_PRIORITY,
+			mode: 'windowed',
+			status: 'queued',
+			ownerId: null,
+			claimedUntilMs: null,
+			attempt: 1,
+			retryAfterMs: null,
+			updatedAtMs: 1,
+			schemaVersion: 0,
+		});
+
+		await expect(engine.scope.resetCollection('products')).resolves.toBe('reset');
+		const remaining = await tasks
+			.find({ selector: { collectionName: { $in: ['orders', 'products'] } } })
+			.exec();
+		expect(remaining.map((doc) => doc.toJSON().taskId)).toEqual(taskIds);
 		await engine.dispose();
 	});
 

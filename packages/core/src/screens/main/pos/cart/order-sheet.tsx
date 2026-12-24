@@ -10,6 +10,7 @@ import { RecordDialog } from '../../components/record-dialog';
 import { usePanelSide } from '../contexts/overlay-side';
 import { EditOrderMeta } from './buttons/edit-order-meta';
 import { useSyncOrder } from '../../hooks/use-sync-order';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useCurrentOrder } from '../contexts/current-order';
 import { useVoidOrder } from '../hooks/use-void-order';
 
@@ -95,14 +96,20 @@ function OrderSheetFooter({
 		loading,
 		disabled,
 	};
+	// Without void_woocommerce_pos_sales the Void button is gone (contract §3).
+	const { caps } = useUserCapabilities();
 	return (
 		<DialogFooter
-			destructive={{
-				label: t('pos_cart.void'),
-				testID: 'void-button',
-				onPress: () => void voidOrder(),
-				disabled: storageDegraded,
-			}}
+			destructive={
+				caps.canVoidSales
+					? {
+							label: t('pos_cart.void'),
+							testID: 'void-button',
+							onPress: () => void voidOrder(),
+							disabled: storageDegraded,
+						}
+					: undefined
+			}
 			secondary={unsent ? [print, save] : print}
 			intent={unsent ? null : save}
 		/>

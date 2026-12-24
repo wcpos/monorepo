@@ -38,6 +38,10 @@ const form = {
 const mockUseForm = jest.fn((_options: unknown) => form);
 
 let mockSavedName = '';
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('react-hook-form', () => ({
 	useForm: (options: unknown) => mockUseForm(options),
 	// The watched field reads the current form value, so a test "toggles" it by setting it.

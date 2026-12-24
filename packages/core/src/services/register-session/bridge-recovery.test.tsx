@@ -19,9 +19,13 @@ import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
 import type { StoreDatabase, UserDatabase } from '@wcpos/database';
 import {
 	closeRegister,
+	closureHeld,
+	closureIncomplete,
 	sessionRefreshRequests,
 	setClosureReceiptSnapshot,
 } from '@wcpos/query/register-session';
+import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { getLogger } from '@wcpos/utils/logger';
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
@@ -52,7 +56,7 @@ jest.mock('../../contexts/app-state', () => {
 	return { useStoreSession: session, useAppState: session };
 });
 jest.mock('@wcpos/hooks/use-online-status', () => ({
-	useOnlineStatus: () => ({ status: 'online-website-available' }),
+	useOnlineStatus: () => ({ status: mockApp.offline ? 'offline' : 'online-website-available' }),
 }));
 jest.mock('../../screens/main/hooks/use-rest-http-client', () => ({
 	useRestHttpClient: () => mockApp.http,
@@ -87,6 +91,7 @@ async function storeDatabase() {
 	const db = await createRxDatabase({
 		name: `b3289${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	await db.addCollections({
@@ -112,8 +117,13 @@ beforeEach(async () => {
 	dbs.push(userDB);
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	mockApp.engine = createFakeEngine(engineDB);
 	delete mockApp.binding;
+	delete mockApp.offline;
 	mockApp.http = http;
 	http.get.mockResolvedValue({ data: [] });
 });
@@ -138,8 +148,11 @@ async function crashAfterCloseSession(acknowledged: Record<string, unknown> = {}
 		? await closeSession(before, opened.id, { counted, note: 'Till short' })
 		: opened;
 	if (Object.keys(acknowledged).length) await closed.incrementalPatch(acknowledged);
+	const persisted = closed.getLatest().toMutableJSON();
+	// The dead tab's database goes with it; RxDB also caps the open collections in one test.
+	await before.close();
 	const after = await storeDatabase();
-	await after.register_sessions.insert(closed.getLatest().toMutableJSON());
+	await after.register_sessions.insert(persisted);
 	mockApp.session = {
 		userDB,
 		storeDB: after,
@@ -174,6 +187,7 @@ const manualClose = (storeDB: StoreDatabase, id: string) =>
 			siteUuid: 'site',
 			actor: { id: '7', name: 'Pat' },
 			engine: mockApp.engine as never,
+			http,
 			site: (mockApp.session as { site: never }).site,
 			credentials: { id: 7, display_name: 'Pat' },
 			timezone: 'device',
@@ -388,6 +402,201 @@ const sessionReads = (registerId: string) =>
 	);
 const closurePosts = () =>
 	http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
+
+async function heldClose() {
+	const { storeDB, id } = await crashAfterCloseSession({}, false);
+	http.get.mockRejectedValueOnce(new Error('offline'));
+	const { closure } = await manualClose(storeDB, id);
+	expect(closureHeld(closure)).toBe(true);
+	expect(closureIncomplete(closure)).toMatchObject({ reason: 'no_answer', tries: 0 });
+	// Only the closure remains to send.
+	await (await storeDB.register_sessions.findOne(id).exec())!.incrementalPatch({
+		server_status: 'closed',
+		sync_status: 'synced',
+		pending_status: null,
+	});
+	http.get.mockClear();
+	return { storeDB, id, closure };
+}
+
+it.each([
+	['B1', 'reconnect'],
+	['B8', 'restart'],
+])('%s: completes a held closure on %s and sends it once on the rerun', async (_, trigger) => {
+	const { storeDB, id, closure } = await heldClose();
+	const { number } = closure;
+	mockApp.offline = true;
+	let view = render(<RegisterSessionBridge />);
+	if (trigger === 'restart') view.unmount();
+	await engineDB.collections.orders.insert(sale(id));
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { order_ids: [41] },
+	}));
+	mockApp.offline = false;
+	if (trigger === 'restart') view = render(<RegisterSessionBridge />);
+	else view.rerender(<RegisterSessionBridge />);
+	await waitFor(() => expect(closure.getLatest().sync_status).toBe('synced'), { timeout: 3000 });
+	await waitFor(() => expect(sessionReads('register')).toHaveLength(2));
+	view.unmount();
+	const figures = { number, period_sales_total: '25.0000', breakdowns: { transaction_count: 1 } };
+	const rows = await storeDB.closures.find().exec();
+	expect(rows.map((row) => row.toJSON())).toMatchObject([{ ...figures, id }]);
+	expect(closureIncomplete(rows[0])).toBeNull();
+	expect(closurePosts()).toHaveLength(1);
+	expect(closurePosts()[0]).toMatchObject({ ...figures, session_id: id });
+	expect(closurePosts()[0].breakdowns).not.toHaveProperty('incomplete');
+});
+
+it('B2: an offline cycle spends no try and posts nothing', async () => {
+	const { closure } = await heldClose();
+	mockApp.offline = true;
+	const view = render(<RegisterSessionBridge />);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	view.unmount();
+	expect(http.get).not.toHaveBeenCalled();
+	expect(closureIncomplete(closure.getLatest())?.tries).toBe(0);
+	expect(http.post).not.toHaveBeenCalled();
+});
+
+it.each([undefined, 500, 503])(
+	'B3: no try after a cycle failure with status %s',
+	async (status) => {
+		const { closure } = await heldClose();
+		http.get.mockRejectedValueOnce(
+			Object.assign(new Error('refresh failed'), status ? { response: { status } } : {})
+		);
+		const view = render(<RegisterSessionBridge />);
+		await waitFor(() => expect(sessionReads('register')).toHaveLength(1));
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		view.unmount();
+		expect(http.get).toHaveBeenCalledTimes(1);
+		expect(closureIncomplete(closure.getLatest())?.tries).toBe(0);
+	}
+);
+
+it('B4: an HTTP answer below 500 allows completion despite a failed cycle', async () => {
+	const { id, closure } = await heldClose();
+	http.get.mockRejectedValueOnce(
+		Object.assign(new Error('refused'), { response: { status: 499 } })
+	);
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(closure.getLatest().sync_status).toBe('synced'), { timeout: 3000 });
+	view.unmount();
+	expect(http.get).toHaveBeenCalledWith(`sessions/${id}`);
+	expect(closureIncomplete(closure.getLatest())).toBeNull();
+});
+
+it('B5: a future next_try_at keeps a held closure out of this cycle', async () => {
+	const { storeDB, id, closure } = await heldClose();
+	http.get.mockRejectedValueOnce(new Error('offline'));
+	await manualClose(storeDB, id);
+	const mark = closureIncomplete(closure.getLatest())!;
+	expect(Date.parse(mark.next_try_at!)).toBeGreaterThan(Date.now());
+	http.get.mockClear();
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(sessionReads('register')).toHaveLength(1));
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	view.unmount();
+	expect(http.get).toHaveBeenCalledTimes(1);
+	expect(closureIncomplete(closure.getLatest())).toEqual(mark);
+});
+
+it('B6: still held after completion waits for next_try_at without a rerun or POST', async () => {
+	const { storeDB, closure } = await heldClose();
+	http.get.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error('offline'));
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(closureIncomplete(closure.getLatest())?.tries).toBe(1));
+	const mark = closureIncomplete(closure.getLatest())!;
+	expect(Date.parse(mark.next_try_at!)).toBeGreaterThan(Date.now());
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	expect(sessionReads('register')).toHaveLength(1);
+	await secondCycle(storeDB, http.get.mock.calls.length);
+	view.unmount();
+	expect(sessionReads('register')).toHaveLength(2);
+	expect(closureIncomplete(closure.getLatest())).toEqual(mark);
+	expect(http.post).not.toHaveBeenCalled();
+});
+
+it('B7: tries held closures in number order and continues after the first throws', async () => {
+	const { storeDB, id, closure } = await heldClose();
+	const next = await openSession(storeDB, {
+		registerId: 'register',
+		expectedFloat: null,
+		countedFloat: '96',
+		openedBy: 7,
+		businessDay: { year: 2026, month: 11, day: 5 },
+	});
+	http.get.mockRejectedValueOnce(new Error('offline'));
+	const { closure: second } = await manualClose(storeDB, next.id);
+	await next.incrementalPatch({
+		server_status: 'closed',
+		sync_status: 'synced',
+		pending_status: null,
+	});
+	expect(second.number).toBeGreaterThan(closure.number);
+	http.get.mockClear().mockImplementation(async (url) => {
+		if (url === 'sessions') return { data: [] };
+		throw new Error('offline');
+	});
+	const log = jest.mocked(getLogger(['wcpos', 'registerSession']));
+	mockHold.on = true;
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(mockHold.held).toHaveLength(1));
+	mockHold.on = false;
+	mockHold.held.shift()!(new Error('accounting failed'));
+	await waitFor(() => expect(closureIncomplete(second.getLatest())?.tries).toBe(1));
+	view.unmount();
+	expect(http.get.mock.calls.map(([url]) => url)).toEqual([
+		'sessions',
+		`sessions/${id}`,
+		`sessions/${next.id}`,
+	]);
+	const failure = log.error.mock.calls.find(
+		([message, options]) =>
+			message === 'Register close recovery failed' && options?.context?.sessionId === id
+	);
+	expect(failure?.[1]?.context).toMatchObject({ stage: 'close-recovery', registerId: 'register' });
+	expect(failure?.[1]?.context).not.toHaveProperty('attempt');
+});
+
+it('B9: a store switch during the cycle completes no closure in either store', async () => {
+	const { closure } = await heldClose();
+	const release = holdFirstRead();
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(sessionReads('register')).toHaveLength(1));
+	const { storeB } = await switchToStoreB(view);
+	release();
+	await waitFor(() => expect(sessionReads('register-b')).toHaveLength(1));
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	view.unmount();
+	expect(http.get.mock.calls.map(([url]) => url)).toEqual(['sessions', 'sessions']);
+	expect(closureIncomplete(closure.getLatest())?.tries).toBe(0);
+	expect(await storeB.closures.find().exec()).toHaveLength(0);
+	expect(closurePosts()).toEqual([]);
+});
+
+it('B10: bound to Back in the same store, completes and sends the Front closure once', async () => {
+	const { id, closure } = await heldClose();
+	mockApp.binding = { registerId: 'register-b', registerName: 'Back' };
+	await engineDB.collections.orders.insert(sale(id));
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { order_ids: [41] },
+	}));
+	const view = render(<RegisterSessionBridge />);
+	await waitFor(() => expect(closure.getLatest().sync_status).toBe('synced'), { timeout: 3000 });
+	await waitFor(() => expect(sessionReads('register-b')).toHaveLength(2));
+	view.unmount();
+	expect(http.get.mock.calls.filter(([url]) => url === `sessions/${id}`)).toHaveLength(1);
+	const figures = {
+		session_id: id,
+		period_sales_total: '25.0000',
+		breakdowns: { register_name: 'Front' },
+	};
+	expect(closure.getLatest().toJSON()).toMatchObject({ ...figures, register_id: 'register' });
+	expect(closureIncomplete(closure.getLatest())).toBeNull();
+	expect(closurePosts()).toMatchObject([figures]);
+	expect(closurePosts()[0].breakdowns).not.toHaveProperty('incomplete');
+});
 
 /**
  * The cashier switches to store B on the same site: the engine's scope moves first

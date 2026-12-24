@@ -1,4 +1,8 @@
 import { classifyEmailSendError } from '../../src/receipt-email-queue/classify';
+import {
+	ORDER_EMAIL_MISSING_ADDRESS,
+	ORDER_EMAIL_NO_RECIPIENT,
+} from '../../src/receipt-email-queue/order-email-codes';
 
 const axios = (over: Record<string, unknown>) =>
 	Object.assign(new Error(String(over.message ?? 'boom')), { isAxiosError: true }, over);
@@ -112,5 +116,27 @@ describe('classifyEmailSendError', () => {
 
 	it('surfaces an axios error that never made a request — a bad URL is not a bad connection', () => {
 		expect(classifyEmailSendError(axios({ message: 'Invalid URL' })).kind).toBe('permanent');
+	});
+
+	it('the store’s no-recipient 422 is permanent and carries its code', () => {
+		const failure = classifyEmailSendError(
+			axios({ response: { status: 422, data: {} }, wpServerCode: ORDER_EMAIL_NO_RECIPIENT })
+		);
+		expect(failure).toMatchObject({
+			kind: 'permanent',
+			status: 422,
+			code: ORDER_EMAIL_NO_RECIPIENT,
+		});
+	});
+
+	it('the store’s missing-address 400 is permanent and carries its code', () => {
+		const failure = classifyEmailSendError(
+			axios({ response: { status: 400, data: {} }, wpServerCode: ORDER_EMAIL_MISSING_ADDRESS })
+		);
+		expect(failure).toMatchObject({
+			kind: 'permanent',
+			status: 400,
+			code: ORDER_EMAIL_MISSING_ADDRESS,
+		});
 	});
 });

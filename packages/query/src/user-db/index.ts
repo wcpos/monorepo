@@ -1,11 +1,13 @@
 export {
 	CashierIdentityClashError,
+	clearCashierCapabilities,
 	clearTillAccess,
 	credentialsTokenOwner,
 	recordCashierProfile,
 	removeCredentials,
 	saveLoginCredentials,
 	stampTillAccess,
+	useCapabilitiesConfirmed,
 } from './credentials';
 export {
 	observeCredentialStores,
@@ -23,10 +25,19 @@ export {
 	SiteIdentityClashError,
 } from './sites';
 export {
+	readOfflinePinDocument,
+	removeOfflinePinDocument,
+	writeOfflinePinDocument,
+} from './offline-pin-records';
+export {
 	getServerOwnedStorePatch,
+	normalizeStorePayload,
 	type PreparedStorePayload,
 	type ServerStorePayload,
 } from './stores';
+export { getTillSettingLockPatch } from './till-setting-locks';
+export { MAX_QUICK_DISCOUNTS } from './till-settings-wire';
+export type { StoreTillSettings, TillSettingLocks } from './till-settings-wire';
 export { SERVER_OWNED_STORE_FIELDS } from '@wcpos/database/collections/schemas/stores';
 export type {
 	ReadonlySiteRecord,

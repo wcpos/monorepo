@@ -26,6 +26,8 @@ import { UserSheet } from './user-sheet';
 // The hand-over door imports the print sheet and the session report; neither renders here, and the
 // real sheet drags the receipt encoder (ImageData) into jsdom.
 jest.mock('../../receipt/print-sheet', () => ({ PrintSheet: () => null }));
+// The PIN panes reach the sign-in hook, whose expo-auth-session is ESM jest cannot require.
+jest.mock('./pin-pane', () => ({ PinPane: () => null, PasswordPane: () => null }));
 jest.mock('../../../../services/register-session/use-session-report', () => ({
 	useSessionReport: () => ({ print: jest.fn(), doc: { documentError: null } }),
 }));

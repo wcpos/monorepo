@@ -1,11 +1,21 @@
+import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
+import { firstValueFrom } from 'rxjs';
+
+import { createEngineHarness, type EngineHarness } from '@wcpos/sync-engine/testing';
+
+import { observeDescribedQueueRows } from '../src/reads/described-queue-rows';
+import { REJECTED_QUEUE_STATUSES } from '../src/reads/queue-rows';
+import { refreshRecordByWooId } from '../src/record-readers/refresh-records';
 import {
 	resetCollectionsAndRefill,
 	resetRefillRequirements,
 	runResetRefill,
 } from '../src/requirement-bridge';
-import { createEngineDatabase, createFakeEngine } from '../src/testing';
+import { createEngineDatabase, createFakeEngine, engineOrder } from '../src/testing';
 
 import type { RxDatabase } from 'rxdb';
+
+setPremiumFlag();
 
 /**
  * The refill half of the reset funnel re-arms each collection's normal filling
@@ -214,5 +224,137 @@ describe('resetCollectionsAndRefill', () => {
 		jest.spyOn(engine.scope, 'resetCollection').mockResolvedValue('reset');
 		jest.spyOn(engine, 'sync').mockRejectedValue(error);
 		await expect(resetCollectionsAndRefill(engine, 'products')).rejects.toBe(error);
+	});
+});
+
+describe('clearing orders with the sync engine', () => {
+	const site = 'https://clear.example.test';
+	const uuid = '11111111-1111-4111-8111-111111111111';
+	let harness: EngineHarness;
+
+	beforeEach(async () => {
+		harness = createEngineHarness({
+			site,
+			identity: { site, storeId: 7, cashierId: crypto.randomUUID() },
+			fetch: async (url) => {
+				const { pathname, searchParams } = new URL(url);
+				if (!pathname.endsWith('/orders') || searchParams.get('include') !== '101') {
+					throw new TypeError('offline');
+				}
+				const orders = [
+					{
+						id: 101,
+						status: 'processing',
+						total: '24.00',
+						date_modified_gmt: '2026-07-10T00:00:00',
+						meta_data: [{ key: '_woocommerce_pos_uuid', value: uuid }],
+					},
+				];
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers(),
+					text: async () => JSON.stringify(orders),
+					json: async () => orders,
+				} as Response;
+			},
+			awaitReady: false,
+		});
+		await harness.engine.ready;
+	});
+
+	afterEach(async () => {
+		await harness.dispose();
+	});
+
+	it('R2: keeps an order with unsent work and downloads its unstamped refund again', async () => {
+		const order = engineOrder({ uuid, id: 101, total: '12.00', cost_of_goods_sold: '3.00' });
+		order.local = { dirty: true, pendingMutationIds: [] };
+		const refund = {
+			uuid: 'woo-refund:30',
+			remoteId: '30',
+			sessionId: '',
+			payload: {
+				id: 30,
+				parent_id: 101,
+				date_created_gmt: '2026-07-10T00:00:00',
+				meta_data: [],
+			},
+			sync: { revision: '1', partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		};
+		await harness.dispose();
+		let removedBeforeRefresh = false;
+		harness = await createEngineHarness({
+			site,
+			identity: harness.identity,
+			fetch: async (url) => {
+				if (!new URL(url).pathname.endsWith('/refunds')) throw new TypeError('offline');
+				removedBeforeRefresh = !(await harness.collection('refunds').findOne(refund.uuid).exec());
+				return {
+					ok: true,
+					status: 200,
+					headers: new Headers(),
+					text: async () => JSON.stringify([refund.payload]),
+					json: async () => [refund.payload],
+				} as Response;
+			},
+		});
+		await harness.collection('orders').insert(order);
+		await harness.collection('refunds').insert(refund);
+
+		const requirements = jest.spyOn(harness.engine, 'require');
+		await resetCollectionsAndRefill(harness.engine, 'orders', { confirmDestroyQueue: true });
+		const refresh = requirements.mock.calls.findIndex(([req]) => req.collection === 'refunds');
+		await requirements.mock.results[refresh].value.ready;
+		expect(removedBeforeRefresh).toBe(true);
+		const kept = await harness.collection('orders').findOne(uuid).exec();
+		expect(kept?.toJSON().payload).toEqual(order.payload);
+		expect(kept?.toJSON().local).toEqual(order.local);
+		const restored = await harness.collection('refunds').findOne(refund.uuid).exec();
+		expect(restored?.toJSON()).toMatchObject({ sessionId: '', payload: refund.payload });
+	});
+
+	it('R3: clears a synced order and downloads it again', async () => {
+		await harness.collection('orders').insert(engineOrder({ uuid, id: 101, total: '12.00' }));
+		await resetCollectionsAndRefill(harness.engine, 'orders', { confirmDestroyQueue: true });
+		expect(await harness.collection('orders').findOne(uuid).exec()).toBeNull();
+
+		await refreshRecordByWooId(harness.engine, {
+			id: 'refresh-order-101',
+			collection: 'orders',
+			wooId: 101,
+		});
+		const downloaded = await harness.collection('orders').findOne(uuid).exec();
+		expect(downloaded?.toJSON()).toMatchObject({ remoteId: '101', payload: { total: '24.00' } });
+	});
+
+	it('R4: keeps a refused sale listed, and it can be discarded', async () => {
+		const order = engineOrder({ uuid, total: '12.00' });
+		await harness.collection('orders').insert(order);
+		const mutationId = 'orders-rejected';
+		await harness.collection('recordMutations').insert({
+			mutationId,
+			collectionName: 'orders',
+			recordId: uuid,
+			operation: 'create',
+			queuedAt: '2026-07-10T00:00:00Z',
+			payload: order.payload,
+			status: 'rejected',
+			rejectedStatus: 400,
+			rejectedReason: 'rest_invalid_param',
+		});
+
+		await resetCollectionsAndRefill(harness.engine, 'orders', { confirmDestroyQueue: true });
+		const rows = await firstValueFrom(
+			observeDescribedQueueRows(harness.engine, { statuses: REJECTED_QUEUE_STATUSES })
+		);
+		expect(rows).toMatchObject([
+			{ mutationId, recordId: uuid, residentRead: 'ok', discard: 'destroys-record' },
+		]);
+
+		await harness.engine.resolveConflict(mutationId, 'discard');
+		expect(await harness.collection('recordMutations').findOne(mutationId).exec()).toBeNull();
+		expect(await harness.collection('orders').findOne(uuid).exec()).toBeNull();
 	});
 });

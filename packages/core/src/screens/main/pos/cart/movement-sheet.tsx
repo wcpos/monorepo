@@ -23,7 +23,12 @@ import { fromMinor, toMinor } from '@wcpos/order-math';
 import { useDocField } from '@wcpos/query';
 
 import { useAppState } from '../../../../contexts/app-state';
-import { useSessionReport } from '../../../../services/register-session/use-session-report';
+import {
+	REPORT_TEMPLATE,
+	useSessionReport,
+} from '../../../../services/register-session/use-session-report';
+import { useUISettings } from '../../contexts/ui-settings';
+import { useResolvedPrinter } from '../../receipt/hooks/use-resolved-printer';
 import { useT } from '../../../../contexts/translations';
 import {
 	isServerDecimal,
@@ -53,10 +58,15 @@ export function MovementSheet({
 }: {
 	side?: 'left' | 'right';
 	type: MovementType | null;
-	onDone: (id: string, type: MovementType, amount: string) => void;
+	onDone: (id: string, type: MovementType, amount: string, drawer?: 'opened' | 'failed') => void;
 	onOpenChange: (open: boolean) => void;
 }) {
-	const { actions, expected, blind, binding, figuresPending } = useRegisterSession();
+	const { actions, expected, blind, binding, figuresPending, canOpenDrawer } = useRegisterSession();
+	const { uiSettings } = useUISettings('pos-cart');
+	const setting = useDocField(uiSettings, (value) => value.openDrawerOnMovement);
+	const { resolvedPrinter } = useResolvedPrinter({ template: REPORT_TEMPLATE });
+	const kicks =
+		type !== 'no_sale' && !!type && !!setting && canOpenDrawer && !!resolvedPrinter?.autoOpenDrawer;
 	const phone = useIsPhone();
 	const invalidId = React.useId();
 	const { openDrawer } = useSessionReport();
@@ -71,6 +81,17 @@ export function MovementSheet({
 	// A no-sale already recorded when its drawer refused: the retry only opens the drawer (#2001).
 	const noSaleRecorded = React.useRef(false);
 	const t = useT();
+	const locked = type !== 'no_sale' && !!type && !!setting && !canOpenDrawer;
+	const tagTone = kicks ? 'text-foreground' : 'text-muted-foreground';
+	const tag = (kicks || locked) && (
+		<Text
+			testID={kicks ? 'movement-drawer-tag' : 'movement-drawer-locked'}
+			className={`text-sm ${tagTone}`}
+		>
+			<Icon name={kicks ? 'register' : 'lock'} size="sm" className={`web:inline-flex ${tagTone}`} />{' '}
+			{kicks ? t('register.opens_the_drawer') : t('register.role_cant_open_drawer')}
+		</Text>
+	);
 	const words: Record<string, string> = {
 		paid_in: t('register.question_paid_in'),
 		paid_out: t('register.question_paid_out'),
@@ -144,7 +165,16 @@ export function MovementSheet({
 					amount: normalized,
 					reason: trimmedReason,
 				});
-				onDone(row.id, type, normalized);
+				let drawer: 'opened' | 'failed' | undefined;
+				if (kicks) {
+					try {
+						await openDrawer();
+						drawer = 'opened';
+					} catch {
+						drawer = 'failed';
+					}
+				}
+				onDone(row.id, type, normalized, drawer);
 			}
 			if (type === 'no_sale') {
 				noSaleRecorded.current = true;
@@ -162,10 +192,10 @@ export function MovementSheet({
 				<DialogHeader>
 					<DialogTitle>{type ? words[`title_${type}`] : ''}</DialogTitle>
 					{/* The consequence, said once: what the drawer holds, and what it will after. */}
-					{!blind && (
+					{(!blind || tag) && (
 						<DialogDescription testID="movement-after">
-							{binding.registerName} ·{' '}
-							{hasAmount ? (
+							{!blind && <>{binding.registerName} · </>}
+							{blind ? null : hasAmount ? (
 								<>
 									{beforeAfter}
 									<Text
@@ -179,6 +209,8 @@ export function MovementSheet({
 							) : (
 								t('register.drawer_holds', { drawer: holds })
 							)}
+							{tag && !blind && '\n'}
+							{tag}
 						</DialogDescription>
 					)}
 				</DialogHeader>
@@ -258,6 +290,7 @@ export function MovementSheet({
 					}
 					intent={{
 						label: verb,
+						icon: kicks ? 'register' : undefined,
 						testID: 'movement-confirm',
 						loading: busy,
 						disabled: !!invalid,

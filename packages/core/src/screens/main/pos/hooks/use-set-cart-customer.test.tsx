@@ -32,6 +32,10 @@ jest.mock('@wcpos/hooks/use-online-status', () => ({
 	useOnlineStatus: () => ({ status: mockOnline }),
 }));
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
+let mockCanViewCustomerDetails = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
 const mockWarn = jest.fn();
 jest.mock('@wcpos/utils/logger', () => {
 	const actual = jest.requireActual('@wcpos/utils/logger');
@@ -335,6 +339,9 @@ jest.mock('../commands/retax-for-customer-write', () => {
 		},
 	};
 });
+jest.mock('../commands/use-unsettled-stored-value', () => ({
+	useUnsettledSale: () => () => false,
+}));
 beforeEach(() => mockReadTaxStatuses.mockResolvedValue(() => undefined));
 afterEach(() =>
 	jest.requireMock('./use-cart-config').useCartConfigReader.mockImplementation(() => () => config)
@@ -386,6 +393,28 @@ describe('the lines follow the rates of the address written (#1875)', () => {
 
 	const us = { country: 'US' };
 	const gb = { country: 'GB' };
+	it('customer change is refused while a stored-value entry is on the order', async () => {
+		const held = record({
+			stored_value: [
+				{
+					extension: 'pw',
+					order_shape: 'reduces_total',
+					kind: 'gift_card',
+					line_id: '1',
+					code: 'PW1',
+					display: 'Gift card',
+					amount: '30.00',
+				},
+			],
+		});
+		expect(await setCustomer(held, { billing: gb, shipping: au })).toBe(false);
+		expect(localPatch).not.toHaveBeenCalled();
+		expect(mockActionLog).toHaveBeenCalledWith(
+			'warn',
+			'pos_cart.stored_value_locked',
+			expect.objectContaining({ showToast: true })
+		);
+	});
 	const billed = (refunded = true, status = 'pos-open') =>
 		record({
 			billing: us,
@@ -642,5 +671,76 @@ describe('a customer write waits for the tax rates, outside the slot (#3843)', (
 		expect(localPatch.mock.calls[1][0].data).toMatchObject({ customer_id: 9, billing: nz });
 		// Neither is a failure: the address autosave is not marked failed.
 		expect(outcomes).toEqual([{ uuid: 'order-uuid' }, { uuid: 'order-uuid' }]);
+	});
+});
+
+describe('picking a customer without contact details (roadmap#633)', () => {
+	const withheld = {
+		first_name: 'Ada',
+		email: '',
+		phone: '',
+		company: '',
+		address_1: '',
+		city: '',
+	};
+	const withheldShipping = { first_name: 'Ada', phone: '', address_2: '', country: 'AU' };
+	afterEach(() => {
+		mockCanViewCustomerDetails = true;
+	});
+
+	it('without contact details, picking a customer writes no blank withheld key', async () => {
+		mockCanViewCustomerDetails = false;
+		const { result } = renderHook(() => useSetCartCustomer());
+		await act(async () => {
+			await result.current(order, {
+				customerId: 9,
+				billing: withheld,
+				shipping: withheldShipping,
+				taxIds: [],
+			});
+		});
+		const { data } = localPatch.mock.calls[0][0];
+		expect(data.billing).toEqual({ first_name: 'Ada', city: '' });
+		expect(data.shipping).toEqual({ first_name: 'Ada', country: 'AU' });
+		expect(data.customer_id).toBe(9);
+	});
+
+	it('without contact details, a typed email is written', async () => {
+		mockCanViewCustomerDetails = false;
+		const { result } = renderHook(() => useSetCartCustomer());
+		await act(async () => {
+			await result.current(order, { customerId: 9, billing, shipping, taxIds: [] });
+		});
+		expect(localPatch.mock.calls[0][0].data.billing).toEqual(billing);
+	});
+
+	it('without contact details, a blank a cart.customer.set hook adds is dropped too', async () => {
+		mockCanViewCustomerDetails = false;
+		registerActionHook(
+			'cart.customer.set',
+			async (_ctx, e, next) =>
+				next({ ...e, payload: { ...e.payload, billing: { ...e.payload.billing, phone: '' } } }),
+			{ id: 'test.blanker', tier: 'extension' }
+		);
+		const { result } = renderHook(() => useSetCartCustomer());
+		await act(async () => {
+			await result.current(order, { customerId: 9, billing, shipping, taxIds: [] });
+		});
+		expect(localPatch.mock.calls[0][0].data.billing).toEqual(billing);
+	});
+
+	it('a cashier with every permission sees no change', async () => {
+		const { result } = renderHook(() => useSetCartCustomer());
+		await act(async () => {
+			await result.current(order, {
+				customerId: 9,
+				billing: withheld,
+				shipping: withheldShipping,
+				taxIds: [],
+			});
+		});
+		const { data } = localPatch.mock.calls[0][0];
+		expect(data.billing).toEqual(withheld);
+		expect(data.shipping).toEqual(withheldShipping);
 	});
 });

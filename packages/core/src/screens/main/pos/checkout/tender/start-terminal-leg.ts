@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 
 import {
+	type DeclaredValues,
 	fromMinor,
 	mintDevicePayment,
 	mintServerPayment,
@@ -10,6 +11,7 @@ import {
 } from '@wcpos/order-math';
 
 import { getDriver } from '../../../../../services/payment-drivers/registry';
+import { declaredValues, readerScopedFields } from './declared-fields';
 import { deviceTransports, selectableReaders } from './tiles';
 
 import type { TerminalPaymentsService } from '../../../../../services/terminal-payments';
@@ -28,6 +30,8 @@ export interface TerminalLegPress {
 	deviceTransport: PaymentTransport | null;
 	/** The server reader the cashier picked. */
 	readerId: string | null;
+	/** The cashier's ticks on the picked server reader's scoped checkboxes (MOTO). */
+	readerFieldValues?: DeclaredValues;
 	approval: { total: string; currency: string };
 	currency: string;
 	dp: number;
@@ -137,6 +141,8 @@ function prepareServer(press: TerminalLegPress): Prepared {
 		now: () => new Date().toISOString(),
 		uuid: uuidv4,
 	});
+	const readerFields = readerScopedFields(method, reader.id);
+	const readerValues = readerFields && declaredValues(readerFields, press.readerFieldValues ?? {});
 	const input = (row: PaymentRow): BeginInput => ({
 		dp,
 		orderUuid: press.orderUuid,
@@ -145,6 +151,8 @@ function prepareServer(press: TerminalLegPress): Prepared {
 		row,
 		reader: reader.id,
 		approval: press.approval,
+		// Only a ticked box travels: an all-false body is still validated and could refuse a sale.
+		...(readerValues && Object.values(readerValues).includes(true) ? { fields: readerValues } : {}),
 	});
 	return { kind: 'minted', service, minted, input, reader };
 }

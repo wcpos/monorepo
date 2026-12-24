@@ -3,11 +3,12 @@ import { readLedger } from '@wcpos/order-math';
 
 import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 
+export type ClosureRefund = Pick<ReadonlyEngineRecord<'refunds'>, 'remoteId' | 'payload'>;
+
 export function afterBaseline(at?: string | null, baselineAt?: string | null) {
-	baselineAt = baselineAt?.replace(/Z?$/, 'Z');
-	return (
-		!!at && !!baselineAt && Date.parse(at.endsWith('Z') ? at : `${at}Z`) > Date.parse(baselineAt)
-	);
+	const parse = (time: string) =>
+		Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(time) ? time : `${time}Z`);
+	return !!at && !!baselineAt && parse(at) > parse(baselineAt);
 }
 export function outsideBaseline(
 	record: {
@@ -28,7 +29,7 @@ export function outsideBaseline(
 /** What the server snapshot already counts; undefined when the session has no snapshot. */
 export function baselineContains(
 	orders: readonly { payload: { meta_data?: Parameters<typeof readLedger>[0] } }[],
-	refunds: readonly ReadonlyEngineRecord<'refunds'>[],
+	refunds: readonly ClosureRefund[],
 	movements: readonly { id: string }[],
 	snapshot?: Partial<
 		Pick<

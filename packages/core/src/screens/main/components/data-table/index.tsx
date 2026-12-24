@@ -27,6 +27,7 @@ import {
 	useQuerySnapshot,
 } from '../../../../query';
 import { UISettingID, useUISettings } from '../../contexts/ui-settings';
+import { useWithheldFields } from '../../contexts/withheld-fields';
 import { RecordTextCell } from '../record-text-cell';
 import { useT } from '../../../../contexts/translations';
 import { DataTableHeader } from './header';
@@ -244,15 +245,18 @@ function DataTableBody<TData extends RowData, TSortField extends string = string
 	const pointer = usePointer();
 	const { uiSettings, getUILabel, patchUI } = useUISettings(id);
 	const settingsColumns = useDocField(uiSettings, (value) => value.columns);
+	const withheld = useWithheldFields();
 	const [widths, setWidths] = React.useState(() => new Map<string, number>());
 	const uiColumns = React.useMemo(
 		() =>
-			settingsColumns.map((column) =>
-				widths.has(column.key)
-					? { ...column, width: widths.get(column.key), flex: undefined }
-					: column
-			),
-		[settingsColumns, widths]
+			settingsColumns
+				.filter((column) => !withheld.has(column.key))
+				.map((column) =>
+					widths.has(column.key)
+						? { ...column, width: widths.get(column.key), flex: undefined }
+						: column
+				),
+		[settingsColumns, withheld, widths]
 	);
 	const t = useT();
 	const { result, syncing, paging: queryPaging } = props;

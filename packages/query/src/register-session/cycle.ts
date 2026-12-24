@@ -34,6 +34,7 @@ export async function runRegisterSessionCycle({
 	registerId,
 	online,
 	engine,
+	scopeId,
 	http,
 	actor,
 }: {
@@ -44,6 +45,7 @@ export async function runRegisterSessionCycle({
 	registerId: string | null;
 	online: boolean;
 	engine: RxdbSyncEngine;
+	scopeId: string | null;
 	http: SessionHttp;
 	/** The signed-in user, who names the opener when the live copy does not. */
 	actor: { id: string; name: string };
@@ -80,6 +82,7 @@ export async function runRegisterSessionCycle({
 			userDB,
 			siteUuid: siteUuid,
 			engine,
+			scopeId,
 			http,
 		})
 	);

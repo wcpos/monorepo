@@ -1,6 +1,6 @@
 // Doctrine: packages/printer/README.md — identify classifies what a printer ANSWERS; a label must
 // never come from the name alone, and "no response" is an outcome of its own. Lessons log lives there.
-import { probeEposEndpoint } from '../transport/epos-endpoint';
+import { EPOS_HTTP_PORTS, probeEposEndpoint } from '../transport/epos-endpoint';
 import { parseEposResponse } from '../transport/epson-epos-protocol';
 import { type DiscoveredPrinter } from '../types';
 import { printerLogger } from '../logger';
@@ -48,7 +48,8 @@ export interface IdentifyProbes {
 		timeoutMs: number
 	) => Promise<{ status: number; body: string }>;
 	fetchStar: (
-		host: string
+		host: string,
+		typedPort?: number
 	) => Promise<{ port: number; protocol: 'http' | 'https'; status?: number } | null>;
 }
 const EXPIRED = Symbol('expired');
@@ -90,13 +91,20 @@ export async function identifyPrinter(
 	host: string,
 	hints: { name?: string; vendor?: Vendor },
 	probes: IdentifyProbes,
-	opts: { timeoutMs?: number } = {}
+	opts: { timeoutMs?: number; port?: number } = {}
 ): Promise<PrinterIdentity> {
 	const startedAt = Date.now();
 	const deadline = startedAt + (opts.timeoutMs ?? 4_000);
 	// The HTTP probes stop short of the deadline so the raw probes, which still run only after them,
 	// keep a slice of their own.
 	const httpDeadline = deadline - RAW_PROBE_RESERVE_MS;
+	const httpPort = probes.connectTcp || opts.port === 9100 ? undefined : opts.port;
+	const rawPort =
+		probes.connectTcp &&
+		opts.port !== undefined &&
+		![...EPOS_HTTP_PORTS, 631, 9143].includes(opts.port)
+			? opts.port
+			: 9100;
 	const ports: PrinterIdentity['ports'] = [];
 	const namedVendor = vendorFromName(hints.name);
 	const hintedVendor =
@@ -115,7 +123,7 @@ export async function identifyPrinter(
 				state,
 				protocol: port === 631 ? 'ipp' : port === 9143 ? 'raw-tls' : 'raw',
 			});
-			if (port === 9100) rawOpen = state === 'open';
+			if (port === rawPort) rawOpen = state === 'open';
 		} catch {
 			ports.push({ port, state: 'error', protocol: null });
 		}
@@ -123,7 +131,7 @@ export async function identifyPrinter(
 	const eposStatusByPort = new Map<number, number>();
 	const epsonTask = (async () => {
 		let request: { path: string; xml: string } | undefined;
-		eposPort = await probeEposEndpoint(host, async (port, path, xml, timeoutMs) => {
+		const post = async (port: number, path: string, xml: string, timeoutMs: number) => {
 			request = { path, xml };
 			try {
 				const response = await beforeDeadline(httpDeadline, () =>
@@ -140,7 +148,8 @@ export async function identifyPrinter(
 				ports.push({ port, state: eposFailureState(error), protocol: 'epos-print' });
 				throw error;
 			}
-		});
+		};
+		eposPort = await probeEposEndpoint(host, post, httpPort);
 		if (eposPort === null) return;
 		ports.push({
 			port: eposPort,
@@ -170,7 +179,9 @@ export async function identifyPrinter(
 	})();
 	const starTask = (async () => {
 		try {
-			const result = await beforeDeadline(httpDeadline, () => probes.fetchStar(host));
+			const result = await beforeDeadline(httpDeadline, () =>
+				httpPort === undefined ? probes.fetchStar(host) : probes.fetchStar(host, httpPort)
+			);
 			if (result === EXPIRED || !result) return null;
 			ports.push({
 				port: result.port,
@@ -200,10 +211,10 @@ export async function identifyPrinter(
 				: null;
 	if (rawProbeSkipReason) {
 		printerLogger.debug('Raw probe skipped', {
-			context: { host, ports: [9100, 631], reason: rawProbeSkipReason },
+			context: { host, ports: [rawPort, 631], reason: rawProbeSkipReason },
 		});
 	} else {
-		await Promise.all([tcp(9100), tcp(631)]);
+		await Promise.all([tcp(rawPort), tcp(631)]);
 	}
 	const lane: PrinterIdentity['lane'] = eposPort
 		? {
@@ -214,7 +225,7 @@ export async function identifyPrinter(
 		: star
 			? { port: star.port, protocol: 'webprnt', encrypted: star.protocol === 'https' }
 			: rawOpen
-				? { port: 9100, protocol: 'raw', encrypted: false }
+				? { port: rawPort, protocol: 'raw', encrypted: false }
 				: null;
 	const vendor: Vendor = eposPort
 		? 'epson'

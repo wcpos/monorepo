@@ -3,6 +3,7 @@ import type { PaymentMethodDescriptor } from '@wcpos/order-math';
 import { registerDriver } from '../../../../../services/payment-drivers/registry';
 import { createSimulatedDriver } from '../../../../../services/payment-drivers/simulated-driver';
 import { method as deviceMethod } from '../payments/device/fixtures.test-utils';
+import { storedValueMethod } from '../payments/stored-value/method';
 import { driverReady } from './use-driver-status';
 import {
 	buildTenderTiles,
@@ -10,6 +11,8 @@ import {
 	legacyPaymentMethods,
 	selectableReaders,
 } from './tiles';
+
+jest.mock('../../../../../contexts/translations', () => ({ useT: jest.fn() }));
 
 type MethodPartial = Omit<Partial<PaymentMethodDescriptor>, 'capture' | 'capabilities'> & {
 	capture?: Partial<PaymentMethodDescriptor['capture']>;
@@ -46,6 +49,37 @@ function makeMethod(partial: MethodPartial = {}): PaymentMethodDescriptor {
 }
 
 describe('buildTenderTiles', () => {
+	it("the till's stored-value tile is enabled online", () => {
+		const [tile] = buildTenderTiles([storedValueMethod('Gift card')], {
+			online: true,
+			storedValue: true,
+		});
+		expect(tile).toMatchObject({
+			disabled: false,
+			reason: null,
+			worksOffline: false,
+			settlesLater: false,
+		});
+	});
+
+	it('the stored-value tile is disabled offline', () => {
+		const [tile] = buildTenderTiles([storedValueMethod('Gift card')], {
+			online: false,
+			storedValue: true,
+		});
+		expect(tile).toMatchObject({
+			disabled: true,
+			reason: 'stored_value_offline',
+			worksOffline: false,
+			settlesLater: false,
+		});
+	});
+
+	it('a store-sent wcpos_stored_value descriptor stays no_driver without a contract', () => {
+		const [tile] = buildTenderTiles([storedValueMethod('Store title')], { online: true });
+		expect(tile).toMatchObject({ disabled: true, reason: 'no_driver' });
+	});
+
 	it('drops disabled and webview methods from the payment grid', () => {
 		const methods = [
 			makeMethod({ id: 'cash' }),

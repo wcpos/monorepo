@@ -8,6 +8,7 @@ import { firstValueFrom } from 'rxjs';
 import type { StoreDatabase } from '@wcpos/database';
 
 import {
+	observeOrdersAwaitingAnswer,
 	observeTenderGate,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
@@ -32,6 +33,8 @@ import {
 	owedResend,
 	readMoneyJournal,
 	readOrderCommands,
+	readOrdersAwaitingAnswer,
+	refuseEntry,
 	releaseClaim,
 	retireChain,
 	retireRoute,
@@ -297,6 +300,117 @@ describe('the entry state and the reads over it', () => {
 	});
 	const awaitedRecord: AwaitedCommand[] = [{ kind: 'record', row }];
 
+	it('M1: both order reads count sent and deferred commands until they settle', async () => {
+		const db = await open();
+		const awaiting = observeOrdersAwaitingAnswer(db);
+		const check = async (expected: string | null) => {
+			expect(await readOrdersAwaitingAnswer(db)).toEqual(
+				expected !== null
+					? [
+							{
+								id: expected,
+								entry: (await readOrderCommands(db, 'order')).entries[0],
+								orderUuid: 'order',
+								sessionId: null,
+							},
+						]
+					: []
+			);
+			expect(await firstValueFrom(awaiting)).toEqual(
+				new Map(expected !== null ? [['order', 'unanswered']] : [])
+			);
+		};
+		await created(db);
+		await check(null);
+		await markSent(db, 'order', 'row-1', 'r1', 'poster');
+		await check(row.id);
+		await settleCommand(db, 'order', 'row-1');
+		await check(null);
+		await deferred(db);
+		await check(row.id);
+		await settleCommand(db, 'order', 'row-1');
+		await check(null);
+		await claimRoute(db, { ...route, kind: 'refund', target: 'row-1' }, 'poster', {
+			...candidate('refund-1'),
+			kind: 'refund',
+			target: 'row-1',
+			path: 'orders/5/payments/row-1/refund',
+		});
+		await markSent(db, 'order', 'refund-1', 'r2', 'poster');
+		await check('refund-1');
+		await settleCommand(db, 'order', 'refund-1');
+		await check(null);
+	});
+
+	it('a refused payment outranks an unanswered payment on the same order', async () => {
+		const db = await open();
+		await resent(db);
+		await refuseEntry(db, 'order', 'row-1', 'resender');
+		await claimRoute(db, { ...recordRoute, rowId: 'row-2' }, 'poster', {
+			...record,
+			id: 'row-2',
+			body: { payment: { ...row, id: 'row-2' } },
+		});
+		await markSent(db, 'order', 'row-2', 'r2', 'poster');
+		expect(await readOrdersAwaitingAnswer(db)).toHaveLength(2);
+		expect(await firstValueFrom(observeOrdersAwaitingAnswer(db))).toEqual(
+			new Map([['order', 'refused']])
+		);
+	});
+
+	it.each([
+		{
+			path: 'orders/5/payments',
+			body: { payment: { ...row, session_id: 's1' }, provenance: { session_id: 's0' } },
+			sessionId: 's1',
+		},
+		{
+			path: 'orders/5/payments',
+			body: { payment: { ...row, session_id: null }, provenance: { session_id: 's0' } },
+			sessionId: null,
+		},
+		{
+			path: 'orders/5/payments/row-1/intent',
+			body: { payment: { ...row, session_id: 's1' } },
+			sessionId: 's1',
+		},
+		{
+			path: 'orders/5/payment-methods/cod/submit',
+			body: { provenance: { session_id: 's1' } },
+			sessionId: 's1',
+		},
+		{ path: 'orders/5/payment-methods/cod/submit', body: {}, sessionId: null },
+	])('M2: $path awaits an answer for session $sessionId', async ({ path, body, sessionId }) => {
+		const db = await open();
+		const { kind, target } = classifyMoneyRoute(path)!;
+		const rowId = kind === 'record' ? row.id : null;
+		await claimRoute(db, { ...route, kind, target, rowId }, 'poster', {
+			...candidate(row.id),
+			kind,
+			target,
+			path,
+			body,
+		});
+		await markSent(db, 'order', row.id, 'r1', 'poster');
+		expect(await readOrdersAwaitingAnswer(db)).toEqual([
+			{
+				id: row.id,
+				entry: (await readOrderCommands(db, 'order')).entries[0],
+				orderUuid: 'order',
+				sessionId,
+			},
+		]);
+	});
+
+	it('refuseEntry leaves another claimant’s record untouched', async () => {
+		const db = await open();
+		await resent(db);
+		const before = await readOrderCommands(db, 'order');
+		await refuseEntry(db, 'order', 'row-1', 'poster');
+		await refuseEntry(db, 'order', 'row-1', null);
+		expect(await readOrderCommands(db, 'order')).toEqual(before);
+	});
+
 	it.each<{
 		name: string;
 		build: (db: Db) => Promise<unknown>;
@@ -447,6 +561,19 @@ describe('the entry state and the reads over it', () => {
 			ids: ['row-1'],
 			mark: true,
 			owed: false,
+		},
+		{
+			name: '13 refused offline record awaiting refresh',
+			build: async (db) => {
+				await resent(db);
+				await refuseEntry(db, 'order', 'row-1', 'resender');
+			},
+			state: { kind: 'refused' },
+			gate: false,
+			awaiting: [],
+			ids: [],
+			mark: false,
+			owed: true,
 		},
 	])('$name', async ({ build, claimant, state, gate, awaiting, ids, mark, owed }) => {
 		const db = await open();
