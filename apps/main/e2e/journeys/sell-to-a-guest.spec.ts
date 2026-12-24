@@ -457,7 +457,9 @@ test.describe('J2 Sell to a guest', () => {
 		await page.screenshot({ path });
 		await testInfo.attach(name, { path, contentType: 'image/png' });
 		// Sampled once, not polled: a stack of toasts expiring one by one would pass through 1.
-		expect(await page.getByTestId('success-toast').count(), 'added-to-cart toasts open').toBe(1);
+		// Only the added-to-cart ones: "Register open" may still be up.
+		const addedToasts = page.getByTestId('success-toast').filter({ hasText: 'added to cart' });
+		expect(await addedToasts.count(), 'added-to-cart toasts open').toBe(1);
 		// One product, one cart line: no tap went to another product.
 		await expect(page.getByTestId('cart-quantity-input')).toHaveCount(1);
 	});

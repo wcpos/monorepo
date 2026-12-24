@@ -25,10 +25,15 @@ import { type RegisterWrites, stubRegisterWire } from './register-wire-stub';
 const test = authenticatedTest.extend<{ registerWire: { page: Page; writes: RegisterWrites } }>({
 	registerWire: async ({ page }, use, testInfo) => {
 		const writes = await stubRegisterWire(page, testInfo);
-		// eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright fixture callback
-		await use({ page, writes });
-		// Routes stay armed after the last assertion; a late fetch would otherwise abort the run.
-		await page.unrouteAll({ behavior: 'ignoreErrors' });
+		try {
+			// eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright fixture callback
+			await use({ page, writes });
+		} finally {
+			// Offline first: without the stub the app would open a real session on the shared store.
+			await page.context().setOffline(true);
+			// Routes stay armed after the last assertion; a late fetch would otherwise abort the run.
+			await page.unrouteAll({ behavior: 'ignoreErrors' });
+		}
 	},
 });
 
