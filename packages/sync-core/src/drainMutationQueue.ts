@@ -476,6 +476,17 @@ export async function drainMutationQueue(input: {
 	 * conflicts every time still parks on its first drain rather than looping.
 	 */
 	autoRecoverConflict?: (mutation: RecordMutation) => boolean;
+	/**
+	 * True when the 409's server document (`current`) proves the row must never
+	 * reach the store: it is dead-lettered 'rejected' on its FIRST 409 (status
+	 * 409, the document kept as `conflictDocument`), with neither the #1204
+	 * re-push nor the pushed-before re-stamp below, since either would land it on
+	 * the store's current revision. A refusal, not a parked conflict: a parked row
+	 * keeps the record from adopting the store's copy. Rows of the record queued
+	 * before the refusal are asked again at push time against the kept document
+	 * and dead-lettered the same way. Never asked when the 409 carried no document.
+	 */
+	refuseConflictRetry?: (mutation: RecordMutation, current: Record<string, unknown>) => boolean;
 	/** Reconcile server line identity before the automatic retry, without adopting values. */
 	reconcileConflict?: (mutation: RecordMutation, current: Record<string, unknown>) => Promise<void>;
 }): Promise<DrainResult> {
@@ -714,7 +725,9 @@ export async function drainMutationQueue(input: {
 
 	const deadLetter = async (mutation: QueuedMutation, error: unknown): Promise<void | false> => {
 		if (!(await stillOwnLease(mutation.mutationId))) return;
-		const { status, reason, serverMessage, data } = error as {
+		const { status, reason, serverMessage, data, rejectedAt } = error as {
+			/** An inherited refusal keeps the original's time, so the cutoff never moves forward. */
+			rejectedAt?: string;
 			status?: number;
 			reason?: string;
 			serverMessage?: string;
@@ -734,7 +747,7 @@ export async function drainMutationQueue(input: {
 				...(status !== undefined ? { rejectedStatus: status } : {}),
 				...(reason !== undefined ? { rejectedReason: reason } : {}),
 				...(serverMessage !== undefined ? { rejectedMessage: serverMessage } : {}),
-				rejectedAt: new Date(now()).toISOString(),
+				rejectedAt: rejectedAt ?? new Date(now()).toISOString(),
 			};
 			if (reason === 'admission-lost') {
 				if (!(await input.queue.claim(rejectedRow, now()))) return false;
@@ -1094,6 +1107,30 @@ export async function drainMutationQueue(input: {
 				continue;
 		}
 		if (admission === 'lost') draining.admissionReleased = draining.admittedBy;
+		// A row queued before a refusal of its record is judged at push time, on every
+		// drain, against the store copy that refusal kept: a push on a fresh base meets
+		// no 409 to ask again. A row queued after the refusal, or once that dead letter
+		// is discarded or sent again, is pushed as any other.
+		const refusal = input.refuseConflictRetry
+			? (await input.queue.all()).find(
+					(row) =>
+						row.status === 'rejected' &&
+						row.rejectedStatus === 409 &&
+						row.conflictDocument !== undefined &&
+						recordKey(row) === recordKey(mutation) &&
+						Date.parse(mutation.queuedAt) <= Date.parse(row.rejectedAt ?? '')
+				)
+			: undefined;
+		if (
+			refusal?.conflictDocument &&
+			input.refuseConflictRetry?.(draining, refusal.conflictDocument)
+		) {
+			await deadLetter(
+				{ ...draining, conflictDocument: refusal.conflictDocument },
+				{ status: 409, rejectedAt: refusal.rejectedAt }
+			);
+			continue;
+		}
 		attemptStartedAt = now();
 		attempted += 1;
 		const first = await attempt(draining);
@@ -1123,7 +1160,9 @@ export async function drainMutationQueue(input: {
 			const serverRevision = result.conflict?.currentRevision ?? result.currentRevision;
 			const serverDocument = result.conflict?.current;
 			let recovered = false;
-			if (serverRevision && input.autoRecoverConflict?.(draining) === true) {
+			if (serverDocument && input.refuseConflictRetry?.(draining, serverDocument) === true) {
+				// No retry: refused below, as a refusal rather than a parked conflict.
+			} else if (serverRevision && input.autoRecoverConflict?.(draining) === true) {
 				const reanchored = { ...draining, baseRevision: serverRevision };
 				// A re-anchored push that throws settles exactly as a first attempt
 				// would (a 428 is owed one refresh per push it re-anchors), never
@@ -1207,6 +1246,13 @@ export async function drainMutationQueue(input: {
 					sent = retried.sent;
 					recovered = result.outcome !== 'conflict';
 				}
+			}
+			const refusedBy = result.conflict?.current;
+			if (!recovered && refusedBy && input.refuseConflictRetry?.(draining, refusedBy) === true) {
+				// See `refuseConflictRetry`; the store's document rides on the dead letter so a
+				// later row and a recovery are judged by the same rule. First 409 or retry's alike.
+				await deadLetter({ ...sent, conflictDocument: refusedBy }, { status: 409 });
+				continue;
 			}
 			if (!recovered) {
 				// Stale-revision 409: the terminal-until-resolved transition. Store the
