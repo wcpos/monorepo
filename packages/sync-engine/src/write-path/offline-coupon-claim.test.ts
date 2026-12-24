@@ -132,6 +132,43 @@ async function recordCashOffline(engine: RxdbSyncEngine, leg: 'taken' | 'revoked
 	});
 }
 
+/**
+ * Once armed, the void lands inside the next resident write, after that write's lookup and before
+ * its modifier reads the document: the gap between any check the drain makes and that write.
+ */
+function voidAtNextResidentWrite(engine: RxdbSyncEngine) {
+	let armed = false;
+	const collection = engine.active()!.database.collections.orders as unknown as {
+		findOne: (...args: unknown[]) => object;
+	};
+	const findOne = collection.findOne.bind(collection);
+	const forward = <T extends object>(target: T, name: string, hooked: unknown) =>
+		new Proxy(target, {
+			get: (t, prop) => {
+				if (prop === name && armed) return hooked;
+				const value = Reflect.get(t, prop, t);
+				return typeof value === 'function' ? value.bind(t) : value;
+			},
+		});
+	collection.findOne = (...args) => {
+		const query = findOne(...args) as { exec(): Promise<object | null> };
+		return forward(query, 'exec', async () => {
+			const doc = (await query.exec()) as { incrementalModify(fn: unknown): Promise<unknown> };
+			return (
+				doc &&
+				forward(doc, 'incrementalModify', async (fn: unknown) => {
+					armed = false;
+					await recordCashOffline(engine, 'revoked');
+					return doc.incrementalModify(fn);
+				})
+			);
+		});
+	};
+	return () => {
+		armed = true;
+	};
+}
+
 async function residentCoupons(engine: RxdbSyncEngine) {
 	return (await orders(engine).findOne(ORDER).exec())!.toJSON().payload.coupon_lines;
 }
@@ -395,6 +432,62 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 		};
 		server.script(() =>
 			pushes === 1 ? { kind: 'conflict', current, currentRevision: 'sha256:claim-r1' } : undefined
+		);
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it("a void landing inside the whole-order answer's own write is honoured on the next row", async () => {
+		let pushes = 0;
+		let arm = () => {};
+		const { engine, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				const response = await storeAnswersWithoutCash(server)(url, init);
+				if (url.includes('/push/') && ++pushes === 1) arm();
+				return response;
+			},
+		});
+		arm = voidAtNextResidentWrite(engine);
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			await payOffline(engine, [coupon()]);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it("a void landing inside a 409's re-anchor write is honoured on the re-push", async () => {
+		let pushes = 0;
+		let arm = () => {};
+		const { engine, server, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				const response = await server.fetch(url, init as never);
+				if (url.includes('/push/') && ++pushes === 1) arm();
+				return response;
+			},
+		});
+		arm = voidAtNextResidentWrite(engine);
+		const current = {
+			id: 42,
+			...{ total: '9.90', currency: 'USD', status: 'pending', date_paid: null, payment_method: '' },
+			coupon_lines: [coupon()],
+			meta_data: [{ key: UUID_KEY, value: ORDER }],
+		};
+		server.script(() =>
+			pushes === 0 ? { kind: 'conflict', current, currentRevision: 'sha256:claim-r1' } : undefined
 		);
 		try {
 			await payOffline(engine, [coupon()]);
