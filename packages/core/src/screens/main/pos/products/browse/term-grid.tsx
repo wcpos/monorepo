@@ -12,6 +12,7 @@ import { cn } from '@wcpos/components/lib/utils';
 import { useT } from '../../../../../contexts/translations';
 import { useGuardedExtendLimit, useQueryHandleFields } from '../../../../../query';
 import { useUISettings } from '../../../contexts/ui-settings';
+import { useWithheldFields, withholdGridFields } from '../../../contexts/withheld-fields';
 import {
 	DealCell,
 	DealFade,
@@ -180,7 +181,12 @@ export function TermLevelGrid({
 	const air = useAirspace(scroll, scroller);
 	const { uiSettings } = useUISettings('pos-products');
 	const columns = useDocField(uiSettings, (value) => value.gridColumns);
-	const gridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const storedGridFields = useDocField(uiSettings, (value) => value.gridFields) as GridFields;
+	const withheld = useWithheldFields();
+	const gridFields = React.useMemo(
+		() => withholdGridFields(storedGridFields, withheld),
+		[storedGridFields, withheld]
+	);
 	// The stage stages the path entry itself (`{ kind: 'term', term, target }`) or the product drill.
 	const staged = React.useContext(DealStagedContext) as { kind?: string; term?: BrowseTerm } | null;
 	const lifted = staged?.kind === 'term' && staged.term ? termKey(staged.term) : null;

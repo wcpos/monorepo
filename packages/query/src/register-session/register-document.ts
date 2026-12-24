@@ -35,6 +35,12 @@ type CarriedFrom = {
 /** `delivered`: the server has the closure, so its counters carry the period (#3307). */
 type ClosureReservation = { row: DeepReadonly<ClosureRow>; applied: boolean; delivered?: boolean };
 
+type PerpetualTotals = Pick<ClosureRow, 'perpetual_sales_total' | 'perpetual_refunds_total'>;
+type ClosureCorrection = PerpetualTotals & {
+	period_sales_total: string;
+	period_refunds_total: string;
+};
+
 export interface RegisterDocument {
 	id: string;
 	name: string;
@@ -58,6 +64,8 @@ export interface RegisterDocument {
 					/** The session another till closed while this device held it live; cleared by the next open. */
 					closed_elsewhere?: { session_id: string; at: string };
 					closure_reservation?: ClosureReservation;
+					/** Keep each closure's latest figures so a stopped write cannot restore stale totals. */
+					closure_corrections?: Record<string, ClosureCorrection>;
 				}
 			>;
 			register_id?: string | null;
@@ -498,6 +506,16 @@ export function readCounters(input: unknown): RegisterCounters | null {
 			typeof value.counters_started_at === 'string' ? value.counters_started_at : null,
 	};
 }
+
+function closureFigures(row: ClosureCorrection): ClosureCorrection {
+	return {
+		period_sales_total: row.period_sales_total,
+		period_refunds_total: row.period_refunds_total,
+		perpetual_sales_total: row.perpetual_sales_total,
+		perpetual_refunds_total: row.perpetual_refunds_total,
+	};
+}
+
 export async function mintClosureNumber(
 	userDB: UserDatabase,
 	siteUuid: string,
@@ -555,12 +573,17 @@ export async function mintClosureNumber(
 					applied: !!applied || !!closure.number_retried,
 				}
 			: register.closure_reservation;
+		const previous = register.closure_reservation?.row;
+		const corrections = register.closure_corrections;
 		const registers = {
 			...bucket.registers,
 			[registerId]: {
 				...register,
 				last_closure_number: number,
 				...(reservation ? { closure_reservation: reservation } : {}),
+				...(closure && previous && previous.id !== closure.id && corrections?.[previous.id]
+					? { closure_corrections: { ...corrections, [previous.id]: closureFigures(previous) } }
+					: {}),
 				// An applied period follows the closure row it came from.
 				...(applied
 					? {
@@ -578,6 +601,8 @@ export async function mintClosureNumber(
  * Rewrite this closure's reservation with a refused close's revised figures (#3304), keeping
  * its number. An applied period comes out of the register's totals and the revised one goes
  * in, in the same write, so a crash before the row is rewritten leaves the period counted once.
+ * The correction entry preserves these figures when a later closure is numbered after a
+ * lost row write.
  */
 export async function reviseClosureReservation(
 	userDB: UserDatabase,
@@ -615,6 +640,7 @@ export async function reviseClosureReservation(
 			[registerId]: {
 				...register,
 				closure_reservation: { row, applied: reservation.applied },
+				closure_corrections: { ...register.closure_corrections, [row.id]: closureFigures(row) },
 				// An unapplied reservation leaves the totals to `advancePerpetual`, which applies it once.
 				...(reservation.applied
 					? {
@@ -628,6 +654,60 @@ export async function reviseClosureReservation(
 	});
 	currentRegister = updated.toJSON(true).data;
 	return row;
+}
+export async function correctEarlierClosure(
+	userDB: UserDatabase,
+	siteUuid: string,
+	registerId: string,
+	closure: Pick<ClosureRow, 'id' | 'period_sales_total' | 'period_refunds_total'>,
+	rows: readonly DeepReadonly<ClosureRow>[]
+): Promise<Record<string, PerpetualTotals>> {
+	const doc = await userDB.getLocal<RegisterDocument>('register');
+	if (!doc) throw new Error('Register is not initialized');
+	const { id, period_sales_total, period_refunds_total } = closure;
+	const [present] = rows;
+	const totals: Record<string, PerpetualTotals> = {};
+	const updated = await doc.incrementalModify((data) => {
+		const bucket = data.sites[siteUuid];
+		const register = bucket.registers![registerId];
+		const reservation = register.closure_reservation;
+		const corrections = { ...register.closure_corrections };
+		const known = (row: DeepReadonly<ClosureRow>) =>
+			reservation?.row.id === row.id ? reservation.row : (corrections[row.id] ?? row);
+		const old = known(present);
+		const sales = toMinor(period_sales_total, 4) - toMinor(old.period_sales_total, 4);
+		const refunds = toMinor(period_refunds_total, 4) - toMinor(old.period_refunds_total, 4);
+		const adjust = (base: Partial<PerpetualTotals>) => ({
+			perpetual_sales_total: fromMinor(toMinor(base.perpetual_sales_total ?? '0', 4) + sales, 4),
+			perpetual_refunds_total: fromMinor(
+				toMinor(base.perpetual_refunds_total ?? '0', 4) + refunds,
+				4
+			),
+		});
+		for (const row of rows) {
+			const base = closureFigures(known(row));
+			totals[row.id] = adjust(base);
+			corrections[row.id] = {
+				...base,
+				...totals[row.id],
+				...(row.id === id ? { period_sales_total, period_refunds_total } : {}),
+			};
+		}
+		const next = {
+			...register,
+			...adjust(register),
+			closure_corrections: corrections,
+		};
+		if (reservation)
+			next.closure_reservation = {
+				...reservation,
+				row: { ...reservation.row, ...adjust(reservation.row) },
+			};
+		const registers = { ...bucket.registers, [registerId]: next };
+		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
+	});
+	currentRegister = updated.toJSON(true).data;
+	return totals;
 }
 export async function advancePerpetual(
 	userDB: UserDatabase,

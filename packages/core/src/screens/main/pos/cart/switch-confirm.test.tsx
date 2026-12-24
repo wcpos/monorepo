@@ -13,6 +13,8 @@ import { withAwaitingCustomer } from '@wcpos/order-math';
 import { recordCarriedFrom } from '../../../../../../query/src/register-session/register-document';
 import { createTestT } from '../../../../../jest/translate';
 import { SwitchConfirm, type SwitchRequest } from './switch-confirm';
+// The PIN panes reach the sign-in hook, whose expo-auth-session is ESM jest cannot require.
+jest.mock('./pin-pane', () => ({ PinPane: () => null, PasswordPane: () => null }));
 jest.mock('@wcpos/query/user-db', () => ({
 	...jest.requireActual('@wcpos/query/user-db'),
 	observeSiteCredentials: () => of(mockCredentials),

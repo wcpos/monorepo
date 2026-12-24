@@ -1,4 +1,5 @@
 export { observeAwaitingStore } from './awaiting-store';
+export * from './stored-value-sales';
 export { clearVetoedHold, readVetoedHold, recordVetoedHold } from './vetoed-holds';
 export { clearCancelRequest, readCancelRequest, recordCancelRequest } from './cancel-requests';
 export {
@@ -10,7 +11,12 @@ export {
 	resolveCompletionAttempt,
 	retainCompletionAttempt,
 } from './completion-journal';
-export { observeTenderGate, readAwaitingAnswer, readJournaledRecordIds } from './money-commands';
+export {
+	observeOrdersAwaitingAnswer,
+	observeTenderGate,
+	readAwaitingAnswer,
+	readJournaledRecordIds,
+} from './money-commands';
 export {
 	observePaymentAttention,
 	recordPaymentAttention,
@@ -50,3 +56,4 @@ export {
 	type ScannerProfile,
 } from './scanner-profiles';
 export { openStoreState, type StoreState } from './store-state';
+export { hasWithheldData, markWithheldData, unmarkWithheldData } from './withheld-marks';

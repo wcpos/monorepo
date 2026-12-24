@@ -44,6 +44,18 @@ const mockLogger = getLogger(['test']) as unknown as {
 	success: jest.Mock;
 };
 
+jest.mock('../../checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
+// The order sheet gates on the user's capabilities; every flag is on so the hook never loads app-state.
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy({}, { get: () => true }),
+	}),
+}));
 // The store session's register binding, read at write time.
 jest.mock('../../../../../services/register/use-register-binding', () => ({
 	useBoundRegisterReader: () => () => null,

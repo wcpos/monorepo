@@ -205,6 +205,158 @@ describe('mergeStoresWithResponse', () => {
 		});
 	});
 
+	// roadmap#630: the permissions-stamp re-read lands here (recordCashierProfile →
+	// mergeStoresWithResponse), so one cashier payload is all a lock needs to reach the till.
+	it('a lock in the cashier payload reaches an existing store on merge', async () => {
+		const existingStore = makeStoreDocument({
+			id: 1,
+			localID: getLocalID(1),
+			currency: 'EUR',
+			currency_pos: 'right',
+			price_thousand_sep: '.',
+			price_decimal_sep: ',',
+			price_num_decimals: 2,
+			wc_price_decimals: 2,
+			default_customer: 12,
+		});
+		const userDB = makeUserDB();
+		const wpUser = makeWpUser([existingStore]);
+		const tillLocks = {
+			auto_show_receipt: false,
+			auto_print_receipt: false,
+			quick_discounts: true,
+			default_customer: false,
+			currency_format: true,
+			tax_display: false,
+		};
+
+		await mergeStoresWithResponse({
+			userDB: userDB as any,
+			wpUser: wpUser as any,
+			remoteStores: [
+				{
+					id: 1,
+					currency: 'USD',
+					currency_pos: 'left',
+					price_thousand_sep: ',',
+					price_decimal_sep: '.',
+					price_num_decimals: 2,
+					default_customer: 0,
+					auto_show_receipt: false,
+					auto_print_receipt: true,
+					quick_discounts: [5, 10],
+					till_locks: tillLocks,
+				},
+			],
+			user: { uuid: 'user-uuid' },
+			siteID: 'site-1',
+		});
+
+		expect(existingStore.incrementalPatch).toHaveBeenCalledTimes(1);
+		expect(existingStore.incrementalPatch).toHaveBeenCalledWith({
+			auto_show_receipt: false,
+			auto_print_receipt: true,
+			quick_discounts: [5, 10],
+			till_locks: tillLocks,
+			currency: 'USD',
+			currency_pos: 'left',
+			price_thousand_sep: ',',
+			price_decimal_sep: '.',
+			till_setting_stash: {
+				currency: 'EUR',
+				currency_pos: 'right',
+				price_thousand_sep: '.',
+				price_decimal_sep: ',',
+				price_num_decimals: 2,
+			},
+		});
+		// default_customer is unlocked: the till's own customer stays.
+		expect(existingStore.default_customer).toBe(12);
+	});
+
+	it("unlocked without a saved value: a new store takes the store's values", async () => {
+		const userDB = makeUserDB();
+
+		await mergeStoresWithResponse({
+			userDB: userDB as any,
+			wpUser: makeWpUser([]) as any,
+			remoteStores: [
+				{
+					id: 1,
+					currency: 'USD',
+					tax_display_cart: 'incl',
+					auto_show_receipt: false,
+					quick_discounts: [20],
+					till_locks: { currency_format: false, tax_display: false, junk: true },
+				},
+			],
+			user: { uuid: 'user-uuid' },
+			siteID: 'site-1',
+		});
+
+		const [inserted] = userDB.stores.bulkInsert.mock.calls[0][0];
+		expect(inserted).toMatchObject({
+			currency: 'USD',
+			tax_display_cart: 'incl',
+			auto_show_receipt: false,
+			quick_discounts: [20],
+			till_locks: { currency_format: false, tax_display: false },
+		});
+		expect(inserted).not.toHaveProperty('till_setting_stash');
+		expect(inserted.till_locks).not.toHaveProperty('junk');
+	});
+
+	it("an older plugin's cashier payload leaves every lockable field as it was", async () => {
+		const own = {
+			default_customer: 12,
+			default_customer_is_cashier: true,
+			currency: 'EUR',
+			currency_pos: 'right',
+			price_thousand_sep: '.',
+			price_decimal_sep: ',',
+			price_num_decimals: 3,
+			tax_display_shop: 'incl',
+			tax_display_cart: 'incl',
+			price_display_suffix: 'incl. VAT',
+			tax_total_display: 'single',
+		};
+		const existingStore = makeStoreDocument({
+			id: 1,
+			localID: getLocalID(1),
+			wc_price_decimals: 2,
+			...own,
+			till_setting_stash: { currency: 'GBP' },
+		});
+		const userDB = makeUserDB();
+		const wpUser = makeWpUser([existingStore]);
+
+		await mergeStoresWithResponse({
+			userDB: userDB as any,
+			wpUser: wpUser as any,
+			remoteStores: [
+				{
+					id: 1,
+					default_customer: 0,
+					default_customer_is_cashier: false,
+					currency: 'USD',
+					currency_pos: 'left',
+					price_thousand_sep: ',',
+					price_decimal_sep: '.',
+					price_num_decimals: 2,
+					tax_display_shop: 'excl',
+					tax_display_cart: 'excl',
+					price_display_suffix: '',
+					tax_total_display: 'itemized',
+				},
+			],
+			user: { uuid: 'user-uuid' },
+			siteID: 'site-1',
+		});
+
+		expect(existingStore.incrementalPatch).not.toHaveBeenCalled();
+		expect(existingStore).toMatchObject({ ...own, till_setting_stash: { currency: 'GBP' } });
+	});
+
 	it('should insert new stores and update wpUser', async () => {
 		const userDB = makeUserDB();
 		const wpUser = makeWpUser([]);

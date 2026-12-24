@@ -129,7 +129,9 @@ async function interceptRefundDependencies(
 		'square_cash_app_pay',
 	];
 
-	await page.route('**/payment-gateways**', async (route) => {
+	const isPaymentGatewayRoute = (url: URL) =>
+		(wcposRestRoute(url.href) ?? '').startsWith('/wcpos/v2/payment-gateways');
+	await page.route(isPaymentGatewayRoute, async (route) => {
 		await route.fulfill({
 			status: 200,
 			contentType: 'application/json',

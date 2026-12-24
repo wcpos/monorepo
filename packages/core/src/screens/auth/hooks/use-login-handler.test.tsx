@@ -11,6 +11,7 @@ import { useLoginHandler } from './use-login-handler';
 
 const mockT = jest.fn(createTestT());
 const mockSaveLoginCredentials = jest.fn();
+const mockStorePinVerifierForSite = jest.fn();
 
 jest.mock('expo-router', () => ({ router: { canGoBack: () => false, back: jest.fn() } }));
 jest.mock('@wcpos/query/user-db', () => ({
@@ -18,6 +19,9 @@ jest.mock('@wcpos/query/user-db', () => ({
 	saveLoginCredentials: (...args: unknown[]) => mockSaveLoginCredentials(...args),
 }));
 jest.mock('../../../contexts/translations', () => ({ useT: () => mockT }));
+jest.mock('../../../services/offline-pin/store', () => ({
+	storePinVerifierForSite: (...args: unknown[]) => mockStorePinVerifierForSite(...args),
+}));
 jest.mock('../../../contexts/app-state', () => ({
 	useAppState: () => ({ userDB: {} }),
 }));
@@ -108,5 +112,44 @@ describe('useLoginHandler', () => {
 			expect.objectContaining({ code: 'SYNC101', showToast: true })
 		);
 		expect(isErrorReported(thrown)).toBe(true);
+	});
+});
+
+describe('useLoginHandler offline PIN verifier', () => {
+	const VALID = {
+		alg: 'pbkdf2-sha256',
+		iterations: 100000,
+		salt: 'AwEEAQUJAgYFAwUICQcJAw==',
+		hash: 'ZmFrZS1oYXNoLWZvci1hLXdpcmluZy10ZXN0LTMyYg==',
+	};
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockSaveLoginCredentials.mockResolvedValue({
+			created: true,
+			linked: true,
+			credentials: { stores: [] },
+		});
+	});
+
+	it('login stores an object verifier, ignores a string', async () => {
+		const { result } = renderHook(() => useLoginHandler(site));
+		await act(async () => {
+			await result.current.handleLoginSuccess({ params: { ...params, pin_verifier: VALID } });
+		});
+		expect(mockStorePinVerifierForSite).toHaveBeenCalledTimes(1);
+		expect(mockStorePinVerifierForSite).toHaveBeenCalledWith('s-1', 7, VALID);
+		expect(mockSaveLoginCredentials.mock.invocationCallOrder[0]).toBeLessThan(
+			mockStorePinVerifierForSite.mock.invocationCallOrder[0]
+		);
+
+		mockStorePinVerifierForSite.mockClear();
+		await act(async () => {
+			await result.current.handleLoginSuccess({
+				params: { ...params, pin_verifier: JSON.stringify(VALID) },
+			});
+			await result.current.handleLoginSuccess({ params });
+		});
+		expect(mockStorePinVerifierForSite).not.toHaveBeenCalled();
 	});
 });

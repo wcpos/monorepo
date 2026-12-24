@@ -12,11 +12,14 @@ import {
 	closeRegister,
 	observeRegisterDrawer,
 	openSession,
+	readClosureRelease,
 	readMovement,
 	recordLiveSession,
 	recordMovement,
 	type RegisterCount,
 	RegisterSessionRequiredError,
+	releaseClosure,
+	type ReleaseItem,
 	requireOpenSession,
 	retryMovement,
 	sessionRefreshRequests,
@@ -30,6 +33,8 @@ import { convertUTCStringToLocalDate } from '../../hooks/use-local-date';
 import { recordRegisterFact, useRegisterActor } from './audit';
 import { deriveRegisterAllowed, deriveRegisterState } from './register-state';
 import { useStoreSession } from '../../contexts/app-state';
+import { useRestHttpClient } from '../../screens/main/hooks/use-rest-http-client';
+import { useUserCapabilities } from '../../screens/main/hooks/use-user-capabilities';
 import { useRegisterBinding } from '../register/use-register-binding';
 
 /**
@@ -95,10 +100,11 @@ export function useRegisterSession() {
 	const cashiers = useObservableState(cashiers$, PENDING_USER_DB_READ);
 	const { today, timezone } = useStoreDay();
 	const runtime = useQueryRuntime();
+	const http = useRestHttpClient();
 	const binding = useRegisterBinding();
 	const sessionsOn = !!useDocField(store, (value) => value.register_sessions);
 	const varianceThreshold = useDocField(store, (value) => value.variance_threshold);
-	const capabilities = useDocField(wpCredentials, (value) => value.capabilities);
+	const { caps } = useUserCapabilities();
 	const source = React.useMemo(
 		() =>
 			!binding.registerId || !sessionsOn
@@ -125,7 +131,7 @@ export function useRegisterSession() {
 	const figuresPending = !!data?.figuresPending;
 	const loaded = !sessionsOn || data !== null;
 	const countingHere = !!data?.countingHere;
-	const canManageCash = !capabilities || capabilities.includes('manage_woocommerce_pos_cash');
+	const canManageCash = caps.canManageCash;
 	const sessionUnreachable = !!data?.sessionUnreachable;
 	// Ask the existing bridge to refresh external state; it debounces requests across consumers.
 	const baselineStale = !!data?.baselineStale;
@@ -144,6 +150,18 @@ export function useRegisterSession() {
 					at: session.counting_started_at_gmt ?? null,
 				}
 			: null;
+	const closeContext = {
+		storeDB,
+		userDB,
+		siteUuid: site.uuid!,
+		actor,
+		engine: runtime.engine,
+		http,
+		site,
+		credentials: wpCredentials,
+		timezone,
+		registerName: binding.registerName ?? '',
+	};
 	return {
 		session,
 		/**
@@ -163,8 +181,13 @@ export function useRegisterSession() {
 		/** The store's HH:MM close time; what `overdue` is measured against. */
 		closeTime,
 		binding,
-		blind: !capabilities?.includes('view_woocommerce_pos_reports'),
+		/** The expected figure is hidden without view_woocommerce_pos_expected_cash (contract §3). */
+		blind: !caps.canViewExpectedCash,
+		/** The closure pane is held without view_woocommerce_pos_reports (contract §3). */
+		reportsDenied: !caps.canViewReports,
 		canManageCash,
+		/** May open the drawer with no sale (open_woocommerce_pos_drawer; Q4). */
+		canOpenDrawer: caps.canOpenDrawer,
 		figuresPending,
 		/** This device owns the cached count mark, not another till. */
 		countingHere,
@@ -192,7 +215,10 @@ export function useRegisterSession() {
 		countingBy,
 		closedElsewhere: data?.closedElsewhere ?? null,
 		salesCount: data?.salesCount ?? 0,
+		canManageClosures: caps.canManageClosures,
+		releasableClosure: data?.releasableClosure ?? null,
 		lastClosure: data?.lastClosure ?? null,
+		heldClosureOrderIds: data?.heldClosureOrderIds ?? [],
 		lastClosed: data?.lastClosed ?? null,
 		actions: {
 			openSession: async (input: { expectedFloat: string | null; countedFloat: string }) => {
@@ -248,25 +274,16 @@ export function useRegisterSession() {
 				});
 				return result;
 			},
+			readClosureRelease: (id: string) => readClosureRelease(closeContext, id),
+			releaseClosure: async (id: string, items: ReleaseItem[]) => {
+				const { closure } = await releaseClosure(closeContext, id, items);
+				sessionRefreshRequests.next({ storeDB, registerId: closure.register_id });
+			},
 			closeSession: async (input: RegisterCount) => {
 				if (!session) throw new RegisterSessionRequiredError();
 				// A seeded `counting` row skips `startCounting`; the close is the second door (§ 4.9).
 				if (figuresPending) throw new Error('register_figures_pending');
-				const result = await closeRegister(
-					{
-						storeDB,
-						userDB,
-						siteUuid: site.uuid!,
-						actor,
-						engine: runtime.engine,
-						site,
-						credentials: wpCredentials,
-						timezone,
-						registerName: binding.registerName ?? '',
-					},
-					session.id,
-					input
-				);
+				const result = await closeRegister(closeContext, session.id, input);
 				// The close is a local write; send it now, not at the bridge's next minute tick.
 				sessionRefreshRequests.next({ storeDB, registerId: session.register_id });
 				return result;

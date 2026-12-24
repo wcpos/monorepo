@@ -5,13 +5,24 @@ import { act, renderHook } from '@testing-library/react';
 import { of } from 'rxjs';
 
 import { getLogger } from '@wcpos/utils/logger';
+import { readStoredValueSales } from '@wcpos/query/store-local';
 
 import { useOrderRecord } from './use-order-record';
+import { markStoredValuePaying } from '../../pos/checkout/payments/stored-value/order-stored-value';
 
 const storeData = { calc_taxes: 'yes' };
 const mockStore = { get: () => storeData, $: of(storeData) };
-jest.mock('../../../../contexts/app-state', () => ({ useAppState: () => ({ store: mockStore }) }));
+jest.mock('../../../../contexts/app-state', () => ({
+	useAppState: () => ({ store: mockStore }),
+	useStoreSession: () => ({ storeDB: {} }),
+}));
+jest.mock('../../hooks/use-pos-contract', () => ({ useStoredValueContract: () => ({}) }));
+jest.mock('@wcpos/query/store-local', () => ({ readStoredValueSales: jest.fn() }));
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
+let mockCanViewCustomerDetails = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewCustomerDetails: mockCanViewCustomerDetails } }),
+}));
 
 /**
  * The real write chain (`localPatch` → `applyLocalPatch` → `patchAndEnqueueEngineResident`),
@@ -77,10 +88,104 @@ function seed(meta: unknown[]) {
 }
 
 beforeEach(() => {
+	jest.mocked(readStoredValueSales).mockResolvedValue([]);
 	mockWrite.mockReset().mockResolvedValue({ mutationId: 'm-1' });
 });
 
 describe('the Orders command never stamps this device on an order (Edit tab writes)', () => {
+	const held = [
+		{
+			extension: 'pw',
+			order_shape: 'reduces_total',
+			kind: 'gift_card',
+			line_id: '1',
+			code: 'PW1',
+			display: 'Gift card',
+			amount: '30.00',
+		},
+	];
+	it('Orders edit: billing change is refused while a stored-value entry is on the order', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, {
+			status: 'pos-open',
+			stored_value: held,
+			billing: { country: 'US' },
+		});
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		const warn = jest.mocked(getLogger(['test']).warn);
+		for (const data of [patch, () => patch]) {
+			warn.mockClear();
+			expect(await result.current.saveOrderFields(order, data)).toBe(false);
+			expect(warn).toHaveBeenCalledWith('pos_cart.stored_value_locked', {
+				showToast: true,
+				context: { orderId: 'order-uuid' },
+			});
+		}
+		expect(mockWrite).not.toHaveBeenCalled();
+		expect(mockStored.payload.billing).toEqual({ country: 'US' });
+	});
+	it('Orders edit: a completed stored-value order saves a billing correction', async () => {
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		for (const data of [patch, () => patch]) {
+			seed([]);
+			Object.assign(mockStored.payload, { stored_value: held, billing: { country: 'US' } });
+			expect(await result.current.saveOrderFields(order, data)).toBe(true);
+			expect(mockStored.payload.billing).toEqual(patch.billing);
+		}
+	});
+	it('Orders edit: an unsettled sale refuses billing with the still-checking sentence', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', billing: { country: 'US' } });
+		jest
+			.mocked(readStoredValueSales)
+			.mockResolvedValue([{ state: 'confirmed', lineId: '1' }] as never);
+		const { result } = renderHook(useOrderRecord);
+		const patch = { billing: { country: 'GB' } };
+		const warn = jest.mocked(getLogger(['test']).warn);
+		for (const data of [patch, () => patch]) {
+			warn.mockClear();
+			expect(await result.current.saveOrderFields(order, data)).toBe(false);
+			expect(warn).toHaveBeenCalledWith('pos_checkout.stored_value_still_checking', {
+				showToast: true,
+				context: { orderId: 'order-uuid' },
+			});
+		}
+		expect(mockWrite).not.toHaveBeenCalled();
+		expect(mockStored.payload.billing).toEqual({ country: 'US' });
+	});
+	it('Orders edit: a pay that starts after the sales read refuses billing', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', billing: { country: 'US' } });
+		const { result } = renderHook(useOrderRecord);
+		let release: (() => void) | undefined;
+		try {
+			const written = await result.current.saveOrderFields(order, () => {
+				release = markStoredValuePaying('order-uuid');
+				return { billing: { country: 'GB' } };
+			});
+			expect(written).toBe(false);
+			expect(getLogger(['test']).warn).toHaveBeenCalledWith(
+				'pos_checkout.stored_value_still_checking',
+				{
+					showToast: true,
+					context: { orderId: 'order-uuid' },
+				}
+			);
+			expect(mockWrite).not.toHaveBeenCalled();
+			expect(mockStored.payload.billing).toEqual({ country: 'US' });
+		} finally {
+			release?.();
+		}
+	});
+	it('Orders edit: customer note still saves', async () => {
+		seed([]);
+		Object.assign(mockStored.payload, { status: 'pos-open', stored_value: held });
+		const { result } = renderHook(useOrderRecord);
+		expect(await result.current.saveOrderFields(order, { customer_note: 'Collect' })).toBe(true);
+		expect(enqueued().customer_note).toBe('Collect');
+	});
 	it.each(['cashier', 'status'])(
 		'a %s update on an order with no register or till rows adds none',
 		async (write) => {
@@ -178,5 +283,74 @@ describe('the Orders command never stamps this device on an order (Edit tab writ
 			])
 		);
 		expect(mockWrite.mock.lastCall![0]).toEqual(expect.objectContaining({ explicit: true }));
+	});
+});
+
+describe('order customer fields without contact details (roadmap#633)', () => {
+	const blankBilling = {
+		first_name: 'Ada',
+		email: '',
+		phone: '',
+		company: '',
+		address_1: '',
+		address_2: '',
+		country: 'AU',
+	};
+	const blankShipping = { first_name: 'Ada', phone: '', company: ' ', address_1: '', city: '' };
+	function seedCustomer() {
+		mockStored = {
+			payload: {
+				id: 50,
+				status: 'completed',
+				meta_data: [...identity],
+				billing: { first_name: 'Old', country: 'AU' },
+				shipping: { first_name: 'Old' },
+			},
+		};
+	}
+	afterEach(() => {
+		mockCanViewCustomerDetails = true;
+	});
+
+	it('without contact details, saveOrderFields drops blank withheld billing and shipping keys (object form)', async () => {
+		mockCanViewCustomerDetails = false;
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			expect(
+				await result.current.saveOrderFields(order, {
+					billing: blankBilling,
+					shipping: blankShipping,
+				} as never)
+			).toBe(true);
+		});
+		expect(mockStored.payload.billing).toEqual({ first_name: 'Ada', country: 'AU' });
+		expect(mockStored.payload.shipping).toEqual({ first_name: 'Ada', city: '' });
+		expect(enqueued().billing).toEqual({ first_name: 'Ada', country: 'AU' });
+	});
+
+	it('without contact details, the resolver form is filtered too', async () => {
+		mockCanViewCustomerDetails = false;
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			expect(
+				await result.current.saveOrderFields(order, () => ({ billing: blankBilling }) as never)
+			).toBe(true);
+		});
+		expect(mockStored.payload.billing).toEqual({ first_name: 'Ada', country: 'AU' });
+	});
+
+	it('a cashier with every permission sees no change', async () => {
+		seedCustomer();
+		const { result } = renderHook(() => useOrderRecord());
+		await act(async () => {
+			await result.current.saveOrderFields(order, {
+				billing: blankBilling,
+				shipping: blankShipping,
+			} as never);
+		});
+		expect(mockStored.payload.billing).toEqual(blankBilling);
+		expect(mockStored.payload.shipping).toEqual(blankShipping);
 	});
 });

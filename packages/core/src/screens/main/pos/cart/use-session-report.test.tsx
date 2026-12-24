@@ -68,6 +68,23 @@ beforeEach(() => {
 	mockAutoOpen = false;
 	mockOpenedBy = 8;
 });
+it('P4: a marked till closure passes its notice to the print document', async () => {
+	const closure = {
+		id: 's',
+		number: 1,
+		sync_status: 'pending',
+		breakdowns: { incomplete: { reason: 'no_answer', final: false } },
+	};
+	const view = renderHook(() => useSessionReport(closure as never));
+	await view.result.current.print();
+	expect(documentHook).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			document: 'closure:s',
+			documentLine: 'The store has not confirmed these figures yet.',
+		})
+	);
+});
+
 it('routes X to the session document with the panel figures as offline data', async () => {
 	const view = renderHook(() => useSessionReport());
 	await view.result.current.print();

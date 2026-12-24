@@ -216,6 +216,37 @@ describe('probeStarEndpoint', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('finds WebPRNT on the typed HTTP port before trying HTTPS', async () => {
+		const request = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(new Response('', { status: 405 }));
+
+		await expect(fetchStar('192.168.1.150', 8019)).resolves.toEqual({
+			vendor: 'star',
+			port: 8019,
+			protocol: 'http',
+			status: 405,
+		});
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(request).toHaveBeenCalledWith(
+			'http://192.168.1.150:8019/StarWebPRNT/SendMessage',
+			expect.objectContaining({ method: 'GET', targetAddressSpace: 'local' })
+		);
+	});
+
+	it('tries 443, 80 and 8008 in order when the typed port refuses', async () => {
+		const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('refused'));
+
+		await expect(probeStarEndpoint('192.168.1.150', undefined, 8019)).resolves.toBeNull();
+		expect(request.mock.calls.map(([url]) => url)).toEqual([
+			'http://192.168.1.150:8019/StarWebPRNT/SendMessage',
+			'https://192.168.1.150/StarWebPRNT/SendMessage',
+			'http://192.168.1.150:80/StarWebPRNT/SendMessage',
+			'http://192.168.1.150:8008/StarWebPRNT/SendMessage',
+		]);
+		expect(request.mock.calls[2]?.[1]?.signal).toBe(request.mock.calls[3]?.[1]?.signal);
+	});
+
 	it.each([
 		['probeStarEndpoint', probeStarEndpoint],
 		["identify's fetchStar", fetchStar],

@@ -24,11 +24,17 @@ import {
 import {
 	currentSession,
 	isLiveMovement,
+	saleCount,
+	saleSession,
 	SESSION_SET_ASIDE,
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
 import { refreshSessions } from '../../src/register-session/refresh';
-import { setAsideSession } from '../../src/register-session/session-store';
+import {
+	closeSession,
+	setAsideSession,
+	writeClosure,
+} from '../../src/register-session/session-store';
 import {
 	markSeededIn,
 	recordLiveSession,
@@ -100,6 +106,7 @@ const sale = (
 	...engineOrder({
 		uuid: `order-${id}`,
 		id,
+		status: 'completed',
 		date_modified_gmt: '2026-10-28T14:00:00',
 		meta_data: [
 			{
@@ -164,6 +171,73 @@ const drawer = (accept: (value: RegisterDrawer) => boolean = () => true) =>
 			timeout(3000)
 		)
 	);
+
+it('offers the first held payment closure and omits released orders outside a sale or payment wait', async () => {
+	const payment = { incomplete: { reason: 'payment', final: false } };
+	await storeDB.closures.bulkInsert([
+		{
+			...closure('s0', 'pending', '2026-10-25T18:00:00.000Z'),
+			number: 0,
+			order_ids: ['sale'],
+			breakdowns: { incomplete: { reason: 'sale', final: false } },
+		},
+		{
+			...closure('s2', 'pending'),
+			number: 2,
+			order_ids: ['c'],
+			breakdowns: payment,
+		},
+		{
+			...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'),
+			order_ids: ['b'],
+			breakdowns: payment,
+		},
+		{
+			...closure('s3', 'pending', '2026-10-29T18:00:00.000Z'),
+			number: 3,
+			order_ids: ['a'],
+			breakdowns: { released: [{ order_uuid: 'a', command_id: 'p' }] },
+		},
+	]);
+	const result = await drawer();
+	expect(result.releasableClosure?.session_id).toBe('s1');
+	expect(result.heldClosureOrderIds.sort()).toEqual(['b', 'c', 'sale']);
+});
+
+it('keeps all order ids and offers release when a released closure waits for payment again', async () => {
+	await storeDB.closures.insert({
+		...closure('s1', 'pending'),
+		order_ids: ['a', 'b'],
+		breakdowns: {
+			incomplete: { reason: 'payment', final: false },
+			released: [{ order_uuid: 'a', command_id: 'p' }],
+		},
+	});
+	const result = await drawer();
+	expect(result.heldClosureOrderIds).toEqual(['a', 'b']);
+	expect(result.releasableClosure?.session_id).toBe('s1');
+});
+
+it('H1: a pending closure waits for its own orders and those of earlier pending closures', async () => {
+	await storeDB.closures.bulkInsert([
+		{ ...closure('s0', 'synced', '2026-10-26T18:00:00.000Z'), number: 0, order_ids: ['a'] },
+		{ ...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'), order_ids: ['b'] },
+		{ ...closure('s2', 'pending'), number: 2, order_ids: ['c', 'd'] },
+	]);
+	expect((await drawer()).heldClosureOrderIds.sort()).toEqual(['b', 'c', 'd']);
+	expect((await drawer()).releasableClosure).toBeNull();
+});
+
+it.each(['synced', 'failed'] as const)(
+	'H2: a %s last closure waits for no orders',
+	async (status) => {
+		await storeDB.closures.bulkInsert([
+			{ ...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'), order_ids: ['a'] },
+			{ ...closure('s2', status), number: 2, order_ids: ['b'] },
+		]);
+		expect((await drawer()).heldClosureOrderIds).toEqual([]);
+	}
+);
 
 describe('the current session', () => {
 	// Moved from bridge.test.tsx with its assertions: the rule is query's now.
@@ -315,9 +389,8 @@ it('derives expected from the float, the session’s cash sales and its live mov
 	]);
 });
 
-// Live, 2026-12-11: three cash sales beside voided and cancelled orders and a checkout draft read
-// "7 sales" where the store's session said 3. The store's rule (Session_Figures::facts): each
-// completion naming the session, or one sale for an order with a captured leg in it and no history.
+// Each completion here counts. Without history, only the last captured payment's session
+// counts the completed order. Tender corrections do not move the sale.
 describe('counts sales by the store’s rule', () => {
 	const leg = (id: number, status: string) => ({
 		id: `leg-${id}`,
@@ -331,11 +404,19 @@ describe('counts sales by the store’s rule', () => {
 		refunded_amount: '0',
 		refunds: [],
 	});
-	const order = (id: number, status: string, meta: { key: string; value: unknown }[]) =>
+	const order = (
+		id: number,
+		status: string,
+		meta: { key: string; value: unknown }[],
+		date_paid_gmt?: string,
+		total?: string
+	) =>
 		engineOrder({
 			uuid: `order-${id}`,
 			id,
 			status,
+			date_paid_gmt,
+			total,
 			date_modified_gmt: '2026-10-28T14:00:00',
 			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
 		});
@@ -357,10 +438,106 @@ describe('counts sales by the store’s rule', () => {
 			order(5, 'pos-open', [payments(leg(5, 'voided'))]),
 			order(6, 'cancelled', [payments(leg(6, 'voided'))]),
 			order(7, 'checkout-draft', []),
-			// Reopened and completed again in this session: the store counts it twice.
+			// Reopened and completed again in this session: both completions count.
 			order(8, 'completed', [payments(leg(8, 'captured')), completions('s1', 's1')]),
+			// Only s2 captured payment, so the voided leg adds no sale to s1.
+			order(9, 'completed', [
+				payments(leg(9, 'voided'), { ...leg(10, 'captured'), session_id: 's2' }),
+			]),
 		]);
 	};
+
+	const early = { ...leg(1, 'captured'), amount: '0.30' };
+	const late = { ...leg(2, 'captured'), amount: '0.30', created_at_gmt: '2026-10-28T15:00:00' };
+	const correction = { ...late, entry: 'tender_correction' };
+	it.each([
+		{
+			test: 'D1: s1 took the first payment',
+			ledger: payments(early, { ...late, session_id: 's2' }),
+			sales: 0,
+			cash: '100.3000',
+		},
+		{
+			test: 'D1: s1 took the last payment',
+			ledger: payments({ ...early, session_id: 's2' }, late),
+			sales: 1,
+			cash: '100.3000',
+		},
+		{
+			test: 'D2: s1 corrected the tender',
+			ledger: payments(
+				{ ...early, session_id: 's2', amount: '1.09' },
+				{ ...correction, amount: '-1.09', reverses: early.id },
+				{
+					...correction,
+					id: 'leg-3',
+					kind: 'card',
+					method_id: 'card',
+					amount: '1.09',
+					corrects: early.id,
+				}
+			),
+			sales: 0,
+			cash: '98.9100',
+		},
+	])('$test', async ({ ledger, sales, cash }) => {
+		await insert();
+		const saleOrder = {
+			uuid: 'order-1',
+			payload: {
+				id: 1,
+				status: 'completed',
+				date_modified_gmt: late.created_at_gmt,
+				total: '1.09',
+				line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+				tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+				meta_data: [ledger],
+			},
+		};
+		await engineDB.collections.orders.insert(
+			engineOrder({ uuid: saleOrder.uuid, ...saleOrder.payload })
+		);
+		const snapshot = await drawer();
+		const closed = await closeSession(storeDB, 's1', { counted: { cash } });
+		const written = await writeClosure({
+			...ctx,
+			session: closed,
+			counted: cash,
+			otherTenders: {},
+			movements: [],
+			orders: [saleOrder],
+		});
+		expect(snapshot.expected.cash).toBe(cash);
+		expect(snapshot.salesCount).toBe(sales);
+		expect(written.breakdowns.transaction_count).toBe(snapshot.salesCount);
+		expect(written.till_expected.cash).toBe(snapshot.expected.cash);
+	});
+
+	it('a partial payment adds no sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'pos-partial', [payments(leg(1, 'captured'))])
+		);
+		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
+		expect(snapshot.salesCount).toBe(0);
+	});
+
+	it('a part-paid on-hold order adds no sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'on-hold', [payments(leg(1, 'captured'))], undefined, '20')
+		);
+		const snapshot = await drawer((value) => value.expected.cash === '118.0000');
+		expect(snapshot.salesCount).toBe(0);
+	});
+
+	it('a refunded order with a paid date and no completion history adds one sale', async () => {
+		await insert();
+		await engineDB.collections.orders.insert(
+			order(1, 'refunded', [payments(leg(1, 'captured'))], '2026-10-28T14:00:00')
+		);
+		expect((await drawer()).salesCount).toBe(1);
+	});
 
 	it('with no store baseline: captured or completed here, never a void or a draft', async () => {
 		await insert();
@@ -378,6 +555,191 @@ describe('counts sales by the store’s rule', () => {
 		await session();
 		const snapshot = await drawer();
 		expect(snapshot.salesCount).toBe(5);
+	});
+});
+
+describe('a sale completed again (#4262)', () => {
+	const line = { quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] };
+	const tax = { rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' };
+	const goods = {
+		id: 1,
+		status: 'completed',
+		date_modified_gmt: '2026-10-28T15:30:00',
+		total: '1.09',
+		line_items: [line],
+		tax_lines: [tax],
+	};
+	const paidOther = {
+		id: 'leg-1',
+		created_at_gmt: '2026-10-28T13:00:00',
+		updated_at_gmt: '2026-10-28T13:00:00',
+		session_id: 'other',
+		kind: 'cash',
+		method_id: 'cash',
+		status: 'captured',
+		amount: '1.09',
+		refunded_amount: '0',
+		refunds: [],
+	};
+	const paidHere = {
+		...paidOther,
+		id: 'leg-2',
+		session_id: 's1',
+		created_at_gmt: '2026-10-28T14:00:00',
+		updated_at_gmt: '2026-10-28T14:00:00',
+	};
+	const reopened = { session: 'other', reopened_at_gmt: '2026-10-28T14:10:00' };
+	const reopenedHere = { ...reopened, session: 's1' };
+	const last = { session: 's1', reopened_at_gmt: null, at_gmt: '2026-10-28T14:30:00' };
+	const again = {
+		stamp: 'other',
+		payments: [paidOther],
+		history: [reopened, last],
+		payload: goods,
+	};
+	const here = { ...again, stamp: 's1', payments: [paidHere] };
+	const noPayment = { cash: '100.0000', sales: '0.0000', methods: {} };
+	const payment = {
+		cash: '101.0900',
+		sales: '1.0900',
+		methods: { cash: { method: 'cash', name: '', sales: '1.0900', refunds: '0.0000' } },
+	};
+	const noFacts = { count: 1, items: '0', rates: {} };
+	const facts = {
+		count: 1,
+		items: '1',
+		rates: { '1': { rate: 10, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' } },
+	};
+	it.each([
+		{ test: 'A1: paid elsewhere and completed again here', ...again, ...noPayment, ...facts },
+		{
+			test: 'A2: more paid here before completing again',
+			...again,
+			payments: [paidOther, paidHere],
+			payload: {
+				...goods,
+				total: '2.18',
+				line_items: [line, line],
+				tax_lines: [{ ...tax, tax_total: '0.20' }],
+			},
+			...payment,
+			count: 1,
+			items: '2',
+			rates: { '1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' } },
+		},
+		{
+			test: 'A3: completed twice here',
+			...here,
+			history: [reopenedHere, last],
+			...payment,
+			...facts,
+			count: 2,
+		},
+		{
+			test: 'A4: completed again elsewhere before this session closed',
+			...here,
+			history: [reopenedHere, { ...last, session: 'other' }],
+			...payment,
+			...noFacts,
+		},
+		{
+			test: 'A5: paid and reopened here without another completion',
+			...here,
+			payload: { ...goods, status: 'pos-open' },
+			history: [reopenedHere],
+			...payment,
+			...facts,
+		},
+		{
+			test: 'A6: paid elsewhere and reopened again here',
+			...again,
+			payload: { ...goods, status: 'pos-open' },
+			history: [reopened, { ...last, reopened_at_gmt: '2026-10-28T15:00:00' }],
+			...noPayment,
+			...noFacts,
+		},
+		{
+			test: 'A7: paid elsewhere, completed here, then completed again elsewhere',
+			...again,
+			history: [reopened, reopenedHere, { ...last, session: 'other' }],
+			...noPayment,
+			...noFacts,
+		},
+		{
+			test: 'A8: completed here, then completed again without a session',
+			...here,
+			history: [reopenedHere, { ...last, session: null }],
+			...payment,
+			...facts,
+		},
+	])('$test', async (scenario) => {
+		const { stamp, payments, history, payload, cash, sales, methods, count, items, rates } =
+			scenario;
+		await insert();
+		const order = {
+			uuid: 'order-1',
+			payload: {
+				...payload,
+				meta_data: [
+					{ key: '_wcpos_session', value: stamp },
+					{ key: '_wcpos_payments', value: { schema: 1, payments } },
+					{ key: '_wcpos_completions', value: history },
+				],
+			},
+		};
+		await engineDB.collections.orders.insert(engineOrder({ uuid: order.uuid, ...order.payload }));
+		const snapshot = await drawer();
+		const closed = await closeSession(storeDB, 's1', { counted: { cash } });
+		const written = await writeClosure({
+			...ctx,
+			session: closed,
+			counted: cash,
+			otherTenders: {},
+			movements: [],
+			orders: [order],
+		});
+		expect(snapshot.salesCount).toBe(count);
+		expect(written.breakdowns.transaction_count).toBe(snapshot.salesCount);
+		expect(snapshot.expected.cash).toBe(cash);
+		expect(written.till_expected.cash).toBe(snapshot.expected.cash);
+		expect(written.period_sales_total).toBe(sales);
+		expect(written.breakdowns.payment_methods).toEqual(methods);
+		expect(written.breakdowns.tax_rates).toEqual(rates);
+		expect(written.breakdowns.items_sold).toBe(items);
+	});
+
+	it.each([
+		{ test: 'C1: listed by the snapshot', ids: [1], at_gmt: goods.date_modified_gmt, count: 1 },
+		{
+			test: 'C2: counted before the snapshot but unlisted',
+			ids: [],
+			at_gmt: last.at_gmt,
+			count: 1,
+		},
+		{
+			test: 'C3: completed after the snapshot',
+			ids: [],
+			at_gmt: goods.date_modified_gmt,
+			count: 2,
+		},
+	])('$test', async ({ ids, at_gmt, count }) => {
+		await insert({
+			server_expected_at: '2026-10-28T15:00:00.000Z',
+			server_sales_count: 1,
+			server_order_ids: ids,
+		});
+		await engineDB.collections.orders.insert(
+			engineOrder({
+				uuid: 'order-1',
+				...goods,
+				meta_data: [
+					{ key: '_wcpos_session', value: again.stamp },
+					{ key: '_wcpos_payments', value: { schema: 1, payments: again.payments } },
+					{ key: '_wcpos_completions', value: [reopened, { ...last, at_gmt }] },
+				],
+			})
+		);
+		expect((await drawer()).salesCount).toBe(count);
 	});
 });
 
@@ -486,6 +848,7 @@ describe('merges the store’s sales count by the orders it counted', () => {
 		engineOrder({
 			uuid: `order-${id}`,
 			id,
+			status: 'completed',
 			date_modified_gmt: '2026-10-28T14:00:00',
 			meta_data: [{ key: '_wcpos_session', value: 's1' }, ...meta],
 		});
@@ -545,4 +908,201 @@ describe('merges the store’s sales count by the orders it counted', () => {
 		const snapshot = await drawer((value) => value.session?.server_sales_count === 3);
 		expect(snapshot.session?.server_order_ids).toEqual([1]);
 	});
+});
+
+describe('the last payment decides the sale: the case table shared with the plugin (#4271)', () => {
+	const cash = { status: 'captured', kind: 'cash', method_id: 'cash' };
+	const s1 = { ...cash, id: 'leg-1', session_id: 's1', amount: '0.50' };
+	const s2 = { ...cash, id: 'leg-2', session_id: 's2', amount: '0.59' };
+	const first = { ...s1, created_at_gmt: '2026-09-11T09:00:00Z' };
+	const second = { ...s2, created_at_gmt: '2026-09-11T10:00:00Z' };
+	const correction = { ...s1, entry: 'tender_correction', created_at_gmt: '2026-09-11T11:00:00Z' };
+
+	// The plugin runs the same table, so change both or neither.
+	// If a time without a zone is read as local, 8a fails west of UTC and 8b east of UTC.
+	it.each([
+		{
+			id: '1',
+			payments: [
+				{ ...s1, created_at_gmt: '2026-09-11T09:00:00.900Z' },
+				{ ...s2, created_at_gmt: '2026-09-11T09:00:00.100Z' },
+			],
+			session: 's1',
+		},
+		{
+			id: '2',
+			payments: [
+				{ ...s1, created_at_gmt: '2026-09-11T09:00:00.500Z' },
+				{ ...s2, created_at_gmt: '2026-09-11T09:00:00.500Z' },
+			],
+			session: 's2',
+		},
+		{ id: '3', payments: [first, s2], session: 's2' },
+		{ id: '4', payments: [s1, s2], session: 's2' },
+		{
+			id: '5',
+			payments: [
+				first,
+				second,
+				{ ...correction, id: 'leg-3', amount: '-0.50', reverses: first.id },
+				{ ...correction, id: 'leg-4', kind: 'card', method_id: 'card', corrects: first.id },
+			],
+			session: 's2',
+		},
+		{
+			id: '6',
+			payments: [
+				{ ...first, amount: '0.30' },
+				{ ...second, amount: '0.30' },
+			],
+			session: 's2',
+		},
+		{
+			id: '7',
+			payments: [
+				{ ...s1, amount: '0.30', created_at_gmt: '2026-09-11T09:00:05Z' },
+				{ ...s2, amount: '0.30' },
+				{
+					...cash,
+					id: 'leg-3',
+					session_id: 's3',
+					amount: '0.49',
+					created_at_gmt: '2026-09-11T09:00:03Z',
+				},
+			],
+			session: 's3',
+		},
+		{
+			id: '8a',
+			payments: [{ ...s1, created_at_gmt: '2026-09-11T09:00:00' }, second],
+			session: 's2',
+		},
+		{
+			id: '8b',
+			payments: [first, { ...s2, created_at_gmt: '2026-09-11T10:00:00' }],
+			session: 's2',
+		},
+	])('case $id awards the sale to $session', ({ payments, session }) => {
+		const payload = {
+			status: 'completed' as const,
+			total: '1.09',
+			meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+		};
+		expect({
+			session: saleSession(payload),
+			counts: {
+				s1: saleCount(payload, 's1'),
+				s2: saleCount(payload, 's2'),
+				s3: saleCount(payload, 's3'),
+			},
+		}).toEqual({
+			session,
+			counts: { s1: 0, s2: 0, s3: 0, [session]: 1 },
+		});
+	});
+});
+
+describe('the last completion that names a session holds the sale: the case table shared with the plugin (F2)', () => {
+	const cash = { status: 'captured', kind: 'cash', method_id: 'cash' };
+	const paidB = { ...cash, id: 'b', session_id: 's2', amount: '1.09' };
+	const unnamed = { ...cash, id: 'unnamed', session_id: null, amount: '1.00' };
+	const paidC = { ...cash, id: 'c', session_id: 's3', amount: '1.00' };
+	const b = { session: 's2' };
+	const c = { session: 's3' };
+	const none = { session: null };
+	const onlyB = { s1: 0, s2: 1, s3: 0 };
+	const both = { s1: 0, s2: 1, s3: 1 };
+	const neither = { s1: 0, s2: 0, s3: 0 };
+
+	it.each([
+		{
+			id: '1',
+			history: [b],
+			payments: [paidB],
+			total: '1.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '2',
+			history: [b, none],
+			payments: [paidB, unnamed],
+			total: '2.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '2b',
+			history: [b, none, none],
+			payments: [paidB, unnamed],
+			total: '2.09',
+			session: 's2',
+			counts: onlyB,
+		},
+		{
+			id: '3',
+			history: [b, none, c],
+			payments: [paidB, unnamed, paidC],
+			total: '3.09',
+			session: 's3',
+			counts: both,
+		},
+		{
+			id: '4',
+			history: [b, c],
+			payments: [paidB, paidC],
+			total: '2.09',
+			session: 's3',
+			counts: both,
+		},
+		{
+			id: '5',
+			history: [none],
+			// A is the latest capture so falling through to payments would award it the sale.
+			payments: [
+				{
+					...cash,
+					id: 'a',
+					session_id: 's1',
+					amount: '0.50',
+					created_at_gmt: '2026-09-11T10:00:00Z',
+				},
+				{ ...unnamed, amount: '0.59', created_at_gmt: '2026-09-11T09:00:00Z' },
+			],
+			total: '1.09',
+			session: null,
+			counts: neither,
+		},
+		{
+			id: '6',
+			history: [none],
+			payments: [
+				{ ...unnamed, amount: '1.09' },
+				{ ...paidB, amount: '0.50' },
+			],
+			total: '2.09',
+			session: null,
+			counts: neither,
+		},
+	])(
+		'case $id awards the sale to $session',
+		({ id, history, payments, total, session, counts }) => {
+			const payload = {
+				status: id === '6' ? 'pos-partial' : 'completed',
+				total,
+				meta_data: [
+					{ key: '_wcpos_payments', value: { schema: 1, payments } },
+					{ key: '_wcpos_completions', value: history },
+				],
+			};
+			expect({
+				session: saleSession(payload),
+				counts: {
+					s1: saleCount(payload, 's1'),
+					s2: saleCount(payload, 's2'),
+					s3: saleCount(payload, 's3'),
+				},
+			}).toEqual({ session, counts });
+		}
+	);
 });

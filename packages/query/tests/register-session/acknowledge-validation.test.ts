@@ -51,6 +51,7 @@ const drain = () =>
 		userDB,
 		siteUuid: 'site',
 		engine: { active: () => null },
+		scopeId: null,
 		http,
 	});
 /** The store's row as `Register_Session_Store` serves it: every column, no `counted`. */

@@ -25,6 +25,56 @@ const coupons = (taxStatusFor?: CouponContext['taxStatusFor']): CouponContext =>
 	taxStatusFor,
 });
 
+describe('confirmed stored value', () => {
+	const base = {
+		...stale,
+		line_items: [{ product_id: 1, quantity: 1, subtotal: '60', total: '60' }],
+	};
+	const pw = {
+		extension: 'pimwick/pw-gift-cards',
+		order_shape: 'reduces_total',
+		kind: 'pw_gift_card',
+		line_id: '418',
+		code: 'H3TB',
+		display: 'Gift card',
+		amount: '30.00',
+	};
+	const sc = {
+		extension: 'storeapps/smart-coupons',
+		order_shape: 'coupon_line',
+		kind: 'coupon',
+		line_id: '419',
+		code: 'K7M2',
+		display: 'Store credit',
+		amount: '20.00',
+	};
+	const settle = (payload: OrderPayload, context?: CouponContext) =>
+		settlePayload({ payload, config: baseConfig, coupons: context, owner });
+
+	it('no stored_value passes no storeHeld', () => {
+		expect(settle(base)).toMatchObject({ kind: 'patch', changes: { total: '60' } });
+		expect(settle({ ...base, coupon_lines: [{ code: 'ten' }] }, coupons())).toMatchObject({
+			kind: 'patch',
+			changes: { total: '54' },
+		});
+	});
+	it('a PW-only order settles with its reduction', () => {
+		const payload = { ...base, stored_value: [pw] };
+		expect(settle(payload)).toMatchObject({ kind: 'patch', changes: { total: '30.00' } });
+	});
+	it('held codes are lower-cased and amounts summed', () => {
+		const payload = {
+			...base,
+			stored_value: [sc, pw],
+			coupon_lines: [{ code: 'K7M2', discount: '20.00' }],
+		};
+		expect(settle(payload, coupons())).toMatchObject({
+			kind: 'patch',
+			changes: { total: '10.00', discount_total: '20.00' },
+		});
+	});
+});
+
 it.each<[string, OrderPayload, Partial<typeof owner>, CouponContext | undefined, object]>([
 	[
 		'owned: durable server hint',

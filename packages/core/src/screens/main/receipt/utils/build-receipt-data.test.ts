@@ -122,6 +122,181 @@ const orderWithAdjustments = {
 };
 
 describe('buildReceiptData', () => {
+	describe('stored value', () => {
+		const gift = {
+			extension: 'pimwick/pw-gift-cards',
+			order_shape: 'reduces_total',
+			kind: 'pw_gift_card',
+			line_id: '418',
+			code: 'PRIVATE-H3TB',
+			display: 'Gift card ••••H3TB',
+			amount: '30.00',
+		};
+		const credit = {
+			extension: 'storeapps/smart-coupons',
+			order_shape: 'coupon_line',
+			kind: 'coupon',
+			line_id: '419',
+			code: 'PRIVATE-9Q7Z',
+			display: 'Store credit …9Q7Z',
+			amount: '20.00',
+		};
+		const giftOrder = {
+			...mockOrder,
+			total: '19.50',
+			total_tax: '4.50',
+			discount_total: '0.00',
+			stored_value: [gift],
+			line_items: [
+				{
+					quantity: 1,
+					subtotal: '45.00',
+					subtotal_tax: '4.50',
+					total: '45.00',
+					total_tax: '4.50',
+					meta_data: [
+						{
+							key: '_woocommerce_pos_data',
+							value: { price: 45, regular_price: 45, tax_status: 'taxable' },
+						},
+					],
+				},
+			],
+		};
+		const coupon = {
+			id: 419,
+			code: credit.code,
+			discount: '20.00',
+			discount_tax: '0.00',
+			meta_data: [{ key: 'coupon_info', value: [419, credit.code, 'smart_coupon'] }],
+		};
+		const creditOrder = {
+			...giftOrder,
+			total: '29.50',
+			discount_total: '20.00',
+			stored_value: [credit],
+			coupon_lines: [coupon],
+		};
+
+		it('gift card plus cash: lines sum to the total', () => {
+			const data = buildReceiptData(giftOrder, inclStore);
+			expect(data.discounts).toEqual([
+				{
+					label: gift.display,
+					total: '30.00',
+					total_incl: '30.00',
+					total_excl: '30.00',
+					stored_value: true,
+				},
+			]);
+			expect(data.totals).toMatchObject({
+				subtotal: '49.50',
+				tax_total: '4.50',
+				discount_total: '30.00',
+				discount_total_incl: '30.00',
+				discount_total_excl: '30.00',
+				total: '19.50',
+				total_saved: '0.00',
+				total_saved_incl: '0.00',
+				total_saved_excl: '0.00',
+			});
+			const { totals, fees, shipping } = buildReceiptData(giftOrder, exclStore);
+			const extras = [...fees, ...shipping].reduce((sum, row) => sum + Number(row.total), 0);
+			expect(
+				Number(totals.subtotal) - Number(totals.discount_total) + Number(totals.tax_total) + extras
+			).toBe(Number(data.totals.total));
+			expect(data.payments).toEqual([
+				{ method: 'Cash', amount: '19.50', transaction_id: 'txn_001' },
+			]);
+			expect(data.payments.reduce((sum, row) => sum + Number(row.amount), 0)).toBe(
+				Number(data.totals.total)
+			);
+		});
+
+		it.each([coupon, { ...coupon, id: undefined, code: credit.code.toLowerCase() }])(
+			'store credit keeps its coupon row, relabelled',
+			(line) => {
+				const data = buildReceiptData({ ...creditOrder, coupon_lines: [line] }, inclStore);
+				expect(data.discounts).toEqual([
+					{
+						label: credit.display,
+						stored_value: true,
+						total: '20.00',
+						total_incl: '20.00',
+						total_excl: '20.00',
+					},
+				]);
+				expect(data.totals).toMatchObject({
+					discount_total: '20.00',
+					discount_total_incl: '20.00',
+					discount_total_excl: '20.00',
+					total: '29.50',
+					total_saved: '0.00',
+				});
+				expect(data.payments).toEqual([
+					{ method: 'Cash', amount: '29.50', transaction_id: 'txn_001' },
+				]);
+				expect(JSON.stringify(data).toLowerCase()).not.toContain(credit.code.toLowerCase());
+			}
+		);
+
+		it('store credit is not counted in total saved', () => {
+			const withCoupon = {
+				...creditOrder,
+				total: '24.50',
+				discount_total: '25.00',
+				coupon_lines: [...creditOrder.coupon_lines, { id: 420, code: 'SAVE5', discount: '5.00' }],
+			};
+			for (const [order, saved] of [
+				[creditOrder, '0.00'],
+				[withCoupon, '5.00'],
+			] as const) {
+				expect(buildReceiptData(order, inclStore).totals).toMatchObject({
+					total_saved: saved,
+					total_saved_incl: saved,
+					total_saved_excl: saved,
+				});
+			}
+		});
+
+		it('store credit never prints its raw code', () => {
+			expect(JSON.stringify(buildReceiptData(creditOrder, inclStore)).toLowerCase()).not.toContain(
+				credit.code.toLowerCase()
+			);
+		});
+
+		it('store credit with no matching coupon line changes nothing', () => {
+			const order = { ...creditOrder, coupon_lines: [{ ...coupon, id: 42, code: 'OTHER' }] };
+			jest.useFakeTimers();
+			try {
+				expect(buildReceiptData(order, inclStore)).toEqual(
+					buildReceiptData({ ...order, stored_value: undefined }, inclStore)
+				);
+			} finally {
+				jest.useRealTimers();
+			}
+		});
+
+		it('local balance rides on its row', () => {
+			const data = buildReceiptData(
+				{ ...creditOrder, stored_value: [gift, credit] },
+				inclStore,
+				2,
+				{ storedValueBalances: { '418': '0.00', '419': '1.23' } }
+			);
+			expect(data.discounts.map(({ label, balance_after }) => [label, balance_after])).toEqual([
+				[credit.display, '1.23'],
+				[gift.display, '0.00'],
+			]);
+		});
+
+		it('no local balance, no balance line', () => {
+			expect(buildReceiptData(giftOrder, inclStore).discounts[0]).not.toHaveProperty(
+				'balance_after'
+			);
+		});
+	});
+
 	it('maps order section from order', () => {
 		const result = buildReceiptData(mockOrder, mockStore);
 		expect(result.order.id).toBe(123);

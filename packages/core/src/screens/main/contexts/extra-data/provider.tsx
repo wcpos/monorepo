@@ -35,6 +35,7 @@ function isMissing(value: unknown): boolean {
  * - Order statuses
  * - Payment methods
  * - Coupon types
+ * - POS contract (stored value)
  * @TODO - we should move country codes to here too, and currency codes
  * @TODO - there must be a smarter way to only fetch data on chnages
  */
@@ -115,6 +116,22 @@ export function ExtraDataProvider({ children }: { children: React.ReactNode }) {
 					return undefined;
 				})
 				.catch(() => undefined);
+		const fetchPosContract = (generation: number) =>
+			void http
+				.get('/pos/contract', { quietErrors: true })
+				.then((response) => {
+					if (generation === refreshGeneration && response?.status === 200) {
+						return setExtraData(storeDB, 'posContract', response.data);
+					}
+					return undefined;
+				})
+				.catch((error: { response?: { status?: number } }) => {
+					if (generation === refreshGeneration && error?.response?.status === 404) {
+						return setExtraData(storeDB, 'posContract', null);
+					}
+					return undefined;
+				})
+				.catch(() => undefined);
 		const fetchAll = () => {
 			const generation = ++refreshGeneration;
 			fetchTaxClasses(generation);
@@ -122,6 +139,7 @@ export function ExtraDataProvider({ children }: { children: React.ReactNode }) {
 			fetchOrderStatuses(generation);
 			fetchPaymentMethods(generation);
 			fetchCouponTypes(generation);
+			fetchPosContract(generation);
 		};
 
 		const coldStartGeneration = ++refreshGeneration;
@@ -130,6 +148,7 @@ export function ExtraDataProvider({ children }: { children: React.ReactNode }) {
 		if (isMissing(extraData.get('orderStatuses'))) fetchOrderStatuses(coldStartGeneration);
 		fetchPaymentMethods(coldStartGeneration);
 		fetchCouponTypes(coldStartGeneration);
+		fetchPosContract(coldStartGeneration);
 
 		const unsubscribeEvents = runtime.engine.events((event) => {
 			if (event.type === 'config-changed') fetchAll();

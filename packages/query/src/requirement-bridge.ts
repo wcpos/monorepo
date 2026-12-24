@@ -145,7 +145,11 @@ export async function resetCollectionsAndRefill(
 		name === 'products' ? ['variations', 'products'] : [name];
 	const legacyNames = engineNames.map((name) => ROW_TO_LEGACY[name]);
 	for (const name of engineNames) {
-		const outcome = await engine.scope.resetCollection(name, options);
+		// Keep unsent orders because a close builds its figures from the till's own rows.
+		const outcome = await engine.scope.resetCollection(
+			name,
+			name === 'orders' ? { ...options, keepLocalWork: { withheld: new Set() } } : options
+		);
 		if (outcome === 'needs-confirmation') return outcome;
 	}
 	await runResetRefill(engine, legacyNames);

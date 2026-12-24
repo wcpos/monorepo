@@ -65,6 +65,7 @@ export function OpenRegisterCard({ onLastClosure }: { onLastClosure?: () => void
 		try {
 			await actions.openSession({ expectedFloat, countedFloat: amount });
 			Toast.show({
+				id: 'register-open',
 				title: t('register.register_open_toast', { amount: format(Number(amount)) }),
 				type: 'success',
 			});

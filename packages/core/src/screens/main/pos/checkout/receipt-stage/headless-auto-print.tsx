@@ -7,6 +7,7 @@ import type { EngineRecord } from '@wcpos/query';
 import { useEngineRecord } from '@wcpos/query/record-readers';
 
 import { settleHeadlessPrint, useHeadlessPrints } from '../checkout-mode';
+import { useStoredValueBalances } from '../payments/stored-value/use-stored-value-balances';
 import { useReceiptDocument } from '../../../receipt/use-receipt-document';
 import { useT } from '../../../../../contexts/translations';
 
@@ -52,7 +53,9 @@ function HeadlessAutoPrintDocument({ order }: { order: EngineRecord<'orders'> })
 		}),
 		[t, router, order.uuid]
 	);
+	const storedValueBalances = useStoredValueBalances(order.uuid);
 	const { autoPrintSettled } = useReceiptDocument({
+		storedValueBalances,
 		order,
 		autoPrintAllowed: true,
 		headless: true,

@@ -7,6 +7,13 @@ import { AUTO_SYNCED_STORE_FIELDS } from '@wcpos/database/collections/schemas/st
 import { getErrorMessage, getLogger, markErrorReported } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
+import { getTillSettingLockPatch } from './till-setting-locks';
+import {
+	readTillSettings,
+	WIRE_TILL_LOCKS_KEY,
+	WIRE_TILL_SETTING_VALUE_KEYS,
+} from './till-settings-wire';
+
 const appLogger = getLogger(['wcpos', 'app', 'stores']);
 
 /**
@@ -121,6 +128,19 @@ export function normalizeStorePayload(store: ServerStorePayload): ServerStorePay
 		);
 	}
 
+	// Store-wide till settings and locks (roadmap#630): sanitised from the wire names in one
+	// place. A value or lock object that is absent or malformed is left out, never defaulted.
+	const { values, locks } = readTillSettings(out);
+	for (const [appKey, wireKey] of Object.entries(WIRE_TILL_SETTING_VALUE_KEYS)) {
+		delete out[wireKey];
+		const value = values?.[appKey as keyof typeof WIRE_TILL_SETTING_VALUE_KEYS];
+		if (value !== undefined) out[appKey] = value;
+		else delete out[appKey];
+	}
+	delete out[WIRE_TILL_LOCKS_KEY];
+	if (locks !== undefined) out.till_locks = locks;
+	else delete out.till_locks;
+
 	return out;
 }
 
@@ -156,6 +176,13 @@ export function getServerOwnedStorePatch(
 	) {
 		providedFields.add('opening_hours_notes');
 	}
+	// The till settings arrive under their wire names (till-settings-wire.ts).
+	for (const [appKey, wireKey] of Object.entries(WIRE_TILL_SETTING_VALUE_KEYS)) {
+		if (Object.prototype.hasOwnProperty.call(incomingStore, wireKey)) providedFields.add(appKey);
+	}
+	if (Object.prototype.hasOwnProperty.call(incomingStore, WIRE_TILL_LOCKS_KEY)) {
+		providedFields.add('till_locks');
+	}
 
 	const patch: Record<string, unknown> = {};
 	for (const field of fields) {
@@ -189,7 +216,11 @@ export async function mergeServerOwnedStoreFields(
 	{ revokeDisplayOnAbsence = true }: MergeServerOwnedStoreFieldsOptions = {}
 ): Promise<Record<string, unknown>> {
 	const latest = storeDocument.getLatest() as unknown as Record<string, unknown>;
-	const patch = getServerOwnedStorePatch(latest, incomingStore);
+	const patch = {
+		...getServerOwnedStorePatch(latest, incomingStore),
+		// A store lock writes the store's value to the fields readers read (roadmap#630).
+		...getTillSettingLockPatch(latest, normalizeStorePayload(incomingStore)),
+	};
 	if (Object.keys(patch).length > 0) {
 		await storeDocument.incrementalPatch(patch as never);
 	}

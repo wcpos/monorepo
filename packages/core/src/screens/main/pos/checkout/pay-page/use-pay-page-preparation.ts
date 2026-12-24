@@ -37,6 +37,7 @@ interface PayPagePreparationInput {
  * dispatched before the URL is exposed. `paymentURL` stays undefined until `prepared` is
  * `ready` whenever preparation applies, and while a failed preparation stands (Retry, a
  * register switch and a reopened session prepare again).
+ * The prepared URL carries the register and session IDs returned by the sale commit.
  */
 export function usePayPagePreparation(input: PayPagePreparationInput) {
 	const { order, ctx, rawPaymentURL, retryToken, settledRef, logger: orderLogger } = input;
@@ -50,15 +51,27 @@ export function usePayPagePreparation(input: PayPagePreparationInput) {
 		key: string;
 		status: 'ready' | 'failed';
 		sessionRequired?: boolean;
+		registerId?: string | null;
 		sessionId?: string | null;
 	} | null>(null);
 	// Sessions require preparation even offline: a stale probe may hide a reachable
 	// pay page. Online also waits for provenance; failed preparation stays closed.
 	const prepared = preparation?.key === preparationKey ? preparation.status : null;
-	const paymentURL =
+	const gatedURL =
 		((online || sessionsOn) && prepared !== 'ready') || prepared === 'failed'
 			? undefined
 			: rawPaymentURL;
+	const stampedRegisterId = preparation?.registerId;
+	const stampedSessionId = preparation?.sessionId;
+	const paymentURL = React.useMemo(() => {
+		if (!gatedURL || prepared !== 'ready') return gatedURL;
+		const url = new URL(gatedURL);
+		if (stampedRegisterId) url.searchParams.set('wcpos_register', stampedRegisterId);
+		else url.searchParams.delete('wcpos_register');
+		if (stampedSessionId) url.searchParams.set('wcpos_session', stampedSessionId);
+		else url.searchParams.delete('wcpos_session');
+		return url.toString();
+	}, [gatedURL, prepared, stampedRegisterId, stampedSessionId]);
 
 	// Latest collaborators for the preparation effect, refreshed after every render so
 	// the effect can key on order identity rather than on revisions our own write emits.
@@ -99,7 +112,12 @@ export function usePayPagePreparation(input: PayPagePreparationInput) {
 					});
 					return;
 				}
-				setPreparation({ key: preparationKey, status: 'ready', sessionId: committed.sessionId });
+				setPreparation({
+					key: preparationKey,
+					status: 'ready',
+					registerId: committed.registerId,
+					sessionId: committed.sessionId,
+				});
 			} catch (error) {
 				if (!active) {
 					// The cashier left before the commit settled; nothing else reports this push.

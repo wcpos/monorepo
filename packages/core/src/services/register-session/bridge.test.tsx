@@ -5,10 +5,11 @@ import { act, render, waitFor } from '@testing-library/react';
 import { of, Subject } from 'rxjs';
 
 import { Toast } from '@wcpos/components/toast';
-import { sessionRestored } from '@wcpos/query/register-session';
+import { sessionAlreadyOpen, sessionRestored } from '@wcpos/query/register-session';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { RegisterSessionBridge } from './bridge';
+import { createTestT } from '../../../jest/translate';
 import { sameStore } from '../../../../query/src/register-session/cycle';
 import { drainRegisterSessionQueue } from '../../../../query/src/register-session/queue';
 import { refreshSessions } from '../../../../query/src/register-session/refresh';
@@ -21,7 +22,8 @@ let registerDoc: unknown = { sites: {} };
 let storeId: number | null = 1;
 const closure = jest.fn();
 const engine = { active: () => null };
-const site = { uuid: 'site' };
+const site = { uuid: 'site', wcpos_version: '2.1.0' };
+let mockCapabilities: string[] = [];
 const userDB = { getLocal$: () => of(null) };
 const storeDB = {
 	collections: { register_sessions: sessions, cash_movements: sessions, closures: sessions },
@@ -36,12 +38,17 @@ jest.mock('../../contexts/app-state', () => {
 		storeDB,
 		site,
 		store: { id: storeId, register_sessions: true },
-		wpCredentials: { capabilities: [] },
+		wpCredentials: { capabilities: mockCapabilities },
 	});
 	return { useStoreSession: session, useAppState: session };
 });
 const http = {};
 jest.mock('@wcpos/components/toast', () => ({ Toast: { show: jest.fn() } }));
+const mockT = jest.fn((key: string) => key);
+jest.mock('../../contexts/translations', () => ({ useT: () => mockT }));
+jest.mock('../../screens/main/hooks/use-currency-format', () => ({
+	useCurrencyFormat: () => ({ format: (value: number) => `£${value}` }),
+}));
 
 jest.mock('@wcpos/hooks/use-online-status', () => ({
 	useOnlineStatus: () => ({ status: 'online-website-available' }),
@@ -86,6 +93,7 @@ beforeEach(() => {
 	closure.mockReset().mockResolvedValue(undefined);
 	registerDoc = { sites: {} };
 	storeId = 1;
+	mockCapabilities = [];
 });
 
 const reservationFor = (store_id: number | null) => ({
@@ -314,4 +322,39 @@ it('#3753: says once that a set-aside session is active again, for this register
 	expect(Toast.show).toHaveBeenCalledWith({
 		title: 'register.session_restored',
 	});
+});
+
+it('replaces the typed float with the open session’s float for this register only', async () => {
+	mockCapabilities = ['view_woocommerce_pos_expected_cash'];
+	render(<RegisterSessionBridge />);
+	await waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
+	const event = { sessionId: 'winner', registerId: 'register', countedFloat: '100.0000' };
+	act(() => sessionAlreadyOpen.next({ ...event, registerId: 'other-register' }));
+	expect(Toast.show).not.toHaveBeenCalled();
+	mockT.mockImplementationOnce(createTestT());
+	act(() => sessionAlreadyOpen.next(event));
+	expect(mockT).toHaveBeenCalledWith('register.already_open_toast', { amount: '£100' });
+	expect(Toast.show).toHaveBeenCalledTimes(1);
+	expect(Toast.show).toHaveBeenCalledWith({
+		id: 'register-open',
+		type: 'info',
+		duration: 10_000,
+		title: 'This register was already open on another till · float £100',
+	});
+});
+
+it.each([
+	{ canView: false, countedFloat: '100.0000' },
+	{ canView: true, countedFloat: null },
+])('omits the float for %p', async ({ canView, countedFloat }) => {
+	if (canView) mockCapabilities = ['view_woocommerce_pos_expected_cash'];
+	render(<RegisterSessionBridge />);
+	await waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
+	mockT.mockImplementationOnce(createTestT());
+	act(() => sessionAlreadyOpen.next({ sessionId: 'winner', registerId: 'register', countedFloat }));
+	expect(mockT).toHaveBeenCalledWith('register.already_open_toast_no_amount');
+	expect(Toast.show).toHaveBeenCalledTimes(1);
+	expect(Toast.show).toHaveBeenCalledWith(
+		expect.objectContaining({ title: 'This register was already open on another till' })
+	);
 });
