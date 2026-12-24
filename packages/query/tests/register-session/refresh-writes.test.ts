@@ -230,6 +230,33 @@ it('prunes an expired session and its only local trace, a synced movement', asyn
 	expect(await db.cash_movements.findOne(localMovement.id).exec()).toBeNull();
 });
 
+it('recovers and prunes a refused local session served closed after expiry', async () => {
+	await db.register_sessions.insert({
+		...expired,
+		opened_at_gmt: '2026-01-01T09:00:00.000Z',
+		server_status: 'closed',
+		...synced,
+		sync_status: 'failed',
+		sync_error: 'refused',
+	});
+
+	await refresh([expired]);
+	expect(await db.register_sessions.findOne(expired.id).exec()).toBeNull();
+	expect(logger.info).toHaveBeenCalledWith('Register session pruned', expect.anything());
+});
+
+it('stores an expired session from another register', async () => {
+	await refresh([{ ...expired, register_id: 'other' }]);
+	expect(await db.register_sessions.findOne(expired.id).exec()).toMatchObject({
+		register_id: 'other',
+	});
+});
+
+it('stores an open session with an old closed_at_gmt', async () => {
+	await refresh([{ ...open, closed_at_gmt: expired.closed_at_gmt }]);
+	expect(await db.register_sessions.findOne(open.id).exec()).toMatchObject({ status: 'open' });
+});
+
 it('writes the new accounting boundary once when only as_of_gmt changes', async () => {
 	await refresh([open]);
 	writes.length = 0;
