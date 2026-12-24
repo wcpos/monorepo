@@ -13,7 +13,7 @@ import {
 } from '@wcpos/query';
 import type { QueueRow, RxdbSyncEngine } from '@wcpos/sync-engine';
 
-import { recordHandle } from './record-handle';
+import { recordHandle, recordTotal } from './record-handle';
 
 /**
  * The unresolved-conflict feed for Store health → Database.
@@ -38,8 +38,10 @@ export type UnresolvedConflict = {
 	collectionName: string;
 	recordId: string;
 	operation: 'create' | 'update' | 'delete';
-	/** Human handle for the record ("Aether Gym Pant", "#1042 · 25.00"), or null when nothing names it. */
+	/** Human handle for the record ("Aether Gym Pant", "#1042"), or null when nothing names it. */
 	label: string | null;
+	/** An order's stored total ("9.000000"), raw: the panel formats it as money. */
+	total: string | null;
 	/** ISO time the change was queued on this device. */
 	queuedAt: string | null;
 	/** 'conflicted' carries the server's 409 truth; 'needs-revision' parked without it. */
@@ -57,12 +59,14 @@ export type UnresolvedConflict = {
  * from the resident first and the queued snapshot as the last resort — a
  * parked UPDATE's payload may be partial (a lone stock tweak carries no name).
  */
+const sourcesOf = (resident: Record<string, unknown> | null, entry: QueueRow) => [
+	resident,
+	(entry.payload ?? {}) as Record<string, unknown>,
+];
+
+/** The handle without the total: this feed is read outside React, so the panel formats it. */
 function labelFor(resident: Record<string, unknown> | null, entry: QueueRow): string | null {
-	return recordHandle(
-		entry.collectionName,
-		resident,
-		(entry.payload ?? {}) as Record<string, unknown>
-	);
+	return recordHandle(entry.collectionName, sourcesOf(resident, entry), () => null);
 }
 
 function describe(rows: readonly DescribedQueueRow[]): UnresolvedConflict[] {
@@ -74,6 +78,7 @@ function describe(rows: readonly DescribedQueueRow[]): UnresolvedConflict[] {
 			recordId: entry.recordId,
 			operation: entry.operation,
 			label: labelFor(resident, entry),
+			total: entry.collectionName === 'orders' ? recordTotal(sourcesOf(resident, entry)) : null,
 			queuedAt: entry.queuedAt ?? null,
 			status: entry.status === 'needs-revision' ? 'needs-revision' : 'conflicted',
 			residentUnknown: residentRead === 'failed',
