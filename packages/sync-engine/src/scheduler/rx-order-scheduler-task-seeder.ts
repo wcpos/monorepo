@@ -1,5 +1,6 @@
 import { orderDocumentId, type RemoteId } from '@wcpos/sync-core';
 
+import { WRITE_PATH_ORDER_REPULL_PRIORITY } from './engine-scheduler-drain';
 import {
 	seedPersistedSchedulerTasks,
 	type SeedPersistedSchedulerTasksResult,
@@ -58,6 +59,7 @@ export type SeedOrderSchedulerTasksInput = {
 
 export type SeedTargetedOrderSchedulerTaskInput = {
 	wakeFailed?: boolean;
+	raisePriority?: boolean;
 	remoteIds: RemoteId[];
 	priority?: number;
 	batchSize?: number;
@@ -195,6 +197,8 @@ export async function seedTargetedOrderSchedulerTask(
 ): Promise<SeedPersistedSchedulerTasksResult> {
 	return seedTargetedLane(ORDER_TARGETED_LANE, {
 		wakeFailed: input.wakeFailed,
+		raisePriority: input.raisePriority,
+		owedPriority: WRITE_PATH_ORDER_REPULL_PRIORITY,
 		remoteIds: input.remoteIds,
 		priority: input.priority,
 		batchSize: input.batchSize,

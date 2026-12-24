@@ -20,6 +20,14 @@ let mockFeeAmount = '10';
 jest.mock('../../hooks/use-current-order-currency-format', () => ({
 	useCurrentOrderCurrencyFormat: () => ({ format: (value: number) => String(value) }),
 }));
+// AddFee gates on the user's capabilities; every flag is on so the hook never loads app-state.
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy({}, { get: () => true }),
+	}),
+}));
 jest.mock('../../hooks/use-number-format', () => ({
 	useNumberFormat: () => ({ format: (value: number) => String(value) }),
 }));

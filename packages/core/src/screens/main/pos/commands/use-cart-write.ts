@@ -2,6 +2,8 @@ import * as React from 'react';
 
 import { useBoundaryCommit } from './use-boundary-commit';
 import { settleCartWrite } from './settle-cart-write';
+import { useUnsettledSale } from './use-unsettled-stored-value';
+import { STORED_VALUE_CHECKING } from '../checkout/payments/stored-value/order-stored-value';
 import { useLocalMutation } from '../../hooks/mutations/use-local-mutation';
 import { useCartConfigReader } from '../hooks/use-cart-config';
 import { useServerOwnsMoneyReader } from '../contexts/order-money-divergence';
@@ -19,20 +21,27 @@ export function useCartWrite() {
 	const commitAtBoundary = useBoundaryCommit(localPatch);
 	const configForOrder = useCartConfigReader();
 	const serverOwnsMoney = useServerOwnsMoneyReader();
+	const unsettled = useUnsettledSale();
 	const write = React.useCallback(
 		(input: {
 			document: CurrentOrderRecord;
 			data: object;
 			queue: OrderMutationContext;
 			coupons?: CartWriteCoupons;
-		}) =>
-			settleCartWrite(input, {
-				localPatch,
-				commitAtBoundary,
-				configForOrder,
-				serverOwnsMoney,
-			}),
-		[localPatch, configForOrder, serverOwnsMoney, commitAtBoundary]
+		}) => {
+			const settle = () =>
+				settleCartWrite(input, {
+					localPatch,
+					commitAtBoundary,
+					configForOrder,
+					serverOwnsMoney,
+				});
+			const pending = unsettled(input.document);
+			return pending
+				? pending.then((locked) => (locked ? STORED_VALUE_CHECKING : settle()))
+				: settle();
+		},
+		[localPatch, configForOrder, serverOwnsMoney, commitAtBoundary, unsettled]
 	);
 	// Birth writes use the same settlement/ownership guard before inserting their resident.
 	const settleIntent = React.useCallback(

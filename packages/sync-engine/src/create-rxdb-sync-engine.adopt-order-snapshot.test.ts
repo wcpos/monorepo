@@ -32,6 +32,76 @@ function orderSnapshot(
 afterEach(createEngineHarness.disposeTrackedEngines);
 
 describe('RxdbSyncEngine.adoptOrderSnapshot', () => {
+	const address = {
+		first_name: 'Ada',
+		last_name: 'Lovelace',
+		city: 'London',
+		state: '',
+		postcode: 'SW1Y 4LB',
+		country: 'GB',
+	};
+	const shipping = {
+		...address,
+		phone: '020 7946 0000',
+		company: '',
+		address_1: "12 St James's Square",
+		address_2: '',
+	};
+	const billing = { ...shipping, email: 'ada@example.com' };
+
+	it('keeps the contact details a paid snapshot leaves out', async () => {
+		const harness = await createEngineHarness();
+		await harness.engine.adoptOrderSnapshot({ ...orderSnapshot('pos-open'), billing, shipping });
+		await harness.engine.adoptOrderSnapshot({
+			...orderSnapshot('completed'),
+			billing: { ...address, city: 'Oxford' },
+			shipping: { ...address, city: 'Oxford' },
+		});
+
+		const stored = (await harness.collection('orders').findOne(ORDER_UUID).exec())?.toJSON();
+		expect(stored).toMatchObject({
+			payload: {
+				status: 'completed',
+				billing: {
+					email: 'ada@example.com',
+					phone: '020 7946 0000',
+					address_1: "12 St James's Square",
+					city: 'Oxford',
+				},
+				shipping: { address_1: "12 St James's Square" },
+			},
+		});
+	});
+
+	it('takes a contact detail the paid snapshot does carry, even an empty one', async () => {
+		const harness = await createEngineHarness();
+		await harness.engine.adoptOrderSnapshot({ ...orderSnapshot('pos-open'), billing, shipping });
+		await harness.engine.adoptOrderSnapshot({
+			...orderSnapshot('completed'),
+			billing: { ...address, email: '', phone: '1' },
+		});
+
+		const stored = (await harness.collection('orders').findOne(ORDER_UUID).exec())?.toJSON();
+		expect(stored).toMatchObject({ payload: { billing: { email: '', phone: '1' } } });
+	});
+
+	it("does not mix one customer's details into another's", async () => {
+		const harness = await createEngineHarness();
+		await harness.engine.adoptOrderSnapshot({ ...orderSnapshot('pos-open'), billing, shipping });
+		await harness.engine.adoptOrderSnapshot({
+			...orderSnapshot('completed'),
+			billing: { ...address, first_name: 'Grace', last_name: 'Hopper' },
+		});
+
+		const stored = (await harness.collection('orders').findOne(ORDER_UUID).exec())?.toJSON();
+		expect(stored).toMatchObject({
+			payload: { billing: { first_name: 'Grace', last_name: 'Hopper' } },
+		});
+		expect(stored).not.toHaveProperty('payload.billing.email');
+		expect(stored).not.toHaveProperty('payload.billing.phone');
+		expect(stored).not.toHaveProperty('payload.billing.address_1');
+	});
+
 	it('materializes and applies a valid checkout snapshot', async () => {
 		const harness = await createEngineHarness();
 		const payload = orderSnapshot('completed');

@@ -33,6 +33,7 @@ import { describePrinterError, printerErrorText } from '../printer/describe-prin
 import { useAvailablePrinterProfiles } from '../printer/use-available-printer-profiles';
 import { createCloudEnqueueFactory } from '../../hooks/use-cloud-enqueue';
 import { useRestHttpClient } from '../../hooks/use-rest-http-client';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { logTestPrintFailure } from '../../hooks/use-print/print-failure';
 import { useActiveTemplates } from '../../receipt/hooks/use-active-templates';
 import { useStoreSession } from '../../../../contexts/app-state';
@@ -54,6 +55,9 @@ export function PrintingSettings() {
 		Partial<DiscoveredPrinter> | undefined
 	>();
 	const [testingPrinterIds, setTestingPrinterIds] = React.useState<Set<string>>(new Set());
+	// A test print opens no drawer for a registry cashier without open_woocommerce_pos_drawer (#4094).
+	const { caps, registry } = useUserCapabilities();
+	const drawerDenied = registry && !caps.canOpenDrawer;
 	const cloudHttp = useRestHttpClient();
 	const cloudEnqueueFactory = React.useMemo(
 		() => createCloudEnqueueFactory(cloudHttp),
@@ -146,7 +150,7 @@ export function PrintingSettings() {
 						printer_id: profile.cloudPrinterId,
 					});
 				} else {
-					await printerService.testPrint(profile);
+					await printerService.testPrint(profile, drawerDenied ? { openDrawer: false } : undefined);
 				}
 				// Only a lane that answers proves the paper moved; everything else was merely sent.
 				Toast.show({
@@ -175,7 +179,7 @@ export function PrintingSettings() {
 				});
 			}
 		},
-		[cloudHttp, printerService, t]
+		[cloudHttp, printerService, t, drawerDenied]
 	);
 
 	const openAddDialog = React.useCallback(() => {

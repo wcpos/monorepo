@@ -20,12 +20,17 @@ import { MoneyOwnerHintBridge } from '@wcpos/core/screens/main/components/money-
 import { UnsentChangesBridge } from '@wcpos/core/screens/main/components/unsent-changes-bridge';
 import { VariationParentBridge } from '@wcpos/core/screens/main/components/variation-parent-bridge';
 import { RegisterSessionBridge } from '@wcpos/core/services/register-session/bridge';
+import { PermissionsRefreshBridge } from '@wcpos/core/services/permissions-refresh/bridge';
+import { CapabilityResetBridge } from '@wcpos/core/services/permissions-refresh/capability-reset-bridge';
+import { TillLockBridge } from '@wcpos/core/services/till-lock/till-lock-bridge';
 import { ReceiptEmailQueueBridge } from '@wcpos/core/screens/main/receipt/email-queue/bridge';
 import { ExtraDataProvider } from '@wcpos/core/screens/main/contexts/extra-data';
 import { UISettingsProvider } from '@wcpos/core/screens/main/contexts/ui-settings';
+import { WithheldFieldsProvider } from '@wcpos/core/screens/main/contexts/withheld-fields-provider';
 import { SaleCompletionBridge } from '@wcpos/core/screens/main/pos/checkout/completion-journal-bridge';
 import { NewCustomerLinkBridge } from '@wcpos/core/screens/main/pos/cart/new-customer-link-bridge';
 import { TaxLocationLockedBridge } from '@wcpos/core/screens/main/orders/tax-location-locked-bridge';
+import { PermissionRefusedBridge } from '@wcpos/core/screens/main/orders/permission-refused-bridge';
 import { TerminalPaymentsBridge } from '@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge';
 import { ScanHubProvider } from '@wcpos/core/screens/main/hooks/barcodes/scan-hub-context';
 import { useStoreCalculatedCouponTypes } from '@wcpos/core/screens/main/hooks/use-coupon-types';
@@ -222,6 +227,13 @@ function AppStack() {
 			    whether or not the receipt modal is still open. */}
 				<ReceiptEmailQueueBridge />
 				<RegisterSessionBridge />
+				<PermissionsRefreshBridge />
+				<CapabilityResetBridge
+					key={`${wpApiUrl}:${storeID}:${cashierID}`}
+					storeId={storeID}
+					cashierId={cashierID}
+				/>
+				<TillLockBridge />
 				{/* Terminal payment legs poll from here, not from the checkout screen, so
 				    a tab chip can say "Waiting for terminal" while another order is on
 				    screen and a finished leg reaches its receipt unattended (#154). */}
@@ -235,6 +247,8 @@ function AppStack() {
 				{/* A queued address change can reach the store after a refund. Drop the refused
 				    write and take the store's order even if the cashier has left the cart. */}
 				<TaxLocationLockedBridge />
+				{/* A 200 order push can carry the store's refused list (roadmap#627 B). */}
+				<PermissionRefusedBridge />
 				{/* A variable product's price range is recomputed from its children on
 				    every read, so an acknowledged variation write leaves the parent's row
 				    stale with nothing to pull it (#1495). Here, not on the Products
@@ -247,47 +261,50 @@ function AppStack() {
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
 				<UISettingsProvider>
-					<CompatGate site={site}>
-						<UpdateRequiredGate site={wpApiUrl}>
-							<ScanHubProvider>
-								<View
-									className="bg-background flex-1"
-									onStartShouldSetResponderCapture={captureUserActivity}
-								>
-									<Stack
-										screenOptions={{
-											headerShown: false,
-											contentStyle: { backgroundColor: screenBackgroundColor },
-										}}
+					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
+					<WithheldFieldsProvider>
+						<CompatGate site={site}>
+							<UpdateRequiredGate site={wpApiUrl}>
+								<ScanHubProvider>
+									<View
+										className="bg-background flex-1"
+										onStartShouldSetResponderCapture={captureUserActivity}
 									>
-										<Stack.Screen name="(drawer)" />
-										<Stack.Screen
-											name="(modals)/tax-rates"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
+										<Stack
+											screenOptions={{
+												headerShown: false,
+												contentStyle: { backgroundColor: screenBackgroundColor },
 											}}
-										/>
-										<Stack.Screen
-											name="(modals)/filter-bar"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
-											}}
-										/>
-									</Stack>
-									{/**
-									 * We need to have a PortalHost inside the UISettingsProvider
-									 */}
-									<ErrorBoundary>
-										<PortalHost />
-									</ErrorBoundary>
-								</View>
-							</ScanHubProvider>
-						</UpdateRequiredGate>
-					</CompatGate>
+										>
+											<Stack.Screen name="(drawer)" />
+											<Stack.Screen
+												name="(modals)/tax-rates"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+											<Stack.Screen
+												name="(modals)/filter-bar"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+										</Stack>
+										{/**
+										 * We need to have a PortalHost inside the UISettingsProvider
+										 */}
+										<ErrorBoundary>
+											<PortalHost />
+										</ErrorBoundary>
+									</View>
+								</ScanHubProvider>
+							</UpdateRequiredGate>
+						</CompatGate>
+					</WithheldFieldsProvider>
 				</UISettingsProvider>
 			</ExtraDataProvider>
 		</QueryProvider>

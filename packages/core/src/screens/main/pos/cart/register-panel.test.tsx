@@ -11,9 +11,12 @@ import {
 } from '@testing-library/react';
 import { of } from 'rxjs';
 
+import { ClosureReleaseError, type ReleaseItem } from '@wcpos/query/register-session';
 import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
 
 import { RegisterPanel } from './register-panel';
+
+import type { ReleaseClosureDialog } from './release-closure-dialog';
 
 // The panel is the till's: it sits under the till's `pos` host unless a test names another.
 const render = (ui: React.ReactElement) =>
@@ -64,6 +67,26 @@ jest.mock('../../../../services/register/use-register-binding', () => ({
 }));
 let mockOverdue = false;
 let mockCanManageCash = true;
+const mockReadRelease = jest.fn();
+const mockRelease = jest.fn(async () => undefined);
+let mockReleaseProps: React.ComponentProps<typeof ReleaseClosureDialog>;
+jest.mock('./release-closure-dialog', () => ({
+	ReleaseClosureDialog: (props: typeof mockReleaseProps) => {
+		mockReleaseProps = props;
+		return (
+			<button
+				data-testid="release-dialog"
+				onClick={() => props.releaseClosure(props.id, props.items).finally(props.onClose)}
+			/>
+		);
+	},
+}));
+let mockReleasable: { session_id: string; number: number } | null;
+let mockCanOpenDrawer = true;
+let mockOpenOnMovement = false;
+jest.mock('../../contexts/ui-settings', () => ({
+	useUISettings: () => ({ uiSettings: { openDrawerOnMovement: mockOpenOnMovement } }),
+}));
 let mockRefusedClose = false;
 let mockUnreachable = false;
 const mockSetAside = jest.fn(async () => undefined);
@@ -116,13 +139,26 @@ const startCounting = jest.fn(async () => undefined);
 const print = jest.fn(async () => undefined);
 const openDrawer = jest.fn(async () => undefined);
 const showToast = jest.fn();
+const mockRefusedOrderIds = new Set<string>();
+jest.mock('../../../../services/register-session/use-refused-order-ids', () => ({
+	useRefusedOrderIds: () => mockRefusedOrderIds,
+}));
+const mockUnansweredOrderIds = new Map<string, 'unanswered' | 'refused'>();
+jest.mock('../../../../services/register-session/use-unanswered-order-ids', () => ({
+	useUnansweredOrderIds: () => mockUnansweredOrderIds,
+}));
 jest.mock('../../../../services/register-session/use-register-session', () => ({
 	useRegisterSession: () => ({
 		blind,
+		// As the hook does: the closure pane follows Reports, not expected cash.
+		reportsDenied: !capabilities?.includes('view_woocommerce_pos_reports'),
 		countingHere: mockCountingHere,
 		refusedClose: mockRefusedClose,
 		sessionUnreachable: mockUnreachable,
 		canManageCash: mockCanManageCash,
+		canManageClosures: capabilities?.includes('manage_woocommerce_pos_closures'),
+		releasableClosure: mockReleasable,
+		canOpenDrawer: mockCanOpenDrawer,
 		allowed: jest
 			.requireActual('../../../../services/register-session/register-state')
 			.deriveRegisterAllowed({
@@ -146,6 +182,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		movements,
 		refusedMovements,
 		refusedCash: [],
+		heldClosureOrderIds: mockHasClosure && syncStatus === 'pending' ? ['a', 'b'] : [],
 		lastClosure: mockHasClosure
 			? {
 					id: 'c',
@@ -166,6 +203,8 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 				}
 			: null,
 		actions: {
+			readClosureRelease: mockReadRelease,
+			releaseClosure: mockRelease,
 			voidMovement,
 			recordMovement,
 			retryMovement,
@@ -202,8 +241,11 @@ jest.mock('observable-hooks', () => ({
 	useObservableSuspense: () => [{ id: 7, display_name: 'Alex' }],
 }));
 jest.mock('../../../../contexts/translations', () => ({
-	useT: () => (key: string, values?: Record<string, unknown>) =>
-		`${key}${values ? ` ${Object.values(values).join(' ')}` : ''}`,
+	useT: () =>
+		mockOpenOnMovement
+			? jest.requireActual('../../../../../jest/translate').createTestT()
+			: (key: string, values?: Record<string, unknown>) =>
+					`${key}${values ? ` ${Object.values(values).join(' ')}` : ''}`,
 }));
 jest.mock('../../hooks/use-currency-format', () => ({
 	useCurrencyFormat: () => ({ currencySymbol: '£', format: (v: number) => `£${v.toFixed(2)}` }),
@@ -456,6 +498,8 @@ beforeEach(() => {
 	mockRefusedClose = false;
 	mockUnreachable = false;
 	mockCanManageCash = true;
+	mockCanOpenDrawer = true;
+	mockOpenOnMovement = false;
 	currentFiguresPending = false;
 	blind = false;
 	expected = { cash: '155', card: '30' };
@@ -472,6 +516,9 @@ beforeEach(() => {
 	syncedRowsAt = null;
 	serverNumber = null;
 	syncStatus = 'pending';
+	mockRefusedOrderIds.clear();
+	mockUnansweredOrderIds.clear();
+	mockReleasable = null;
 	jest.clearAllMocks();
 });
 it('lists a non-cash tender only while it holds money; cash is the derivation, not a tender', () => {
@@ -584,6 +631,34 @@ it('records paid out and Undo inserts a void', async () => {
 	fireEvent.click(screen.getByTestId('toast-undo'));
 	await waitFor(() => expect(voidMovement).toHaveBeenCalledWith('movement'));
 });
+async function payInWithDrawer() {
+	mockOpenOnMovement = true;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	fireEvent.click(screen.getByTestId('register-panel-paid-in'));
+	fireEvent.change(screen.getByTestId('movement-amount'), { target: { value: '10' } });
+	fireEvent.change(screen.getByTestId('movement-reason'), { target: { value: 'Change' } });
+	await act(async () => {
+		fireEvent.click(screen.getByTestId('movement-confirm'));
+	});
+}
+it('a movement whose drawer opened says so in the toast', async () => {
+	await payInWithDrawer();
+	expect(showToast.mock.calls[0][0].title).toBe('Paid in £10.00 · drawer opened');
+	render(showToast.mock.calls[0][0].action);
+	fireEvent.click(screen.getByTestId('toast-undo'));
+	expect(voidMovement).toHaveBeenCalledWith('movement');
+});
+it('a movement whose drawer did not open shows a warning with Open drawer and Undo', async () => {
+	openDrawer.mockRejectedValueOnce(new Error('jammed'));
+	await payInWithDrawer();
+	const notice = screen.getByTestId('register-panel-drawer-failed');
+	expect(notice.textContent).toContain('Paid in £10.00 · the drawer did not open');
+	expect(showToast).not.toHaveBeenCalled();
+	expect(within(notice).getByText('Undo')).toBeTruthy();
+	fireEvent.click(within(notice).getByText('Open drawer'));
+	expect(openDrawer).toHaveBeenCalledTimes(2);
+	await waitFor(() => expect(screen.queryByTestId('register-panel-drawer-failed')).toBeNull());
+});
 // Paul's decision 1A (payout-over-drawer): warn, then ask once more; nothing is refused.
 describe('a paid out larger than the drawer', () => {
 	const move = (opener: 'paid-out' | 'paid-in', value: string) => {
@@ -666,6 +741,28 @@ describe('a paid out larger than the drawer', () => {
 		await recordsOnce('paid_in', '20');
 	});
 });
+const movementButtons = () =>
+	['paid-in', 'paid-out', 'no-sale'].filter((type) =>
+		screen.queryByTestId(`register-panel-${type}`)
+	);
+
+it('without open_woocommerce_pos_drawer there is no No sale; Paid in and Paid out stay', () => {
+	mockCanOpenDrawer = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out']);
+});
+
+it('with the drawer but without manage cash, only No sale shows', () => {
+	mockCanManageCash = false;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['no-sale']);
+});
+
+it('with the drawer and manage cash, all three movements show', () => {
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(movementButtons()).toEqual(['paid-in', 'paid-out', 'no-sale']);
+});
+
 it('no sale hides amount and opens the resolved drawer', async () => {
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
 	fireEvent.click(screen.getByTestId('register-panel-no-sale'));
@@ -924,6 +1021,168 @@ it('coalesces same-tick movement taps before React renders saving state', () => 
 	expect(recordMovement).toHaveBeenCalledTimes(1);
 });
 
+it('P1: a refused sale explains the wait alongside the Unsynced badge', () => {
+	mockRefusedOrderIds.add('b');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const closure = within(screen.getByTestId('register-panel-last-closure'));
+	expect(closure.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_sale'
+	);
+	expect(closure.getByTestId('register-panel-closure-result').textContent).toBe(
+		'register.unsynced'
+	);
+});
+
+it('P2: a pending closure without a refused order has no waiting line', () => {
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P3: an unrelated refused order does not explain the wait', () => {
+	mockRefusedOrderIds.add('other');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P4: a blind cashier sees the waiting line and no money', () => {
+	blind = true;
+	mockRefusedOrderIds.add('a');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_sale'
+	);
+	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
+});
+
+it.each([
+	{ manager: false, sale: false, held: true, offer: false },
+	{ manager: true, sale: true, held: true, offer: false },
+	{ manager: true, sale: false, held: false, offer: false },
+	{ manager: true, sale: false, held: true, offer: true },
+])(
+	'release offer for manager=$manager, sale=$sale, held=$held',
+	({ manager, sale, held, offer }) => {
+		if (manager) capabilities?.push('manage_woocommerce_pos_closures');
+		if (sale) mockRefusedOrderIds.add('b');
+		if (held) mockReleasable = { session_id: 'earlier', number: 7 };
+		mockUnansweredOrderIds.set('a', 'unanswered');
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		expect(!!screen.queryByTestId('register-panel-release-closure')).toBe(offer);
+	}
+);
+
+it('asks about the earlier closure and shows a failed read in the panel', async () => {
+	capabilities?.push('manage_woocommerce_pos_closures');
+	mockOpenOnMovement = true;
+	mockReleasable = { session_id: 'earlier', number: 7 };
+	mockUnansweredOrderIds.set('a', 'refused');
+	mockReadRelease.mockRejectedValueOnce(new ClosureReleaseError('no_answer'));
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'The store refused a payment. This sends once the order is updated from the store, or a manager can release it.'
+	);
+	const button = screen.getByTestId('register-panel-release-closure');
+	expect(button.textContent).toBe('Release closure 7');
+	fireEvent.click(button);
+	expect(mockReadRelease).toHaveBeenCalledWith('earlier');
+	await screen.findByText('The store did not answer, so nothing was released. Try again.');
+});
+
+describe('releasing a held closure', () => {
+	const items: ReleaseItem[] = [
+		{
+			command_id: 'cash',
+			payment_id: 'cash',
+			kind: 'payment',
+			order_uuid: 'a',
+			order_number: 'N',
+			amount: '1.09',
+			currency: 'USD',
+			counted: false,
+		},
+	];
+
+	beforeEach(() => {
+		capabilities?.push('manage_woocommerce_pos_closures');
+		mockOpenOnMovement = true;
+		mockReleasable = { session_id: 'earlier', number: 7 };
+		mockUnansweredOrderIds.set('a', 'refused');
+		mockReadRelease.mockResolvedValueOnce(items);
+	});
+
+	it('a manager releases the earlier closure with the items the store check gave', async () => {
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('register-panel-release-closure'));
+		const dialog = await screen.findByTestId('release-dialog');
+		expect(mockReadRelease).toHaveBeenCalledWith('earlier');
+		expect(mockReleaseProps).toMatchObject({ id: 'earlier', n: 7, items });
+		expect(mockRelease).not.toHaveBeenCalled();
+		fireEvent.click(dialog);
+		await waitFor(() => expect(screen.queryByTestId('release-dialog')).toBeNull());
+		expect(mockRelease).toHaveBeenCalledTimes(1);
+		expect(mockRelease).toHaveBeenCalledWith('earlier', items);
+	});
+
+	it.each([
+		{
+			code: 'changed',
+			message: 'The payment changed, so nothing was released. Check the closure again.',
+		},
+		{
+			code: 'busy',
+			message: 'The till is asking the store about this payment now. Try again in a minute.',
+		},
+	] as const)('closes the dialog and shows the $code error', async ({ code, message }) => {
+		mockRelease.mockRejectedValueOnce(new ClosureReleaseError(code));
+		render(<RegisterPanel open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('register-panel-release-closure'));
+		fireEvent.click(await screen.findByTestId('release-dialog'));
+		await waitFor(() => expect(screen.queryByTestId('release-dialog')).toBeNull());
+		await screen.findByText(message);
+	});
+});
+
+it('P5: an unanswered payment on a held closure explains the wait', () => {
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_payment'
+	);
+});
+
+it('P6: a refused sale takes the only waiting line ahead of an unanswered payment', () => {
+	mockRefusedOrderIds.add('b');
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	mockUnansweredOrderIds.set('b', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const lines = screen.getAllByTestId('register-panel-closure-waiting');
+	expect(lines).toHaveLength(1);
+	expect(lines[0].textContent).toBe('register.closure_waits_for_sale');
+});
+
+it('P7: an unanswered payment on another order shows no waiting line', () => {
+	mockUnansweredOrderIds.set('other', 'unanswered');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.queryByTestId('register-panel-closure-waiting')).toBeNull();
+});
+
+it('P8: a refused payment shows only the refusal line', () => {
+	mockUnansweredOrderIds.set('a', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_refused_payment'
+	);
+});
+
+it('P9: a refused payment takes precedence over an unanswered payment', () => {
+	mockUnansweredOrderIds.set('a', 'unanswered');
+	mockUnansweredOrderIds.set('b', 'refused');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_refused_payment'
+	);
+});
+
 it('shows the dead-lettered closure movement error', () => {
 	syncStatus = 'failed';
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
@@ -966,28 +1225,38 @@ it('#3753: an open session the store answered 404 for offers Set aside and no Re
 	expect(mockSetAside).toHaveBeenCalledTimes(1);
 });
 
-// Revert: leave the disabled closure control unexplained for blind cashiers.
-it('explains the closure restriction only while blind counting is enabled', () => {
-	blind = true;
-	capabilities = [];
-	const view = render(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		true
-	);
-	expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
-		'register.closure_blind_restricted'
-	);
-	blind = false;
-	capabilities = ['view_woocommerce_pos_reports'];
-	view.rerender(<RegisterPanel open onOpenChange={jest.fn()} />);
-	expect(screen.queryByTestId('register-panel-closure-restricted')).toBeNull();
-	expect((screen.getByTestId('register-panel-open-closure') as HTMLButtonElement).disabled).toBe(
-		false
-	);
+// Revert: leave the disabled closure control unexplained, hold it on expected cash, or blame
+// blind counting for a cashier who is not blind.
+it.each([
+	['expected cash without Reports', false, [], true, 'register.closure_reports_restricted'],
+	[
+		'Reports without expected cash (blind)',
+		true,
+		['view_woocommerce_pos_reports'],
+		false,
+		'register.closure_blind_restricted',
+	],
+	[
+		'neither Reports nor expected cash (blind)',
+		true,
+		[],
+		true,
+		'register.closure_blind_restricted',
+	],
+	['both', false, ['view_woocommerce_pos_reports'], false, null],
+])('the closure row follows Reports, not expected cash: %s', (_, isBlind, value, denied, text) => {
+	blind = isBlind;
+	capabilities = value;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const row = screen.getByTestId('register-panel-open-closure') as HTMLButtonElement;
+	expect(row.disabled).toBe(denied);
+	const note = screen.queryByTestId('register-panel-closure-restricted');
+	if (text) expect(note?.textContent).toBe(text);
+	else expect(note).toBeNull();
 });
 
-it.each([[undefined], [[]], [['view_woocommerce_pos_reports']]])(
-	'a blind closure row never opens the amount-bearing pane (%j)',
+it.each([[undefined], [[]]])(
+	'a closure row without Reports never opens the amount-bearing pane (%j)',
 	(value) => {
 		const previousBlind = blind,
 			previousCapabilities = capabilities;
@@ -1281,7 +1550,10 @@ it('a blind cashier gets no money even in a short closure badge', () => {
 		blind = true;
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
-		expect(screen.getByTestId('register-panel-closure-restricted')).toBeTruthy();
+		// Reports is held here, so the row opens, but the blind note still shows.
+		expect(screen.getByTestId('register-panel-closure-restricted').textContent).toBe(
+			'register.closure_blind_restricted'
+		);
 	} finally {
 		mockClosureOverrides = previous;
 		blind = previousBlind;
@@ -1708,14 +1980,16 @@ describe('without the cash permission', () => {
 	beforeEach(() => {
 		mockCanManageCash = false;
 	});
-	it('shows the sentence once and offers no close, movement or void', () => {
+	it('shows the sentence once and offers no close or movement; No sale stays with the drawer', () => {
 		render(<RegisterPanel open onOpenChange={jest.fn()} />);
 		const notices = screen.getAllByTestId('register-panel-no-cash-permission');
 		expect(notices).toHaveLength(1);
 		expect(notices[0].textContent).toContain('register.no_cash_permission');
 		expect(notices[0].getAttribute('data-docs')).toMatch(/REGISTER231$/);
-		for (const id of ['close-register', 'paid-in', 'paid-out', 'no-sale'])
+		for (const id of ['close-register', 'paid-in', 'paid-out'])
 			expect(screen.queryByTestId(`register-panel-${id}`)).toBeNull();
+		// No sale follows the drawer permission, which this suite still holds (627A D2).
+		expect(screen.getByTestId('register-panel-no-sale')).toBeTruthy();
 		expect(screen.getByTestId('movement-row-old')).toBeTruthy();
 		expect(screen.queryByTestId('movement-void-old')).toBeNull();
 	});

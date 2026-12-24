@@ -48,6 +48,7 @@ export const useUILabel = () => {
 					openOrdersPosition: t('pos_cart.open_orders_position'),
 					autoShowReceipt: t('common.automatically_show_receipt_after_checkout'),
 					autoPrintReceipt: t('common.automatically_print_receipt_after_checkout'),
+					openDrawerOnMovement: t('pos_cart.open_drawer_on_movement'),
 					quickDiscounts: t('common.quick_discounts'),
 					quantity: t('pos_cart.qty_abbrev'),
 					image: t('common.image'),

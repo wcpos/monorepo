@@ -173,6 +173,8 @@ type EngineRequirementCommon = {
 	/** Orders only, with `forceRefresh`: adopt the fetched documents even under an equal stamp
 	 * (ADR 0040 §1.3's corrective refresh). */
 	readopt?: boolean;
+	/** Run only the tasks this walk seeded so a fetch the caller gave up on cannot use up its wait. */
+	ownTasksOnly?: boolean;
 };
 
 export type RefundBrowseDimensions = {
@@ -1464,7 +1466,7 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 							// its own seeds, at any priority, and write-path repulls (>= 1000).
 							() =>
 								drainScheduler(
-									item.requirement.readopt
+									item.requirement.readopt || item.requirement.ownTasksOnly
 										? { nowMs, targetedOrders: 'exclude', keepTaskIds: seedResult.taskIds }
 										: { nowMs, targetedOrders: undefined }
 								)

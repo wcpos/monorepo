@@ -1,6 +1,10 @@
-import { readLedger } from '@wcpos/order-math';
-import { POS_META_KEYS } from '@wcpos/sync-core';
+import { readCompletions, readLedger, toMinor } from '@wcpos/order-math';
+import { isClosedOrderStatus, POS_META_KEYS } from '@wcpos/sync-core';
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
+
+import { afterBaseline } from './baseline';
+
+import type { ClosureOrder } from './session-store';
 
 type SessionRef = {
 	id: string;
@@ -9,6 +13,48 @@ type SessionRef = {
 	sync_error?: string | null;
 };
 type ClosureRef = { id: string; sync_status: string };
+
+export type ClosureIncomplete = {
+	// Waiting reasons (sale and payment) never count a try and are never final.
+	reason: 'no_answer' | 'missing' | 'sale' | 'payment';
+	order_ids: number[];
+	refund_ids: number[];
+	ledger_row_ids: string[];
+	/** Tries made to complete it since the close. */
+	tries: number;
+	/** ISO time of the next try; null is due at once. */
+	next_try_at: string | null;
+	/** Out of tries: sent as it stands, and it keeps this mark. */
+	final: boolean;
+};
+
+/** The closure's mark, or null when its figures are complete. */
+export const closureIncomplete = (
+	closure: { breakdowns?: Record<string, unknown> } | null | undefined
+): ClosureIncomplete | null =>
+	(closure?.breakdowns?.incomplete as ClosureIncomplete | undefined) ?? null;
+
+export type ReleasedPayment = {
+	command_id: string;
+	kind: 'payment' | 'change';
+	payment_id: string | null;
+	order_uuid: string;
+	order_number: string;
+	amount: string | null;
+	currency: string;
+	counted: boolean;
+	released_by: number;
+	released_by_name: string;
+	released_at: string;
+};
+
+export const closureReleased = (row: Parameters<typeof closureIncomplete>[0]): ReleasedPayment[] =>
+	(row?.breakdowns?.released as ReleasedPayment[] | undefined) ?? [];
+
+/** An unsent closure still waiting for records. */
+export const closureHeld = (
+	closure: { sync_status: string; breakdowns?: Record<string, unknown> } | null | undefined
+): boolean => closure?.sync_status === 'pending' && closureIncomplete(closure)?.final === false;
 
 /** A closure the store has not taken: neither accepted (`synced`) nor already on file there. */
 export const unaccepted = (closure: { sync_status: string } | null | undefined) =>
@@ -68,7 +114,7 @@ export function currentSession<T extends SessionRef>(
 	);
 }
 
-/** An order the session sold or took money on: stamped with it, or holding a ledger row of it. */
+/** A session order carries the session stamp or a ledger row from the session. */
 export function isSessionOrder(
 	order: { payload: { meta_data?: Parameters<typeof readLedger>[0] } },
 	sessionId: string
@@ -79,6 +125,55 @@ export function isSessionOrder(
 				key === POS_META_KEYS.session && value === sessionId
 		) || readLedger(order.payload.meta_data).some((row) => row.session_id === sessionId)
 	);
+}
+
+/** Include session orders and sales last completed here without a subsequent reopening. */
+export function isSessionSale(order: Parameters<typeof isSessionOrder>[0], sessionId: string) {
+	if (isSessionOrder(order, sessionId)) return true;
+	const history = readCompletions(order.payload.meta_data);
+	const last = history[history.length - 1];
+	return last?.session === sessionId && !last.reopened_at_gmt;
+}
+
+const WOO_PAID_STATUSES = ['processing', 'completed'];
+
+/** A held or custom status alone cannot prove payment. Captures covering the total can. */
+const completed = ({ date_paid_gmt, status, total, meta_data }: ClosureOrder['payload']) => {
+	if (date_paid_gmt || WOO_PAID_STATUSES.includes(status ?? '')) return true;
+	if (!isClosedOrderStatus(status) && status !== 'trash') return false;
+	const due = toMinor(total, 4);
+	const captured = readLedger(meta_data)
+		.filter((row) => row.status === 'captured')
+		.reduce((sum, row) => sum + toMinor(row.amount, 4), 0);
+	return due > 0 && captured >= due;
+};
+
+/** Count each completion here, or one sale here for the last captured payment without history. */
+export function saleCount(payload: ClosureOrder['payload'], sessionId: string): number {
+	const history = readCompletions(payload.meta_data);
+	if (history.length) return history.filter((c) => c.session === sessionId).length;
+	return saleSession(payload) === sessionId ? 1 : 0;
+}
+
+/** The last completion that names a session. One without a session takes the sale from nobody. */
+export const lastNamedCompletion = (history: ReturnType<typeof readCompletions>) =>
+	history.findLast(
+		(entry): entry is typeof entry & { session: string } => typeof entry.session === 'string'
+	);
+
+/** Sale facts follow the last completion that names a session or, without history, the last captured payment. */
+export function saleSession(payload: ClosureOrder['payload']): string | null {
+	const history = readCompletions(payload.meta_data);
+	if (history.length) return lastNamedCompletion(history)?.session ?? null;
+	if (!completed(payload)) return null;
+	const captured = readLedger(payload.meta_data).filter(
+		(row) => row.status === 'captured' && row.entry !== 'tender_correction'
+	);
+	if (!captured.length) return null;
+	const latest = captured.reduce((last, row) =>
+		afterBaseline(last.created_at_gmt, row.created_at_gmt) ? last : row
+	);
+	return latest.session_id ?? null;
 }
 
 /** A movement still in the drawer: not a reversal row, and no reversal names it. */

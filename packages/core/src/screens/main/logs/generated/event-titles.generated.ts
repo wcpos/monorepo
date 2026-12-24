@@ -258,6 +258,8 @@ export function translateEventTitle(t: TranslateEvent, type: SyncEventType): str
 			return t('health.logs.event.register_approval_refused');
 		case 'register.bound':
 			return t('health.logs.event.register_bound');
+		case 'register.closure-released':
+			return t('health.logs.event.register_closure_released');
 		case 'register.counting-abandoned':
 			return t('health.logs.event.register_counting_abandoned');
 		case 'register.counting-started':
@@ -443,6 +445,8 @@ export function translateEventDescription(
 			return t('health.logs.event_description.register_approval_refused');
 		case 'register.bound':
 			return t('health.logs.event_description.register_bound');
+		case 'register.closure-released':
+			return t('health.logs.event_description.register_closure_released');
 		case 'register.counting-abandoned':
 			return t('health.logs.event_description.register_counting_abandoned');
 		case 'register.counting-started':

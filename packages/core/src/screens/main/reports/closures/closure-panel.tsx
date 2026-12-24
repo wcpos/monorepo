@@ -23,6 +23,7 @@ import {
 	formatClosureDate,
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
+import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import {
 	type Correction,
 	deriveSettled,
@@ -59,6 +60,7 @@ export function useClosureView(
 		isReprint,
 		getLocalClosure,
 		document: `closure:${row.server_closure_id ?? row.id}`,
+		documentLine: incompleteLine(row, t, context.formatMoney),
 		documentReady: row.sync_status === 'synced' || row.sync_status === 'superseded',
 		templateType: 'closure',
 		storeId: row.store_id ?? 0,
@@ -90,7 +92,10 @@ export function useClosureView(
 		corrections?: Correction[];
 	};
 	const corrections = recorded.corrections ?? [];
-	const { settled, touched } = deriveSettled(recorded, corrections);
+	const { settled, touched } = deriveSettled(
+		{ ...recorded, breakdowns: row.breakdowns },
+		corrections
+	);
 	const synced = ['synced', 'superseded'].includes(row.sync_status);
 	// The count this pane's last print reached. A local row updates live and overtakes it; a
 	// server-listed row never does; the greater of the two is right either way (Codex, #3036).

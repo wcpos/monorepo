@@ -8,6 +8,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { ProductGrid } from './product-grid';
+import { COST_FIELD, WithheldFieldsContext } from '../../../contexts/withheld-fields';
 
 let mockResult: { hits: object[]; count: number };
 let mockTotal: number | null = null;
@@ -66,7 +67,7 @@ jest.mock('../../../../../query', () => ({
 jest.mock('../../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 jest.mock('../../../contexts/ui-settings', () => ({
 	useUISettings: () => ({
-		uiSettings: { gridColumns$: 3, gridFields$: {} },
+		uiSettings: { gridColumns$: 3, gridFields$: { cost_of_goods_sold: true } },
 	}),
 }));
 jest.mock('@wcpos/components/virtualized-list', () => ({
@@ -190,15 +191,22 @@ jest.mock('../deal-stack', () => ({
 jest.mock('./product-tile', () => ({
 	ProductTile: ({
 		record,
+		gridFields,
 		onDrill,
 	}: {
-		record: { uuid: string; payload: { type: string } };
+		record: {
+			uuid: string;
+			payload: { type: string; cost_of_goods_sold?: { total_value: number } };
+		};
+		gridFields: { cost_of_goods_sold?: boolean };
 		onDrill?: (record: unknown) => void;
 	}) => (
 		<button
 			data-testid={record.payload.type === 'variable' ? 'drill-tile' : 'default-tile'}
 			onClick={() => onDrill?.(record)}
-		/>
+		>
+			{gridFields.cost_of_goods_sold && record.payload.cost_of_goods_sold?.total_value}
+		</button>
 	),
 }));
 
@@ -243,6 +251,28 @@ describe('ProductGrid on the handle snapshot', () => {
 			handle,
 			actions: { extendLimit: jest.fn() },
 		}) as unknown as React.ComponentProps<typeof ProductGrid>;
+
+	it('a withheld cost is not on the tile even when the tile field is on', () => {
+		mockResult = {
+			count: 1,
+			hits: [
+				{
+					record: {
+						uuid: 'p1',
+						payload: { type: 'simple', cost_of_goods_sold: { total_value: 25 } },
+					},
+				},
+			],
+		};
+		const { rerender } = render(<ProductGrid {...props()} />);
+		expect(screen.getByTestId('default-tile').textContent).toBe('25');
+		rerender(
+			<WithheldFieldsContext.Provider value={new Set([COST_FIELD])}>
+				<ProductGrid {...props()} />
+			</WithheldFieldsContext.Provider>
+		);
+		expect(screen.getByTestId('default-tile').textContent).toBe('');
+	});
 
 	it('suspends until the handle answers, then draws the rows — never the empty state between', () => {
 		mockReady = false;

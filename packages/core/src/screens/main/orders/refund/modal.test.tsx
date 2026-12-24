@@ -35,3 +35,29 @@ describe('RefundOrderModal title', () => {
 		expect(screen.getByText('orders.refund_order:42')).toBeTruthy();
 	});
 });
+
+const allCaps = (value: boolean) => ({ canRefundSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
+
+describe('action permissions (roadmap#627)', () => {
+	afterEach(() => {
+		mockCaps = allCaps(true);
+	});
+
+	it('without refund_woocommerce_pos_sales the refund route renders no refund form', () => {
+		mockPayload = { id: 42, number: '1001' };
+		mockCaps = { ...allCaps(true), canRefundSales: false };
+		render(<RefundOrderModal resource={{} as never} />);
+		expect(screen.queryByTestId('refund-form')).toBeNull();
+		expect(screen.getByText('common.no_order_found:')).toBeTruthy();
+	});
+
+	it('with refund_woocommerce_pos_sales the refund route renders its form', () => {
+		mockPayload = { id: 42, number: '1001' };
+		render(<RefundOrderModal resource={{} as never} />);
+		expect(screen.getByTestId('refund-form')).toBeTruthy();
+	});
+});

@@ -30,6 +30,7 @@ import { FormErrors } from '../../components/form-errors';
 import { CategoryTreeLoader } from '../../components/product/category-select';
 import { TaxSelect } from '../../components/tax-select';
 import { useFieldPresence } from '../../components/use-field-presence';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { taxClassToWire } from '../../hooks/tax-class';
 import { useAddProduct } from '../hooks/use-add-product';
 
@@ -62,6 +63,7 @@ type Offered = (typeof OFFERED)[number]['name'];
  */
 export function AddMiscProduct() {
 	const t = useT();
+	const { caps } = useUserCapabilities();
 	const { addProduct } = useAddProduct();
 	const { close: closeDialog } = useDialog();
 	const [categoryOptions, setCategoryOptions] = React.useState<HierarchicalOption[]>([]);
@@ -85,6 +87,8 @@ export function AddMiscProduct() {
 
 	const handleAdd = React.useCallback(
 		async (data: FormValues) => {
+			// A stale render never adds a line the cashier may not add.
+			if (!caps.canAddCustomLines) return;
 			const { name, price, sku, tax_status, tax_class, virtual, downloadable, categories } = data;
 			await addProduct({
 				id: MISC_PRODUCT_ID,
@@ -103,7 +107,7 @@ export function AddMiscProduct() {
 			});
 			closeDialog();
 		},
-		[addProduct, closeDialog, t]
+		[addProduct, caps.canAddCustomLines, closeDialog, t]
 	);
 
 	const onAdd = form.handleSubmit(handleAdd);
@@ -173,6 +177,9 @@ export function AddMiscProduct() {
 		downloadable: null,
 	};
 
+	// The route reaches this form too, past the cart menu's gate (add_woocommerce_pos_custom_lines).
+	if (!caps.canAddCustomLines) return null;
+
 	return (
 		<Form {...form}>
 			<DialogBody contentContainerClassName="gap-4">
@@ -215,6 +222,8 @@ export function AddMiscProduct() {
 								form.setValue('tax_class', next.tax_class);
 							}}
 							testID="misc-product-tax-select"
+							// Without edit_woocommerce_pos_taxes the tax keeps its default (§3).
+							disabled={!caps.canEditTaxes}
 							aria-labelledby="misc-product-tax-form-item"
 						/>
 					</PropertyRow>

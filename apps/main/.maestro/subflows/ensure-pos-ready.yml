@@ -246,16 +246,36 @@ appId: com.wcpos.main.dev
       # the add does nothing (#4100, run 48383607796). The amount is pre-filled
       # with the last count, which the cleanup always records, so the button is
       # tapped as it stands. Gated on the button: a card without the cash
-      # permission has none and is left alone.
-      # After a pick the cart loads the session first; a gate read in that
-      # window skips and leaves the register closed (#4126, run 48412822215,
-      # Android phone). Wait for a settled cart: the open form, the no-cash
-      # notice, an empty open cart, or a counting/gate card.
+      # permission has none, and the last wait below fails there.
+      # Picking a register moves a phone to Products (run 51257516283), and the
+      # picker row can go before that move, undoing a single tap: hence the loop.
+      # A settled cart is the open form, the no-cash notice, an open cart (empty
+      # or with a line), or a counting/gate card; a gate read while the session
+      # still loads leaves the register closed (#4126, run 48412822215).
+      # The last wait, after the open, stops the flow when the register is not open.
+      - repeat:
+          times: 3
+          while:
+            notVisible:
+              id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
+          commands:
+            - runFlow:
+                when:
+                  visible:
+                    id: "pos-tab-cart"
+                commands:
+                  - evalScript: "${console.log('WCPOS_E2E cart not settled on this tab, opening the Cart tab')}"
+                  - tapOn:
+                      id: "pos-tab-cart"
+            - extendedWaitUntil:
+                visible:
+                  id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
+                timeout: 10000
+                optional: true
       - extendedWaitUntil:
           visible:
-            id: "(open-register-button|open-register-no-cash-permission|cart-empty|counting-elsewhere-card|register-gate-card)"
+            id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
           timeout: 30000
-          optional: true
       - runFlow:
           when:
             visible:
@@ -268,6 +288,10 @@ appId: com.wcpos.main.dev
                 notVisible:
                   id: "open-register-card"
                 timeout: 30000
+      - extendedWaitUntil:
+          visible:
+            id: "(cart-empty|cart-subtotal)"
+          timeout: 30000
       - runFlow:
           when:
             visible:

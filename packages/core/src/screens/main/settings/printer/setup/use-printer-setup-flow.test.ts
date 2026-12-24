@@ -249,6 +249,23 @@ it('saves an office printer the cashier chose to use anyway, address, vendor and
 		expect.objectContaining({ address: '192.168.1.60', vendor: 'star', port: 9100 })
 	);
 });
+it('checks the typed web port and keeps it when the cashier uses an unanswered address anyway', async () => {
+	const { identifyPrinter } = jest.requireMock('@wcpos/printer') as { identifyPrinter: jest.Mock };
+	identifyPrinter.mockResolvedValueOnce({ vendor: null, lane: null, ports: [] });
+	await scan([], 'web');
+	await act(async () => {
+		await flow.checkAddress({ ...flow.state.profileDraft, address: '192.168.1.70', port: 8019 });
+	});
+	expect(identifyPrinter).toHaveBeenCalledWith(
+		'192.168.1.70',
+		expect.anything(),
+		expect.anything(),
+		{ port: 8019 }
+	);
+	act(() => flow.selectAnyway(flow.state.found[0]!));
+	expect(flow.state.profileDraft.port).toBe(8019);
+});
+
 it('keeps the typed port when the cashier uses a checked no-connection printer anyway', async () => {
 	const { identifyPrinter } = jest.requireMock('@wcpos/printer') as { identifyPrinter: jest.Mock };
 	identifyPrinter.mockResolvedValueOnce({ vendor: null, lane: null, ports: [] });

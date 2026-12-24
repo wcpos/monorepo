@@ -8,6 +8,8 @@ const SENSITIVE_KEYS = new Set([
 	'licensekey',
 	'authorization',
 ]);
+// A cashier PIN and its stored verifier (roadmap#635): masked whole, whatever the value's type.
+const ALWAYS_MASKED_KEYS = new Set(['pin', 'pinverifier']);
 
 // Keep the scheme when a Basic credential has already been scrubbed below.
 const CREDENTIAL_PAIR =
@@ -177,6 +179,7 @@ export function redactSensitiveFields(obj: any): any {
 		Object.keys(obj).map((key) => {
 			const value = obj[key];
 			const normalizedKey = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+			if (ALWAYS_MASKED_KEYS.has(normalizedKey) && value != null) return [key, '[REDACTED]'];
 			if (SENSITIVE_KEYS.has(normalizedKey) && typeof value === 'string') {
 				return [key, maskValue(value)];
 			}

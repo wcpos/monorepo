@@ -1,6 +1,7 @@
 import { afterEach, vi } from 'vitest';
 
 import { mapReceiptData } from '../map-receipt-data';
+import { formatReceiptData } from '../format-receipt-data';
 import { ReceiptDataSchema } from '../schema';
 import { sampleReceiptData } from './fixtures';
 
@@ -141,6 +142,19 @@ const offlineReceiptDataWithAdjustments = {
 };
 
 describe('mapReceiptData', () => {
+	it('stored_value and balance_after pass through', () => {
+		const row = {
+			label: 'Store credit …9Q7Z',
+			stored_value: true,
+			balance_after: '1.20',
+			total: '20.00',
+		};
+		const mapped = mapReceiptData({ ...offlineReceiptData, discounts: [row] });
+		const expected = { label: row.label, stored_value: true, balance_after: 1.2 };
+		expect(mapped.discounts[0]).toMatchObject(expected);
+		expect(formatReceiptData(mapped).discounts[0]).toMatchObject(expected);
+	});
+
 	it('forwards the store price_decimals so the formatter honours it end to end', () => {
 		const offline = {
 			store: { id: 1, name: 'JPY Store', price_decimals: 0, address: '', phone: '', email: '' },
