@@ -55,6 +55,8 @@ function memoryCollection(key: string, options: { conflictOnce?: boolean } = {})
 					if (forcedConflictPending || documents.get(id)?._rev !== row.previous?._rev) {
 						forcedConflictPending = false;
 						error.push({ status: 409, documentId: id });
+					} else if (row.document._deleted) {
+						documents.delete(id);
 					} else {
 						documents.set(id, row.document);
 					}

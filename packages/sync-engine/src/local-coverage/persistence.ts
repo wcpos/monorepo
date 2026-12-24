@@ -29,6 +29,9 @@ import { retainedCoverageQueryKeys } from './coverage-key-retention';
 import type { CoverageLaneDocument, CoverageRecordDocument } from './coverage-schema';
 import type { BulkWriteRow, RxDocumentData } from 'rxdb';
 
+// Match a pull page so compaction queues at most one page of deletes ahead of a cart save.
+const COMPACTION_DELETE_BATCH_SIZE = 100;
+
 export type RxCoverageDocument<T> = {
 	toJSON(withRevAndAttachments?: boolean): unknown;
 	incrementalModify(
@@ -643,31 +646,91 @@ export class RxCoverageRepository {
 				decision,
 			])
 		);
-		const appliedRemovals: PersistedCoverageRetentionDecision[] = [];
-
+		const records = [];
 		for (const record of existingDocuments.records) {
-			const removalDecision = removalsByKey.get(
+			const decision = removalsByKey.get(
 				retentionDecisionKey('record', record.collection, record.documentId)
 			);
-			if (removalDecision && (await this.removeRecordIfUnchanged(record))) {
-				appliedRemovals.push(removalDecision);
+			if (decision) {
+				const id = coverageRecordKey(record.collection, record.documentId);
+				records.push({ id, decision, planned: record });
 			}
 		}
+		const removedRecords = await this.removeInBatches(
+			this.coverageRecords,
+			records,
+			(current, planned) => sameCoverageRecord(fromRecordDocument(current), planned),
+			(record) => this.removeRecordIfUnchanged(record),
+			'coverage-record-compaction'
+		);
 
+		const lanes = [];
 		for (const lane of existingDocuments.lanes) {
-			const removalDecision = removalsByKey.get(
+			const decision = removalsByKey.get(
 				retentionDecisionKey('lane', lane.collection, lane.queryKey)
 			);
-			if (removalDecision && (await this.removeLaneIfUnchanged(lane))) {
-				appliedRemovals.push(removalDecision);
+			if (decision) {
+				const id = coverageLaneKey(lane.collection, lane.queryKey);
+				lanes.push({ id, decision, planned: lane });
 			}
 		}
+		const removedLanes = await this.removeInBatches(
+			this.coverageLanes,
+			lanes,
+			(current, planned) => sameCoverageLane(fromLaneDocument(current), planned),
+			(lane) => this.removeLaneIfUnchanged(lane),
+			'coverage-lane-compaction'
+		);
 
 		return {
 			decisions: plannedResult.decisions,
 			documents: await this.readCoverageDocuments(),
-			removed: appliedRemovals,
+			removed: [...removedRecords, ...removedLanes],
 		};
+	}
+
+	private async removeInBatches<T, P>(
+		collection: RxCoverageCollection<T>,
+		removals: { id: string; decision: PersistedCoverageRetentionDecision; planned: P }[],
+		unchanged: (current: T, planned: P) => boolean,
+		removeIfUnchanged: (planned: P) => Promise<boolean>,
+		context: string
+	): Promise<PersistedCoverageRetentionDecision[]> {
+		const removed: PersistedCoverageRetentionDecision[] = [];
+		for (let i = 0; i < removals.length; i += COMPACTION_DELETE_BATCH_SIZE) {
+			const batch = removals.slice(i, i + COMPACTION_DELETE_BATCH_SIZE);
+			const current = await collection.findByIds(batch.map(({ id }) => id)).exec();
+			const rows: BulkWriteRow<T>[] = [];
+			const eligible: typeof batch = [];
+			for (const removal of batch) {
+				// Bind the content check to the exact revision the storage will compare.
+				const previous = current.get(removal.id)?.toJSON(true) as RxDocumentData<T> | undefined;
+				if (!previous || !unchanged(previous, removal.planned)) continue;
+				eligible.push(removal);
+				rows.push({
+					previous,
+					document: {
+						...previous,
+						_deleted: true,
+						_rev: createRevision(collection.database.token, previous),
+						_meta: { ...previous._meta, lwt: now() },
+					},
+				});
+			}
+			if (rows.length > 0) {
+				const { error } = await collection.storageInstance.bulkWrite(rows, context);
+				assertBulkSuccess({ error: error.filter((row) => row.status !== 409) }, context);
+				const conflicts = new Set(error.map((row) => row.documentId));
+				// Recheck conflicts in place so a successful retry keeps its position in removed.
+				for (const { id, planned, decision } of eligible) {
+					if (!conflicts.has(id) || (await removeIfUnchanged(planned))) {
+						removed.push(decision);
+					}
+				}
+			}
+			await yieldToEventLoop();
+		}
+		return removed;
 	}
 
 	private async writeCoverageDocumentsWithMerge(
