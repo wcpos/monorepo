@@ -53,6 +53,7 @@ import {
 import { compareOrderMoneyAtAck, type StoreCalculatedCouponLine } from './store-calculated-coupons';
 import { rejectionSuggestsServerRecord } from './conflict-resolution';
 import { isOpenCartHoldCandidate, OPEN_CART_ORDER_STATUS } from './open-cart-hold';
+import { conflictRepushReopensClosedOrder } from './order-pull-guard';
 import { tillAggregateFor } from './order-till-aggregate';
 import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
@@ -74,6 +75,18 @@ const SESSION_PROBE_BASE_MS = 30_000;
 const SESSION_PROBE_MAX_MS = 300_000;
 /** Below the 60 s claim lease, but allows a slow store's order create to finish. */
 const WRITE_DRAIN_REQUEST_TIMEOUT_MS = 30_000;
+
+/** Drop a dead letter's id from a resident's pending marker (#507 D); dirty only while ids remain. */
+function withoutPendingId(mutationId: string) {
+	return (data: Record<string, unknown>): Record<string, unknown> => {
+		const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
+		const pendingMutationIds = (local.pendingMutationIds ?? []).filter((id) => id !== mutationId);
+		return {
+			...data,
+			local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
+		};
+	};
+}
 
 /** The wire body of a grafting collection's create: the queue row keeps its line ids. */
 function withoutCreateLineIds<T extends QueuedMutation>(mutation: T): T {
@@ -551,8 +564,12 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							// Orders only: an open cart is single-writer in practice (the till
 							// owns it, the write plane is leader-serialized), so a 409 on it is
 							// server-side bookkeeping churn — not a competing edit. Every other
-							// collection keeps parking on the first conflict.
+							// collection keeps parking on the first conflict, and so does an order
+							// row whose re-push would reopen what the store closed meanwhile.
 							autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
+							refuseConflictRetry: (mutation, current) =>
+								mutation.collectionName === 'orders' &&
+								conflictRepushReopensClosedOrder(mutation, current),
 							reconcileConflict: async (mutation, current) => {
 								const facet = writeFacetFor(mutation.collectionName);
 								if (!facet?.graftAckIdentity || mutation.operation === 'delete') return;
@@ -919,17 +936,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 									fn: (data: Record<string, unknown>) => Record<string, unknown>
 								): Promise<unknown>;
 							} | null;
-							if (doc)
-								await doc.incrementalModify((data) => {
-									const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
-									const pendingMutationIds = (local.pendingMutationIds ?? []).filter(
-										(id) => id !== dead.mutationId
-									);
-									return {
-										...data,
-										local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
-									};
-								});
+							if (doc) await doc.incrementalModify(withoutPendingId(dead.mutationId));
 							// Use the same server-existence evidence as conflict resolution: a
 							// CREATE is born-local only when neither the resident nor queued payload
 							// has a remote id and the rejection does not indicate a server match.
@@ -958,6 +965,19 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 								...(data ? { data } : {}),
 							});
 							outcomes.settle(dead.mutationId, { bornLocalCreate });
+						}
+						// The drain stores a dead letter before the cleanup above runs: a crash in
+						// between leaves its id on the resident, and the order repository then
+						// protects that order from every pull. Each tick clears any such leftover.
+						const settled = new Set(result.rejected.map(({ mutation }) => mutation.mutationId));
+						for (const dead of await queue.all()) {
+							if (dead.status !== 'rejected' || settled.has(dead.mutationId)) continue;
+							const doc = await database.collections[dead.collectionName]
+								?.findOne(dead.recordId)
+								.exec();
+							const local = (doc?.toJSON().local ?? {}) as { pendingMutationIds?: string[] };
+							if (local.pendingMutationIds?.includes(dead.mutationId))
+								await doc!.incrementalModify(withoutPendingId(dead.mutationId));
 						}
 						deps.setQueueDepth(stillPending.size);
 						report = {
