@@ -877,8 +877,11 @@ export async function drainMutationQueue(input: {
 			else await parkNeedsRevision(row);
 			return { kind: 'settled' };
 		}
-		const restamped = { ...row, baseRevision: revision };
+		let restamped: QueuedMutation = { ...row, baseRevision: revision };
 		try {
+			// A 428 is a definite refusal: the store released the mutationId and holds no envelope
+			// under it, so the re-send is prepared again like a never-pushed row, on what is true now.
+			if (input.prepareOutbound) restamped = await input.prepareOutbound(restamped);
 			// POS-2PN: persisted before the push, so an abort or crash after the server applies it
 			// re-sends this envelope. A refusal means the row left the queue or another window holds
 			// it, and pushing would race that owner.

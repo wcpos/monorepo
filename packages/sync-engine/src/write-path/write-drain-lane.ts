@@ -62,6 +62,7 @@ import {
 	claimedCouponUuids,
 	claimOfflineCoupons,
 	type OfflineManualLeg,
+	settledStamp,
 } from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
@@ -172,21 +173,6 @@ async function withOfflineCouponClaim<T extends QueuedMutation>(
 }
 
 const stampOf = (leg: 'taken' | 'revoked') => (leg === 'taken' ? 'all' : 'none');
-
-/**
- * The resident's stamp settled against its ledger: taken stamps each id-less coupon line, revoked
- * takes the stamp off, none leaves it as the proof. Pure, so it runs INSIDE every write that can
- * replace the ledger (a row's send, its whole-order answer, a conflict's re-anchor), on the document
- * that write reads: a void recorded at any point before it is honoured, never dropped with the
- * ledger while the stamp survives.
- */
-function settledStamp(
-	order: Record<string, unknown>,
-	offlineManualLeg: NonNullable<WriteDrainLaneDeps['offlineManualLeg']>
-): Record<string, unknown> {
-	const leg = offlineManualLeg(order);
-	return leg === null ? order : claimOfflineCoupons(order, stampOf(leg));
-}
 
 /**
  * Settles the resident's stamp before a row is prepared.

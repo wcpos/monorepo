@@ -143,6 +143,7 @@ export function createWritePlane(deps: WritePlaneDeps): WritePlane {
 		serializeResolution,
 		onQueueChanged,
 		...(deps.barcodeSelectorsFor ? { barcodeSelectorsFor: deps.barcodeSelectorsFor } : {}),
+		offlineManualLeg: deps.offlineManualLeg,
 	});
 	return {
 		write: async (intent) => {

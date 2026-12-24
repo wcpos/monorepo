@@ -196,6 +196,25 @@ const storeAnswersWithoutCash =
 		return Response.json({ ...body, document }, { status: response.status });
 	};
 
+/** The store's answer to a revision refresh: the order at the revision it holds. */
+function revisionRoute(url: string): Response {
+	if (!new URL(url).pathname.endsWith('/orders')) throw new Error(`unexpected ${url}`);
+	return Response.json([
+		{
+			id: 42,
+			_rxdb_revision: 'sha256:claim-r1',
+			number: '1042',
+			status: 'pending',
+			total: '9.90',
+			currency: 'USD',
+			date_created_gmt: '2026-12-23T00:00:00',
+			date_modified_gmt: '2026-12-23T00:00:01',
+			customer_id: 0,
+			meta_data: [{ id: 1, key: UUID_KEY, value: ORDER }],
+		},
+	]);
+}
+
 describe('claimOfflineCoupons', () => {
 	it('claims a live line without a server id and keeps its uuid, discount and discount_tax', () => {
 		expect(claimOfflineCoupons({ coupon_lines: [coupon()] }, 'all')).toEqual({
@@ -496,6 +515,61 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
 			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
 			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it("a void recorded before a 428's recovery is honoured on the re-send", async () => {
+		let pushes = 0;
+		const { engine, server, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) => {
+				if (!url.includes('/push/')) return revisionRoute(url);
+				if (++pushes === 1) await recordCashOffline(engine, 'revoked');
+				return server.fetch(url, init as never);
+			},
+		});
+		server.script(() => (pushes === 1 ? { kind: 'precondition_required' } : undefined));
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushedCoupons(0)?.[0]?.meta_data).toContainEqual(CLAIM);
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('a void recorded before a parked conflict is retried on the server base is honoured', async () => {
+		let conflicts = 2; // past the one automatic recovery, so the row parks
+		const { engine, server, connectivity, pushedCoupons } = await setup({
+			fetch: (server) => async (url, init) =>
+				url.includes('/push/') ? server.fetch(url, init as never) : revisionRoute(url),
+		});
+		const current = {
+			id: 42,
+			...{ total: '9.90', currency: 'USD', status: 'pending', date_paid: null, payment_method: '' },
+			coupon_lines: [coupon()],
+			meta_data: [{ key: UUID_KEY, value: ORDER }],
+		};
+		server.script(() =>
+			conflicts-- > 0
+				? { kind: 'conflict', current, currentRevision: 'sha256:claim-r1' }
+				: undefined
+		);
+		try {
+			await payOffline(engine, [coupon()]);
+			await recordCashOffline(engine);
+			connectivity.set('online');
+			await engine.sync('write-drain');
+			const [parked] = await engine.conflicts();
+			expect(pushedCoupons(1)?.[0]?.meta_data).toContainEqual(CLAIM);
+			await recordCashOffline(engine, 'revoked');
+			await engine.resolveConflict(parked.mutationId, 'retry-with-server-base');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushedCoupons(2)?.[0]?.meta_data).not.toContainEqual(CLAIM);
 		} finally {
 			await engine.dispose();
 		}
