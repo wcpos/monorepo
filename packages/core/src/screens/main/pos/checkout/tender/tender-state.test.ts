@@ -267,6 +267,29 @@ describe('tenderReducer', () => {
 		const percent = tenderReducer(none, { type: 'set-entry-mode', mode: 'percent' });
 		expect(type(percent, ['1', '2', '5'])).toMatchObject({ extraMinor: null, entryMinor: 12 });
 	});
+	const percentTapped = { type: 'set-entry-mode', mode: 'percent' } as const;
+	it.each<[string, TenderAction[], Partial<TenderState>, number | null]>([
+		['an untouched percent', [percentTapped], { entryMode: 'percent', entryMinor: 0 }, 0],
+		[
+			'a 25 percent chip',
+			[percentTapped, { type: 'set-entry', minor: 25 }],
+			{ entryMode: 'percent', entryMinor: 25 },
+			2324,
+		],
+		['an untouched money entry', [], { entryMode: 'money', entryMinor: 9295 }, null],
+	])('a method chosen over %s: the prefill is money (#4331)', (_, actions, entry, percentMinor) => {
+		const state = tenderReducer(actions.reduce(tenderReducer, initialTenderState), {
+			type: 'pick-method',
+			methodId: 'pos_cash',
+			prefillMinor: 9295,
+			readerId: null,
+		});
+		expect(state).toMatchObject(entry);
+		const split = splitWith();
+		expect(
+			tenderFigures({ dp: 2, balanceMinor: 9295, rows: [], method: null, state, split })
+		).toMatchObject({ percentMinor });
+	});
 	it('replaces the pre-fill on the first digit, then shifts later digits in from the right', () => {
 		const picked = tenderReducer(initialTenderState, {
 			type: 'pick-method',

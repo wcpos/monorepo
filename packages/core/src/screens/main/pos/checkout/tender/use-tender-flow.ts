@@ -640,7 +640,11 @@ export function useTenderFlow(
 		online: reachable,
 		http,
 		onQuoted: (applied) =>
-			dispatch({ type: 'quick-tender', minor: applied ? toMinor(applied, dp) : 0 }),
+			dispatch(
+				applied
+					? { type: 'quick-tender', minor: toMinor(applied, dp) }
+					: { type: 'set-entry', minor: 0 }
+			),
 	});
 
 	// A local preference can arrive after the tile tap; leave a cashier's choice alone.

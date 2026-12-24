@@ -641,6 +641,39 @@ describe('useTenderFlow', () => {
 			expect(result.current.figures.entryMinor).toBe(3000);
 			expect(result.current.figures.shownMinor).toBe(3000);
 		});
+		/** The entry built on Cash, then a gift card code typed and never checked, then Cash again. */
+		function typeCodeAndReturn(before: (flow: { current: TenderFlow }) => void) {
+			jest.mocked(useStoredValueContract).mockReturnValue({
+				rev: '1',
+				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			before(result);
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			act(() => result.current.storedValue!.setCode('code'));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			return result;
+		}
+		it('a code with no quote keeps the picked item and + amount, at 0 (#4331)', async () => {
+			mockPayload.line_items = [{ id: 1, name: 'Lemonade', quantity: 4, total: '20.00' }];
+			const result = typeCodeAndReturn((flow) => {
+				act(() => flow.current.commands.dispatch({ type: 'pick-units', lineId: 1, units: 1 }));
+				act(() => flow.current.commands.dispatch({ type: 'arm-extra' }));
+			});
+			expect(result.current.state.extraMinor).toBe(0);
+			expect(result.current.figures.entryMinor).toBe(500);
+			await act(async () => {});
+		});
+		it('a code with no quote keeps the percent, at 0 (#4331)', async () => {
+			const result = typeCodeAndReturn((flow) => {
+				act(() => flow.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+				for (const key of ['2', '5'] as const)
+					act(() => flow.current.commands.dispatch({ type: 'key', key }));
+			});
+			expect(result.current.state).toMatchObject({ entryMode: 'percent', entryMinor: 0 });
+			await act(async () => {});
+		});
 		it('degraded storage refuses stored value before the debit', async () => {
 			const result = await checkCard();
 			mockBlockIfDegraded.mockReturnValue(true);
@@ -1590,6 +1623,27 @@ describe('useTenderFlow', () => {
 			order,
 			cash,
 			expect.objectContaining({ amount: '11.15' })
+		);
+	});
+
+	it('a method chosen after Percent keeps the percent at 0, and 2, 5 takes 25 percent (#4331)', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'back' }));
+		expect(result.current.state.methodId).toBeNull();
+		act(() => result.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		expect(result.current.state).toMatchObject({ entryMode: 'percent', entryMinor: 0 });
+		expect(result.current.figures.enteredLegMinor).toBe(0);
+		for (const key of ['2', '5'] as const)
+			act(() => result.current.commands.dispatch({ type: 'key', key }));
+		await act(async () => {
+			await result.current.commands.takeTender();
+		});
+		expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+		expect(mockRecordManualPayment).toHaveBeenCalledWith(
+			order,
+			cash,
+			expect.objectContaining({ amount: '23.24' })
 		);
 	});
 

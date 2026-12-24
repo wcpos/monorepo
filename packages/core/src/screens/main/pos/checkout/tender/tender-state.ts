@@ -136,7 +136,11 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				methodId: action.methodId,
 				readerId: action.readerId,
 				transport: null,
-				entryMinor: state.entryDirty ? state.entryMinor : action.prefillMinor,
+				// The prefill is money: a percent entry stays as it is (#4331).
+				entryMinor:
+					state.entryDirty || state.entryMode === 'percent'
+						? state.entryMinor
+						: action.prefillMinor,
 				entryDirty: state.entryDirty,
 				readerFieldValues: {},
 			};
