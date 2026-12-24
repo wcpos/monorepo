@@ -89,8 +89,19 @@ jest.mock('@wcpos/components/text', () => {
 	};
 });
 jest.mock('@wcpos/components/toast', () => ({ Toast: { show: (a: unknown) => mockToast(a) } }));
+// The real currency formatter runs against a USD store, so the row shows what an
+// order list would show for the same total.
+const mockStore = {
+	currency: 'USD',
+	currency_pos: 'left',
+	price_decimal_sep: '.',
+	price_thousand_sep: ',',
+	price_num_decimals: 2,
+};
+jest.mock('../../../contexts/app-state', () => ({ useAppState: () => ({ store: {} }) }));
 jest.mock('@wcpos/query', () => ({
 	COLLECTION_VOCABULARY: jest.requireActual('@wcpos/query').COLLECTION_VOCABULARY,
+	useDocField: (_doc: unknown, select: (store: typeof mockStore) => unknown) => select(mockStore),
 	useQueryRuntime: () => ({ engine: { resolveConflict: mockResolveConflict } }),
 }));
 jest.mock('@wcpos/utils/logger', () => ({
@@ -118,7 +129,8 @@ function row(over: Partial<RejectedMutation> = {}): RejectedMutation {
 		collectionName: 'orders',
 		recordId: '22222222-2222-4222-8222-222222222222',
 		operation: 'create',
-		label: '#1042 · 25.00',
+		label: '#1042',
+		total: '25.00',
 		reason: 'rest_invalid_email',
 		message: 'Invalid parameter(s): billing',
 		status: 400,
@@ -169,11 +181,22 @@ describe('RejectedMutationsPanel', () => {
 		const { getByTestId } = render(<RejectedMutationsPanel />);
 
 		const listed = getByTestId('db-rejected-row-m-1');
-		expect(listed.textContent).toContain('#1042 · 25.00');
+		expect(listed.textContent).toContain('#1042 · $25.00');
 		expect(listed.textContent).toContain(
 			'400 · rest_invalid_email · Invalid parameter(s): billing'
 		);
 		expect(listed.textContent).toContain('refused 2 months ago');
+	});
+
+	it('shows a stored six-decimal total as money, never the raw string', () => {
+		// dev-pro 2026-12-24: a POS order refused for an expired coupon listed as
+		// "Orders · #382859 · 9.000000".
+		rows = [row({ label: '#382859', total: '9.000000' })];
+
+		const listed = render(<RejectedMutationsPanel />).getByTestId('db-rejected-row-m-1');
+
+		expect(listed.textContent).toContain('#382859 · $9.00');
+		expect(listed.textContent).not.toContain('9.000000');
 	});
 
 	it("reads the server's sentence as prose, not as HTML entities", () => {
@@ -229,7 +252,7 @@ describe('RejectedMutationsPanel', () => {
 		// isn't one.
 		expect(document.body.textContent).toContain('permanently deletes it from this device');
 		expect(document.body.textContent).toContain('never saved to your store');
-		expect(document.body.textContent).toContain('#1042 · 25.00');
+		expect(document.body.textContent).toContain('#1042 · $25.00');
 		expect(document.body.textContent).not.toContain('your server’s version is kept');
 		expect(confirm.textContent).toContain('Delete');
 

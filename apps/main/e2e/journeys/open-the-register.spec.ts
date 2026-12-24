@@ -25,10 +25,15 @@ import { type RegisterWrites, stubRegisterWire } from './register-wire-stub';
 const test = authenticatedTest.extend<{ registerWire: { page: Page; writes: RegisterWrites } }>({
 	registerWire: async ({ page }, use, testInfo) => {
 		const writes = await stubRegisterWire(page, testInfo);
-		// eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright fixture callback
-		await use({ page, writes });
-		// Routes stay armed after the last assertion; a late fetch would otherwise abort the run.
-		await page.unrouteAll({ behavior: 'ignoreErrors' });
+		try {
+			// eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright fixture callback
+			await use({ page, writes });
+		} finally {
+			// Offline first: without the stub the app would open a real session on the shared store.
+			await page.context().setOffline(true);
+			// Routes stay armed after the last assertion; a late fetch would otherwise abort the run.
+			await page.unrouteAll({ behavior: 'ignoreErrors' });
+		}
 	},
 });
 
@@ -57,6 +62,9 @@ function expectSessionWrites(writes: RegisterWrites) {
 }
 
 test.describe('J1 Open the register and run the session', () => {
+	// No single press may wait out the whole test: a stuck one fails here, with its name.
+	test.use({ actionTimeout: 60_000 });
+
 	// The walk holds for two pushes: the session (one tick) and the closure (up to two).
 	test.describe.configure({ timeout: REGISTER_PUSH_TIMEOUT_MS + CLOSE_PUSH_TIMEOUT_MS + 180_000 });
 

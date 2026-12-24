@@ -24,6 +24,7 @@ import {
 	LOADED_COUNT_TEST_ID,
 } from './catalogue-readiness';
 import { cashierAuthStateName, currentShardIndex, getE2ECashierAuth } from './cashier-slot';
+import { clickPastToast } from './click-past-toast';
 import { captureCreatedOrderIds, finalizeCreatedOrders } from './order-cleanup';
 import { restoreOPFS } from './opfs-helpers';
 import {
@@ -141,7 +142,7 @@ export async function closeOrderSheet(page: Page): Promise<void> {
 }
 
 export async function setVariationsStyle(page: Page, style: 'drill' | 'inline'): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`products-variations-style-${style}`) });
@@ -161,7 +162,7 @@ export async function setBrowseBy(
 	page: Page,
 	value: 'all' | 'categories' | 'tags' | 'brands' | 'shortcuts'
 ): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`ui-settings-browse-by-${value}`) });
