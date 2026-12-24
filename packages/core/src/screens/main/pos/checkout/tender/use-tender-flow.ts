@@ -897,7 +897,11 @@ export function useTenderFlow(
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
 			if (command?.kind === 'record')
 				try {
-					if (await judgeResentRecord(command.body.payment as PaymentRow, error)) return;
+					if (await judgeResentRecord(command.body.payment as PaymentRow, error)) {
+						// A definite refusal ends its sale's attempt, as the bridge's does (Greptile on #4313).
+						await resolveCompletionAttempt(storeDB, order.uuid);
+						return;
+					}
 				} catch (refused) {
 					failure = refused;
 				}

@@ -8294,6 +8294,78 @@ describe('offline manual tenders', () => {
 		expect(mockError).not.toHaveBeenCalled();
 	});
 
+	// Greptile 5043631848 on #4313: the store definitively refuses an offline sale's record on Try
+	// again and the order is open again. Its sale's attempt ends, so its rounding fee comes off.
+	it('a Try again whose offline completing record is refused takes its rounding fee off', async () => {
+		const held = new Set<string>();
+		jest.mocked(awaitAdoption).mockImplementation(async (_db, uuid) => void held.add(uuid));
+		jest
+			.mocked(resolveCompletionAttempt)
+			.mockImplementation(async (_db, uuid) => void held.delete(uuid));
+		jest
+			.mocked(pendingCompletions)
+			.mockImplementation(async () =>
+				held.has(order.uuid)
+					? { [order.uuid]: { source: 'manual', at: '', awaitingAdoption: true } }
+					: {}
+			);
+		const rounding = { increment: '0.05', mode: 'nearest' as const };
+		mockMethods = [{ ...cash, defaults: { ...cash.defaults, rounding } }];
+		mockPayload = {
+			id: 42,
+			total: '10.03',
+			meta_data: [],
+			line_items: [{ name: 'Item', quantity: 1, total: '10.03', total_tax: '0.00' }],
+		};
+		mockLocalPatch.mockImplementation(async ({ document, data }) => {
+			mockPayload = { ...mockPayload, ...data };
+			return { document };
+		});
+		mockUseRealManual = true;
+		mockUseRealCompletion = true;
+		try {
+			const view = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => view.result.current.commands.pickMethod('pos_cash'));
+			await act(async () => view.result.current.commands.takeTender());
+			expect(mockPayload).toMatchObject({ total: '10.05', status: 'completed' });
+			expect(held.has(order.uuid)).toBe(true);
+
+			const row = readLedger(mockPayload.meta_data)[0];
+			mockOnlineStatus = 'online-website-available';
+			act(() => mockGate$.next(true));
+			mockRefusedCommand.mockReturnValueOnce({
+				kind: 'record',
+				target: null,
+				body: { payment: row },
+			});
+			const failed: PaymentRow = {
+				...row,
+				status: 'failed',
+				failure_reason: 'amount_exceeds_balance',
+			};
+			const open = { status: 'pos-open', total: '10.05', paid: '0.00', balance: '10.05' };
+			mockResend.mockImplementationOnce(async () => {
+				// The re-send's poster mirrors the store's row and refreshes the order: open again.
+				mockPayload = { ...mockPayload, status: 'pos-open', meta_data: withLedger([], [failed]) };
+				throw Object.assign(new Error('refused'), {
+					response: {
+						status: 400,
+						data: {
+							code: 'wcpos_amount_exceeds_balance',
+							data: { payment: failed, order: open },
+						},
+					},
+				});
+			});
+			await act(async () => view.result.current.commands.retryCommand());
+			view.unmount();
+		} finally {
+			jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
+		}
+		expect(held.has(order.uuid)).toBe(false);
+		expect(mockPayload).toMatchObject({ total: '10.03' });
+	});
+
 	it('a deferred record does not gate the tender; second leg mints a new row', async () => {
 		mockUseRealManual = true;
 		const first = payment({ id: 'row-a', amount: '4.00', tendered: null, recorded_offline: true });
