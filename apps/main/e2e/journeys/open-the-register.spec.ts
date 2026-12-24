@@ -62,6 +62,9 @@ function expectSessionWrites(writes: RegisterWrites) {
 }
 
 test.describe('J1 Open the register and run the session', () => {
+	// No single press may wait out the whole test: a stuck one fails here, with its name.
+	test.use({ actionTimeout: 60_000 });
+
 	// The walk holds for two pushes: the session (one tick) and the closure (up to two).
 	test.describe.configure({ timeout: REGISTER_PUSH_TIMEOUT_MS + CLOSE_PUSH_TIMEOUT_MS + 180_000 });
 

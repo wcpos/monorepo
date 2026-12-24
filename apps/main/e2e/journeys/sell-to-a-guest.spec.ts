@@ -108,6 +108,9 @@ async function openQuantityKeypad(page: Page) {
 }
 
 test.describe('J2 Sell to a guest', () => {
+	// No single press may wait out the whole test: a stuck one fails here, with its name.
+	test.use({ actionTimeout: 60_000 });
+
 	test('a cashier sells to a guest for cash', async ({
 		posPage,
 		request,

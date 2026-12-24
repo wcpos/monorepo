@@ -12,6 +12,7 @@
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 
+import { clickPastToast } from '../click-past-toast';
 import { getStoreUrl, openOrderSheet, setBrowseBy, setVariationsStyle } from '../fixtures';
 import { resolveProbeOptions, type StoreAuthorization } from '../probe-credential';
 import { ensureGridView, ensureTableView } from '../pos-view-mode';
@@ -426,7 +427,7 @@ export async function scanABarcode(ctx: FindAProductContext, walk: ProductWalk):
 
 /** Drill-in for step 8, remembering what it found: E2E auth leaves pages on inline, not drill. */
 async function useDrillStyle(page: Page): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const drill = page.getByTestId('products-variations-style-drill');
 	const dialog = page.getByRole('dialog').filter({ has: drill });
 	await expect(drill).toBeVisible({ timeout: 15_000 });
