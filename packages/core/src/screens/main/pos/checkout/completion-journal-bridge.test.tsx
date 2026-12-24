@@ -87,6 +87,11 @@ jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
 	readAwaitingAnswer: (...args: unknown[]) => mockAwaiting(...args),
 }));
+// The ledger write a recovery sweep makes (`sweepDeadRounding`'s `write`).
+const mockRecordLedger = jest.fn();
+jest.mock('../commands/use-order-ledger-write', () => ({
+	useOrderLedgerWrite: () => ({ recordLedger: (...args: unknown[]) => mockRecordLedger(...args) }),
+}));
 jest.mock('@wcpos/query/record-readers', () => ({
 	readResidentOrder: (...args: unknown[]) => mockFind(...args),
 }));
@@ -1581,6 +1586,58 @@ it('a refused record whose method the store no longer lists is named by its id',
 	);
 	const [entry] = await firstValueFrom(journal.observePaymentAttention(mockContext.storeDB));
 	expect(entry.message).toContain('10.00 pos_cheque was also taken');
+});
+
+// CodeRabbit 6492269751 on #4313: a record refused on recovery took no money. On an order the store
+// keeps open, a rounding fee no live row holds comes off, as Try again's refusal takes it off.
+const deadFee = {
+	id: 7,
+	name: 'Rounding',
+	total: '0.02',
+	total_tax: '0.00',
+	meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
+};
+const openWithDeadFee = () => ({
+	uuid: 'order',
+	getLatest: () => ({
+		payload: { id: 42, status: 'pos-open', total: '10.02', meta_data: [], fee_lines: [deadFee] },
+	}),
+});
+it('a record refused on recovery on an order the store keeps open takes the dead rounding off', async () => {
+	mockFind.mockResolvedValue(openWithDeadFee());
+	mockRecover.mockResolvedValueOnce([
+		{
+			orderUuid: 'order',
+			answers: [],
+			refused: {
+				code: 'wcpos_amount_exceeds_balance',
+				row: {
+					id: 'order-row',
+					amount: '10.00',
+					currency: 'USD',
+					method_id: 'pos_cash',
+					order_id: 42,
+				},
+				summary: { status: 'pos-partial', balance: '1.02' },
+			},
+		},
+	]);
+	render(<SaleCompletionBridge />);
+	await waitFor(() => expect(mockRecordLedger).toHaveBeenCalledTimes(1));
+	expect(mockRecordLedger).toHaveBeenCalledWith(expect.objectContaining({ uuid: 'order' }), {
+		fee_lines: [{ ...deadFee, name: null }],
+		total: '10.00',
+	});
+});
+
+it('a record refused on recovery because the store already holds the sale paid leaves its total alone', async () => {
+	await record();
+	mockFind.mockResolvedValue(openWithDeadFee());
+	refusedOnRecovery('pos_cash');
+	render(<SaleCompletionBridge />);
+	await waitFor(async () => expect(await pendingCompletions(mockContext.storeDB)).toEqual({}));
+	await drain();
+	expect(mockRecordLedger).not.toHaveBeenCalled();
 });
 
 /** POS-338: the store had already closed the order; it stored nothing, so the row is the till's own. */

@@ -1,10 +1,23 @@
 import { fromMinor, isFailedPaymentStatus, readLedger, toMinor } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
-import { readJournaledRecordIds, type StoreLocalDatabase } from '@wcpos/query/store-local';
+import {
+	pendingCompletions,
+	readAwaitingAnswer,
+	readJournaledRecordIds,
+	type StoreLocalDatabase,
+} from '@wcpos/query/store-local';
 
+import { isPaidSale } from '../../../orders/paid-sale';
 import { parsePosData } from '../../hooks/utils';
 
 type Payload = EngineRecord<'orders'>['payload'];
+
+/** No paid sale, paid answer awaiting adoption or unanswered command: a sweep may amend (#4313). */
+export async function saleStillOpen(storeDB: StoreLocalDatabase, order: EngineRecord<'orders'>) {
+	if (isPaidSale(order.getLatest().payload)) return false;
+	if ((await pendingCompletions(storeDB))[order.uuid]?.awaitingAdoption) return false;
+	return (await readAwaitingAnswer(storeDB, order.uuid)).length === 0;
+}
 
 /**
  * The one rounding cleanup (#66, #84), run after every settle: the press, a void and Try again.

@@ -108,8 +108,7 @@ import {
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { roundingFee } from '../payments/rounding-fee';
-import { sweepDeadRounding } from '../payments/rounding-sweep';
-import { isPaidSale } from '../../../orders/paid-sale';
+import { saleStillOpen, sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
 import { sayPaymentRecorded, sayPaymentVoided } from '../payments/payment-rows';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
@@ -791,10 +790,10 @@ export function useTenderFlow(
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
 			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
-			// A press that settled the sale after the void landed paid its fee (CodeRabbit on #4313).
+			// A void seen while a press ran waits for that press to leave the sale open (#4313).
 			if (voided.length > 0)
 				await enqueueOrderMutation(order.uuid, async () => {
-					if (deferred && isPaidSale(order.getLatest().payload)) return;
+					if (deferred && !(await saleStillOpen(storeDB, order))) return;
 					await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes));
 				}).catch(() => undefined);
 			if (!untouched) return;
@@ -920,10 +919,12 @@ export function useTenderFlow(
 			failed = retryFailure(failure, t, command, held, legPresents);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
-			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
-			await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes)).catch(
-				() => undefined
-			);
+			// off (Codex 4346411073, 4346556717), unless a re-send paid the sale (#4313). A failed sweep
+			// is finished by the next settle's.
+			if (await saleStillOpen(storeDB, order).catch(() => false))
+				await sweepDeadRounding(storeDB, order, dp, (changes) =>
+					recordLedger(order, changes)
+				).catch(() => undefined);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
 			if (failed) sayMoneyReport(logger, failed, orderContext);

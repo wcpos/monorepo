@@ -23,6 +23,7 @@ import type { MetaDataEntry, PaymentMethodDescriptor, PaymentRow } from '@wcpos/
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import {
 	awaitAdoption,
+	pendingCompletions,
 	readAwaitingAnswer,
 	recordCompletionAttempt,
 	recordPaymentAttention,
@@ -3085,10 +3086,12 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.plan).toEqual(plan);
 		});
 
-		// CodeRabbit 6492005665 on #4313: a void and an equal replacement seen while the press runs
-		// leave its balance as planned; once the sale is paid, the outside void's sweep must not
-		// take the old fee off and move the total away from the one paid.
-		it('an outside void seen while a press settles the sale leaves the paid total alone', async () => {
+		// CodeRabbit 6492005665 / 6492269751 on #4313: a void (leg `a`, with its 0.02 rounding fee)
+		// and an equal replacement seen while the press runs leave its balance as planned. The
+		// press records the 9.02 that is left; `answer` says how its record ends.
+		const sweptFees = () =>
+			mockLocalPatch.mock.calls.filter(([arg]) => arg?.data && 'fee_lines' in arg.data);
+		const pressOverVoidAndReplacement = async (answer: () => object) => {
 			const fee = {
 				id: 7,
 				name: 'Rounding',
@@ -3096,23 +3099,14 @@ describe('useTenderFlow', () => {
 				total_tax: '0.00',
 				meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
 			};
-			const replacement = payment({ id: 'c', amount: '9.00', tendered: null });
-			const voided = { ...leg, status: 'voided' as const };
 			mockPayload = {
 				id: 42,
+				status: 'pos-open',
 				total: '18.02',
 				meta_data: withLedger([], [leg]),
 				...({ fee_lines: [fee] } as Partial<typeof mockPayload>),
 			};
-			const last = payment({ id: 'd', amount: '9.02', tendered: null });
-			mockRecordManualPayment.mockImplementationOnce(async () => {
-				mockPayload = {
-					...mockPayload,
-					status: 'completed',
-					meta_data: withLedger([], [voided, replacement, last]),
-				};
-				return { ...recorded, row: last };
-			});
+			mockRecordManualPayment.mockImplementationOnce(async () => answer());
 			let release!: () => void;
 			mockReadopt.mockImplementationOnce(
 				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
@@ -3136,12 +3130,94 @@ describe('useTenderFlow', () => {
 			});
 			await act(async () => hook.rerender());
 			expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
-			expect(isPaidSale(mockPayload)).toBe(true);
 			expect(hook.result.current.busy).toBe(false);
-			const sweeps = mockLocalPatch.mock.calls.filter(
-				([arg]) => arg?.data && 'fee_lines' in arg.data
+		};
+		const replacement = payment({ id: 'c', amount: '9.00', tendered: null });
+		const voided = { ...leg, status: 'voided' as const };
+		const last = payment({ id: 'd', amount: '9.02', tendered: null });
+
+		it('an outside void seen while a press settles the sale leaves the paid total alone', async () => {
+			await pressOverVoidAndReplacement(() => {
+				mockPayload = {
+					...mockPayload,
+					status: 'completed',
+					meta_data: withLedger([], [voided, replacement, last]),
+				};
+				return { ...recorded, row: last };
+			});
+			expect(isPaidSale(mockPayload)).toBe(true);
+			expect(sweptFees()).toEqual([]);
+		});
+
+		// The store took the payment but this till's copy did not save: the sale's completion is
+		// the bridge's, and the resident still reads unpaid.
+		it('an outside void seen while a press the store accepted awaits the bridge leaves the total alone', async () => {
+			jest.mocked(awaitAdoption).mockClear();
+			const pending = jest.mocked(pendingCompletions);
+			pending.mockImplementation(async () =>
+				jest.mocked(awaitAdoption).mock.calls.some(([, uuid]) => uuid === order.uuid)
+					? { [order.uuid]: { source: 'manual', at: '', awaitingAdoption: true } }
+					: {}
 			);
-			expect(sweeps).toEqual([]);
+			mockUseRealCompletion = true;
+			try {
+				await pressOverVoidAndReplacement(() => ({
+					...recorded,
+					row: last,
+					order: { status: 'completed', balance: '0.00' },
+					notMirrored: { cause: new Error('mirror failed') },
+				}));
+			} finally {
+				mockUseRealCompletion = false;
+				pending.mockImplementation(async () => ({}));
+			}
+			expect(awaitAdoption).toHaveBeenCalledWith(undefined, order.uuid);
+			expect(isPaidSale(mockPayload)).toBe(false);
+			expect(sweptFees()).toEqual([]);
+		});
+
+		// Refused at its entry check, nothing taken: the sale is still open and the void's fee comes off.
+		it('an outside void seen while a press is refused takes its rounding fee off once the press ends', async () => {
+			mockPayload = {
+				id: 42,
+				total: '18.02',
+				meta_data: withLedger([], [leg]),
+				...({
+					fee_lines: [
+						{
+							id: 7,
+							name: 'Rounding',
+							total: '0.02',
+							total_tax: '0.00',
+							meta_data: [
+								{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } },
+							],
+						},
+					],
+				} as Partial<typeof mockPayload>),
+			};
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+				hook.rerender();
+			});
+			await act(async () => {
+				release();
+				await taking;
+			});
+			await act(async () => hook.rerender());
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(sweptFees().map(([arg]) => arg.data.total)).toEqual(['18.00']);
 		});
 
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
@@ -5727,6 +5803,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	observeStoredValueSales: () => mockSales$,
 	readStoredValueSales: async () => mockSales$.value,
 	readAwaitingAnswer: jest.fn(async () => []),
+	pendingCompletions: jest.fn(async () => ({})),
 	readJournaledRecordIds: jest.fn(async () => new Set()),
 	recordPaymentAttention: jest.fn(async () => {}),
 }));
@@ -7889,6 +7966,46 @@ describe('cash rounding (#66, #84)', () => {
 		});
 		await act(async () => result.current.commands.retryCommand());
 		expect(mockPayload).toMatchObject({ total: '10.03' });
+	});
+
+	// CodeRabbit 6492269751 on #4313: a record re-sent by Try again that completes the sale paid the
+	// total with an old fee in it (here leg `a`'s, voided while the record went unanswered).
+	it('a Try again whose re-sent record completes the sale leaves the paid total alone', async () => {
+		const dead = {
+			id: 7,
+			name: 'Rounding',
+			total: '0.02',
+			total_tax: '0.00',
+			meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
+		};
+		const voided = payment({ id: 'a', amount: '9.00', tendered: null, status: 'voided' });
+		const kept = payment({ id: 'c', amount: '9.00', tendered: null });
+		const last = payment({ id: 'd', amount: '9.02', tendered: null });
+		mockPayload = {
+			...sale('18.02'),
+			status: 'pos-open',
+			meta_data: withLedger([], [voided, kept]),
+			...({ fee_lines: [dead] } as Partial<typeof mockPayload>),
+		};
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => mockGate$.next(true));
+		mockResend.mockImplementationOnce(async () => {
+			mockPayload = {
+				...mockPayload,
+				status: 'completed',
+				meta_data: withLedger([], [voided, kept, last]),
+			};
+			return [
+				{
+					kind: 'record',
+					data: { payment: last, order: { status: 'completed', balance: '0.00' } },
+				},
+			];
+		});
+		await act(async () => result.current.commands.retryCommand());
+		expect(mockCompleteOrderFlow).toHaveBeenCalled();
+		expect(mockPayload).toMatchObject({ total: '18.02', fee_lines: [dead] });
+		expect(patches()).toEqual([]);
 	});
 
 	// Greptile on #4159: the next payment is planned over the total the sweep left, not the rounded one.
