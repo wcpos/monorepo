@@ -448,6 +448,40 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			expect(result.pushed).toBe(1);
 			expect(result.rejected).toEqual([]);
 		});
+
+		it('an inherited refusal keeps the original cutoff: a later Re-open still pushes', async () => {
+			const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+			await refusedAt0005(queue);
+			await queue.enqueue(mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }));
+			await queue.enqueue({
+				...mut({ mutationId: 'm3', queuedAt: '2026-08-14T00:06:00.000Z' }),
+				explicit: true,
+			} as QueuedMutation);
+			const push = vi.fn(async (m: RecordMutation): Promise<PushResult> => ({
+				outcome: 'updated',
+				mutation: m,
+				document: { id: 900 },
+				currentRevision: 'sha256:r2',
+			}));
+
+			// The drains run at 00:10, after the Re-open was queued; the Re-open waits one
+			// drain behind the row refused ahead of it.
+			const at0010 = () =>
+				drainMutationQueue({
+					queue,
+					push,
+					now: () => Date.parse('2026-08-14T00:10:00.000Z'),
+					refuseConflictRetry,
+				});
+			const result = await at0010();
+			const inherited = (await queue.all()).find((r) => r.mutationId === 'm2')?.rejectedAt;
+			const next = await at0010();
+
+			expect(result.rejected.map((r) => r.mutation.mutationId)).toEqual(['m2']);
+			expect(inherited).toBe('2026-08-14T00:05:00.000Z');
+			expect(next.rejected).toEqual([]);
+			expect(push.mock.calls.map(([m]) => m.mutationId)).toEqual(['m3']);
+		});
 	});
 
 	it('parks conflicted on the SECOND consecutive conflict, carrying the fresher server truth', async () => {

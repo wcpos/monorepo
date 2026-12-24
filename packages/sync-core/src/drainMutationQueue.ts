@@ -725,7 +725,9 @@ export async function drainMutationQueue(input: {
 
 	const deadLetter = async (mutation: QueuedMutation, error: unknown): Promise<void | false> => {
 		if (!(await stillOwnLease(mutation.mutationId))) return;
-		const { status, reason, serverMessage, data } = error as {
+		const { status, reason, serverMessage, data, rejectedAt } = error as {
+			/** An inherited refusal keeps the original's time, so the cutoff never moves forward. */
+			rejectedAt?: string;
 			status?: number;
 			reason?: string;
 			serverMessage?: string;
@@ -745,7 +747,7 @@ export async function drainMutationQueue(input: {
 				...(status !== undefined ? { rejectedStatus: status } : {}),
 				...(reason !== undefined ? { rejectedReason: reason } : {}),
 				...(serverMessage !== undefined ? { rejectedMessage: serverMessage } : {}),
-				rejectedAt: new Date(now()).toISOString(),
+				rejectedAt: rejectedAt ?? new Date(now()).toISOString(),
 			};
 			if (reason === 'admission-lost') {
 				if (!(await input.queue.claim(rejectedRow, now()))) return false;
@@ -1114,7 +1116,7 @@ export async function drainMutationQueue(input: {
 		) {
 			await deadLetter(
 				{ ...draining, conflictDocument: refusal.conflictDocument },
-				{ status: 409 }
+				{ status: 409, rejectedAt: refusal.rejectedAt }
 			);
 			continue;
 		}
