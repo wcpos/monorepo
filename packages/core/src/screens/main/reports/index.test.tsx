@@ -946,7 +946,8 @@ it.each([true, false])('opens a Free deep link over Sales (phone: %s)', async (p
 	await waitFor(() => expect(screen.getByTestId('closure-panel').textContent).toBe('c'));
 	expect(screen.queryByTestId('reports-closures')).toBeNull();
 	expect(mockClosureScope).not.toHaveBeenCalled();
-	expect(!!screen.queryByTestId('legacy-register')).toBe(!phone);
+	const register = await screen.findByTestId('legacy-register');
+	expect(!!register.closest('[aria-hidden="true"]')).toBe(phone);
 	// The phone's page keeps the Sales bar above it: the bar pads the status-bar inset.
 	expect(screen.getByTestId('reports-back-sales')).toBeTruthy();
 	expect(mockReadClosure).toHaveBeenCalledTimes(1);
@@ -956,6 +957,8 @@ it.each([true, false])('opens a Free deep link over Sales (phone: %s)', async (p
 	view.rerender(<ReportsScreen />);
 	expect(screen.queryByTestId('closure-panel')).toBeNull();
 	expect(screen.getByTestId('legacy-register')).toBeTruthy();
+	expect(screen.getByTestId('legacy-register')).toBe(register);
+	expect(register.closest('[aria-hidden="true"]')).toBeNull();
 });
 it('clears a missing local Free closure without opening a pane or room', async () => {
 	mockPro = false;
