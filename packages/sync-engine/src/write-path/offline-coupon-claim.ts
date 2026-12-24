@@ -38,7 +38,8 @@ export function claimedCouponUuids(payload: Record<string, unknown>): Set<string
  * Set the claim on the coupon lines the store never accepted (live, no server id): `'all'` claims
  * each, a set claims exactly those whose uuid it holds and takes it off the rest, `'none'` takes
  * the claim off each. A removed line (`code: null`) never keeps it; a line with a server id is left
- * as it is.
+ * as it is, except that `'none'` takes the claim off it too: the store ignores a claim on a code it
+ * holds, and a revoked leg must leave no stamp to vouch for a later id-less copy of that line.
  *
  * @returns The SAME reference when no line changed.
  */
@@ -49,7 +50,7 @@ export function claimOfflineCoupons<T extends Record<string, unknown>>(
 	const lines = payload.coupon_lines;
 	if (!Array.isArray(lines)) return payload;
 	const next = lines.map((line: unknown) => {
-		if (!isLine(line) || (isLive(line) && Number(line.id) > 0)) return line;
+		if (!isLine(line) || (isLive(line) && Number(line.id) > 0 && claim !== 'none')) return line;
 		const uuid = uuidOf(line);
 		const wanted =
 			isLive(line) &&

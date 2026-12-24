@@ -584,6 +584,38 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 		}
 	});
 
+	it('a revoked leg takes the stamp off a line with a server id before a 409 retires that id', async () => {
+		let conflicts = 1;
+		const stampedAccepted = coupon({ id: 31, meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] });
+		const { engine, server, connectivity, pushedCoupons } = await setup({
+			fetch: storeAnswersWithoutCash,
+			residentCoupons: [stampedAccepted],
+		});
+		// The store's whole order without that coupon line and without the offline money.
+		const current = {
+			id: 42,
+			...{ total: '9.90', currency: 'USD', status: 'pending', date_paid: null, payment_method: '' },
+			coupon_lines: [],
+			meta_data: [{ key: UUID_KEY, value: ORDER }],
+		};
+		server.script(() =>
+			conflicts-- > 0
+				? { kind: 'conflict', current, currentRevision: 'sha256:claim-r1' }
+				: undefined
+		);
+		try {
+			await recordCashOffline(engine, 'revoked');
+			await payOffline(engine, [coupon({ id: 31 })]);
+			await payOffline(engine, [coupon()], false);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			for (const index of [0, 1, 2])
+				expect(pushedCoupons(index)?.[0]?.meta_data ?? []).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('a void recorded before a parked conflict is retried on the server base is honoured', async () => {
 		let conflicts = 2; // past the one automatic recovery, so the row parks
 		const { engine, server, connectivity, pushedCoupons } = await setup({
