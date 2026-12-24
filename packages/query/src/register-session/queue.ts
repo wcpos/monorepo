@@ -1,4 +1,5 @@
 import { Subject } from 'rxjs';
+import { deepEqual } from 'rxdb/plugins/utils';
 
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
@@ -117,15 +118,16 @@ export async function adoptMovementRow(
 	server: ServerMovementRow
 ) {
 	const adopted = movementFromServer(server);
-	await mergeIntoDocument(
-		movements,
-		adopted.id,
-		async (current) =>
-			current.sync_status === 'pending'
-				? current
-				: mergeServerMovement(current, adopted, await claimStands(movements, current)),
-		() => ({ ...adopted, ...synced })
-	);
+	const merge = async (current: CashMovementRow) =>
+		current.sync_status === 'pending'
+			? current
+			: mergeServerMovement(current, adopted, await claimStands(movements, current));
+	const local = await movements.findOne(adopted.id).exec();
+	if (local) {
+		const current = local.getLatest().toMutableJSON();
+		if (deepEqual(await merge(current), current)) return;
+	}
+	await mergeIntoDocument(movements, adopted.id, merge, () => ({ ...adopted, ...synced }));
 }
 
 export type SessionHttp = {
@@ -780,22 +782,23 @@ export async function adoptSessionRow(
 	 * lands between the read above and this write must not be overwritten (the same reason
 	 * `acknowledge` reads `local`).
 	 */
-	await mergeIntoDocument(
-		sessions,
-		row.id,
-		(current) => {
-			emit = false;
-			if (current.sync_status === 'pending') return current;
-			if (row.status === 'closed' && current.sync_error === SESSION_SET_ASIDE) return current;
-			emit = restored || current.sync_error === SESSION_SET_ASIDE;
-			const incoming = { ...adopted };
-			if (current.counted_float != null && incoming.counted_float === null)
-				delete incoming.counted_float;
-			if (noCount(incoming.counted)) delete incoming.counted;
-			return { ...current, ...incoming };
-		},
-		() => adopted
-	);
+	const merge = (current: RegisterSessionRow): RegisterSessionRow => {
+		emit = false;
+		if (current.sync_status === 'pending') return current;
+		if (row.status === 'closed' && current.sync_error === SESSION_SET_ASIDE) return current;
+		emit = restored || current.sync_error === SESSION_SET_ASIDE;
+		const incoming = { ...adopted };
+		if (current.counted_float != null && incoming.counted_float === null)
+			delete incoming.counted_float;
+		if (noCount(incoming.counted)) delete incoming.counted;
+		return { ...current, ...incoming };
+	};
+	// A write costs the till even when nothing changed (#3340): the refresh repeats every minute.
+	if (local && !restored) {
+		const current = local.getLatest().toMutableJSON() as RegisterSessionRow;
+		if (deepEqual(merge(current), current)) return;
+	}
+	await mergeIntoDocument(sessions, row.id, merge, () => adopted);
 	if (emit) sessionRestored.next({ sessionId: row.id, registerId: row.register_id });
 }
 
