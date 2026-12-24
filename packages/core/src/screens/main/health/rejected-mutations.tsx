@@ -30,6 +30,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { collectionLabel } from './collection-label';
+import { moneyTotal } from './record-handle';
 import { useCurrencyFormat } from '../hooks/use-currency-format';
 import { useT } from '../../../contexts/translations';
 import { classifyResolutionError } from './resolution-error';
@@ -362,8 +363,7 @@ function describeRecord(
 ): string {
 	const collection = collectionLabel(row.collectionName, t);
 	// Stored totals keep six decimals ("9.000000"); show money as the order list does.
-	const amount = row.total !== null ? Number(row.total) : NaN;
-	const total = Number.isFinite(amount) ? format(amount) : row.total;
+	const total = row.total !== null ? moneyTotal(format)(row.total) : null;
 	const handle = [row.label, total].filter((part) => part !== null).join(' · ');
 	return handle !== ''
 		? `${collection} · ${handle}`
