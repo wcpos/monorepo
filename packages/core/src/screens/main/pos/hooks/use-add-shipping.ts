@@ -45,15 +45,15 @@ export const useAddShipping = () => {
 	 * NOTE: be careful not to mutate the data object passed in, especially the meta_data array.
 	 */
 	const addShipping = React.useCallback(
-		async (data: ShippingData) => {
+		async (data: ShippingData): Promise<boolean> => {
 			if (await readCounting()) {
 				showCountingNotice(t);
-				return;
+				return false;
 			}
 			const priceCheck = await readPriceCheck();
 			if (priceCheck) {
 				showPriceCheckNotice(t, priceCheck);
-				return;
+				return false;
 			}
 			const currentOrderRecord = getCurrentOrderRecord();
 			const orderLogger = cartLogger.with({
@@ -93,7 +93,7 @@ export const useAddShipping = () => {
 				// The engine speaks structural line types; this boundary writes back to the
 				// DB document they came from.
 				if (!(await addItemToOrder('shipping_lines', newShippingLine as ShippingLine))) {
-					return;
+					return false;
 				}
 
 				// Log shipping added success
@@ -105,6 +105,7 @@ export const useAddShipping = () => {
 						total: newShippingLine.total,
 					},
 				});
+				return true;
 			} catch (error) {
 				reportCartFailure(orderLogger, 'Failed to add shipping to cart', {
 					toastTitle: t('pos.error_adding_shipping_to_cart'),
@@ -114,6 +115,7 @@ export const useAddShipping = () => {
 					},
 					error,
 				});
+				return false;
 			}
 		},
 		[
