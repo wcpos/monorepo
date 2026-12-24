@@ -109,6 +109,7 @@ import {
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { roundingFee } from '../payments/rounding-fee';
 import { sweepDeadRounding } from '../payments/rounding-sweep';
+import { isPaidSale } from '../../../orders/paid-sale';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
 import { sayPaymentRecorded, sayPaymentVoided } from '../payments/payment-rows';
 import { judgeRecordRefusal } from '../payments/record-manual-payment';
@@ -746,6 +747,7 @@ export function useTenderFlow(
 	 * made with.
 	 */
 	const seenLive = React.useRef(liveRows);
+	const seenWhileBusy = React.useRef(false);
 	const entryNow = React.useRef({ state, picked, mounted: true });
 	React.useLayoutEffect(() => {
 		entryNow.current = { state, picked, mounted: true };
@@ -764,7 +766,10 @@ export function useTenderFlow(
 	}, []);
 	React.useEffect(() => {
 		const before = seenLive.current;
-		if (before === liveRows || busyNow()) return;
+		if (busyNow()) return void (seenWhileBusy.current ||= before !== liveRows);
+		const deferred = seenWhileBusy.current;
+		seenWhileBusy.current = false;
+		if (before === liveRows) return;
 		seenLive.current = liveRows;
 		const elsewhere = (change: string, { id }: PaymentRow) =>
 			!landedHere.current.has(`${change} ${id}`);
@@ -786,10 +791,12 @@ export function useTenderFlow(
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
 			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
+			// A press that settled the sale after the void landed paid its fee (CodeRabbit on #4313).
 			if (voided.length > 0)
-				await enqueueOrderMutation(order.uuid, () =>
-					sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes))
-				).catch(() => undefined);
+				await enqueueOrderMutation(order.uuid, async () => {
+					if (deferred && isPaidSale(order.getLatest().payload)) return;
+					await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes));
+				}).catch(() => undefined);
 			if (!untouched) return;
 			for (const { id } of voided) await splitting.legVoided(id, replans);
 			if (!replans()) return;

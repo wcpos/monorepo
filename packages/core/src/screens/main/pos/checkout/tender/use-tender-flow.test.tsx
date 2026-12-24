@@ -68,9 +68,11 @@ import * as storedPay from '../payments/stored-value/use-stored-value-pay';
 import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { useTenderFlow } from './use-tender-flow';
+import { isPaidSale } from '../../../orders/paid-sale';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
 import { createTestT } from '../../../../../../jest/translate';
 
+import type { TenderPlan } from './tender-state';
 import type {
 	TerminalLegState,
 	TerminalPaymentsService,
@@ -3018,7 +3020,7 @@ describe('useTenderFlow', () => {
 
 		// Observed live: a leg voided outside the till left the open checkout's plan stale, and a Take
 		// went in against it. The press's refresh lands the void inside the slot, while busy.
-		const pressOverRefreshedVoid = async (typed?: number) => {
+		const pressOverRefreshedVoid = async (typed?: number, plan?: TenderPlan) => {
 			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
 			let release!: () => void;
 			mockReadopt.mockImplementationOnce(
@@ -3026,6 +3028,12 @@ describe('useTenderFlow', () => {
 			);
 			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
 			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			if (plan) {
+				act(() =>
+					hook.result.current.commands.dispatch({ type: 'set-plan', plan, balanceMinor: 900 })
+				);
+				expect(hook.result.current.state.entryMinor).toBe(450);
+			}
 			if (typed !== undefined)
 				act(() => hook.result.current.commands.dispatch({ type: 'set-entry', minor: typed }));
 			let taking!: Promise<void>;
@@ -3066,6 +3074,74 @@ describe('useTenderFlow', () => {
 			const result = await pressOverRefreshedVoid(500);
 			expect(result.current.balanceMinor).toBe(1800);
 			expect(result.current.state.entryMinor).toBe(500);
+		});
+
+		// CodeRabbit 6492005665 on #4313: under a plan `balance-changed` leaves the entry alone, so
+		// only the re-plan once the press ends moves it.
+		it('a void the press refresh lands re-plans an active split once the press ends', async () => {
+			const plan = { kind: 'even' as const, ways: 2, from: 1 };
+			const result = await pressOverRefreshedVoid(undefined, plan);
+			expect(result.current.state.entryMinor).toBe(900);
+			expect(result.current.state.plan).toEqual(plan);
+		});
+
+		// CodeRabbit 6492005665 on #4313: a void and an equal replacement seen while the press runs
+		// leave its balance as planned; once the sale is paid, the outside void's sweep must not
+		// take the old fee off and move the total away from the one paid.
+		it('an outside void seen while a press settles the sale leaves the paid total alone', async () => {
+			const fee = {
+				id: 7,
+				name: 'Rounding',
+				total: '0.02',
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
+			};
+			const replacement = payment({ id: 'c', amount: '9.00', tendered: null });
+			const voided = { ...leg, status: 'voided' as const };
+			mockPayload = {
+				id: 42,
+				total: '18.02',
+				meta_data: withLedger([], [leg]),
+				...({ fee_lines: [fee] } as Partial<typeof mockPayload>),
+			};
+			const last = payment({ id: 'd', amount: '9.02', tendered: null });
+			mockRecordManualPayment.mockImplementationOnce(async () => {
+				mockPayload = {
+					...mockPayload,
+					status: 'completed',
+					meta_data: withLedger([], [voided, replacement, last]),
+				};
+				return { ...recorded, row: last };
+			});
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			expect(hook.result.current.state.entryMinor).toBe(902);
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, replacement]) };
+				hook.rerender();
+			});
+			expect(hook.result.current.busy).toBe(true);
+			await act(async () => {
+				release();
+				await taking;
+			});
+			await act(async () => hook.rerender());
+			expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+			expect(isPaidSale(mockPayload)).toBe(true);
+			expect(hook.result.current.busy).toBe(false);
+			const sweeps = mockLocalPatch.mock.calls.filter(
+				([arg]) => arg?.data && 'fee_lines' in arg.data
+			);
+			expect(sweeps).toEqual([]);
 		});
 
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
