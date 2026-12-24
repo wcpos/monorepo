@@ -1451,6 +1451,25 @@ describe('split V1: the pane builds each payment', () => {
 		expect(flow.commands.dispatch).toHaveBeenLastCalledWith({ type: 'set-entry', minor: 0 });
 	});
 
+	// Decision 11A keeps The rest on `set-entry` for money; over a percent the balance is not a percent.
+	it.each([
+		['percent', 25, 'quick-tender'],
+		['money', 2000, 'set-entry'],
+	] as const)('The rest over a %s entry of %i dispatches %s (#4331)', (entryMode, entry, type) => {
+		const flow = splitFlow(
+			{
+				plan: { kind: 'even', ways: 2, from: 0 },
+				rows: [row('a', '91.25')],
+				paidMinor: 9125,
+				balanceMinor: 9125,
+			},
+			{ entryMode, entryMinor: entry, entryDirty: true }
+		);
+		render(<TenderPane flow={flow} format={String} />);
+		fireEvent.click(screen.getByTestId('checkout-the-rest'));
+		expect(flow.commands.dispatch).toHaveBeenLastCalledWith({ type, minor: 9125 });
+	});
+
 	it('on a phone, Pick items puts the lines in the keypad’s place, and Back to keypad restores it', () => {
 		const paid = { l2: { units: 1, methods: ['Card'] } };
 		const flow = splitFlow({ paidUnits: paid });

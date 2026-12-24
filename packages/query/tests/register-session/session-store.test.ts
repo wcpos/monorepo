@@ -232,6 +232,51 @@ it('re-queues a refused movement so the outbox will send it again', async () => 
 	});
 });
 
+it('N10: retrying a joined till’s movement re-queues the closure that names it', async () => {
+	const movement = await recordMovement(db, {
+		sessionId: 'A',
+		type: 'paid_in',
+		amount: '20',
+		reason: 'Change',
+		actor: 7,
+	});
+	await movement.incrementalPatch({ sync_status: 'failed', sync_error: 'movement_refused' });
+	const closure = await db.closures.insert({
+		id: 'B',
+		session_id: 'B',
+		register_id: 'register',
+		number: 1,
+		opened_at: '2026-09-16T08:00:00.000Z',
+		closed_at: '2026-09-16T18:00:00.000Z',
+		till_expected: {},
+		expected: {},
+		counted: {},
+		variance: {},
+		period_sales_total: '0',
+		period_refunds_total: '0',
+		perpetual_sales_total: '0',
+		perpetual_refunds_total: '0',
+		unsynced_count: 0,
+		unsynced_total: '0',
+		software_version: '',
+		breakdowns: {},
+		order_ids: [],
+		movement_ids: [movement.id],
+		print_count: 0,
+		sync_status: 'failed',
+		sync_attempts: 6,
+		sync_error: 'movement_refused',
+	});
+
+	await retryMovement(db, movement.id);
+
+	expect(closure.getLatest()).toMatchObject({
+		sync_status: 'pending',
+		sync_attempts: 0,
+		sync_error: null,
+	});
+});
+
 // Revert: remove business_day from openSession's inserted row.
 it('stamps the supplied store day rather than the device UTC day', async () => {
 	const row = await openSession(db, input);

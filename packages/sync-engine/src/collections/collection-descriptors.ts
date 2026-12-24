@@ -186,6 +186,12 @@ export type WriteAck = {
 	 * always safe; taking its VALUES over a local edit is not.
 	 */
 	identityDocument?: Record<string, unknown> | null;
+	/**
+	 * The caller's transform of the resident payload, run INSIDE the ack's write before adoption or
+	 * the identity graft reads it: what must be decided atomically with the write that replaces the
+	 * server-owned meta, never one await ahead of it.
+	 */
+	prepareResident?: (payload: Record<string, unknown>) => Record<string, unknown>;
 };
 
 /**
@@ -354,7 +360,13 @@ function ackBookkeeping(options: {
 					ackDocumentPatch = null;
 				}
 			}
-			await doc.incrementalModify((data) => {
+			await doc.incrementalModify((stored) => {
+				const data = ack.prepareResident
+					? {
+							...stored,
+							payload: ack.prepareResident((stored.payload ?? {}) as Record<string, unknown>),
+						}
+					: stored;
 				const local = (data.local ?? {}) as { dirty?: boolean; pendingMutationIds?: string[] };
 				const pending = (
 					Array.isArray(local.pendingMutationIds) ? local.pendingMutationIds : []

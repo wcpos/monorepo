@@ -1,0 +1,675 @@
+import { of } from 'rxjs';
+import { addRxPlugin, createRxDatabase, type RxDatabase } from 'rxdb';
+import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+
+import type { ClosureRow, RegisterSessionRow, StoreDatabase, UserDatabase } from '@wcpos/database';
+import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
+import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
+import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
+import {
+	RECORD_UUID_META_KEY,
+	recordMutationQueueSchema,
+	remoteIdOrNull,
+	remoteKeyFor,
+} from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
+
+import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import { closureIncomplete, SESSION_JOINED } from '../../src/register-session/drawer-rules';
+import { asOneSession } from '../../src/register-session/joined';
+import {
+	drainRegisterSessionQueue,
+	type ServerMovementRow,
+} from '../../src/register-session/queue';
+import { readSessionSales } from '../../src/register-session/reads';
+import { remintRegister } from '../../src/register-session/register-document';
+import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
+import {
+	createEngineDatabase,
+	createFakeEngine,
+	engineOrder,
+	type FakeEngine,
+} from '../../src/testing';
+
+addRxPlugin(RxDBLocalDocumentsPlugin);
+let storeDB: StoreDatabase;
+let userDB: UserDatabase;
+let engineDB: RxDatabase;
+let engine: FakeEngine;
+const http = { get: jest.fn(), post: jest.fn() };
+const a = { id: 'A', opened_at_gmt: '2026-10-28 09:00:00', opened_by: 7, counted_float: '50' };
+const b: RegisterSessionRow = {
+	id: 'B',
+	register_id: 'register',
+	status: 'counting',
+	server_status: 'counting',
+	opened_at_gmt: '2026-10-28T10:00:00.000Z',
+	opened_by: 8,
+	counted_float: '100',
+	business_day: '2026-10-28',
+	sync_status: 'synced',
+	sync_attempts: 0,
+};
+const listing = { joined_sessions: [a], order_ids: [1], ledger_row_ids: ['cash-1'] };
+
+beforeEach(async () => {
+	storeDB = await createRxDatabase({
+		name: `joined${Math.random().toString(36).slice(2)}`,
+		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
+		multiInstance: false,
+	});
+	await storeDB.addCollections({
+		register_sessions: { schema: registerSessionsLiteral, autoMigrate: false },
+		cash_movements: { schema: cashMovementsLiteral, autoMigrate: false },
+		closures: { schema: closuresLiteral, autoMigrate: false },
+	});
+	userDB = await createRxDatabase({
+		name: `joineduser${Math.random().toString(36).slice(2)}`,
+		storage: getRxStorageMemory(),
+		localDocuments: true,
+		multiInstance: false,
+	});
+	await remintRegister(userDB);
+	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	// Without these a close cannot tell whether a sale is still unsent, and is held.
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
+	engine = createFakeEngine(engineDB);
+	http.get.mockReset().mockResolvedValue({ data: listing });
+	http.post.mockReset();
+});
+
+afterEach(async () => {
+	await storeDB.remove();
+	await userDB.remove();
+	await engineDB.close();
+});
+
+const taxed = (total: string, tax: string) => ({
+	line_items: [{ product_id: 7, quantity: 1, total, taxes: [{ id: 1, total: tax }] }],
+	tax_lines: [{ rate_id: 1, rate_percent: 9, label: 'VAT', tax_total: tax }],
+});
+const payment = (id = 1, session_id = 'A', kind = 'cash', amount = '1.09') => ({
+	id: `${kind}-${id}`,
+	session_id,
+	kind,
+	method_id: kind,
+	status: 'captured',
+	amount,
+	refunded_amount: '0',
+	created_at_gmt: '2026-10-28T11:00:00',
+});
+const split = [payment(1, 'A', 'cash', '1.00'), payment(1, 'A', 'card', '0.09')];
+function sale(
+	id = 1,
+	session = 'A',
+	payments = [payment(id, session)],
+	modified = '2026-10-28T11:00:00',
+	// An order that was never paid never completed.
+	completed = payments.length ? ['old', session] : []
+) {
+	const meta = (value: unknown) => (id === 1 ? JSON.stringify(value) : value);
+	return engineOrder({
+		id,
+		uuid: `order-${id}`,
+		date_modified_gmt: modified,
+		total: '1.09',
+		...taxed('1.00', '0.09'),
+		discount_total: '0.10',
+		coupon_lines: [{ code: 'coupon' }],
+		meta_data: [
+			{ key: RECORD_UUID_META_KEY, value: `order-${id}` },
+			{ key: '_wcpos_session', value: session },
+			{ key: '_wcpos_sale_counter', value: id },
+			{ key: '_wcpos_payments', value: meta({ schema: 1, payments }) },
+			{ key: '_wcpos_completions', value: meta(completed.map((id) => ({ session: id }))) },
+		],
+	});
+}
+
+async function refusedTill() {
+	await storeDB.register_sessions.insert({
+		...b,
+		...a,
+		status: 'open',
+		server_status: null,
+		sync_status: 'failed',
+		sync_error: SESSION_JOINED,
+	});
+}
+
+type Mark = 'sale' | 'payment' | 'no_answer' | 'missing';
+async function closeB(waits?: Mark) {
+	const ctx: CloseContext = {
+		storeDB,
+		userDB,
+		engine,
+		http,
+		siteUuid: 'site',
+		actor: { id: '7', name: 'Pat' },
+		site: { get$: () => of([]) } as unknown as CloseContext['site'],
+		credentials: { id: 7, display_name: 'Pat' },
+		timezone: 'device',
+		registerName: 'Front',
+	};
+	await closeRegister(ctx, 'B', { counted: { cash: '101.09' } });
+	const closure = (await storeDB.closures.findOne('B').exec())!.toMutableJSON();
+	expect(closureIncomplete(closure)?.reason).toBe(waits);
+	return closure;
+}
+
+async function close(patch: Partial<RegisterSessionRow> = {}, waits?: Mark) {
+	await storeDB.register_sessions.insert({ ...b, ...patch });
+	return closeB(waits);
+}
+
+const method = (method: string, sales: string, refunds = '0.0000') => ({
+	method,
+	name: '',
+	sales,
+	refunds,
+});
+const tax = (net: string, tax: string, gross: string) => ({
+	1: { name: 'VAT 9%', rate: 9, net, tax, gross },
+});
+const single = {
+	till_expected: { cash: '101.0900' },
+	period_sales_total: '1.0900',
+	transaction_count: 1,
+	payment_methods: { cash: method('cash', '1.0900') },
+	tax_rates: tax('1.0000', '0.0900', '1.0900'),
+};
+const double = {
+	till_expected: { cash: '102.1800' },
+	period_sales_total: '2.1800',
+	transaction_count: 2,
+	payment_methods: { cash: method('cash', '2.1800') },
+	tax_rates: tax('2.0000', '0.1800', '2.1800'),
+};
+function figures(
+	closure: ClosureRow,
+	expected: {
+		till_expected: Record<string, string>;
+		period_sales_total: string;
+		transaction_count: number;
+		payment_methods: Record<string, ReturnType<typeof method>>;
+		tax_rates: Record<string, unknown>;
+	} = single
+) {
+	expect(closure.till_expected).toEqual(expected.till_expected);
+	expect(closure.period_sales_total).toBe(expected.period_sales_total);
+	expect(closure.breakdowns.transaction_count).toBe(expected.transaction_count);
+	expect(closure.breakdowns.payment_methods).toEqual(expected.payment_methods);
+	expect(closure.breakdowns.tax_rates).toEqual(expected.tax_rates);
+	expect(closure.breakdowns.items_sold).toBe(String(expected.transaction_count));
+	expect(closure.breakdowns.discounts).toEqual({
+		count: expected.transaction_count,
+		amount: ['0.0000', '0.1000', '0.2000'][expected.transaction_count],
+	});
+}
+
+it('J1: B pulls A’s uploaded sale already counted in the snapshot', async () => {
+	const require = engine.require;
+	engine.require = (request) => {
+		const handle = require(request);
+		const ready = engineDB.collections.orders.insert(sale()).then(() => handle.ready);
+		return { ...handle, ready };
+	};
+	const closure = await close({
+		server_expected: { cash: '101.0900' },
+		server_expected_at: '2026-10-28T12:00:00Z',
+		server_ledger_row_ids: ['cash-1'],
+	});
+	figures(closure);
+	expect(engine.requireCalls).toMatchObject([{ kind: 'targeted-records', remoteIds: ['1'] }]);
+});
+
+it('J2: B adds A’s sale once when its snapshot predates the upload', async () => {
+	await engineDB.collections.orders.insert(sale());
+	figures(
+		await close({
+			server_expected: { cash: '100.0000' },
+			server_expected_at: '2026-10-28T10:30:00Z',
+			server_ledger_row_ids: [],
+		})
+	);
+});
+
+it.each(['A', 'B'])('J2, N1: a trashed sale of %s reaches B’s closure', async (session) => {
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'orders' ? [sale(1, session).payload] : listing,
+	}));
+	const closure = await close();
+	figures(closure);
+	expect(closure.order_ids).toEqual(['order-1']);
+	expect(closure.first_sale_counter).toBe(1);
+});
+
+it('J3: A closes B with its own local sale and an unpaid stamped order', async () => {
+	await refusedTill();
+	const local = await engineDB.collections.orders.insert(sale());
+	const original = local.toMutableJSON();
+	await engineDB.collections.orders.insert(sale(2, 'A', []));
+	const closure = await close();
+	figures(closure);
+	expect(closure.order_ids.sort()).toEqual(['order-1', 'order-2']);
+	expect(local.getLatest().toJSON()).toEqual(original);
+});
+
+it('J4: a joined card sale leaves cash unchanged', async () => {
+	await engineDB.collections.orders.insert(sale(1, 'A', [payment(1, 'A', 'card')]));
+	http.get.mockResolvedValue({ data: { ...listing, ledger_row_ids: ['card-1'] } });
+	figures(await close(), {
+		...single,
+		till_expected: { cash: '100.0000', card: '1.0900' },
+		payment_methods: { card: method('card', '1.0900') },
+	});
+});
+
+it('J5: a split payment counts as one sale', async () => {
+	await engineDB.collections.orders.insert(sale(1, 'A', split));
+	http.get.mockResolvedValue({ data: { ...listing, ledger_row_ids: ['cash-1', 'card-1'] } });
+	figures(await close(), {
+		...single,
+		till_expected: { cash: '101.0000', card: '0.0900' },
+		payment_methods: { cash: method('cash', '1.0000'), card: method('card', '0.0900') },
+	});
+});
+
+it.each([
+	['J6', 'A'],
+	['J7', 'B'],
+])('%s: cash refunded in %s', async (_, sessionId) => {
+	await engineDB.collections.orders.insert(sale());
+	const payload = {
+		id: 30,
+		parent_id: 1,
+		amount: '1.09',
+		...taxed('-1.00', '-0.09'),
+		meta_data: [{ key: '_wcpos_session', value: sessionId }],
+	};
+	http.get.mockImplementation(async (url) => ({
+		data: url === 'refunds' ? [payload] : { ...listing, refund_ids: [30] },
+	}));
+	const require = engine.require;
+	engine.require = (request) => {
+		const handle = require(request);
+		if (request.kind !== 'refunds-browse') return handle;
+		const ready = engineDB.collections.refunds
+			.insert({
+				uuid: 'refund-30',
+				remoteId: remoteIdOrNull(30),
+				remoteKey: remoteKeyFor(remoteIdOrNull(30)),
+				sessionId,
+				payload,
+				sync: { revision: '1', partial: false, source: 'woo-rest' },
+				local: { dirty: false, pendingMutationIds: [] },
+			})
+			.then(() => handle.ready);
+		return { ...handle, ready };
+	};
+	const closure = await close();
+	figures(closure, {
+		...single,
+		till_expected: { cash: '100.0000' },
+		payment_methods: { cash: method('cash', '1.0900', '1.0900') },
+		tax_rates: tax('0.0000', '0.0000', '0.0000'),
+	});
+	expect(closure.period_refunds_total).toBe('1.0900');
+	expect(closure.breakdowns.refund_count).toBe(1);
+	expect(engine.requireCalls).toContainEqual(
+		expect.objectContaining({
+			kind: 'refunds-browse',
+			after: Date.parse('2026-10-28T08:00:00Z') / 1000,
+		})
+	);
+});
+
+it('J8: both joined movements enter the drawer and its breakdown', async () => {
+	http.get.mockResolvedValue({ data: { joined_sessions: [a] } });
+	const movements = [
+		{ id: 'in', type: 'paid_in', amount: '10' },
+		{ id: 'out', type: 'paid_out', amount: '5' },
+	] as const;
+	for (const movement of movements) {
+		await storeDB.cash_movements.insert({
+			...movement,
+			session_id: 'A',
+			sync_status: 'synced',
+			sync_attempts: 0,
+			created_at_gmt: '2026-10-28T11:00:00Z',
+		});
+	}
+	const closure = await close();
+	figures(closure, {
+		till_expected: { cash: '105.0000' },
+		period_sales_total: '0.0000',
+		transaction_count: 0,
+		payment_methods: {},
+		tax_rates: {},
+	});
+	expect(closure.movement_ids.sort()).toEqual(['in', 'out']);
+	expect(closure.breakdowns.movements).toEqual(
+		expect.arrayContaining(movements.map((movement) => expect.objectContaining(movement)))
+	);
+	expect((await storeDB.cash_movements.findOne('in').exec())?.session_id).toBe('A');
+});
+
+it.each([
+	['J9', 'C'],
+	['J12', 'B'],
+])('%s: one sale each on A and %s', async (_, second) => {
+	await engineDB.collections.orders.bulkInsert([sale(), sale(2, second)]);
+	http.get.mockResolvedValue({
+		data: {
+			joined_sessions: second === 'B' ? [a] : [a, { ...a, id: second }],
+			order_ids: [1, 2],
+			ledger_row_ids: ['cash-1', 'cash-2'],
+		},
+	});
+	const closure = await close();
+	figures(closure, double);
+	expect(closure.first_sale_counter).toBe(1);
+	expect(closure.last_sale_counter).toBe(2);
+});
+
+it('J10: A sold before B opened', async () => {
+	const early = '2026-10-28T09:30:00';
+	await engineDB.collections.orders.insert(
+		sale(1, 'A', [{ ...payment(), created_at_gmt: early }], early)
+	);
+	figures(await close());
+});
+
+it('J11, N2: A’s unsent sale counts once and holds the closure until synced', async () => {
+	await refusedTill();
+	const order = await engineDB.collections.orders.insert({
+		...sale(),
+		local: { dirty: true, pendingMutationIds: [] },
+	});
+	const closure = await close({}, 'sale');
+	figures(closure);
+	expect(closure.unsynced_total).toBe('1.0900');
+	expect(closure.order_ids).toEqual(['order-1']);
+	const session = (await storeDB.register_sessions.findOne('B').exec())!;
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	const drain = () =>
+		drainRegisterSessionQueue({
+			storeDB,
+			userDB,
+			siteUuid: 'site',
+			engine,
+			http,
+			scopeId: 'test-scope',
+		});
+	await drain();
+	expect(http.post).not.toHaveBeenCalled();
+	await order.incrementalPatch({ local: { dirty: false, pendingMutationIds: [] } });
+	const complete = await closeB();
+	figures(complete);
+	expect(complete.unsynced_total).toBe('0.0000');
+	http.post.mockResolvedValue({ data: complete });
+	await drain();
+	expect(http.post.mock.calls.map(([url]) => url)).toEqual(['closures']);
+});
+
+it('N3: a joined till’s unanswered payment lists its order and holds the closure', async () => {
+	// Only the command ties this order to A: it was opened earlier and has no payment row yet.
+	await engineDB.collections.orders.insert(sale(1, 'old', []));
+	const row = payment(1, 'A', 'card');
+	const route = { orderUuid: 'order-1', kind: 'record', target: null } as const;
+	await claimRoute(storeDB, { ...route, rowId: row.id }, 'till', {
+		...route,
+		id: row.id,
+		path: 'orders/1/payments',
+		body: { payment: row },
+		approval: { total: '1.09', currency: 'USD' },
+		sentAt: null,
+		sentRevision: null,
+		scope: engine.active()!.scopeId,
+	});
+	await markSent(storeDB, 'order-1', row.id, 'r1', 'till');
+	await releaseClaim(storeDB, 'order-1', row.id, 'till');
+	const closure = await close({}, 'payment');
+	expect(closure.order_ids).toEqual(['order-1']);
+});
+
+it.each(['A', 'B'])('N5: completed in %s, reopened, completed again in B', async (first) => {
+	const payments = [payment(1, first, 'cash', '1.00'), payment(1, 'B', 'card', '0.09')];
+	await engineDB.collections.orders.insert(sale(1, 'B', payments, undefined, [first, 'B']));
+	http.get.mockResolvedValue({ data: { ...listing, ledger_row_ids: ['cash-1', 'card-1'] } });
+	const closure = await close();
+	expect(closure.breakdowns.transaction_count).toBe(2);
+	expect(closure.breakdowns.counted_sales).toMatchObject([{ order_uuid: 'order-1', count: 2 }]);
+	expect(closure.period_sales_total).toBe('1.0900');
+	expect(closure.till_expected).toEqual({ cash: '101.0000', card: '0.0900' });
+	expect(closure.breakdowns.payment_methods).toEqual({
+		cash: method('cash', '1.0000'),
+		card: method('card', '0.0900'),
+	});
+});
+
+it.each([{}, { joined_sessions: [] }])('J13, N11: no join with %j', async (detail) => {
+	await engineDB.collections.orders.bulkInsert([sale(), sale(2, 'B')]);
+	http.get.mockResolvedValue({ data: { ...detail, order_ids: [2], ledger_row_ids: ['cash-2'] } });
+	await storeDB.cash_movements.insert({
+		id: 'in',
+		session_id: 'A',
+		type: 'paid_in',
+		amount: '10',
+		sync_status: 'synced',
+		sync_attempts: 0,
+		created_at_gmt: '2026-10-28T11:00:00Z',
+	});
+	const closure = await close();
+	figures(closure);
+	expect(closure.order_ids).toEqual(['order-2']);
+	expect(closure.movement_ids).toEqual([]);
+	const lists = { orders: [], refundRecords: [], movements: [] };
+	const result = asOneSession('B', [], lists);
+	expect(result.orders).toBe(lists.orders);
+	expect(result.refundRecords).toBe(lists.refundRecords);
+	expect(result.movements).toBe(lists.movements);
+});
+
+it('R1: counts a split order once, net of refunds, excluding voids and other sessions', async () => {
+	await engineDB.collections.orders.bulkInsert([
+		sale(1, 'A', [{ ...split[0], refunded_amount: '0.0101' }, split[1]]),
+		sale(2, 'B'),
+		sale(3, 'A', [{ ...payment(3), status: 'voided' }]),
+		sale(4, 'A', [payment(4)], '2026-10-28T08:00:00'),
+	]);
+	expect(await readSessionSales(engine, a)).toEqual({ count: 1, total: '1.0799' });
+});
+
+/** A cash movement as the store answers it: the cashier under `actor`. */
+const answered = (patch: Partial<ServerMovementRow> = {}): ServerMovementRow => ({
+	id: 'in',
+	session_id: 'A',
+	type: 'paid_in',
+	amount: '10',
+	reason: 'Change',
+	created_at_gmt: '2026-10-28 11:00:00',
+	actor: 7,
+	voids: null,
+	voided_by: null,
+	...patch,
+});
+const beforeMovements = {
+	server_expected: { cash: '100.0000' },
+	server_expected_at: '2026-10-28T10:30:00Z',
+	server_movement_ids: [],
+	server_ledger_row_ids: [],
+	server_refund_ids: [],
+};
+const answerMovements = (...movements: ServerMovementRow[]) =>
+	http.get.mockResolvedValue({ data: { joined_sessions: [a], movements } });
+
+it.each(['A', 'B'])('F1: a paid-in of %s only the store holds is counted', async (session_id) => {
+	answerMovements(answered({ session_id }));
+	const closure = await close(beforeMovements);
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closure.movement_ids).toEqual(['in']);
+	expect(closure.breakdowns.movements).toEqual([
+		expect.objectContaining({ id: 'in', type: 'paid_in', amount: '10' }),
+	]);
+	const row = await storeDB.cash_movements.findOne('in').exec();
+	expect(row?.toJSON()).toMatchObject({ session_id, created_by: 7, sync_status: 'synced' });
+});
+
+it('F2: a paid-in on the device and in the answer counts once', async () => {
+	const { actor, ...movement } = answered();
+	await storeDB.cash_movements.insert({
+		...movement,
+		created_by: actor,
+		sync_status: 'synced',
+		sync_attempts: 0,
+	});
+	answerMovements(answered());
+	const closure = await close(beforeMovements);
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closure.movement_ids).toEqual(['in']);
+});
+
+it('F3: a paid-in the snapshot already includes is not added again', async () => {
+	answerMovements(answered());
+	const closure = await close({
+		...beforeMovements,
+		server_expected: { cash: '110.0000' },
+		server_movement_ids: ['in'],
+	});
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closure.movement_ids).toEqual(['in']);
+});
+
+it('F4: a paid-in and its void, both only in the answer, cancel out', async () => {
+	answerMovements(
+		answered({ amount: '3', voided_by: 'void' }),
+		answered({ id: 'void', type: 'void', amount: '0', reason: '', voids: 'in' })
+	);
+	const closure = await close(beforeMovements);
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closure.movement_ids.sort()).toEqual(['in', 'void']);
+});
+
+it.each([
+	{ joined_sessions: [null] },
+	{ joined_sessions: { A: a } },
+	{ joined_sessions: 'A' },
+	{ joined_sessions: false },
+	{ joined_sessions: ['A'] },
+	{ joined_sessions: [{ id: 'A' }] },
+	{ movements: { in: answered() } },
+	{ movements: [{ id: 'in' }] },
+	{ movements: [answered({ session_id: undefined })] },
+	{ movements: [answered({ type: undefined })] },
+	{ movements: [{ ...answered(), type: 'other' }] },
+	{ movements: [answered({ created_at_gmt: undefined })] },
+	{ movements: [answered(), answered({ id: 'next', session_id: undefined })] },
+])('F5: a malformed answer %j marks the closure until a good one', async (malformed) => {
+	await engineDB.collections.orders.insert(sale());
+	http.get.mockResolvedValue({ data: { ...listing, ...malformed } });
+	await close({}, 'no_answer');
+	http.get.mockResolvedValue({ data: listing });
+	figures(await closeB());
+});
+
+it('F6: the close leaves a joined sale with plain meta values as stored', async () => {
+	await engineDB.collections.orders.insert(sale(2));
+	const stored = async () =>
+		JSON.stringify((await engineDB.collections.orders.findOne('order-2').exec()).toJSON());
+	const original = await stored();
+	http.get.mockResolvedValue({
+		data: { ...listing, order_ids: [2], ledger_row_ids: ['cash-2'] },
+	});
+	const closure = await close();
+	figures(closure);
+	expect(closure.order_ids).toEqual(['order-2']);
+	expect(await stored()).toBe(original);
+});
+
+/** The same movement answered to a cashier who may not see expected cash. */
+const blind = (patch: Partial<ServerMovementRow> = {}) =>
+	answered({ ...patch, amount: undefined, reason: undefined });
+const unknownAmount = {
+	reason: 'no_answer',
+	order_ids: [],
+	refund_ids: [],
+	ledger_row_ids: [],
+	tries: 0,
+	next_try_at: null,
+	final: true,
+};
+
+it.each([
+	['G1', 'A', 'paid_in'],
+	['G1', 'B', 'paid_in'],
+	['G2', 'A', 'paid_out'],
+	['G2', 'B', 'paid_out'],
+] as const)('%s: a blind %s %s only the store holds marks it', async (_, session_id, type) => {
+	answerMovements(blind({ session_id, type }));
+	const closure = await close({}, 'no_answer');
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closure.movement_ids).toEqual(['in']);
+	expect(closureIncomplete(closure)).toEqual(unknownAmount);
+});
+
+it('G3: a paid-in made on this till keeps its amount and the closure is unmarked', async () => {
+	const { actor, ...movement } = answered();
+	await storeDB.cash_movements.insert({
+		...movement,
+		created_by: actor,
+		sync_status: 'synced',
+		sync_attempts: 0,
+	});
+	answerMovements(blind());
+	const closure = await close();
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it.each([
+	['G4: a blind no-sale', [blind({ type: 'no_sale' })]],
+	[
+		'G5: a blind paid-in and its void',
+		[blind({ voided_by: 'void' }), blind({ id: 'void', type: 'void', voids: 'in' })],
+	],
+])('%s leaves the closure unmarked', async (_, movements) => {
+	answerMovements(...movements);
+	const closure = await close();
+	expect(closure.till_expected).toEqual({ cash: '100.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it('G6: no answer still holds the closure, and a good one completes the amount', async () => {
+	await storeDB.cash_movements.insert({
+		id: 'in',
+		session_id: 'B',
+		type: 'paid_in',
+		sync_status: 'synced',
+		sync_attempts: 0,
+		created_at_gmt: '2026-10-28T11:00:00Z',
+	});
+	http.get.mockRejectedValue(new Error('offline'));
+	const held = await close({}, 'no_answer');
+	expect(closureIncomplete(held)).toMatchObject({ final: false, tries: 0 });
+	answerMovements(answered({ session_id: 'B' }));
+	const closure = await closeB();
+	expect(closure.till_expected).toEqual({ cash: '110.0000' });
+	expect(closureIncomplete(closure)).toBeNull();
+});
+
+it('G7: a missing sale still holds the closure beside a blind paid-in', async () => {
+	http.get.mockResolvedValue({ data: { ...listing, movements: [blind()] } });
+	const closure = await close({}, 'missing');
+	expect(closureIncomplete(closure)).toMatchObject({ order_ids: [1], final: false });
+});

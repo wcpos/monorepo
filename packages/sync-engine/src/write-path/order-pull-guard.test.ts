@@ -2,10 +2,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
-import { type QueuedMutation, RecordMutationQueue } from '@wcpos/sync-core';
+import {
+	drainMutationQueue,
+	pushEndpointResolver,
+	pushRecordMutation,
+	type QueuedMutation,
+	RecordMutationQueue,
+} from '@wcpos/sync-core';
+import { createFakeWriteServer, InMemoryRecordMutationStorage } from '@wcpos/sync-core/testing';
 
 import { createEngineHarness } from '../testing';
-import { createOrderHeldRowDiscarder, type IncomingOrderSettlement } from './order-pull-guard';
+import {
+	conflictRepushReopensClosedOrder,
+	createOrderHeldRowDiscarder,
+	type IncomingOrderSettlement,
+} from './order-pull-guard';
 
 setPremiumFlag();
 afterEach(() => {
@@ -288,4 +299,115 @@ describe('createOrderHeldRowDiscarder', () => {
 			).toMatchObject({ dirty: true, pendingMutationIds: ['held'] });
 		}
 	);
+});
+
+/**
+ * The drain driven with the lane's own policy, against the fake write server: a 409'd order row
+ * re-pushes once under the store's revision ONLY while that re-push cannot reopen what the store
+ * closed meanwhile (Observed 2026-12-23: a stale `pos-open` re-push reopened a completed sale and
+ * turned a cancelled order back into a cart).
+ */
+describe('order conflict re-push — never over an order the store closed', () => {
+	const PAID_DOC = { id: 900, status: 'completed', date_paid_gmt: '2026-12-23T04:48:30' };
+	it.each<{
+		label: string;
+		payload: Record<string, unknown>;
+		explicit?: boolean;
+		current: Record<string, unknown>;
+		pushes: number;
+	}>([
+		{
+			label: 'completed elsewhere, queued line change',
+			payload: { status: 'pos-open', line_items: [{ id: 11, quantity: 2 }] },
+			current: PAID_DOC,
+			pushes: 1,
+		},
+		{
+			label: 'cancelled elsewhere',
+			payload: { status: 'pos-open', line_items: [{ id: 11, quantity: 2 }] },
+			current: { id: 900, status: 'cancelled' },
+			pushes: 1,
+		},
+		{
+			label: 'status-only change, completed elsewhere',
+			payload: { status: 'pos-open' },
+			current: PAID_DOC,
+			pushes: 1,
+		},
+		{
+			label: 'the cashier reopen, over a sale paid since',
+			payload: { status: 'pos-open' },
+			explicit: true,
+			current: PAID_DOC,
+			pushes: 1,
+		},
+		{
+			label: 'a genuinely open server copy',
+			payload: { status: 'pos-open', line_items: [{ id: 11, quantity: 2 }] },
+			current: { id: 900, status: 'pos-open' },
+			pushes: 2,
+		},
+		{
+			label: 'a pos-partial till row (no pushable status)',
+			payload: { line_items: [{ id: 11, quantity: 2 }] },
+			current: PAID_DOC,
+			pushes: 2,
+		},
+		{
+			label: 'the cashier reopen of an unpaid completed order',
+			payload: { status: 'pos-open' },
+			explicit: true,
+			current: { id: 900, status: 'completed' },
+			pushes: 2,
+		},
+	])('$label → $pushes push(es)', async ({ payload, explicit, current, pushes }) => {
+		const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+		await queue.enqueue({
+			mutationId: 'm1',
+			collectionName: 'orders',
+			operation: 'update',
+			recordId: UUID,
+			origin: 'existing',
+			payload: { id: 900, ...payload },
+			baseRevision: 'sha256:stale',
+			queuedAt: '2026-12-23T04:48:00.000Z',
+			...(explicit ? { explicit: true } : {}),
+		});
+		const server = createFakeWriteServer();
+		server.seed(UUID, { id: 900, revision: 'sha256:server-moved', collection: 'orders' });
+		let attempts = 0;
+		server.script(() =>
+			++attempts === 1
+				? { kind: 'conflict', current, currentRevision: 'sha256:server-moved' }
+				: undefined
+		);
+
+		const result = await drainMutationQueue({
+			queue,
+			push: (mutation) =>
+				pushRecordMutation({
+					mutation,
+					resolveEndpoint: pushEndpointResolver('https://example.test/wp-json/wcpos/v2'),
+					fetcher: server.fetch,
+				}),
+			autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
+			refuseConflictRetry: (mutation, doc) =>
+				mutation.collectionName === 'orders' && conflictRepushReopensClosedOrder(mutation, doc),
+		});
+
+		expect(server.received).toHaveLength(pushes);
+		if (pushes === 1) {
+			// The store's copy stands: the row is refused (dead-lettered), never parked.
+			expect(result.rejected).toHaveLength(1);
+			expect(result.conflicts).toEqual([]);
+			expect((await queue.all())[0]).toMatchObject({
+				status: 'rejected',
+				rejectedStatus: 409,
+				conflictDocument: current,
+			});
+		} else {
+			expect(result.pushed).toBe(1);
+			expect(await queue.all()).toEqual([]);
+		}
+	});
 });

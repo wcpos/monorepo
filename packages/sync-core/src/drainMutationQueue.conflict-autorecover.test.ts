@@ -6,6 +6,8 @@ import { createFakeWriteServer } from './fakeWriteServer';
 import { drainMutationQueue } from './drainMutationQueue';
 
 import type { RecordMutation } from './recordMutation';
+import type { PushResult } from './recordPushAdapter';
+import type { QueuedMutation } from './recordMutationQueue';
 import type { SyncEvent } from './telemetry';
 
 /**
@@ -230,6 +232,256 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			1
 		);
 		expect(events.some((event) => event.type === 'queue.write.conflict-transition')).toBe(false);
+	});
+
+	// A pushed-before row whose resident moved on (a payment answer stamped it) would otherwise
+	// take the POS-2PN re-stamp instead, and land on the store's current revision all the same.
+	it.each([
+		{ label: 'the #1204 re-push', row: mut(), autoRecoverConflict: (): boolean => true },
+		{
+			label: 'the pushed-before re-stamp',
+			row: { ...mut(), attempts: 1 },
+			autoRecoverConflict: (): boolean => false,
+		},
+	])(
+		'a refused retry is rejected on the first 409, without $label',
+		async ({ row, autoRecoverConflict }) => {
+			const { queue, server, push } = await harness(row);
+			const current = { id: 900, status: 'completed' };
+			server.script(() => ({ kind: 'conflict', current, currentRevision: 'sha256:server-moved' }));
+			const refuseConflictRetry = vi.fn(() => true);
+
+			const result = await drainMutationQueue({
+				queue,
+				push,
+				autoRecoverConflict,
+				refuseConflictRetry,
+				currentRevision: async () => 'sha256:resident-moved',
+			});
+
+			expect(refuseConflictRetry).toHaveBeenCalledWith(
+				expect.objectContaining({ mutationId: 'm1' }),
+				current
+			);
+			expect(server.received).toHaveLength(1);
+			// A refusal, not a parked conflict: it leaves pending() and nothing holds the record.
+			expect(result.conflicts).toEqual([]);
+			expect(result.rejected).toEqual([expect.objectContaining({ status: 409 })]);
+			expect(await queue.all()).toEqual([
+				expect.objectContaining({
+					status: 'rejected',
+					rejectedStatus: 409,
+					conflictDocument: current,
+				}),
+			]);
+			expect(await queue.pending()).toEqual([]);
+		}
+	);
+
+	// A refused row frees its record, and on a later drain nothing 409s to ask the policy
+	// again: a row the policy refuses that waits behind it is refused in the same drain.
+	it("refuses the record's queued rows the policy refuses; a status-free edit meets the store's own verdict", async () => {
+		const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+		await queue.enqueue(mut());
+		await queue.enqueue(mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }));
+		await queue.enqueue(
+			mut({
+				mutationId: 'm3',
+				payload: { id: 900, line_items: [{ id: 11, quantity: 2 }] },
+				queuedAt: '2026-08-14T00:02:00.000Z',
+			})
+		);
+		const current = { id: 900, status: 'completed' };
+		const sent: RecordMutation[] = [];
+		const push = async (m: RecordMutation): Promise<PushResult> => {
+			sent.push(m);
+			if (m.mutationId === 'm1')
+				return {
+					outcome: 'conflict',
+					mutation: m,
+					document: null,
+					currentRevision: null,
+					conflict: { current, currentRevision: 'sha256:server-moved' },
+				};
+			// The plugin's answer to a line change on a closed order (`Order_Writer::money_gate()`).
+			throw Object.assign(new Error('HTTP 422'), { status: 422, reason: 'reopen_required' });
+		};
+		const policy = {
+			queue,
+			push,
+			autoRecoverConflict: (): boolean => true,
+			refuseConflictRetry: (m: RecordMutation) => m.payload.status === 'pos-open',
+		};
+
+		// A dead letter holds its record for the rest of that drain, so each drain settles one.
+		const drains = [];
+		for (let n = 0; n < 4; n += 1) drains.push(await drainMutationQueue(policy));
+
+		// m2 is refused at push time and never reaches the store; m3 meets the store's verdict.
+		expect(sent.map((m) => m.mutationId)).toEqual(['m1', 'm3']);
+		expect(
+			drains.flatMap((d) => d.rejected).map((r) => [r.mutation.mutationId, r.status, r.reason])
+		).toEqual([
+			['m1', 409, undefined],
+			['m2', 409, undefined],
+			['m3', 422, 'reopen_required'],
+		]);
+		expect(await queue.all()).toEqual([
+			expect.objectContaining({ mutationId: 'm1', status: 'rejected', conflictDocument: current }),
+			expect.objectContaining({ mutationId: 'm2', status: 'rejected', conflictDocument: current }),
+			expect.objectContaining({ mutationId: 'm3', status: 'rejected', rejectedStatus: 422 }),
+		]);
+	});
+
+	it("refuses on the retry's 409 too, when the store closed the order between the two", async () => {
+		const { queue, server, push } = await harness(mut());
+		const closed = { id: 900, status: 'completed' };
+		let attempts = 0;
+		server.script(() => ({
+			kind: 'conflict',
+			current: (attempts += 1) === 1 ? { id: 900, status: 'pos-open' } : closed,
+			currentRevision: `sha256:server-${attempts}`,
+		}));
+
+		const result = await drainMutationQueue({
+			queue,
+			push,
+			autoRecoverConflict: () => true,
+			refuseConflictRetry: (m, doc) => m.payload.status === 'pos-open' && doc.status !== 'pos-open',
+		});
+
+		expect(server.received).toHaveLength(2);
+		expect(result.conflicts).toEqual([]);
+		expect(await queue.all()).toEqual([
+			expect.objectContaining({
+				status: 'rejected',
+				rejectedStatus: 409,
+				conflictDocument: closed,
+			}),
+		]);
+	});
+
+	describe('a row queued before a refusal of its record is judged at push time', () => {
+		const closed = { id: 900, status: 'completed' };
+		const refuseConflictRetry = (m: RecordMutation) => m.payload.status === 'pos-open';
+		/** The queue as a refusal at 00:05 left it: m1 refused 409 with the store's copy. */
+		async function refusedAt0005(queue: RecordMutationQueue) {
+			const refused = await queue.enqueue(mut());
+			await queue.replace({
+				...refused,
+				status: 'rejected',
+				rejectedStatus: 409,
+				rejectedAt: '2026-08-14T00:05:00.000Z',
+				conflictDocument: closed,
+			});
+		}
+		const drain = (queue: RecordMutationQueue, push: (m: RecordMutation) => Promise<PushResult>) =>
+			drainMutationQueue({ queue, push, now: () => 1, refuseConflictRetry });
+
+		it('refuses a pos-open row left pending by a crash after the refusal, without a push', async () => {
+			const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+			await refusedAt0005(queue);
+			await queue.enqueue(mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }));
+			const push = vi.fn(async (m: RecordMutation): Promise<PushResult> => ({
+				outcome: 'updated',
+				mutation: m,
+				document: { id: 900 },
+				currentRevision: 'sha256:r2',
+			}));
+
+			const result = await drain(queue, push);
+
+			expect(push).not.toHaveBeenCalled();
+			expect(result.rejected.map((r) => [r.mutation.mutationId, r.status])).toEqual([['m2', 409]]);
+			expect((await queue.all()).find((r) => r.mutationId === 'm2')).toMatchObject({
+				status: 'rejected',
+				conflictDocument: closed,
+			});
+		});
+
+		it('leaves a row its enqueue writer still owns alone until the writer releases it', async () => {
+			const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+			await refusedAt0005(queue);
+			await queue.admitWriter('orders', 'order-A', 'writer', 0);
+			const owned: QueuedMutation = {
+				...mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }),
+				admittedBy: 'writer',
+			};
+			await queue.enqueue(owned);
+			const push = vi.fn(async (m: RecordMutation): Promise<PushResult> => ({
+				outcome: 'updated',
+				mutation: m,
+				document: { id: 900 },
+				currentRevision: 'sha256:r2',
+			}));
+
+			const held = await drain(queue, push);
+			expect(held.rejected).toEqual([]);
+			expect((await queue.all()).find((r) => r.mutationId === 'm2')?.status ?? 'pending').toBe(
+				'pending'
+			);
+
+			await queue.releaseWriter('orders', 'order-A', 'writer', 1);
+			const released = await drain(queue, push);
+			expect(released.rejected.map((r) => r.mutation.mutationId)).toEqual(['m2']);
+			expect(push).not.toHaveBeenCalled();
+		});
+
+		it('pushes a Re-open queued after the refusal as any other row', async () => {
+			const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+			await refusedAt0005(queue);
+			const reopen: QueuedMutation = {
+				...mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:06:00.000Z' }),
+				explicit: true,
+			};
+			await queue.enqueue(reopen);
+			const push = vi.fn(async (m: RecordMutation): Promise<PushResult> => ({
+				outcome: 'updated',
+				mutation: m,
+				document: { id: 900 },
+				currentRevision: 'sha256:r2',
+			}));
+
+			const result = await drain(queue, push);
+
+			expect(push).toHaveBeenCalledTimes(1);
+			expect(result.pushed).toBe(1);
+			expect(result.rejected).toEqual([]);
+		});
+
+		it('an inherited refusal keeps the original cutoff: a later Re-open still pushes', async () => {
+			const queue = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+			await refusedAt0005(queue);
+			await queue.enqueue(mut({ mutationId: 'm2', queuedAt: '2026-08-14T00:01:00.000Z' }));
+			await queue.enqueue({
+				...mut({ mutationId: 'm3', queuedAt: '2026-08-14T00:06:00.000Z' }),
+				explicit: true,
+			} as QueuedMutation);
+			const push = vi.fn(async (m: RecordMutation): Promise<PushResult> => ({
+				outcome: 'updated',
+				mutation: m,
+				document: { id: 900 },
+				currentRevision: 'sha256:r2',
+			}));
+
+			// The drains run at 00:10, after the Re-open was queued; the Re-open waits one
+			// drain behind the row refused ahead of it.
+			const at0010 = () =>
+				drainMutationQueue({
+					queue,
+					push,
+					now: () => Date.parse('2026-08-14T00:10:00.000Z'),
+					refuseConflictRetry,
+				});
+			const result = await at0010();
+			const inherited = (await queue.all()).find((r) => r.mutationId === 'm2')?.rejectedAt;
+			const next = await at0010();
+
+			expect(result.rejected.map((r) => r.mutation.mutationId)).toEqual(['m2']);
+			expect(inherited).toBe('2026-08-14T00:05:00.000Z');
+			expect(next.rejected).toEqual([]);
+			expect(push.mock.calls.map(([m]) => m.mutationId)).toEqual(['m3']);
+		});
 	});
 
 	it('parks conflicted on the SECOND consecutive conflict, carrying the fresher server truth', async () => {

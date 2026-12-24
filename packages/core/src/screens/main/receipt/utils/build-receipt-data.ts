@@ -19,6 +19,7 @@ import {
 	decimalSeparatorFormatter,
 	quickDiscountLabel,
 	readQuickDiscountIntent,
+	readRefusedCouponCode,
 } from '../../pos/hooks/quick-discount';
 
 interface ReceiptOrder {
@@ -144,6 +145,9 @@ interface ReceiptAdjustment {
 	total: string;
 	total_incl: string;
 	total_excl: string;
+	/** Discount rows only: set together on a store-named row, which every template prints alone. */
+	code?: string;
+	cashier_label?: string;
 }
 
 interface ReceiptPayment {
@@ -822,19 +826,26 @@ export function buildReceiptData(
 	const mappedDiscounts: ReceiptAdjustment[] = (order.coupon_lines || []).map(
 		(line: Record<string, any>) => {
 			const intent = readQuickDiscountIntent(line);
-			return mapAdjustment(
-				intent
-					? quickDiscountLabel(
-							intent,
-							getI18n().t,
-							decimalSeparatorFormatter(store.price_decimal_sep)
-						)
-					: String(line.code || ''),
+			const refusedCode = readRefusedCouponCode(line);
+			// Ruled 2026-12-23: a discount naming the refused code ("Discount (SAVE10)"), never that coupon's row.
+			const refused =
+				refusedCode && getI18n().t('pos_cart.discount_refused_coupon', { code: refusedCode });
+			const row = mapAdjustment(
+				refused ??
+					(intent
+						? quickDiscountLabel(
+								intent,
+								getI18n().t,
+								decimalSeparatorFormatter(store.price_decimal_sep)
+							)
+						: String(line.code || '')),
 				toNum(line.discount),
 				toNum(line.discount_tax),
 				displayTax,
 				dp
 			);
+			// The store's row for it (woocommerce-pos Receipt_Data_Builder): printed alone by every template.
+			return refused ? { ...row, code: String(line.code || ''), cashier_label: refused } : row;
 		}
 	);
 

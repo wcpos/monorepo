@@ -166,9 +166,10 @@ export function splitCommands(deps: SplitDeps) {
 		on: () => setSplitOn(uuid, true),
 		/** The picks changed (the pane or the bill): they replace an active plan and are the entry again. */
 		picksChanged(picked: Record<TenderLineId, number>, balanceMinor: number) {
-			if (state.plan && Object.keys(picked).length > 0)
+			const picking = Object.keys(picked).length > 0;
+			if (state.plan && picking)
 				dispatch({ type: 'clear-plan', balanceMinor, keepSplit: true, keepPicks: true });
-			dispatch({ type: 'picks-changed' });
+			dispatch({ type: 'picks-changed', picking });
 		},
 		setPlan(plan: TenderPlan, balanceMinor: number) {
 			dispatch({ type: 'set-plan', plan, balanceMinor });

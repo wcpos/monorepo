@@ -4,6 +4,7 @@ import type { RegisterSessionRow } from '@wcpos/database';
 
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { recordRegisterFact } from './audit';
+import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import {
 	adoptMovementRow,
 	adoptSessionRow,
@@ -39,6 +40,7 @@ export async function refreshSessions({
 		if (row.status === 'closed') continue;
 		const detailResponse = await http.get(`sessions/${row.id}`);
 		const detail = detailResponse.data as RegisterSessionRow & {
+			joined_sessions?: JoinedSession[];
 			as_of_gmt?: string;
 			order_ids?: number[];
 			// The orders `sales_count` counted, legs or not; older plugins send only `order_ids`.
@@ -54,6 +56,7 @@ export async function refreshSessions({
 			terms?: RegisterSessionRow['server_terms'];
 			sales_count?: number;
 		};
+		setJoinedSessions(row.id, answeredRows(detail.joined_sessions, 'joined_sessions'));
 		// Capture the server snapshot boundary before any local persistence awaits.
 		const boundary = detail.as_of_gmt
 			? detail.as_of_gmt.replace(/Z?$/, 'Z')

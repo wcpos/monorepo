@@ -5,7 +5,7 @@ import {
 	RxRecordMutationStorage,
 } from '@wcpos/sync-core';
 
-import { isOpenCartHoldCandidate } from './open-cart-hold';
+import { isOpenCartHoldCandidate, OPEN_CART_ORDER_STATUS } from './open-cart-hold';
 
 /**
  * The order pull-apply guard provider: the set of order record-ids (uuids) that have un-pushed local mutations,
@@ -91,6 +91,33 @@ function storeSettledSale(incoming: IncomingOrderSettlement): boolean {
 	const status = incoming.status;
 	if (typeof status !== 'string' || status === '' || status === 'pos-open') return false;
 	return status === 'pos-partial' || Boolean(incoming.datePaid);
+}
+
+/**
+ * The push-side twin of the discarder below: would #1204's one automatic re-push of a 409'd
+ * order row reopen an order the store has closed since the till's base revision?
+ *
+ * The re-push is safe because an open cart has one writer, so its 409 is bookkeeping churn.
+ * That holds only while the store's copy IS still the open cart. When the 409's document says
+ * the store closed it (another till took the payment, an admin cancelled it), re-pushing a
+ * `pos-open` row under that revision is what the server takes as a deliberate reopen: a paid
+ * sale reopened, or a cancelled order turned back into a cart the next payment completes.
+ *
+ * One row means it: the cashier's own Re-open (an `explicit` row) of an order that was closed
+ * when they pressed it. It keeps its re-push unless the store has settled the sale since, by
+ * the same `storeSettledSale` the pull applies, because the till never reopens a paid sale.
+ * A 409 with no document, or one without a status, proves nothing and keeps today's re-push.
+ */
+export function conflictRepushReopensClosedOrder(
+	mutation: { payload?: Record<string, unknown>; explicit?: boolean },
+	current: Record<string, unknown> | null
+): boolean {
+	if (mutation.payload?.status !== OPEN_CART_ORDER_STATUS) return false;
+	const status = current?.status;
+	if (typeof status !== 'string' || status === '' || status === OPEN_CART_ORDER_STATUS)
+		return false;
+	if (mutation.explicit !== true) return true;
+	return storeSettledSale({ status, datePaid: current?.date_paid_gmt ?? current?.date_paid });
 }
 
 /**
