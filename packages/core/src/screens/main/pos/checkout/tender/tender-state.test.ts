@@ -128,7 +128,7 @@ describe('split V1 entry', () => {
 		expect(initialTenderState).not.toHaveProperty('picked');
 		expect(initialTenderState).not.toHaveProperty('splitOn');
 		const typed = { ...state, entryDirty: true };
-		expect(tenderReducer(typed, { type: 'picks-changed' })).toEqual({
+		expect(tenderReducer(typed, { type: 'picks-changed', picking: true })).toEqual({
 			...typed,
 			entryDirty: false,
 		});
@@ -246,12 +246,26 @@ describe('tenderReducer', () => {
 			{ type: 'set-entry-mode', mode: 'percent' }
 		);
 		const typed = tenderReducer(percent, { type: 'set-entry', minor: 50 });
-		expect(tenderReducer(typed, { type: 'picks-changed' })).toMatchObject({
+		expect(tenderReducer(typed, { type: 'picks-changed', picking: true })).toMatchObject({
 			entryMode: 'money',
 			entryDirty: false,
 			// The typed 50 % never becomes $0.50 once the picks are gone (Greptile on #3412).
 			entryMinor: 0,
 		});
+	});
+	it('+ amount ends with the last picked item, and stays while one is picked (#4332)', () => {
+		const opened = initTenderState({ methodId: 'cash', balanceMinor: 9295 });
+		const type = (from: TenderState, keys: TenderKey[]) =>
+			keys.reduce((state, key) => tenderReducer(state, { type: 'key', key }), from);
+		const extra = type(tenderReducer(opened, { type: 'arm-extra' }), ['1', '2', '5']);
+		expect(extra.extraMinor).toBe(125);
+		// One of two items removed: the extra stays.
+		expect(tenderReducer(extra, { type: 'picks-changed', picking: true }).extraMinor).toBe(125);
+		// The last one removed: it is off, and the keys reach the entry again.
+		const none = tenderReducer(extra, { type: 'picks-changed', picking: false });
+		expect(none.extraMinor).toBeNull();
+		const percent = tenderReducer(none, { type: 'set-entry-mode', mode: 'percent' });
+		expect(type(percent, ['1', '2', '5'])).toMatchObject({ extraMinor: null, entryMinor: 12 });
 	});
 	it('replaces the pre-fill on the first digit, then shifts later digits in from the right', () => {
 		const picked = tenderReducer(initialTenderState, {
@@ -541,6 +555,30 @@ describe('a quick-cash tile (F45)', () => {
 			entryMinor: 9500,
 			enteredLegMinor: 9500,
 			afterThisPaymentMinor: 900,
+		});
+	});
+	it('over a percent entry its figure is money, never a percent (#4331)', () => {
+		const opened = initTenderState({ methodId: 'pos_cash', balanceMinor: 5295 });
+		const percent = tenderReducer(
+			tenderReducer(opened, { type: 'set-entry-mode', mode: 'percent' }),
+			{ type: 'set-entry', minor: 25 }
+		);
+		const figures = (state: TenderState) =>
+			tenderFigures({
+				dp: 2,
+				balanceMinor: 5295,
+				rows: [],
+				method: null,
+				state,
+				split: splitWith(),
+			});
+		expect(figures(percent).percentMinor).toBe(1324);
+		const taken = tenderReducer(percent, { type: 'quick-tender', minor: 5295 });
+		expect(taken).toMatchObject({ entryMode: 'money', entryMinor: 5295 });
+		expect(figures(taken)).toMatchObject({
+			percentMinor: null,
+			entryMinor: 5295,
+			enteredLegMinor: 5295,
 		});
 	});
 	it('clamps like set-entry', () => {

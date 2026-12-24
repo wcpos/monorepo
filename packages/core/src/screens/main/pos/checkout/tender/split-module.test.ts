@@ -113,15 +113,15 @@ describe('the plan, the chip and the picks', () => {
 		commands({ plan: even }).picksChanged({ 1: 2 }, 9295);
 		expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
 			{ type: 'clear-plan', balanceMinor: 9295, keepSplit: true, keepPicks: true },
-			{ type: 'picks-changed' },
+			{ type: 'picks-changed', picking: true },
 		]);
 		dispatch.mockClear();
 		// Picks cleared, or no plan: only the entry follows.
 		commands({ plan: even }).picksChanged({}, 9295);
 		commands().picksChanged({ 1: 2 }, 9295);
 		expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
-			{ type: 'picks-changed' },
-			{ type: 'picks-changed' },
+			{ type: 'picks-changed', picking: false },
+			{ type: 'picks-changed', picking: true },
 		]);
 	});
 
