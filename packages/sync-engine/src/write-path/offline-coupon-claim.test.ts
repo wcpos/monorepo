@@ -616,6 +616,31 @@ describe('the drain claims an offline coupon once cash was taken offline', () =>
 		}
 	});
 
+	it('a queued row holding a stamped line with a server id sends no claim once the id is retired', async () => {
+		const stampedAccepted = coupon({ id: 31, meta_data: [{ key: UUID_KEY, value: LINE }, CLAIM] });
+		const { engine, connectivity, pushedCoupons } = await setup({
+			residentCoupons: [stampedAccepted],
+			fetch: (server) => async (url, init) => {
+				const response = await storeAnswersWithoutCash(server)(url, init);
+				if (!url.includes('/push/') || !response.ok) return response;
+				// The store's whole order no longer holds that coupon line: its id is retired.
+				const body = (await response.json()) as { document: Record<string, unknown> };
+				const document = { ...body.document, coupon_lines: [] };
+				return Response.json({ ...body, document }, { status: response.status });
+			},
+		});
+		try {
+			await recordCashOffline(engine, 'revoked');
+			await payOffline(engine, [coupon({ id: 31 })]);
+			await payOffline(engine, [stampedAccepted], false);
+			connectivity.set('online');
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 2, rejected: 0 });
+			expect(pushedCoupons(1)?.[0]?.meta_data).not.toContainEqual(CLAIM);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('a void recorded before a parked conflict is retried on the server base is honoured', async () => {
 		let conflicts = 2; // past the one automatic recovery, so the row parks
 		const { engine, server, connectivity, pushedCoupons } = await setup({
