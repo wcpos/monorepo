@@ -425,6 +425,8 @@ test.describe('J2 Sell to a guest', () => {
 		const ctx = journeyContext({ posPage, request, storeAuthorization, trackOrder }, testInfo);
 		const { page } = ctx;
 		const started = await startGuestSale(ctx);
+		// "Register open" may still be up: wait it out, so every toast counted below is an add's.
+		await expect(page.getByTestId('success-toast')).toHaveCount(0, { timeout: 15_000 });
 
 		// With writer credentials step 2 adds the run-private probe, and the burst taps its control.
 		// Without them the burst taps the shared-SKU tile from its first add. One product either way,
@@ -457,9 +459,7 @@ test.describe('J2 Sell to a guest', () => {
 		await page.screenshot({ path });
 		await testInfo.attach(name, { path, contentType: 'image/png' });
 		// Sampled once, not polled: a stack of toasts expiring one by one would pass through 1.
-		// Only the added-to-cart ones: "Register open" may still be up.
-		const addedToasts = page.getByTestId('success-toast').filter({ hasText: 'added to cart' });
-		expect(await addedToasts.count(), 'added-to-cart toasts open').toBe(1);
+		expect(await page.getByTestId('success-toast').count(), 'added-to-cart toasts open').toBe(1);
 		// One product, one cart line: no tap went to another product.
 		await expect(page.getByTestId('cart-quantity-input')).toHaveCount(1);
 	});
