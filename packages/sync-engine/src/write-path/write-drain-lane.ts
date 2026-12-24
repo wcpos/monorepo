@@ -59,6 +59,12 @@ import { requeueBornTwiceSnapshot } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
 import { scopeBoundFailureStreak } from '../failure-streak';
 import { deadLetterOutcomesForTick } from './dead-letter-outcome';
+import {
+	claimedCouponUuids,
+	claimOfflineCoupons,
+	type OfflineManualLeg,
+	settledStamp,
+} from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
 
@@ -152,6 +158,59 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 		{ serverLinesComplete: true }
 	);
 	return grafted === payload ? mutation : { ...mutation, payload: grafted };
+}
+
+/**
+ * The offline coupon claim, decided as a never-sent order row is about to go: the queued Pay save
+ * is frozen before the cash press, so the claim cannot be stored on it. While the resident's
+ * ledger holds offline manual money, its own id-less coupon lines are stamped (resident only,
+ * never queued): that proof outlives the store's whole-order answer, which replaces the ledger
+ * before the deferred payment lands, and an app restart. A voided, reversed or refused leg takes the
+ * stamp off. A row's id-less line is claimed on the ledger, or when the resident's line with its
+ * uuid carries the claim; a removed line never carries it. Before the identity graft, so a line the
+ * row named without an id is still recognisable; a row sent before is never prepared again
+ * (POS-2PN), so a retry is byte-identical, claim or not.
+ */
+async function withOfflineCouponClaim<T extends QueuedMutation>(
+	database: RxDatabase,
+	mutation: T,
+	offlineManualLeg: WriteDrainLaneDeps['offlineManualLeg']
+): Promise<T> {
+	if (!offlineManualLeg || mutation.collectionName !== 'orders' || mutation.operation === 'delete')
+		return mutation;
+	const claim = await settleOfflineCouponStamp(database, mutation.recordId, offlineManualLeg);
+	if (!claim) return mutation;
+	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
+	const next = claimOfflineCoupons(payload, claim);
+	return next === payload ? mutation : { ...mutation, payload: next };
+}
+
+const stampOf = (leg: 'taken' | 'revoked') => (leg === 'taken' ? 'all' : 'none');
+
+/**
+ * Settles the resident's stamp before a row is prepared.
+ *
+ * @returns The claim a row's id-less lines take (the ledger's, else the stamped uuids), or null
+ *   when no resident order.
+ */
+async function settleOfflineCouponStamp(
+	database: RxDatabase,
+	recordId: string,
+	offlineManualLeg: NonNullable<WriteDrainLaneDeps['offlineManualLeg']>
+): Promise<'all' | 'none' | ReadonlySet<string> | null> {
+	const resident = await database.collections.orders?.findOne(recordId).exec();
+	const order = (resident?.toJSON() as { payload?: Record<string, unknown> } | undefined)?.payload;
+	if (!resident || typeof order !== 'object' || order === null) return null;
+	let stamped = settledStamp(order, offlineManualLeg);
+	if (stamped !== order)
+		await resident.incrementalModify((data: Record<string, unknown>) => {
+			// Settled again on the document written: a void landing since the read is honoured.
+			const current = (data.payload ?? {}) as Record<string, unknown>;
+			stamped = settledStamp(current, offlineManualLeg);
+			return stamped === current ? data : { ...data, payload: stamped };
+		});
+	const leg = offlineManualLeg(stamped);
+	return leg === null ? claimedCouponUuids(stamped) : stampOf(leg);
 }
 
 /**
@@ -338,6 +397,8 @@ export type WriteDrainLaneDeps = {
 	diagnostics: SyncObserver;
 	/** Read the store's declared coupon types at the order ack. */
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
+	/** The resident order's offline manual money, read from its ledger (`offline-coupon-claim.ts`). */
+	offlineManualLeg?: (order: Record<string, unknown>) => OfflineManualLeg;
 	onActivityChange?: (collection: SyncCollectionName, delta: 1 | -1) => void;
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent) => void;
 	/** Restore server truth for a refused catalogue change (#1082): Store health's discard. */
@@ -375,6 +436,13 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 	// The drain's settlement-write failure streaks (see drainMutationQueue's
 	// settleFailures): they must outlive one drain to count anything.
 	const settleFailures = new Map<string, number>();
+	// An order's offline-coupon stamp, settled inside each write that can replace its ledger.
+	const stampSettler = (collection: string) => {
+		const leg = deps.offlineManualLeg;
+		return leg && collection === 'orders'
+			? (payload: Record<string, unknown>) => settledStamp(payload, leg)
+			: undefined;
+	};
 	// Consecutive PUSH failures per mutation, stamped as push.error's `attempt`.
 	// Not the queue row's `attempts`: that backoff counter is bumped by a failed
 	// local acknowledgement too, which would make a first HTTP failure after two
@@ -576,14 +644,20 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 								const doc = await database.collections[mutation.collectionName]
 									?.findOne(mutation.recordId)
 									.exec();
-								await doc?.incrementalModify((data: Record<string, unknown>) => ({
-									...data,
-									payload: facet.graftAckIdentity!(
-										(data.payload ?? {}) as Record<string, unknown>,
-										current,
-										{ serverLinesComplete: true }
-									),
-								}));
+								const settle = stampSettler(mutation.collectionName);
+								await doc?.incrementalModify((data: Record<string, unknown>) => {
+									const resident = (data.payload ?? {}) as Record<string, unknown>;
+									return {
+										...data,
+										payload: facet.graftAckIdentity!(
+											settle ? settle(resident) : resident,
+											current,
+											{
+												serverLinesComplete: true,
+											}
+										),
+									};
+								});
 							},
 							refreshRevision: async (mutation) => {
 								const facet = writeFacetFor(mutation.collectionName);
@@ -618,7 +692,11 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 								}));
 								return revision;
 							},
-							prepareOutbound: (mutation) => withGraftedLineIdentity(database, mutation),
+							prepareOutbound: async (mutation) =>
+								withGraftedLineIdentity(
+									database,
+									await withOfflineCouponClaim(database, mutation, deps.offlineManualLeg)
+								),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);
 								const outbound =
@@ -738,6 +816,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										// born-twice follow-up must carry them or Woo appends the re-landed
 										// snapshot as new lines.
 										identityDocument: pushResult.document ?? null,
+										prepareResident: stampSettler(mutation.collectionName),
 									};
 									await facet.reconcile(database, ack, signal);
 									// R1: stage the save-time mirror check next to the outcome it

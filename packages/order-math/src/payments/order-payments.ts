@@ -33,6 +33,19 @@ export function takenLegs(rows: readonly PaymentRow[]): PaymentRow[] {
 	return effectiveRows(rows).filter(isSettledPaymentRow);
 }
 
+/**
+ * A till's offline manual money (cash, or another manual method): `taken` while a leg captured offline
+ * stands, `revoked` when every such leg was voided, reversed or refused, null when there is none.
+ */
+export function readOfflineManualLeg(
+	meta: readonly MetaDataEntry[] | null | undefined
+): 'taken' | 'revoked' | null {
+	const rows = readLedger(meta);
+	const offline = (row: PaymentRow) => row.capture_mode === 'manual' && row.recorded_offline;
+	if (takenLegs(rows).some((row) => offline(row) && row.status === 'captured')) return 'taken';
+	return rows.some((row) => offline(row) && !row.reverses) ? 'revoked' : null;
+}
+
 export function readOrderPayments(
 	order: { total?: string | number | null; meta_data?: readonly MetaDataEntry[] | null },
 	options?: {
