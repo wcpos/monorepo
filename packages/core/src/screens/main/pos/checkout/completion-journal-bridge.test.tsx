@@ -87,11 +87,19 @@ jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
 	readAwaitingAnswer: (...args: unknown[]) => mockAwaiting(...args),
 }));
-// The ledger write a recovery sweep makes (`sweepDeadRounding`'s `write`).
+// The ledger write a recovery sweep makes (`sweepDeadRounding`'s `write`), either door.
 const mockRecordLedger = jest.fn();
 jest.mock('../commands/use-order-ledger-write', () => ({
-	useOrderLedgerWrite: () => ({ recordLedger: (...args: unknown[]) => mockRecordLedger(...args) }),
+	useOrderLedgerWrite: () => ({
+		recordLedger: (...args: unknown[]) => mockRecordLedger(...args),
+		writeLedgerChanges: (...args: unknown[]) => mockRecordLedger(...args),
+	}),
 }));
+/** What each write put on the order, a function of the order resolved on the order. */
+const ledgerWrites = () =>
+	mockRecordLedger.mock.calls.map(([order, change]) =>
+		typeof change === 'function' ? change(order.getLatest().payload) : change
+	);
 jest.mock('@wcpos/query/record-readers', () => ({
 	readResidentOrder: (...args: unknown[]) => mockFind(...args),
 }));
@@ -1624,10 +1632,33 @@ it('a record refused on recovery on an order the store keeps open takes the dead
 	]);
 	render(<SaleCompletionBridge />);
 	await waitFor(() => expect(mockRecordLedger).toHaveBeenCalledTimes(1));
-	expect(mockRecordLedger).toHaveBeenCalledWith(expect.objectContaining({ uuid: 'order' }), {
-		fee_lines: [{ ...deadFee, name: null }],
-		total: '10.00',
-	});
+	expect(ledgerWrites()).toEqual([{ fee_lines: [{ ...deadFee, name: null }], total: '10.00' }]);
+});
+
+// CodeRabbit 5043661746 on #4313: a session that stops while its recovery is out writes nothing
+// into the next session's order.
+it('a record refused on recovery after the session stopped writes nothing', async () => {
+	mockFind.mockResolvedValue(openWithDeadFee());
+	let answer!: (recovered: unknown[]) => void;
+	mockRecover.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+	const { unmount } = render(<SaleCompletionBridge />);
+	await waitFor(() => expect(mockRecover).toHaveBeenCalledTimes(1));
+	unmount();
+	await act(async () =>
+		answer([
+			{
+				orderUuid: 'order',
+				answers: [],
+				refused: {
+					code: 'wcpos_amount_exceeds_balance',
+					row: { id: 'order-row', amount: '10.00', currency: 'USD', method_id: 'pos_cash' },
+					summary: { status: 'pos-partial', balance: '1.02' },
+				},
+			},
+		])
+	);
+	await drain();
+	expect(mockRecordLedger).not.toHaveBeenCalled();
 });
 
 it('a record refused on recovery because the store already holds the sale paid leaves its total alone', async () => {

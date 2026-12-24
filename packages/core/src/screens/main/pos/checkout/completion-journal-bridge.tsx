@@ -94,14 +94,14 @@ export function SaleCompletionBridge(): null {
 	const methodsRef = React.useRef(methods);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const onlineRef = React.useRef(online);
-	const { recordLedger } = useOrderLedgerWrite();
-	const recordLedgerRef = React.useRef(recordLedger);
+	const { writeLedgerChanges } = useOrderLedgerWrite();
+	const writeRef = React.useRef(writeLedgerChanges);
 	React.useLayoutEffect(() => {
 		httpRef.current = http;
 		tRef.current = t;
 		methodsRef.current = methods;
-		recordLedgerRef.current = recordLedger;
-	}, [http, t, methods, recordLedger]);
+		writeRef.current = writeLedgerChanges;
+	}, [http, t, methods, writeLedgerChanges]);
 	const version = React.useSyncExternalStore(
 		subscribeTerminalPaymentsServiceStart,
 		getTerminalPaymentsServiceStartVersion,
@@ -275,8 +275,9 @@ export function SaleCompletionBridge(): null {
 			if (!order) return;
 			await enqueueOrderMutation(uuid, async () => {
 				if (!(await saleStillOpen(storeDB, order))) return;
-				await sweepDeadRounding(storeDB, order, current.ctx.dp, (changes) =>
-					recordLedgerRef.current(order, changes)
+				// A stopped session writes nothing: the next one judges its own order (CodeRabbit).
+				await sweepDeadRounding(storeDB, order, current.ctx.dp, async (resolve) =>
+					current.stopped ? undefined : writeRef.current(order, resolve)
 				);
 			});
 		};
