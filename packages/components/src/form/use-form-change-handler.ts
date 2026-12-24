@@ -11,6 +11,11 @@ import type { DebouncedFunc } from 'lodash';
 
 interface UseFormChangeHandlerOptions<T extends FieldValues> {
 	form: UseFormReturn<T>;
+	/**
+	 * Only an untagged named event (reset runs `setValue` per field) matching the stored value is an
+	 * echo. A user's change is always compared with the last value seen for that field.
+	 */
+	values?: T;
 	/** The write. A returned promise is what `flush()` waits for. */
 	onChange: (changes: Partial<T>) => void | Promise<unknown>;
 	/**
@@ -74,9 +79,15 @@ function isSameValue(a: unknown, b: unknown): boolean {
  */
 export function useFormChangeHandler<T extends FieldValues>({
 	form,
+	values: storedValues,
 	onChange,
 	debounceMs = 300,
 }: UseFormChangeHandlerOptions<T>): { flush: () => Promise<boolean> } {
+	const valuesRef = React.useRef(storedValues);
+	React.useLayoutEffect(() => {
+		valuesRef.current = storedValues;
+	}, [storedValues]);
+
 	const onChangeRef = React.useRef(onChange);
 	React.useEffect(() => {
 		onChangeRef.current = onChange;
@@ -148,7 +159,7 @@ export function useFormChangeHandler<T extends FieldValues>({
 		const lastSeen: Record<string, unknown> = cloneDeep(
 			form.getValues() as Record<string, unknown>
 		);
-		const subscription = form.watch((values, { name }) => {
+		const subscription = form.watch((values, { name, type }) => {
 			const debounced = debouncedRef.current;
 			// Only handle changes when a specific field is changed by the user.
 			// When `name` is undefined, it means the entire form was reset/set programmatically
@@ -159,6 +170,11 @@ export function useFormChangeHandler<T extends FieldValues>({
 			}
 
 			const value = get(values, name);
+			const stored = valuesRef.current;
+			if (type === undefined && stored !== undefined && isSameValue(value, get(stored, name))) {
+				set(lastSeen, name, cloneDeep(value));
+				return;
+			}
 			if (isSameValue(value, get(lastSeen, name))) return;
 			set(lastSeen, name, cloneDeep(value));
 			const changes = { [name]: value } as unknown as Partial<T>;

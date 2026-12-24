@@ -25,6 +25,6 @@ export async function postEposFetch(
 		clearTimeout(timer);
 	}
 }
-export async function fetchStar(host: string) {
-	return probeStarEndpoint(host);
+export async function fetchStar(host: string, typedPort?: number) {
+	return probeStarEndpoint(host, undefined, typedPort);
 }

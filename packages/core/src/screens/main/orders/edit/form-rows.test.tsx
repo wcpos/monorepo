@@ -128,8 +128,16 @@ jest.mock('../../hooks/store-list-resource', () => ({ storeListResource: () => (
 jest.mock('../../hooks/use-cashier-label', () => ({
 	useCashierLabel: (id: string) => ({ label: id ? `Cashier ${id}` : '' }),
 }));
+// Every flag true except reassignment, which the tests here set; nothing real is loaded.
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ known: true, caps: { canReassignSales: mockCanReassign } }),
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy(
+			{},
+			{ get: (_t, key: string) => (key === 'canReassignSales' ? mockCanReassign : true) }
+		),
+	}),
 }));
 jest.mock('../../hooks/use-server-feature', () => ({ useServerFeature: () => true }));
 jest.mock('@wcpos/components/editable-field', () => ({ EditableField: () => null }));

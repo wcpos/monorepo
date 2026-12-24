@@ -19,6 +19,33 @@ import {
 
 import type { TenderAction, TenderKey, TenderState } from './tender-state';
 
+describe('balance follow', () => {
+	const fresh = initTenderState({ methodId: 'cash', balanceMinor: 4950 });
+	const change = { type: 'balance-changed', balanceMinor: 1950 } as const;
+	it('balance-changed follows an untouched entry', () => {
+		expect(tenderReducer(fresh, change)).toEqual({ ...fresh, entryMinor: 1950 });
+		for (const state of [
+			initialTenderState,
+			tenderReducer(fresh, { type: 'set-entry-mode', mode: 'percent' }),
+		]) {
+			expect(tenderReducer(state, change)).toBe(state);
+		}
+	});
+	it('balance-changed keeps a typed entry', () => {
+		const state = tenderReducer(fresh, { type: 'set-entry', minor: 2000 });
+		expect(tenderReducer(state, change)).toBe(state);
+	});
+	it('balance-changed keeps a plan or extra', () => {
+		const plan = tenderReducer(fresh, {
+			type: 'set-plan',
+			plan: { kind: 'even', ways: 2, from: 0 },
+			balanceMinor: 4950,
+		});
+		const extra = tenderReducer(fresh, { type: 'arm-extra' });
+		for (const state of [plan, extra]) expect(tenderReducer(state, change)).toBe(state);
+	});
+});
+
 describe('split V1 money rules', () => {
 	it.each([
 		[2000, 4, 1, 500],
@@ -525,5 +552,40 @@ describe('a quick-cash tile (F45)', () => {
 		expect(tenderReducer(amount, { type: 'quick-tender', minor: 2000 })).toEqual(
 			tenderReducer(amount, { type: 'set-entry', minor: 2000 })
 		);
+	});
+});
+
+describe('reader-scoped ticks (#3992)', () => {
+	it('set-reader-fields stores the ticks; the initial state has none', () => {
+		expect(initialTenderState.readerFieldValues).toEqual({});
+		expect(
+			tenderReducer(initialTenderState, { type: 'set-reader-fields', values: { moto: true } })
+				.readerFieldValues
+		).toEqual({ moto: true });
+	});
+	it('a tick never outlives its press', () => {
+		const ticked: TenderState = {
+			...initialTenderState,
+			view: 'amount',
+			methodId: 'stripe_terminal',
+			readerId: 'r1',
+			readerFieldValues: { moto: true },
+		};
+		const clearing: TenderAction[] = [
+			{ type: 'tender-started' },
+			{ type: 'pick-method', methodId: 'stripe_terminal', prefillMinor: 100, readerId: 'r1' },
+			{ type: 'back' },
+			{ type: 'reset' },
+			{ type: 'pick-reader', readerId: 'r2' },
+		];
+		for (const action of clearing) {
+			expect({
+				action: action.type,
+				values: tenderReducer(ticked, action).readerFieldValues,
+			}).toEqual({ action: action.type, values: {} });
+		}
+		expect(
+			tenderReducer(ticked, { type: 'pick-reader', readerId: 'r1' }).readerFieldValues
+		).toEqual({ moto: true });
 	});
 });

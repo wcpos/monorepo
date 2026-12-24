@@ -178,6 +178,7 @@ const drain = () =>
 		userDB,
 		siteUuid: 'site',
 		engine: { active: () => null } as unknown as RxdbSyncEngine,
+		scopeId: null,
 		http,
 	});
 const refresh = () => refreshSessions({ registerId: 'register', http, storeDB: db });
@@ -191,6 +192,7 @@ const boot = () =>
 		registerId: 'register',
 		online: true,
 		engine: { active: () => null } as unknown as RxdbSyncEngine,
+		scopeId: null,
 		http,
 		actor: { id: '7', name: 'Cashier' },
 	});

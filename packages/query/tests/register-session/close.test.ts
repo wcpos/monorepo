@@ -9,7 +9,8 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import type { EngineRequirement } from '@wcpos/sync-engine';
-import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
@@ -131,6 +132,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `close${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -146,6 +148,10 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	engine = createFakeEngine(engineDB);
 	ctx = {
 		storeDB,
@@ -153,6 +159,7 @@ beforeEach(async () => {
 		siteUuid: 'site',
 		actor,
 		engine,
+		http: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn() },
 		site,
 		credentials: { id: 7, display_name: 'Pat' },
 		timezone: 'device',
@@ -423,7 +430,14 @@ describe('a second close while the first is still pending (POS-30F)', () => {
 			data:
 				url === 'closures' ? { ...body, number: 1 } : { ...(await session()), status: 'closed' },
 		}));
-		await drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+		await drainRegisterSessionQueue({
+			storeDB,
+			userDB,
+			siteUuid: 'site',
+			engine,
+			scopeId: 'test-scope',
+			http,
+		});
 		const counted = (path: string) =>
 			http.post.mock.calls.find(([url]) => url === path)?.[1].counted;
 		return { session: counted('sessions/s1/status'), closure: counted('closures') };

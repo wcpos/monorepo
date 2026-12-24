@@ -64,6 +64,8 @@ jest.mock('./closures', () => ({
 }));
 let mockPro = true;
 let mockCapabilities: string[] | undefined = ['view_woocommerce_pos_reports'];
+// Undefined keeps every test on a pre-registry plugin (`registry: false`).
+let mockWcposVersion: string | undefined;
 jest.mock('../../../hooks/use-app-info', () => ({
 	useAppInfo: () => ({ license: { isPro: mockPro } }),
 }));
@@ -188,6 +190,7 @@ beforeEach(() => {
 	mockAnswered = true;
 	mockProvided = null;
 	mockPro = true;
+	mockWcposVersion = undefined;
 	mockBinding = { registerId: 'r', registerName: 'Front' };
 	mockPhone = true;
 	mockRoute = {};
@@ -280,8 +283,12 @@ jest.mock('./reports', () => ({
 jest.mock('../../../contexts/app-state', () => ({
 	useStoreSession: () => mockSession,
 	useAppState: () => ({
-		wpCredentials: { id: 7, capabilities: mockCapabilities, populate$: () => mockViewedStores },
-		site: { timezone_string: 'UTC', gmt_offset: '0' },
+		wpCredentials: {
+			id: 7,
+			...(mockCapabilities === undefined ? {} : { capabilities: mockCapabilities }),
+			populate$: () => mockViewedStores,
+		},
+		site: { timezone_string: 'UTC', gmt_offset: '0', wcpos_version: mockWcposVersion },
 		store:
 			mockStoreID === undefined
 				? undefined
@@ -693,6 +700,20 @@ it('shows Sales actual scope initially and after a legacy filter changes', () =>
 	expect(mockBarScope).toHaveBeenLastCalledWith(expect.objectContaining({ registerId: 'other' }));
 });
 
+it('re-keys Sales onto its resting scope when the own-sales scope is lost', () => {
+	mockPro = true;
+	mockWcposVersion = '2.1.0';
+	mockCapabilities = ['view_woocommerce_pos_reports', 'view_others_woocommerce_pos_sales'];
+	const view = render(<ReportsScreen />);
+	fireEvent.click(screen.getByTestId('legacy-register'));
+	expect(latestState().filters.register).toBe('other');
+
+	mockCapabilities = ['view_woocommerce_pos_reports'];
+	view.rerender(<ReportsScreen />);
+
+	expect(latestState().filters.register).not.toBe('other');
+});
+
 // Revert: let an unanswered Sales handle suspend the page bar and trap the room switch.
 // The date button is the only way out of a slow range: the loading shell keeps it.
 it('keeps the date button while the Sales handle has not answered', () => {
@@ -843,13 +864,15 @@ it('gives a denied cashier the page bar above the denial without mounting report
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 });
 
-// Revert: treat an absent legacy capability payload as an explicit denial.
-it('keeps Sales and Closures accessible when capabilities are unknown', () => {
+// Revert: allow the reports shell to mount with an unknown capability list.
+it('denies reports when capabilities are unknown', () => {
 	mockCapabilities = undefined;
+	mockUseCollectionQueryHandle.mockClear();
+	mockClosureScope.mockClear();
 	render(<ReportsScreen />);
-	expect(screen.queryByTestId('reports-denied')).toBeNull();
-	fireEvent.click(screen.getByTestId('till-closures'));
-	expect(mockClosureScope).toHaveBeenCalled();
+	expect(screen.getByTestId('reports-denied')).toBeTruthy();
+	expect(mockUseCollectionQueryHandle).not.toHaveBeenCalled();
+	expect(mockClosureScope).not.toHaveBeenCalled();
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 });
 

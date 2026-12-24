@@ -50,6 +50,10 @@ jest.mock('@wcpos/query/user-db', () => ({
 jest.mock('@wcpos/components/error-boundary', () => ({
 	ErrorBoundary: jest.requireActual('react-error-boundary').ErrorBoundary,
 }));
+let mockCanViewOthers = true;
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewOthersSales: mockCanViewOthers } }),
+}));
 jest.mock('../sync-progress', () => ({ ReportsSyncProgress: () => null }));
 jest.mock('../no-store', () => ({ NoStoreNotice: () => null }));
 jest.mock('../../../../contexts/app-state', () => ({
@@ -332,6 +336,7 @@ function tree({
 const setup = (options?: Parameters<typeof tree>[0]) => render(tree(options));
 beforeEach(() => {
 	mockPhone = true;
+	mockCanViewOthers = true;
 	mockCustomers = [];
 	mockStretch.clear();
 	jest.useFakeTimers().setSystemTime(new Date('2026-07-15T16:00:00Z'));
@@ -464,6 +469,12 @@ it('selects a cashier from its own menu and closes it', () => {
 	expect(screen.getByTestId('hero-chip-cashier').textContent).toContain('Priya');
 	expect(screen.getByTestId('cashier-filter').textContent).toBe('7');
 	expect(screen.queryByTestId('hero-cashier-menu')).toBeNull();
+});
+it('a scoped cashier’s Sales hero has no cashier chip and keeps the status chip', () => {
+	mockCanViewOthers = false;
+	setup();
+	expect(screen.queryByTestId('hero-chip-cashier')).toBeNull();
+	expect(screen.getByTestId('hero-chip-status')).toBeTruthy();
 });
 
 it('keeps the figure visible while the cashier chip is suspended', () => {

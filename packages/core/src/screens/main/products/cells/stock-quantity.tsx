@@ -35,11 +35,13 @@ export function StockQuantity({
 	const commit = table.options.meta?.commit;
 	const { readOnly } = useProAccess();
 	const { caps } = useUserCapabilities();
-	const canEdit = type === 'variation' ? caps.canEditVariations : caps.canEditProducts;
+	const canEditRecord = type === 'variation' ? caps.canEditVariations : caps.canEditProducts;
+	// Stock is its own permission (edit_woocommerce_pos_stock); a stock-only denial shows no tooltip (§2 rule 3).
+	const canEdit = canEditRecord && caps.canEditStock;
 	const disabled = readOnly || !canEdit;
 
 	return (
-		<CapabilityTooltip show={!readOnly && !canEdit} hint="editProducts">
+		<CapabilityTooltip show={!readOnly && !canEditRecord} hint="editProducts">
 			<VStack>
 				<View className="flex-row justify-center">
 					{/* Web: the cart's quantity keypad as a count (no `onRemove`: − stops at 0, a

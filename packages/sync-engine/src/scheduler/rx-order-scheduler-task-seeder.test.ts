@@ -123,6 +123,7 @@ describe('seedOrderSchedulerTasks', () => {
 			nowMs: 12_000,
 			completedDedupeForMs: 30_000,
 			coalesceInFlight: false,
+			owedPriority: 1_000,
 		});
 		const seederInput = mocks.seedPersistedSchedulerTasks.mock.calls[0][0];
 		expect(seederInput).not.toHaveProperty('ownerId');

@@ -27,6 +27,7 @@ import {
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { closureResult, resultWord } from '../../../../services/register-session/closure-result';
+import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import {
 	countDecimals,
 	varianceAmount,
@@ -131,6 +132,7 @@ export function ClosureBody({
 	paperOpen = false,
 }: BodyProps) {
 	const t = useT();
+	const incomplete = incompleteLine(row, t, context.formatMoney);
 	const [preview, setPreview] = React.useState(!!paperOpen && !blind);
 	const format = (value: number) => context.formatMoney(String(value));
 	const counted = settled.counted.cash ?? '0',
@@ -144,7 +146,8 @@ export function ClosureBody({
 	const before = closureResult({ settled: recorded }, decimals);
 	// A row read back always carries breakdowns; a bare fixture may not.
 	const breakdowns = row.breakdowns ?? {};
-	const discounts = breakdowns.discounts as { count: number; amount: string } | undefined;
+	const sales = settled.breakdowns ?? breakdowns;
+	const discounts = sales.discounts as { count: number; amount: string } | undefined;
 	const opening = breakdowns.opening_float as
 		{ counted?: string | null; expected?: string } | undefined;
 	const methods = (breakdowns.payment_methods ?? {}) as Record<
@@ -236,6 +239,7 @@ export function ClosureBody({
 					{t('closures.note')} · {String(breakdowns.variance_note)}
 				</Text>
 			)}
+			{incomplete && <Notice tone="warning" testID="closure-incomplete" title={incomplete} />}
 			{/* The notice names the recorded result, which is money: never for a blind cashier. */}
 			{touched.size > 0 && !blind && (
 				<Notice
@@ -384,20 +388,20 @@ export function ClosureBody({
 						</Text>
 					</View>
 				)}
-				{breakdowns.transaction_count != null && settled.period_sales_total != null && (
+				{sales.transaction_count != null && settled.period_sales_total != null && (
 					<View className={STATIC_ROW}>
 						{term(t('reports.sales'))}
 						{/* The settled total: a late-sale correction moves it with the expected figures. */}
 						<Text className="tabular-nums">
-							{String(breakdowns.transaction_count)}
+							{String(sales.transaction_count)}
 							{!blind && ` · ${context.formatMoney(settled.period_sales_total)}`}
 						</Text>
 					</View>
 				)}
-				{breakdowns.items_sold != null && (
+				{sales.items_sold != null && (
 					<View className={STATIC_ROW}>
 						{term(t('closures.items_sold'))}
-						<Text className="tabular-nums">{breakdowns.items_sold as string}</Text>
+						<Text className="tabular-nums">{sales.items_sold as string}</Text>
 					</View>
 				)}
 				{discounts != null && (
@@ -409,10 +413,10 @@ export function ClosureBody({
 						</Text>
 					</View>
 				)}
-				{breakdowns.average_sale != null && (
+				{sales.average_sale != null && (
 					<View className={STATIC_ROW}>
 						{term(t('closures.average_sale'))}
-						{amount(context.formatMoney(String(breakdowns.average_sale)))}
+						{amount(context.formatMoney(String(sales.average_sale)))}
 					</View>
 				)}
 				{breakdowns.drawer_openings != null && (

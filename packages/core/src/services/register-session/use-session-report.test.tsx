@@ -4,6 +4,7 @@ import { NEVER } from 'rxjs';
 
 import { buildXReportDocument, type ClosureContext } from './closure-document';
 import { useSessionReport } from './use-session-report';
+import { useReceiptDocument } from '../../screens/main/receipt/use-receipt-document';
 
 const mockAppState = {
 	site: {},
@@ -23,8 +24,13 @@ jest.mock('@wcpos/query/user-db', () => ({
 	observeSiteCredentials: () => NEVER,
 }));
 jest.mock('@wcpos/query/register-session', () => ({
+	closureReleased: jest.requireActual('@wcpos/query/register-session').closureReleased,
+	closureIncomplete: jest.requireActual('@wcpos/query/register-session').closureIncomplete,
 	readClosure: jest.fn(),
 	recordRegisterFact: jest.fn(),
+}));
+jest.mock('../../contexts/translations', () => ({
+	useT: () => jest.requireActual('../../../jest/translate').createTestT(),
 }));
 jest.mock('@wcpos/printer', () => ({ PrinterService: jest.fn() }));
 // The document context, one object until an input changes. In the app the React Compiler keeps
@@ -66,7 +72,7 @@ jest.mock('../../screens/main/receipt/hooks/use-resolved-printer', () => ({
 	useResolvedPrinter: () => ({ resolvedPrinter: null }),
 }));
 jest.mock('../../screens/main/receipt/use-receipt-document', () => ({
-	useReceiptDocument: () => ({ print: jest.fn() }),
+	useReceiptDocument: jest.fn(() => ({ print: jest.fn() })),
 }));
 jest.mock('./closure-document', () => {
 	const actual = jest.requireActual('./closure-document');
@@ -78,6 +84,31 @@ beforeEach(() => {
 	build.mockClear();
 	mockContext = contextFor('en-US');
 	mockDrawer.movements = [];
+});
+
+it('P4: the session card passes a known closure’s notice and clears it for an X-report', () => {
+	const closure = {
+		id: 'c',
+		number: 2,
+		sync_status: 'synced',
+		breakdowns: { incomplete: { reason: 'missing', final: true } },
+	};
+	const view = renderHook(
+		(closed) => useSessionReport(null, true, closed ? (closure as never) : undefined),
+		{
+			initialProps: true,
+		}
+	);
+	expect(useReceiptDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			document: 'closure:c',
+			documentLine: 'Some sales of this session are missing, so these figures are incomplete.',
+		})
+	);
+	view.rerender(false);
+	expect(useReceiptDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({ document: 'xreport:s1', documentLine: undefined })
+	);
 });
 
 // Revert: build the X report on every render again (drop the useMemo in use-session-report.ts).

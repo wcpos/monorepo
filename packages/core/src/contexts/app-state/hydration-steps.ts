@@ -23,6 +23,7 @@ import {
 	type UserDatabase,
 } from '@wcpos/query/user-db';
 
+import { bindOfflinePinDatabase } from '../../services/offline-pin/store';
 import { initialProps } from './initial-props';
 import { commitStoreSession, IncompleteStoreSessionError } from './store-session';
 import { testAuthorizationMethod } from './connect-probes';
@@ -111,6 +112,7 @@ const initializeUserDBStep: HydrationStep = {
 			translationsCache: translationsState,
 			user,
 		} = await openUserDatabase();
+		bindOfflinePinDatabase(userDB, appState);
 
 		const result = {
 			userDB,

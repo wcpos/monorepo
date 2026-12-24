@@ -6,7 +6,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AddMiscProduct } from './add-misc-product';
 
 const mockAddProduct = jest.fn();
+const ALL_HELD = new Proxy({}, { get: () => true });
+let mockCaps: object = ALL_HELD;
 
+// Every permission held unless a test says otherwise: the gate has its own tests (roadmap#627).
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 jest.mock('@wcpos/components/form', () => {
 	const { FormProvider, Controller } = jest.requireActual('react-hook-form');
 	return {
@@ -73,6 +79,31 @@ const OFFERED = ['sku', 'categories', 'virtual', 'downloadable'];
 beforeEach(() => {
 	jest.clearAllMocks();
 	mockAddProduct.mockResolvedValue(undefined);
+	mockCaps = ALL_HELD;
+});
+
+const derive = (capabilities: string[], registry: boolean) =>
+	jest
+		.requireActual('../../hooks/user-capabilities')
+		.deriveUserCapabilities(capabilities, { registry }).caps;
+
+it('without add_woocommerce_pos_custom_lines the route renders no form and adds nothing', () => {
+	mockCaps = derive(['view_woocommerce_pos_reports'], true);
+	const { container } = render(<AddMiscProduct />);
+	expect(container.innerHTML).toBe('');
+	expect(screen.queryByTestId('add-to-cart-submit')).toBeNull();
+	expect(screen.queryByTestId('misc-product-row-name')).toBeNull();
+	expect(mockAddProduct).not.toHaveBeenCalled();
+});
+
+it.each([
+	['with add_woocommerce_pos_custom_lines', ['add_woocommerce_pos_custom_lines'], true],
+	['on a pre-registry plugin (flag off)', [], false],
+])('%s the form renders and Add adds the line', async (_, capabilities, registry) => {
+	mockCaps = derive(capabilities, registry);
+	render(<AddMiscProduct />);
+	expect(screen.getByTestId('misc-product-row-name')).toBeTruthy();
+	expect(await submitted()).toEqual(expect.objectContaining({ price: '0' }));
 });
 
 async function submitted() {

@@ -34,6 +34,9 @@ jest.mock('../../hooks/use-cashier-label', () => ({
 jest.mock('../../hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Ada' }),
 }));
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ caps: { canViewOthersSales: true } }),
+}));
 
 function context(payload: Record<string, unknown>, columnMeta: Record<string, unknown> = {}) {
 	return {

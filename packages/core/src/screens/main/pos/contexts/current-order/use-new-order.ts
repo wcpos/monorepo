@@ -12,6 +12,7 @@ import { useRegister } from '../../../../../services/register/use-register';
 import { useStoreSession } from '../../../../../contexts/app-state';
 import allCurrencies from '../../../../../contexts/currencies/currencies.json';
 import { useDefaultCustomer } from '../../../hooks/use-default-customer';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { ensurePosOrderIdentityMeta, transformCustomerJSONToOrderJSON } from '../../hooks/utils';
 
 const newOrderLogger = getLogger(['wcpos', 'pos', 'new-order']);
@@ -43,6 +44,7 @@ export type DefaultCustomerResource = ReturnType<
 export const useNewOrder = (defaultCustomerResource: DefaultCustomerResource) => {
 	const { store, wpCredentials, site } = useStoreSession();
 	const register = useRegister();
+	const { canViewCustomerDetails } = useUserCapabilities().caps;
 
 	const defaultCustomer = useObservableSuspense(defaultCustomerResource);
 	const currency = useDocField(store, (value) => value.currency);
@@ -60,7 +62,8 @@ export const useNewOrder = (defaultCustomerResource: DefaultCustomerResource) =>
 			'getLatest' in defaultCustomer ? defaultCustomer.toMutableJSON().payload : defaultCustomer;
 		const baseData = transformCustomerJSONToOrderJSON(
 			customer as import('@wcpos/query').CustomerPayload,
-			country as string
+			country as string,
+			{ contactDetails: canViewCustomerDetails }
 		);
 		const data: Record<string, unknown> = { ...baseData };
 		data.currency = currency;
@@ -101,6 +104,7 @@ export const useNewOrder = (defaultCustomerResource: DefaultCustomerResource) =>
 		country,
 		register,
 		site.uuid,
+		canViewCustomerDetails,
 	]);
 
 	return { newOrder };

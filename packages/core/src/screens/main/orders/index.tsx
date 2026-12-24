@@ -32,6 +32,7 @@ import { OrderNumber } from '../components/order/order-number';
 import { PaymentMethod } from '../components/order/payment-method';
 import { ListColumn, ListPage } from '../components/list-frame';
 import { useUISettings } from '../contexts/ui-settings';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { useReferencedCustomerDemand } from '../hooks/use-referenced-customer-demand';
 import { useRenderedOrderRefresh } from '../hooks/use-rendered-order-refresh';
 import {
@@ -294,6 +295,7 @@ function OrdersScreenContent({ initialFilters }: { initialFilters: Partial<Filte
 export function OrdersScreen() {
 	const { uiSettings } = useUISettings('orders');
 	const { wpCredentials, store } = useAppState();
+	const { caps } = useUserCapabilities();
 	const initialSort = getInitialOrderSort(uiSettings.sortBy, uiSettings.sortDirection);
 	const cashierScopeID = String(wpCredentials?.id);
 	const storeScopeID = store?.id ? String(store.id) : 'woocommerce-pos';
@@ -304,7 +306,9 @@ export function OrdersScreen() {
 
 	return (
 		<QueryStateProvider
-			key={`${cashierScopeID}:${storeScopeID}`}
+			// The own-sales scope is part of the key: a cashier filter chosen before the scope was
+			// lost must not survive behind a hidden pill, so the query remounts on the resting scope.
+			key={`${cashierScopeID}:${storeScopeID}:${caps.canViewOthersSales ? 'all' : 'own'}`}
 			collection="orders"
 			initialPageSize={ORDERS_PAGE_SIZE}
 			initialSort={initialSort}
