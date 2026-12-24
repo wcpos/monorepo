@@ -31,8 +31,17 @@ export function customerLinkIdentity(billing: unknown): CustomerLinkIdentity {
 	};
 }
 
-function sameIdentity(a: CustomerLinkIdentity, b: CustomerLinkIdentity): boolean {
-	return a.first_name === b.first_name && a.last_name === b.last_name && a.email === b.email;
+/**
+ * The email is compared only when the link carries one: a restricted cashier's store does not
+ * echo it (roadmap#633), so such a link records ''. Woo requires an email on create, so a link
+ * recorded by a cashier with contact details always has one and compares as before.
+ */
+function sameIdentity(order: CustomerLinkIdentity, link: CustomerLinkIdentity): boolean {
+	return (
+		order.first_name === link.first_name &&
+		order.last_name === link.last_name &&
+		(link.email === '' || order.email === link.email)
+	);
 }
 
 export type CustomerLinkOutcome =

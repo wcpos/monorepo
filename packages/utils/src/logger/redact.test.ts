@@ -201,6 +201,23 @@ describe('redactSensitiveFields', () => {
 		);
 	});
 
+	it('redacts pin and pin_verifier keys', () => {
+		const input = {
+			pin: '482913',
+			nested: { PIN: 482913, pin_verifier: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 1 } },
+			pinVerifier: 'v1$c2FsdA==$aGFzaA==',
+			spin: 'kept',
+		};
+		const result = redactSensitiveFields(input);
+		expect(result).toEqual({
+			pin: '[REDACTED]',
+			nested: { PIN: '[REDACTED]', pin_verifier: '[REDACTED]' },
+			pinVerifier: '[REDACTED]',
+			spin: 'kept',
+		});
+		expect(JSON.stringify(result)).not.toMatch(/482913|c2FsdA|aGFzaA/);
+	});
+
 	it('should return primitives unchanged', () => {
 		expect(redactSensitiveFields('hello')).toBe('hello');
 		expect(redactSensitiveFields(42)).toBe(42);

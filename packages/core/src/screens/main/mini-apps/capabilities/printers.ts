@@ -15,6 +15,7 @@ import {
 } from '../../settings/printer/schema';
 import { useAvailablePrinterProfiles } from '../../settings/printer/use-available-printer-profiles';
 import { useStoreSession } from '../../../../contexts/app-state';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 
 import type { PrinterFormValues } from '../../settings/printer/schema';
 
@@ -71,6 +72,9 @@ export function usePrinterCapabilities(): BridgeHandlers {
 	const discovery = usePrinterDiscovery();
 	const discoveryRef = React.useRef(discovery);
 	const { storeDB } = useStoreSession();
+	// A test print opens no drawer for a registry cashier without open_woocommerce_pos_drawer (#4094).
+	const { caps, registry } = useUserCapabilities();
+	const drawerDenied = registry && !caps.canOpenDrawer;
 	const printerService = React.useMemo(() => new PrinterService(), []);
 
 	// The async scan handler must read the discovery hook's post-scan render, not its starting closure.
@@ -144,7 +148,7 @@ export function usePrinterCapabilities(): BridgeHandlers {
 					throw new BridgeError('unavailable', 'Cloud test printing is unavailable');
 				}
 				try {
-					await printerService.testPrint(profile);
+					await printerService.testPrint(profile, drawerDenied ? { openDrawer: false } : undefined);
 				} catch (error) {
 					throw new BridgeError('failed', error instanceof Error ? error.message : String(error));
 				}
@@ -189,6 +193,6 @@ export function usePrinterCapabilities(): BridgeHandlers {
 				}
 			},
 		}),
-		[printerService, profiles, storeDB]
+		[printerService, profiles, storeDB, drawerDenied]
 	);
 }

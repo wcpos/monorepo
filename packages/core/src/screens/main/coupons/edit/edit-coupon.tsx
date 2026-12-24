@@ -8,13 +8,17 @@ import { type EngineRecord, useRecordField } from '@wcpos/query';
 import { EditCouponForm } from './form';
 import { useT } from '../../../../contexts/translations';
 import { RecordDialog } from '../../components/record-dialog';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 
 interface Props {
 	resource: ObservableResource<EngineRecord<'coupons'> | null>;
 }
 
 export function EditCoupon({ resource }: Props) {
-	const coupon = useObservableSuspense(resource);
+	const loaded = useObservableSuspense(resource);
+	const { caps } = useUserCapabilities();
+	// A deep link without the coupon edit capabilities shows the not-found shell, no form (roadmap#627).
+	const coupon = caps.canEditCoupons ? loaded : null;
 	const t = useT();
 	const code = useRecordField(coupon, (record) => record.payload.code);
 	const payload = useRecordField(coupon, (record) => record.payload);

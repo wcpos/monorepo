@@ -47,6 +47,11 @@ jest.mock('@wcpos/utils/logger', () => ({
 	}),
 }));
 
+// Every permission held: the gate has its own tests in route-dialogs.test (roadmap#627).
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
+
 jest.mock('../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
@@ -140,3 +145,10 @@ jest.mock('../components/customer/tax-ids-form', () => ({
 }));
 // The form's address rows read the store country; its app-state chain loads ESM uuid.
 jest.mock('../hooks/use-base-tax-location', () => ({ useBaseTaxLocation: () => ({}) }));
+// The withheld-details hook reads the cashier's capabilities through the same chain: pre-registry grants every gate.
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () =>
+		jest
+			.requireActual('../hooks/user-capabilities')
+			.deriveUserCapabilities(undefined, { registry: false }),
+}));

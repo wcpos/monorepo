@@ -28,6 +28,7 @@ import { useAttributedWedge } from './use-attributed-wedge';
 import { useScanHub } from './scan-hub-context';
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
+import { useTillLock } from '../../../../services/till-lock/till-lock-store';
 
 // Runs at scan time (not render): wraps a detected code in the normalized event.
 function toWedgeScanEvent(scan: { code: string; startedAtMs: number }): ScanEvent {
@@ -62,7 +63,9 @@ export const useBarcodeDetection = (
 	const t = useT();
 	const callback = options.callback ?? noopBarcodeCallback;
 	const leafFocused = useIsFocused();
-	const isActive = options.isActive ?? leafFocused;
+	// A locked till takes no scan from any source: every producer reaches the app through here (roadmap#635).
+	const locked = useTillLock().locked;
+	const isActive = (options.isActive ?? leafFocused) && !locked;
 	const [token] = React.useState(() => createScanConsumerToken());
 	const { store } = useStoreSession();
 	const prefix = useDocField(store, (value) => value.barcode_scanning_prefix) as string;

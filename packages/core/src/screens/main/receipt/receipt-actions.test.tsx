@@ -59,6 +59,16 @@ it('offers Sync only for unsaved sales and gates Email until saved', () => {
 	]);
 });
 
+// roadmap#633: a cashier without contact details sees no billing email; Email stays on offer.
+it('offers Email for a saved order whose billing has no email', () => {
+	const doc = { unsaved: false, document: undefined } as Parameters<typeof useReceiptActions>[0];
+	const order = { payload: { id: 42, billing: { first_name: 'Ada' } } } as never;
+	const { result } = renderHook(() => useReceiptActions(doc, order));
+	const email = result.current.choices.find((action) => action.testID === 'receipt-email-button');
+	expect(email).toBeDefined();
+	expect(email?.disabled).toBe(false);
+});
+
 // Without a trigger, Radix cannot return focus to the detached Email entry by itself.
 it('returns focus to Email after closing its dialog', async () => {
 	const doc = { unsaved: false } as Parameters<typeof useReceiptActions>[0];

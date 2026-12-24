@@ -1,8 +1,9 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Response } from '@playwright/test';
 
 import {
 	createPaymentResponseMatcher,
 	type Descriptor,
+	expectPaymentAnswer,
 	ledgerRows,
 	newOrderAtCheckout,
 	pollOrder,
@@ -90,6 +91,31 @@ function paymentResponse(page: Page, orderId: number, action: string) {
 	response.catch(() => {});
 	return response;
 }
+// The order can change between intent and void. The app then re-sends the void once under
+// the same command_id (ADR 0040 protocol 3). Any other refusal is a failure.
+async function cancelAndExpectVoid(page: Page, orderId: number): Promise<void> {
+	const route = new RegExp(`^/wcpos/v2/orders/${orderId}/payments/[^/]+/void$`);
+	const matches = createPaymentResponseMatcher(route);
+	const answers: Response[] = [];
+	page.on('response', (response) => {
+		if (matches(response)) answers.push(response);
+	});
+	await page.getByTestId('checkout-terminal-cancel').click();
+	const timeout = READER_STATUS_WAIT;
+	await expect.poll(() => answers[0], { timeout }).toBeDefined();
+	const first = answers[0];
+	const body = first.status() === 409 ? await first.json().catch(() => null) : null;
+	if (body?.code !== 'wcpos_revision_stale') {
+		return expectPaymentAnswer(first, 'void payment POST must succeed');
+	}
+
+	const message = 'A void answered 409 wcpos_revision_stale must be re-sent';
+	await expect.poll(() => answers[1], { timeout, message }).toBeDefined();
+	const commandId = first.request().postDataJSON()?.command_id;
+	expect(typeof commandId).toBe('string');
+	expect(answers[1].request().postDataJSON()?.command_id).toBe(commandId);
+	await expectPaymentAnswer(answers[1], 're-sent void payment POST must succeed');
+}
 async function take(page: Page, orderId: number) {
 	const intent = paymentResponse(page, orderId, 'intent');
 	await page.getByTestId('checkout-commit').click();
@@ -136,9 +162,7 @@ liveTest.describe('POS device capture with the simulated driver (live store)', (
 					await expect(page.getByTestId('checkout-terminal-cancel')).toBeEnabled({
 						timeout: READER_STATUS_WAIT,
 					});
-					const voided = paymentResponse(page, orderId, 'void');
-					await page.getByTestId('checkout-terminal-cancel').click();
-					expect((await voided).status()).toBeLessThan(400);
+					await cancelAndExpectVoid(page, orderId);
 				}
 				if (scenario === 'decline' || scenario === 'cancel') {
 					await expect(page.getByTestId('checkout-terminal-retry')).toBeVisible({

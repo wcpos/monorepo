@@ -53,6 +53,7 @@ async function openCartMenuAndClick(page: Page, menuItemTestId: string) {
 
 test.describe('POS Cart', () => {
 	test('should show guest customer by default', async ({ posPage: page }) => {
+		await ensureRegisterOpen(page);
 		await expect(page.getByTestId('cart-customer-name')).toBeVisible();
 	});
 
@@ -310,6 +311,7 @@ liveTest.describe('POS Cart - save to server parity (live store)', () => {
 
 test.describe('POS Cart - Add Items Menu', () => {
 	test('should show the add-cart-item dropdown menu', async ({ posPage: page }) => {
+		await ensureRegisterOpen(page);
 		const trigger = page.getByTestId('add-cart-item-menu');
 		await expect(trigger).toBeVisible({ timeout: 15_000 });
 		await trigger.click();

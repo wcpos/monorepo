@@ -471,6 +471,8 @@ export class StoreScopeManager {
 		opts?: {
 			confirmDestroyQueue?: boolean;
 			beforeDrop?: () => Promise<void>;
+			/** Runs after the collection is dropped and recreated, still inside the scope's mutating window and before the 'reset' event. */
+			afterDrop?: () => Promise<void>;
 		}
 	): Promise<'reset' | 'needs-confirmation'> {
 		return this.enqueue(async () => {
@@ -536,7 +538,11 @@ export class StoreScopeManager {
 				} finally {
 					if (resetDeadline !== undefined) clearTimeout(resetDeadline);
 				}
-				this.emit({ type: 'reset', scopeId, epoch: this.currentEpoch, detail: name });
+				try {
+					if (opts?.afterDrop) await opts.afterDrop();
+				} finally {
+					this.emit({ type: 'reset', scopeId, epoch: this.currentEpoch, detail: name });
+				}
 				return 'reset';
 			} finally {
 				this.mutatingScopes.delete(scopeId);

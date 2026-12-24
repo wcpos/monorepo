@@ -446,7 +446,9 @@ export async function applyOrderSnapshot(
 	const materialized = materializedOrderFromWooPayload(storedCandidate as WooOrderPayload);
 	const document = materialized.storedDocument;
 	if (!(await retireSettledHoldsThenFilter(input, [document])).length) return 'protected';
-	const applied = (await input.repository.upsertMany([document])) ?? [document];
+	const applied = (await input.repository.upsertMany([document], { source: 'snapshot' })) ?? [
+		document,
+	];
 	await recordOrderManifestRows(input, [materialized], applied);
 	return applied.length === 0 ? 'protected' : 'applied';
 }

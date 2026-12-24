@@ -26,17 +26,27 @@ import { ToneDisc } from '@wcpos/components/tone-disc';
 import { Text } from '@wcpos/components/text';
 import { Toast } from '@wcpos/components/toast';
 import { getErrorCodeDocURL } from '@wcpos/utils/logger/constants';
-import { isLiveMovement, readCarriedFrom, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
+import { useDocField } from '@wcpos/query';
+import {
+	ClosureReleaseError,
+	isLiveMovement,
+	readCarriedFrom,
+	type ReleaseItem,
+	SESSION_SET_ASIDE,
+} from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
 import { credentialsListResource } from '../../../../hooks/user-db-list-resources';
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
+import { useRefusedOrderIds } from '../../../../services/register-session/use-refused-order-ids';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
+import { useUnansweredOrderIds } from '../../../../services/register-session/use-unanswered-order-ids';
 import { useCurrencyFormat } from '../../hooks/use-currency-format';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { ClosurePanel } from '../../reports/closures/closure-panel';
 import { useStoreDayLabel } from '../../../../hooks/use-store-day-label';
+import { ReleaseClosureDialog } from './release-closure-dialog';
 import { RegisterCount } from './register-count';
 import { RefusedCloseNotice } from './refused-close-notice';
 import { ageLabel } from './register-bar.helpers';
@@ -70,6 +80,7 @@ export function RegisterPanel({
 		terms,
 		salesCount,
 		blind,
+		reportsDenied,
 		figuresPending,
 		overdue,
 		closeTime,
@@ -78,12 +89,25 @@ export function RegisterPanel({
 		refusedClose,
 		sessionUnreachable,
 		lastClosure,
+		heldClosureOrderIds,
+		releasableClosure,
+		canManageClosures,
 		actions,
 		canManageCash,
+		canOpenDrawer,
 		allowed,
 	} = useRegisterSession();
+	const closureRow = useDocField(lastClosure, (row) => row);
+	const refusedOrderIds = useRefusedOrderIds();
+	const unansweredOrderIds = useUnansweredOrderIds();
+	const waitsForSale = heldClosureOrderIds.some((id) => refusedOrderIds.has(id));
+	const refusedPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.get(id) === 'refused');
+	const waitsForPayment = heldClosureOrderIds.some((id) => unansweredOrderIds.has(id));
 	const [movement, setMovement] = React.useState<'paid_in' | 'paid_out' | 'no_sale' | null>(null);
 	const [error, setError] = React.useState('');
+	const [release, setRelease] = React.useState<{ id: string; n: number; items: ReleaseItem[] }>();
+	const [reading, setReading] = React.useState(false);
+	const [drawerFailure, setDrawerFailure] = React.useState<{ id: string; title: string }>();
 	// This device's own count, or a close awaiting its closure write, opens on the count pane;
 	// so does a close the store refused (#2016), whose count mark the close already cleared.
 	const landing = allowed.countPane ? 'count' : 'register';
@@ -109,7 +133,11 @@ export function RegisterPanel({
 	}
 	const [countBusy, setCountBusy] = React.useState(false);
 	const { format } = useCurrencyFormat();
-	const { print, doc } = useSessionReport();
+	const { print, doc, openDrawer } = useSessionReport();
+	const retryDrawer = () =>
+		void openDrawer()
+			.then(() => setDrawerFailure(undefined))
+			.catch(() => undefined);
 	const [sheetOpen, setSheetOpen] = React.useState(false);
 	// The sheet shows only its own print failure, never a panel action's leftover message.
 	const [printError, setPrintError] = React.useState('');
@@ -128,8 +156,6 @@ export function RegisterPanel({
 	const { registers } = useRegisterBinding();
 	const { heading, time } = useStoreDayLabel(store.id);
 	const { timezone } = useStoreDay();
-	// The closure pane is the owner's ledger (§ 7): a blind cashier's row is held, with its note.
-	const reportsDenied = blind;
 	// The register panel opens from the right on every screen, as the cashier sheet does; what it
 	// opens (count, approval, movements, print sheet) follows its side (Paul 2026-10-30: "Cashier
 	// and Register modal come from the right, but not every modal").
@@ -147,6 +173,7 @@ export function RegisterPanel({
 				setLedgerOpen(false);
 				setOthersOpen(false);
 				setMovement(null);
+				setRelease(undefined);
 				setError('');
 			}
 			onOpenChange(next);
@@ -165,6 +192,15 @@ export function RegisterPanel({
 		try {
 			await action();
 		} catch (e) {
+			if (e instanceof ClosureReleaseError) {
+				return setError(
+					e.code === 'busy'
+						? t('register.release_busy')
+						: e.code === 'no_answer'
+							? t('register.release_no_answer')
+							: t('register.release_changed')
+				);
+			}
 			setError(
 				e instanceof Error && e.message === 'reports.reprint_failed'
 					? t('reports.reprint_failed')
@@ -300,12 +336,12 @@ export function RegisterPanel({
 				</DialogContent>
 			</Dialog>
 		);
-	if (pane === 'closure' && lastClosure)
+	if (pane === 'closure' && closureRow)
 		return (
 			<Dialog open={open} onOpenChange={close}>
 				<DialogContent side={side} size="lg" testID="register-panel">
 					<ClosurePanel
-						row={lastClosure}
+						row={closureRow}
 						onBack={() => setPane('register')}
 						onClose={() => close(false)}
 					/>
@@ -367,6 +403,24 @@ export function RegisterPanel({
 						actions={retryRefused}
 					/>
 				)}
+				{drawerFailure && (
+					<Notice
+						tone="warning"
+						testID="register-panel-drawer-failed"
+						className="mx-4"
+						title={t('register.movement_drawer_failed', { movement: drawerFailure.title })}
+						actions={[
+							{ label: t('settings.open_drawer'), primary: true, onPress: retryDrawer },
+							{
+								label: t('register.undo'),
+								onPress: () => {
+									void attempt(() => actions.voidMovement(drawerFailure.id));
+									setDrawerFailure(undefined);
+								},
+							},
+						]}
+					/>
+				)}
 				{session && (
 					<View className="gap-1 px-4">
 						{!blind && (
@@ -401,28 +455,34 @@ export function RegisterPanel({
 						</Text>
 					</View>
 				)}
-				{session && canManageCash && (
+				{/* Paid in and out need manage_woocommerce_pos_cash; No sale needs open_woocommerce_pos_drawer (Q4). */}
+				{session && (canManageCash || canOpenDrawer) && (
 					<View className="flex-row gap-2 px-4">
-						{(['paid_in', 'paid_out', 'no_sale'] as const).map((type) => (
-							<Button
-								key={type}
-								size="stack"
-								variant="outline"
-								testID={`register-panel-${type.replace('_', '-')}`}
-								className="flex-1"
-								disabled={session?.status !== 'open'}
-								onPress={() => setMovement(type)}
-							>
-								<Icon
-									name={
-										type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
-									}
-								/>
-								<ButtonText numberOfLines={2} className="text-center">
-									{movementNames[type]}
-								</ButtonText>
-							</Button>
-						))}
+						{(['paid_in', 'paid_out', 'no_sale'] as const)
+							.filter((type) => (type === 'no_sale' ? canOpenDrawer : canManageCash))
+							.map((type) => (
+								<Button
+									key={type}
+									size="stack"
+									variant="outline"
+									testID={`register-panel-${type.replace('_', '-')}`}
+									className="flex-1"
+									disabled={session?.status !== 'open'}
+									onPress={() => {
+										setDrawerFailure(undefined);
+										setMovement(type);
+									}}
+								>
+									<Icon
+										name={
+											type === 'paid_in' ? 'paidIn' : type === 'paid_out' ? 'paidOut' : 'cashDrawer'
+										}
+									/>
+									<ButtonText numberOfLines={2} className="text-center">
+										{movementNames[type]}
+									</ButtonText>
+								</Button>
+							))}
 					</View>
 				)}
 				<DialogBody className="gap-0">
@@ -597,13 +657,15 @@ export function RegisterPanel({
 									</Badge>
 								}
 							/>
-							{blind && (
+							{(blind || reportsDenied) && (
 								<Text
 									testID="register-panel-closure-restricted"
 									variant="key"
 									className={NOTE_INSET}
 								>
-									{t('register.closure_blind_restricted')}
+									{blind
+										? t('register.closure_blind_restricted')
+										: t('register.closure_reports_restricted')}
 								</Text>
 							)}
 							{lastClosure.sync_status === 'failed' && (
@@ -612,6 +674,37 @@ export function RegisterPanel({
 										? t('register.set_aside_history')
 										: lastClosure.sync_error}
 								</Text>
+							)}
+							{(waitsForSale || waitsForPayment) && (
+								<Text
+									testID="register-panel-closure-waiting"
+									variant="key"
+									className="text-warning-text px-2.5 py-1"
+								>
+									{waitsForSale
+										? t('register.closure_waits_for_sale')
+										: refusedPayment
+											? t('register.closure_waits_for_refused_payment')
+											: t('register.closure_waits_for_payment')}
+								</Text>
+							)}
+							{canManageClosures && releasableClosure && waitsForPayment && !waitsForSale && (
+								<Button
+									variant="ghost"
+									testID="register-panel-release-closure"
+									disabled={reading}
+									onPress={() => {
+										setError('');
+										setReading(true);
+										void attempt(async () => {
+											const { session_id: id, number: n } = releasableClosure;
+											const items = await actions.readClosureRelease(id);
+											setRelease({ id, n, items });
+										}).finally(() => setReading(false));
+									}}
+								>
+									{t('register.release_closure', { n: releasableClosure.number })}
+								</Button>
 							)}
 						</View>
 					)}
@@ -645,6 +738,13 @@ export function RegisterPanel({
 						}
 					}
 				/>
+				{canManageClosures && release && (
+					<ReleaseClosureDialog
+						{...release}
+						onClose={() => setRelease(undefined)}
+						releaseClosure={(id, items) => attempt(() => actions.releaseClosure(id, items))}
+					/>
+				)}
 				<PrintSheet
 					open={sheetOpen}
 					onOpenChange={setSheetOpen}
@@ -677,9 +777,11 @@ export function RegisterPanel({
 						onOpenChange={(value) => {
 							if (!value) setMovement(null);
 						}}
-						onDone={(id, type, amount) => {
+						onDone={(id, type, amount, drawer) => {
+							const title = `${movementNames[type]}${blind || type === 'no_sale' ? '' : ` ${format(Number(amount))}`}`;
+							if (drawer === 'failed') return setDrawerFailure({ id, title });
 							Toast.show({
-								title: `${movementNames[type]}${blind || type === 'no_sale' ? '' : ` ${format(Number(amount))}`}`,
+								title: drawer ? t('register.movement_drawer_opened', { movement: title }) : title,
 								action: (
 									<Button
 										testID="toast-undo"

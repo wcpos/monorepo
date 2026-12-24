@@ -13,6 +13,10 @@ function mockWrap({ children }: React.PropsWithChildren) {
 function mockField({ testID }: { testID?: string }) {
 	return <span data-testid={testID} />;
 }
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('@wcpos/components/form', () => {
 	const { FormProvider, Controller } = jest.requireActual('react-hook-form');
 	return {

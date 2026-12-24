@@ -244,8 +244,16 @@ jest.mock('../../hooks/use-cashier-label', () => ({
 		label: id === 9 ? 'Marta Ruiz' : id ? `Cashier #${id}` : '',
 	}),
 }));
+// Every flag true except reassignment, which the tests here set; nothing real is loaded.
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ caps: { canReassignSales: mockCanReassign } }),
+	useUserCapabilities: () => ({
+		known: true,
+		registry: true,
+		caps: new Proxy(
+			{},
+			{ get: (_t, key: string) => (key === 'canReassignSales' ? mockCanReassign : true) }
+		),
+	}),
 }));
 jest.mock('../../hooks/use-server-feature', () => ({ useServerFeature: () => mockFeature }));
 jest.mock('../../components/use-record-autosave', () => ({

@@ -1,5 +1,9 @@
 export { bareAuthParamSupported, formatAuthorizationParam } from './auth-param';
 export {
+	PERMISSION_REGISTRY_MIN_VERSION,
+	permissionRegistrySupported,
+} from './permission-registry';
+export {
 	deriveSyntheticPathBase,
 	deriveSyntheticPathRoot,
 	isRestRouteBase,

@@ -17,7 +17,10 @@ import type { RxDatabase } from 'rxdb';
 type Fact = { revision: string; at: number };
 type WireSync = Partial<OrderDocument['sync']>;
 /** An order resident's `sync`: the wire's `SyncMetadata` plus the facts only this module writes. */
-export type ResidentSync = WireSync & { adopted?: Fact; stamped?: { at: number } };
+export type ResidentSync = WireSync & {
+	adopted?: Fact;
+	stamped?: { at: number };
+};
 type Raw = { revision?: unknown; at?: unknown };
 type RevisionFacts = { revision?: unknown; adopted?: Raw; stamped?: Raw };
 
@@ -78,7 +81,11 @@ export function stampedSync<S extends ResidentSync>(sync: S, revision: string): 
 export function carriedFacts<S extends ResidentSync>(sync: S, resident: unknown, at?: number): S {
 	const { adopted, stamped } = (resident as { sync?: ResidentSync } | undefined)?.sync ?? {};
 	if (at !== undefined) return stamped && stamped.at >= at ? { ...sync, stamped } : sync;
-	return { ...sync, ...(adopted && { adopted }), ...(stamped && { stamped }) };
+	return {
+		...sync,
+		...(adopted && { adopted }),
+		...(stamped && { stamped }),
+	};
 }
 
 export interface OrderRevisionDoor {

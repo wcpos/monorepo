@@ -13,6 +13,31 @@ const SCHEMA_ERROR_BODY =
 	'<response xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print" success="false" code="SchemaError" status="0" />';
 
 describe('probeEposEndpoint', () => {
+	it('selects the typed port before an answering default port', async () => {
+		const post = vi.fn(async () => ({ status: 200, body: SUCCESS_BODY }));
+
+		await expect(probeEposEndpoint('192.168.1.30', post, 8019)).resolves.toBe(8019);
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(post).toHaveBeenCalledWith(8019, expect.any(String), expect.any(String), 1000);
+	});
+
+	it('falls back to the fixed list in order when the typed port refuses', async () => {
+		const post = vi.fn(async (port: number) => {
+			if (port === 8008) return { status: 200, body: SUCCESS_BODY };
+			throw new Error('connection refused');
+		});
+
+		await expect(probeEposEndpoint('192.168.1.30', post, 8019)).resolves.toBe(8008);
+		expect(post.mock.calls.map(([port]) => port)).toEqual([8019, 443, 8043, 80, 8008]);
+	});
+
+	it('keeps a typed default in its usual place and asks it only once', async () => {
+		const post = vi.fn(async (port: number) => ({ status: 404, body: String(port) }));
+
+		await expect(probeEposEndpoint('192.168.1.30', post, 80)).resolves.toBeNull();
+		expect(post.mock.calls.map(([port]) => port)).toEqual([443, 8043, 80, 8008]);
+	});
+
 	it('selects port 443 for the Epson m30III endpoint profile', async () => {
 		const post = vi.fn(async (port: number) => {
 			switch (port) {

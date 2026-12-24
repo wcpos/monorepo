@@ -9,6 +9,7 @@ import { Text } from '@wcpos/components/text';
 
 import { DrawerEmulationWarning } from './drawer-emulation-warning';
 import { useT } from '../../../../../contexts/translations';
+import { useUserCapabilities } from '../../../hooks/use-user-capabilities';
 import { usePrinterOptions } from '../options';
 
 import type { PrinterFormValues, VendorOption } from '../schema';
@@ -20,11 +21,12 @@ function SwitchRow(props: {
 	name: SwitchName;
 	label: string;
 	testID: string;
+	disabled?: boolean;
 	children?: React.ReactNode;
 }) {
 	const { control } = useFormContext<PrinterFormValues>();
 	const render = ({ field }: { field: ControllerRenderProps<PrinterFormValues, SwitchName> }) => (
-		<FormSwitch testID={props.testID} {...field} />
+		<FormSwitch testID={props.testID} {...field} disabled={props.disabled} />
 	);
 	return (
 		<PropertyRow
@@ -135,6 +137,8 @@ export function PrinterToggleRows({ connector }: { connector?: boolean }) {
 	const t = useT();
 	const { drawerConnectors } = usePrinterOptions();
 	const autoOpenDrawer = useWatch<PrinterFormValues, 'autoOpenDrawer'>({ name: 'autoOpenDrawer' });
+	// Read-only without open_woocommerce_pos_drawer on a registry plugin (#4094, rule 3).
+	const { caps, registry } = useUserCapabilities();
 	return (
 		<>
 			<SwitchRow
@@ -146,6 +150,7 @@ export function PrinterToggleRows({ connector }: { connector?: boolean }) {
 				name="autoOpenDrawer"
 				label={t('settings.auto_open_cash_drawer')}
 				testID="add-printer-autodrawer-toggle"
+				disabled={registry && !caps.canOpenDrawer}
 			/>
 			{connector && autoOpenDrawer ? (
 				<View testID="add-printer-drawer-connector-field">

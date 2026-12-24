@@ -9,6 +9,10 @@ const mockFee = jest.fn();
 
 // The real form and the real FormErrors; only the dialog shell and the field widgets are stubbed,
 // so Add submits the default zero amount and the banner reads the zod refusal.
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('@wcpos/components/dialog', () => ({
 	DialogBody: ({ children }: React.PropsWithChildren) => <>{children}</>,
 	DialogFooter: ({ intent }: { intent: { onPress: () => void; testID: string } }) => (

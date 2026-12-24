@@ -699,6 +699,19 @@ for (const viewport of viewports) {
 
 		test.describe('Free', () => {
 			test.use({ freeLicense: true });
+
+			// Revert: remove the mount gate in report-panel.tsx and the Sales page covers
+			// the wide panel, intercepting the click on closure-paper.
+			test('opens the last closure over the page', async ({ posPage: page }, testInfo) => {
+				await walkSales(page);
+				await page.getByTestId('till-last-closure').click();
+				const panel = page.getByTestId('closure-panel');
+				await expect(panel).toBeVisible();
+				await panel.getByTestId('closure-paper').click();
+				await expect(page.getByTestId('receipt-template-select')).toBeVisible();
+				await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-free-closure.png`) });
+			});
+
 			// Revert: allow a non-Today period or activate the Pro server pager for Free;
 			// the named locked hint or zero-request assertion fails under the Pro project too.
 			// Free has no Closures room (Paul 2026-10-28, #3058): the lock is the Sales date button's.

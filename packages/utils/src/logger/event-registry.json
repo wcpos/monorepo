@@ -781,6 +781,13 @@
 		"introducedIn": "2.0.0"
 	},
 	{
+		"type": "register.closure-released",
+		"domain": "REGISTER",
+		"label": "A manager released a closure",
+		"description": "A closure that was waiting for a payment was sent without it. If your store accepts the payment later, it arrives as a correction.",
+		"introducedIn": "2.1.0"
+	},
+	{
 		"type": "register.counting-abandoned",
 		"domain": "REGISTER",
 		"label": "Went back to selling without closing",

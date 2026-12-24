@@ -18,6 +18,7 @@ import { Taxes } from './totals/taxes';
 import { useT } from '../../../../contexts/translations';
 import { useCurrentOrderCurrencyFormat } from '../../hooks/use-current-order-currency-format';
 import { useNumberFormat } from '../../hooks/use-number-format';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useTaxInclOrExcl } from '../../hooks/use-tax-incl-or-excl';
 import { useCurrentOrder } from '../contexts/current-order';
 import { useCartLines } from '../hooks/use-cart-lines';
@@ -47,6 +48,7 @@ export function Totals({ readOnly = false }: { readOnly?: boolean }) {
 	} = useOrderTotals();
 	const { coupon_lines } = useCartLines();
 	const { removeCoupon } = useRemoveCoupon();
+	const { caps } = useUserCapabilities();
 	const { currentOrderRecord } = useCurrentOrder();
 	const refunds = useRecordField(currentOrderRecord, (order) => order.payload.refunds);
 	const orderTotal = useRecordField(currentOrderRecord, (order) => order.payload.total);
@@ -128,6 +130,9 @@ export function Totals({ readOnly = false }: { readOnly?: boolean }) {
 							const couponDiscountTax = toNumber(coupon.discount_tax);
 							const displayCouponDiscount =
 								inclOrExcl === 'incl' ? couponDiscount + couponDiscountTax : couponDiscount;
+							// A quick discount is removed under the discounts capability, a coupon under coupons (§3).
+							const removable =
+								!readOnly && (intent ? caps.canApplyDiscounts : caps.canApplyCoupons);
 							return (
 								<MoneyList.Row
 									key={code}
@@ -135,7 +140,7 @@ export function Totals({ readOnly = false }: { readOnly?: boolean }) {
 										<Chip
 											icon="discount"
 											label={label}
-											onClear={readOnly ? undefined : () => removeCoupon(code)}
+											onClear={removable ? () => removeCoupon(code) : undefined}
 											clearTestID={`remove-coupon-${code}`}
 											clearLabel={
 												intent

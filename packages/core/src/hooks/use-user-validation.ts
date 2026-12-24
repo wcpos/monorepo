@@ -19,10 +19,12 @@ import {
 	redactSensitiveText,
 } from '@wcpos/utils/logger';
 import { ERROR_CATALOGUE, ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
+import { permissionRegistrySupported } from '@wcpos/utils/permission-registry';
 import { siteTransportOf, toPreambleSite } from '@wcpos/utils/request-preamble';
 import { deriveSyntheticPathBase, deriveSyntheticPathRoot } from '@wcpos/utils/rest-transport';
 import { useDocField } from '@wcpos/query';
 import {
+	clearCashierCapabilities,
 	credentialsTokenOwner,
 	type ReadonlySiteRecord,
 	type ReadonlyWpCredentialsRecord,
@@ -33,6 +35,7 @@ import { useAppState } from '../contexts/app-state';
 import { extractValidJSON } from '../screens/main/hooks/use-rest-http-client/extract-valid-json';
 import { useReportUpdateRequired } from './use-update-required';
 import { storeRequestFailureCode } from '../utils/store-request-failure-code';
+import { storeAnsweredWithStatus } from '../services/permissions-refresh/store-answered-with-status';
 
 const appLogger = getLogger(['wcpos', 'app', 'validation']);
 
@@ -330,6 +333,7 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 				await recordCashierProfile(userDB, wpUser, data, {
 					userUuid: user.uuid,
 					siteUuid: site.uuid,
+					registry: permissionRegistrySupported(site.wcpos_version),
 				});
 
 				appLogger.debug('[stores] validation complete, wpUser.stores after patch', {
@@ -340,6 +344,23 @@ export const useUserValidation = ({ site, wpUser }: Props): UserValidationResult
 				});
 				setIsValid(true);
 			} catch (error) {
+				if (!isAsleepBlock(error)) {
+					const status = storeAnsweredWithStatus(error);
+					// As on main, 2.0.x keeps the stored list on a store error because an unknown list grants access.
+					if (
+						status !== null &&
+						status !== 401 &&
+						permissionRegistrySupported(site.wcpos_version)
+					) {
+						try {
+							await clearCashierCapabilities(wpUser);
+						} catch (clearError) {
+							appLogger.warn('Failed to clear cashier capabilities', {
+								context: { error: getErrorMessage(clearError), userId, siteUrl },
+							});
+						}
+					}
+				}
 				if (isAsleepBlock(error)) {
 					// Defer, don't fail: clear the key so the wake tick re-runs this
 					// validation, and leave isValid untouched — nothing was proven wrong.

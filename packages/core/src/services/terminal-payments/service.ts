@@ -4,6 +4,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import { isFinalPaymentStatus, isOfflineDeviceAuthorization } from '@wcpos/order-math';
 import type {
+	DeclaredValues,
 	OrderPaymentSummary,
 	PaymentMethodDescriptor,
 	PaymentRow,
@@ -111,6 +112,8 @@ interface BeginInput extends ResumeInput {
 	tipEligibleMinor?: number | null;
 	/** The order's total and currency as the cashier approved them at the press. */
 	approval?: OrderApproval;
+	/** Contract 1.4 reader-scoped values; sent once, with the intent. */
+	fields?: DeclaredValues;
 }
 type TerminalLeg = ServerLeg | DeviceLeg;
 export interface TerminalSettlement extends ServerLegResponse {
@@ -575,6 +578,7 @@ export class TerminalPaymentsService {
 					row: input.row,
 					reader: input.reader,
 					resume,
+					...(input.fields ? { values: input.fields } : {}),
 				});
 		const entry = {
 			leg,

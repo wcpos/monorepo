@@ -19,6 +19,7 @@ import {
 } from '../components/customer/customer-form';
 import { useCustomerRecord } from './commands/use-customer-record';
 import { useCustomerNameFormat } from '../hooks/use-customer-name-format';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 
 const mutationLogger = getLogger(['wcpos', 'mutations', 'customer']);
 
@@ -30,6 +31,7 @@ export function AddCustomerScreen() {
 	const t = useT();
 	const [loading, setLoading] = React.useState(false);
 	const router = useRouter();
+	const { caps } = useUserCapabilities();
 	const { format } = useCustomerNameFormat();
 
 	/**
@@ -45,6 +47,8 @@ export function AddCustomerScreen() {
 	 */
 	const handleSave = React.useCallback(
 		async (data: z.infer<typeof customerFormSchema>) => {
+			// A stale render never creates a customer the cashier may not create.
+			if (!caps.canCreateCustomers) return;
 			setLoading(true);
 			try {
 				// create() logs and toasts its own failure; reporting it here too doubled it.
@@ -75,13 +79,28 @@ export function AddCustomerScreen() {
 				setLoading(false);
 			}
 		},
-		[createCustomer, format, router, t]
+		[caps.canCreateCustomers, createCustomer, format, router, t]
 	);
 
 	/**
 	 *
 	 */
 	const onSubmit = form.handleSubmit((data) => handleSave(fillBillingFromIdentity(data)));
+
+	// A deep link without create_customers or promote_users shows no form, as the refund modal (roadmap#627).
+	if (!caps.canCreateCustomers) {
+		return (
+			<Dialog route>
+				<DialogContent side="right" size="xl">
+					<DialogHeader>
+						<DialogTitle>
+							<Text>{t('customers.add_customer')}</Text>
+						</DialogTitle>
+					</DialogHeader>
+				</DialogContent>
+			</Dialog>
+		);
+	}
 
 	return (
 		<Dialog route>

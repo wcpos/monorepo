@@ -14,6 +14,7 @@ import { Text } from '@wcpos/components/text';
 import { useOptionLists } from '../option-lists';
 import { useT } from '../../../../contexts/translations';
 import { PARENT_TAX_CLASS } from '../../hooks/tax-class';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { FormAmountField } from '../amount-field';
 import { META_DATA_DEFAULT_ROW } from '../meta-data-form';
 import { useTaxClassOptions } from '../tax-class-select';
@@ -84,6 +85,8 @@ export function StockRow() {
 	const { control, setValue } = useFormContext();
 	const managed = !!useWatch({ control, name: 'manage_stock' });
 	const [focus, setFocus] = React.useState(false);
+	// Without edit_woocommerce_pos_stock the quantity is read-only and tracking has no verb (§3).
+	const { caps } = useUserCapabilities();
 	const track = (on: boolean) => {
 		setFocus(on);
 		setValue('manage_stock', on, { shouldDirty: true });
@@ -94,16 +97,25 @@ export function StockRow() {
 			name={['manage_stock', 'stock_quantity']}
 			label={t('common.stock')}
 			verb={
-				<PropertyVerb testID={`${kind}-stock-tracking`} onPress={() => track(!managed)}>
-					{managed ? t('products.stop_tracking') : t('products.track_quantity')}
-				</PropertyVerb>
+				caps.canEditStock ? (
+					<PropertyVerb testID={`${kind}-stock-tracking`} onPress={() => track(!managed)}>
+						{managed ? t('products.stop_tracking') : t('products.track_quantity')}
+					</PropertyVerb>
+				) : undefined
 			}
 		>
 			{managed ? (
 				<FormField
 					control={control}
 					name="stock_quantity"
-					render={({ field }) => <FormAmountField kind="count" autoFocus={focus} {...field} />}
+					render={({ field }) => (
+						<FormAmountField
+							kind="count"
+							autoFocus={focus}
+							{...field}
+							disabled={!caps.canEditStock}
+						/>
+					)}
 				/>
 			) : (
 				<PropertyPlaceholder>{t('products.not_tracked')}</PropertyPlaceholder>
