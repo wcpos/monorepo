@@ -136,6 +136,19 @@ describe('tenderFigures', () => {
 			{ percentMinor: 4563, entryAppliedMinor: 4563, shownMinor: 4563, noChange: false },
 		],
 		[
+			'percent entry on the second payment is a share of what is left, not of the order',
+			facts(
+				{ balanceMinor: 6000, rows: [row('a', '40.00')] },
+				{ entryMode: 'percent', entryMinor: 25, entryDirty: true }
+			),
+			{
+				percentMinor: 1500,
+				entryAppliedMinor: 1500,
+				shownMinor: 1500,
+				afterThisPaymentMinor: 4500,
+			},
+		],
+		[
 			'picks are priced past the paid units, the last unit carrying the remainder cents',
 			facts(
 				{

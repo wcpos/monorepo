@@ -67,7 +67,7 @@ import * as provenance from '../sale-completion';
 import * as storedPay from '../payments/stored-value/use-stored-value-pay';
 import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
-import { useTenderFlow } from './use-tender-flow';
+import { type TenderFlow, useTenderFlow } from './use-tender-flow';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
 import { createTestT } from '../../../../../../jest/translate';
 
@@ -75,6 +75,7 @@ import type {
 	TerminalLegState,
 	TerminalPaymentsService,
 } from '../../../../../services/terminal-payments';
+import type { TenderKey } from './tender-state';
 
 /** Meta a mirror wrote, read as the till reads it: the awaiting stamp it leaves (null: none). */
 const stamped = (expected: unknown) => ({
@@ -571,7 +572,7 @@ describe('useTenderFlow', () => {
 		afterEach(() => {
 			jest.mocked(useStoredValueContract).mockReturnValue(null);
 		});
-		async function checkCard() {
+		async function checkCard(before?: (flow: { current: TenderFlow }) => void) {
 			jest.mocked(useStoredValueContract).mockReturnValue({
 				rev: '1',
 				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
@@ -592,6 +593,7 @@ describe('useTenderFlow', () => {
 				},
 			});
 			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			before?.(result);
 			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
 			act(() => result.current.storedValue!.setCode('code'));
 			await act(async () => result.current.storedValue!.check());
@@ -604,6 +606,73 @@ describe('useTenderFlow', () => {
 			await act(async () => result.current.commands.takeTender());
 			expect(mockPay).toHaveBeenCalledTimes(1);
 			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+		});
+		it('a quote over a percent entry is money, on the card and on the next method (#4331)', async () => {
+			const result = await checkCard((flow) => {
+				act(() => flow.current.commands.pickMethod('pos_cash'));
+				act(() => flow.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+				for (const key of ['2', '5'] as const)
+					act(() => flow.current.commands.dispatch({ type: 'key', key }));
+				expect(flow.current.figures.percentMinor).toBe(2324);
+			});
+			expect(result.current.state.entryMode).toBe('money');
+			expect(result.current.figures.entryMinor).toBe(3000);
+			expect(result.current.figures.shownMinor).toBe(3000);
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				await result.current.commands.takeTender();
+			});
+			expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).toHaveBeenCalledWith(
+				order,
+				cash,
+				expect.objectContaining({ amount: '30.00' })
+			);
+		});
+		it('a quote with an item picked and + amount on is the quote, not the item plus it (#4331)', async () => {
+			mockPayload.line_items = [{ id: 1, name: 'Lemonade', quantity: 4, total: '20.00' }];
+			const result = await checkCard((flow) => {
+				act(() => flow.current.commands.pickMethod('pos_cash'));
+				act(() => flow.current.commands.dispatch({ type: 'pick-units', lineId: 1, units: 1 }));
+				act(() => flow.current.commands.dispatch({ type: 'arm-extra' }));
+				expect(flow.current.figures.entryMinor).toBe(500);
+			});
+			expect(result.current.state.extraMinor).toBeNull();
+			expect(result.current.figures.entryMinor).toBe(3000);
+			expect(result.current.figures.shownMinor).toBe(3000);
+		});
+		/** The entry built on Cash, then a gift card code typed and never checked, then Cash again. */
+		function typeCodeAndReturn(before: (flow: { current: TenderFlow }) => void) {
+			jest.mocked(useStoredValueContract).mockReturnValue({
+				rev: '1',
+				extensions: [{ id: 'pw', order_shape: 'reduces_total', tax: null, types: [] }],
+			});
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			before(result);
+			act(() => result.current.commands.pickMethod('wcpos_stored_value'));
+			act(() => result.current.storedValue!.setCode('code'));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			return result;
+		}
+		it('a code with no quote keeps the picked item and + amount, at 0 (#4331)', async () => {
+			mockPayload.line_items = [{ id: 1, name: 'Lemonade', quantity: 4, total: '20.00' }];
+			const result = typeCodeAndReturn((flow) => {
+				act(() => flow.current.commands.dispatch({ type: 'pick-units', lineId: 1, units: 1 }));
+				act(() => flow.current.commands.dispatch({ type: 'arm-extra' }));
+			});
+			expect(result.current.state.extraMinor).toBe(0);
+			expect(result.current.figures.entryMinor).toBe(500);
+			await act(async () => {});
+		});
+		it('a code with no quote keeps the percent, at 0 (#4331)', async () => {
+			const result = typeCodeAndReturn((flow) => {
+				act(() => flow.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+				for (const key of ['2', '5'] as const)
+					act(() => flow.current.commands.dispatch({ type: 'key', key }));
+			});
+			expect(result.current.state).toMatchObject({ entryMode: 'percent', entryMinor: 0 });
+			await act(async () => {});
 		});
 		it('degraded storage refuses stored value before the debit', async () => {
 			const result = await checkCard();
@@ -1555,6 +1624,97 @@ describe('useTenderFlow', () => {
 			cash,
 			expect.objectContaining({ amount: '11.15' })
 		);
+	});
+
+	it('a method chosen after Percent keeps the percent at 0, and 2, 5 takes 25 percent (#4331)', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.dispatch({ type: 'back' }));
+		expect(result.current.state.methodId).toBeNull();
+		act(() => result.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		expect(result.current.state).toMatchObject({ entryMode: 'percent', entryMinor: 0 });
+		expect(result.current.figures.enteredLegMinor).toBe(0);
+		for (const key of ['2', '5'] as const)
+			act(() => result.current.commands.dispatch({ type: 'key', key }));
+		await act(async () => {
+			await result.current.commands.takeTender();
+		});
+		expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+		expect(mockRecordManualPayment).toHaveBeenCalledWith(
+			order,
+			cash,
+			expect.objectContaining({ amount: '23.24' })
+		);
+	});
+
+	describe('+ amount and the picked items (#4332)', () => {
+		/** Both items picked ($5.00 + $12.00) and "+ amount" typed to 1.25. */
+		function pickedWithExtra() {
+			mockPayload.line_items = [
+				{ id: 1, name: 'Lemonade', quantity: 4, total: '20.00' },
+				{ id: 2, name: 'Fish', quantity: 1, total: '12.00' },
+			];
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			const pick = (lineId: number, units: number) =>
+				act(() => result.current.commands.dispatch({ type: 'pick-units', lineId, units }));
+			const type = (...keys: TenderKey[]) => {
+				for (const key of keys) act(() => result.current.commands.dispatch({ type: 'key', key }));
+			};
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			pick(1, 1);
+			pick(2, 1);
+			act(() => result.current.commands.dispatch({ type: 'arm-extra' }));
+			type('1', '2', '5');
+			expect(result.current.figures.entryMinor).toBe(1825);
+			return { result, pick, type };
+		}
+
+		it('a percent typed after the last item is removed is the payment', async () => {
+			const { result, pick, type } = pickedWithExtra();
+			pick(1, 0);
+			pick(2, 0);
+			expect(result.current.state.extraMinor).toBeNull();
+			act(() => result.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+			type('1', '2', '5');
+			expect(result.current.figures.enteredLegMinor).toBe(1115);
+			await act(async () => {
+				await result.current.commands.takeTender();
+			});
+			expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+			expect(mockRecordManualPayment).toHaveBeenCalledWith(
+				order,
+				cash,
+				expect.objectContaining({ amount: '11.15' })
+			);
+		});
+
+		it('money typed after the last item is removed is the entry', async () => {
+			const { result, pick, type } = pickedWithExtra();
+			pick(1, 0);
+			pick(2, 0);
+			type('5', '0', '0');
+			expect(result.current.state).toMatchObject({ extraMinor: null, entryMinor: 500 });
+			expect(result.current.figures.entryMinor).toBe(500);
+			await act(async () => {});
+		});
+
+		it('an item removed and picked again is its own price, with no extra', async () => {
+			const { result, pick } = pickedWithExtra();
+			pick(1, 0);
+			pick(2, 0);
+			pick(2, 1);
+			expect(result.current.state.extraMinor).toBeNull();
+			expect(result.current.figures.entryMinor).toBe(1200);
+			await act(async () => {});
+		});
+
+		it('one of two items removed keeps the extra', async () => {
+			const { result, pick } = pickedWithExtra();
+			pick(1, 0);
+			expect(result.current.state.extraMinor).toBe(125);
+			expect(result.current.figures.entryMinor).toBe(1325);
+			await act(async () => {});
+		});
 	});
 
 	it('blocks method selection and recording while saving', async () => {

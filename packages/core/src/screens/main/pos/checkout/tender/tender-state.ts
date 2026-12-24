@@ -56,10 +56,13 @@ export type TenderAction =
 	| { type: 'key'; key: TenderKey }
 	| { type: 'set-entry'; minor: number }
 	| { type: 'balance-changed'; balanceMinor: number }
-	/** A quick-cash tile: takes exactly its figure and switches "+ amount" off. */
+	/**
+	 * A figure in money, taken exactly: it switches "+ amount" and a percent entry off. A quick-cash
+	 * tile, a gift card's quote, and The rest over a percent.
+	 */
 	| { type: 'quick-tender'; minor: number }
-	/** The picks (checkout store) changed: they are the entry again until typed over. */
-	| { type: 'picks-changed' }
+	/** The picks (checkout store) changed: they are the entry again until typed over. `picking`: an item is still picked. */
+	| { type: 'picks-changed'; picking: boolean }
 	| { type: 'arm-extra' }
 	| { type: 'set-entry-mode'; mode: 'money' | 'percent' }
 	| { type: 'toggle-picker' }
@@ -133,7 +136,11 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				methodId: action.methodId,
 				readerId: action.readerId,
 				transport: null,
-				entryMinor: state.entryDirty ? state.entryMinor : action.prefillMinor,
+				// The prefill is money: a percent entry stays as it is (#4331).
+				entryMinor:
+					state.entryDirty || state.entryMode === 'percent'
+						? state.entryMinor
+						: action.prefillMinor,
 				entryDirty: state.entryDirty,
 				readerFieldValues: {},
 			};
@@ -155,6 +162,8 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				entryDirty: false,
 				entryMode: 'money',
 				entryMinor: state.entryMode === 'percent' ? 0 : state.entryMinor,
+				// With nothing picked there is no "+ amount" chip to see or switch off (#4332).
+				extraMinor: action.picking ? state.extraMinor : null,
 			};
 		case 'arm-extra':
 			return state.view === 'amount'
@@ -210,6 +219,7 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 			return {
 				...state,
 				extraMinor: null,
+				entryMode: 'money',
 				entryMinor: Math.max(0, Math.min(action.minor, MAX_TENDER_MINOR)),
 				entryDirty: true,
 			};
