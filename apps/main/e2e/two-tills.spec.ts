@@ -9,6 +9,7 @@
  */
 import { expect, type Page } from '@playwright/test';
 
+import { registerSimpleProducts } from './checkout-probe';
 import {
 	decimalPlaces,
 	digitsOf,
@@ -21,9 +22,9 @@ import { CLOSE_PUSH_TIMEOUT_MS, closeRegister, openCashierSheet } from './journe
 import { openWithFloat, seeClosed } from './journeys/open-the-register';
 import { minor, wirePath } from './journeys/register-wire-stub';
 import {
+	addProduct,
 	checkOut,
 	seePaid,
-	sharedProductTile,
 	startGuestSale,
 	startNextSale,
 	takeCash,
@@ -39,9 +40,10 @@ const B_FLOAT = '100';
 const A_FLOAT = '50';
 
 const test = liveOrderTest.extend<{ tills: { a: Page; b: Page; store: TwoTillStore } }>({
-	tills: async ({ page, browser, storeAuthorization }, use, testInfo) => {
+	tills: async ({ page, browser, storeAuthorization, runPrivateSimpleProducts }, use, testInfo) => {
 		// A declared dependency: its listener is attached before till A sends its first request.
 		storeAuthorization();
+		registerSimpleProducts(page, runPrivateSimpleProducts);
 		const store = twoTillStore();
 		const context = await browser.newContext();
 		try {
@@ -110,9 +112,7 @@ test.describe('two tills on one register', () => {
 				await expect(a.getByTestId('add-cart-item-menu').first()).toBeVisible({ timeout: 15_000 });
 
 				const started = await startGuestSale(atA);
-				await (await sharedProductTile(a)).click();
-				await expect(a.getByTestId('cart-quantity-input')).toHaveCount(1, { timeout: 15_000 });
-				await expect(a.getByTestId('cart-quantity-input')).toHaveText('1');
+				await addProduct(atA, started);
 				const sale = await checkOut(atA, started);
 				// Skips when the store serves no payments contract.
 				const { authorization } = await requireTenderCheckout(
@@ -143,6 +143,7 @@ test.describe('two tills on one register', () => {
 				store.addSale({ orderId: sale.orderId, total: String(order.total), sessionId, ledgerRow });
 				return { sessionB, sale, total: minor(order.total), authorization };
 			});
+		expect(total, 'the sale is not free').toBeGreaterThan(0);
 		const cash = minor(B_FLOAT) + total;
 
 		await test.step('Before the join, B’s session is its own', async () => {
