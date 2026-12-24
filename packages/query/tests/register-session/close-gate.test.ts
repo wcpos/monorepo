@@ -14,7 +14,8 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 import type { EngineRequirement } from '@wcpos/sync-engine';
-import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { recordMutationQueueSchema, remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { drainRegisterSessionQueue } from '../../src/register-session/queue';
@@ -76,10 +77,11 @@ const site = {
 
 beforeEach(async () => {
 	http.post.mockReset();
-	http.get.mockReset();
+	http.get.mockReset().mockResolvedValue({ data: {} });
 	storeDB = (await createRxDatabase({
 		name: `gate${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		multiInstance: false,
 	})) as unknown as StoreDatabase;
 	userDB = (await createRxDatabase({
@@ -95,6 +97,10 @@ beforeEach(async () => {
 	});
 	await remintRegister(userDB);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
+	await engineDB.addCollections({
+		recordMutations: { schema: recordMutationQueueSchema },
+		schedulerTaskStates: { schema: schedulerTaskStateSchema },
+	});
 	engine = createFakeEngine(engineDB);
 	ctx = {
 		storeDB,
@@ -102,6 +108,7 @@ beforeEach(async () => {
 		siteUuid: 'site',
 		actor: { id: '7', name: 'Pat' },
 		engine,
+		http,
 		site,
 		credentials: { id: 7, display_name: 'Pat' },
 		timezone: 'device',
@@ -122,7 +129,15 @@ afterEach(async () => {
 
 const insert = (patch: Partial<RegisterSessionRow> = {}) =>
 	storeDB.register_sessions.insert({ ...row, ...patch });
-const drain = () => drainRegisterSessionQueue({ storeDB, userDB, siteUuid: 'site', engine, http });
+const drain = () =>
+	drainRegisterSessionQueue({
+		storeDB,
+		userDB,
+		siteUuid: 'site',
+		engine,
+		scopeId: 'test-scope',
+		http,
+	});
 const urls = () => http.post.mock.calls.map(([url]) => url);
 const statusPosts = () => http.post.mock.calls.filter(([url]) => url === 'sessions/s1/status');
 

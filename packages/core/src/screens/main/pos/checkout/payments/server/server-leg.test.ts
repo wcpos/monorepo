@@ -1,7 +1,7 @@
 import { log } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 import { holdLiveTab, LiveTabNotOwnedError } from '@wcpos/database/live-tab';
-import type { OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
+import type { DeclaredValues, OrderPaymentSummary, PaymentRow } from '@wcpos/order-math';
 import { MoneyCommandError } from '@wcpos/query';
 
 import { RETIRE_RETRY_MS } from '../leg-finality';
@@ -82,7 +82,8 @@ function deferred<T>() {
 function setup(
 	resume = false,
 	changes: Partial<PaymentRow> = {},
-	extra: Pick<ServerLegDeps, 'retire' | 'vetoedHolds' | 'cancelRequests'> = {}
+	extra: Pick<ServerLegDeps, 'retire' | 'vetoedHolds' | 'cancelRequests'> = {},
+	fields?: DeclaredValues
 ) {
 	const scripts: Record<string, (() => Promise<{ data: unknown }>)[]> = {};
 	const calls: { route: string; body?: unknown; at: number }[] = [];
@@ -106,7 +107,13 @@ function setup(
 			clearTimeout,
 			...extra,
 		},
-		{ orderId: 42, row: { ...row, ...changes }, reader: 'reader', resume }
+		{
+			orderId: 42,
+			row: { ...row, ...changes },
+			reader: 'reader',
+			resume,
+			...(fields ? { values: fields } : {}),
+		}
 	);
 	const queue = (route: string, fn: () => Promise<{ data: unknown }>) => {
 		(scripts[route] ??= []).push(fn);
@@ -2308,4 +2315,55 @@ it('RC10b a join to a row with no cancel record still captures', async () => {
 		['orders/42/payments/till-2/intent', expect.anything()],
 		['orders/42/payments/live-2/capture', { context: {} }],
 	]);
+});
+
+describe('reader-scoped values (contract 1.4, #3992)', () => {
+	it('reader-scoped values travel on the intent', async () => {
+		const c = setup(false, {}, {}, { moto: true });
+		await c.leg.start();
+		expect(c.calls[0].body).toEqual({
+			payment: row,
+			context: { reader: 'reader', values: { moto: true } },
+		});
+	});
+	it('an older store’s intent body has no values key', async () => {
+		const c = setup();
+		await c.leg.start();
+		const body = c.calls[0].body as { context: Record<string, unknown> };
+		expect(Object.keys(body.context)).toEqual(['reader']);
+	});
+	it.each([
+		[400, 'wcpos_invalid_field_values'],
+		[409, 'wcpos_field_values_conflict'],
+		[409, 'wcpos_reader_conflict'],
+	] as const)('the three 1.4 refusals are definitive (%s %s)', async (status, code) => {
+		const c = setup(false, {}, {}, { moto: true });
+		c.fail('intent', refusal(status, code));
+		await c.leg.start();
+		await tick();
+		expect(c.leg.getState()).toMatchObject({
+			phase: 'final',
+			outcome: 'failed',
+			row: { status: 'failed', failure_reason: code },
+		});
+		await tick(20000);
+		expect(c.count('intent')).toBe(1);
+	});
+	it('a lost answer re-sends the same values', async () => {
+		const c = setup(false, {}, {}, { moto: true });
+		c.fail('intent', new Error('Network Error'));
+		c.answer('intent', response());
+		await c.leg.start();
+		await tick();
+		expect(c.leg.getState().phase).toBe('creating');
+		await tick(2000);
+		const intents = c.calls.filter((call) => call.route === 'intent');
+		expect(intents).toHaveLength(2);
+		for (const call of intents) {
+			expect(call.body).toEqual({
+				payment: row,
+				context: { reader: 'reader', values: { moto: true } },
+			});
+		}
+	});
 });

@@ -25,8 +25,12 @@ jest.mock('@wcpos/components/switch', () => ({
 jest.mock('@wcpos/components/vstack', () => ({
 	VStack: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+const mockTooltip = jest.fn();
 jest.mock('../../components/capability-tooltip', () => ({
-	CapabilityTooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+	CapabilityTooltip: ({ children, show }: { children: React.ReactNode; show: boolean }) => {
+		mockTooltip(show);
+		return <>{children}</>;
+	},
 }));
 jest.mock('../../components/amount-field', () => ({
 	AmountField: (props: Record<string, unknown>) => {
@@ -36,8 +40,14 @@ jest.mock('../../components/amount-field', () => ({
 }));
 const mockProAccess = { readOnly: true };
 jest.mock('../../contexts/pro-access', () => ({ useProAccess: () => mockProAccess }));
+const allCaps = (value: boolean) => ({
+	canEditProducts: value,
+	canEditVariations: value,
+	canEditStock: value,
+});
+let mockCaps: Record<string, boolean> = allCaps(true);
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ caps: { canEditProducts: true, canEditVariations: true } }),
+	useUserCapabilities: () => ({ caps: mockCaps }),
 }));
 jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
@@ -57,7 +67,29 @@ const renderCell = (product: Record<string, unknown>, onChange = jest.fn()) =>
 
 beforeEach(() => {
 	mockQuantity.mockClear();
+	mockSwitch.mockClear();
+	mockTooltip.mockClear();
 	mockProAccess.readOnly = true;
+	mockCaps = allCaps(true);
+});
+
+it('with edit products but without edit_woocommerce_pos_stock the stock count and Manage switch are disabled, with no tooltip', () => {
+	mockProAccess.readOnly = false;
+	mockCaps = { ...allCaps(true), canEditStock: false };
+	const onChange = jest.fn();
+	renderCell({ type: 'simple', stock_quantity: 4, manage_stock: true }, onChange);
+	expect(mockQuantity.mock.calls[0]?.[0].disabled).toBe(true);
+	expect(mockSwitch.mock.calls[0]?.[0].disabled).toBe(true);
+	expect(mockTooltip).toHaveBeenLastCalledWith(false);
+	(mockSwitch.mock.calls[0]?.[0].onCheckedChange as (value: boolean) => void)(false);
+	expect(onChange).not.toHaveBeenCalled();
+});
+
+it('with every edit permission the stock count and Manage switch are enabled', () => {
+	mockProAccess.readOnly = false;
+	renderCell({ type: 'simple', stock_quantity: 4, manage_stock: true });
+	expect(mockQuantity.mock.calls[0]?.[0].disabled).toBe(false);
+	expect(mockSwitch.mock.calls[0]?.[0].disabled).toBe(false);
 });
 
 it('does not update manage-stock state when editing is disabled', () => {

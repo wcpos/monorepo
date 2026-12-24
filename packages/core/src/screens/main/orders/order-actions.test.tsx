@@ -3,7 +3,7 @@
  */
 import * as React from 'react';
 
-import { act, render } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 
 import {
 	clearStorageDegradation,
@@ -12,6 +12,11 @@ import {
 import { getLogger } from '@wcpos/utils/logger';
 
 import { DeleteOrderDialog, useOrderActions } from './order-actions';
+
+const mockReturnSales = jest.fn().mockResolvedValue({ kind: 'clear', lineIds: [] });
+jest.mock('../pos/checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => mockReturnSales,
+}));
 
 /**
  * #163 ruling R5 reaches the order modal's footer too: re-open is an order save and
@@ -368,7 +373,30 @@ describe('Order refund availability', () => {
 		expect(mockHandlers.has('order-modal-refund')).toBe(offered);
 		expect(mockDisabled.has('order-modal-refund')).toBe(offered);
 	});
+
+	it('without refund_woocommerce_pos_sales a refundable order cannot be refunded', () => {
+		mockCaps = { ...allCaps(true), canRefundSales: false };
+		try {
+			render(
+				<Footer
+					order={{
+						...mockOrder,
+						payload: { ...mockOrder.payload, status: 'completed', meta_data: [], total: '0' },
+					}}
+				/>
+			);
+			expect(mockHandlers.has('order-modal-refund')).toBe(false);
+		} finally {
+			mockCaps = allCaps(true);
+		}
+	});
 });
+
+const allCaps = (value: boolean) => ({ canRefundSales: value });
+let mockCaps: Record<string, boolean> = allCaps(true);
+jest.mock('../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: mockCaps }),
+}));
 
 jest.mock('../../../services/register/use-register', () => ({ useRegister: () => null }));
 describe('Order action reports', () => {
@@ -425,6 +453,32 @@ describe('Order action reports', () => {
 				code: 'AUTH201',
 				toast: { title: 'orders.delete_not_permitted', type: 'error' },
 			})
+		);
+	});
+
+	it('a stored-value refusal stops the delete', async () => {
+		mockReturnSales.mockResolvedValueOnce({ kind: 'refused', sentence: 'Refused' });
+		const onDeleted = jest.fn();
+		const { result } = renderHook(() => useOrderActions(mockOrder as never, { onDeleted }));
+		await act(() => result.current.confirmDelete());
+		expect(mockReturnSales).toHaveBeenCalledWith('order-1', 42);
+		expect(logger.warn).toHaveBeenCalledWith('Refused', {
+			showToast: true,
+			context: { orderId: 'order-1' },
+		});
+		expect(mockEngineWrite).not.toHaveBeenCalled();
+		expect(onDeleted).not.toHaveBeenCalled();
+	});
+
+	it('the delete returns stored value first', async () => {
+		const { result } = renderHook(() => useOrderActions(mockOrder as never));
+		await act(() => result.current.confirmDelete());
+		expect(mockReturnSales).toHaveBeenCalledWith('order-1', 42);
+		expect(mockEngineWrite).toHaveBeenCalledWith(
+			expect.objectContaining({ operation: 'delete', recordId: 'order-1' })
+		);
+		expect(mockReturnSales.mock.invocationCallOrder[0]).toBeLessThan(
+			mockEngineWrite.mock.invocationCallOrder[0]
 		);
 	});
 });

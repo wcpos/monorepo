@@ -13,6 +13,7 @@ import { FormAmountField } from '../../../../components/amount-field';
 import { FormErrors } from '../../../../components/form-errors';
 import { metaDataSchema } from '../../../../components/meta-data-form';
 import { taxClassFromWire } from '../../../../hooks/tax-class';
+import { useUserCapabilities } from '../../../../hooks/use-user-capabilities';
 import { useFeeLineData } from '../../../hooks/use-fee-line-data';
 import { AmountRow, CustomFieldRows, feeAmountSchema, TaxRow } from '../cart-line-rows';
 import { useCartLineAutosave } from '../use-cart-line-autosave';
@@ -50,6 +51,7 @@ function EditFeeLineFormFields({ uuid, item }: Props) {
 	const { getFeeLineData } = useFeeLineData();
 	const { amount, percent, prices_include_tax, percent_of_cart_total_with_tax } =
 		getFeeLineData(item);
+	const { caps } = useUserCapabilities();
 
 	/**
 	 *
@@ -102,6 +104,8 @@ function EditFeeLineFormFields({ uuid, item }: Props) {
 						percent={togglePercentage}
 						onPercent={(next) => form.setValue('percent', next)}
 						mark={['amount', 'percent']}
+						// The amount and its unit follow edit_woocommerce_pos_prices (§3).
+						disabled={!caps.canEditPrices}
 					>
 						<FormField
 							control={form.control}
@@ -111,6 +115,7 @@ function EditFeeLineFormFields({ uuid, item }: Props) {
 									kind={togglePercentage ? 'percent' : 'money'}
 									testID="edit-fee-line-amount-input"
 									{...field}
+									disabled={!caps.canEditPrices}
 								/>
 							)}
 						/>
@@ -124,7 +129,11 @@ function EditFeeLineFormFields({ uuid, item }: Props) {
 								control={form.control}
 								name="prices_include_tax"
 								render={({ field }) => (
-									<FormSwitch testID="edit-fee-line-includes-tax-switch" {...field} />
+									<FormSwitch
+										testID="edit-fee-line-includes-tax-switch"
+										{...field}
+										disabled={!caps.canEditTaxes}
+									/>
 								)}
 							/>
 						}

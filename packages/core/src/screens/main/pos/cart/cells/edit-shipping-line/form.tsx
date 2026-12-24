@@ -23,6 +23,7 @@ import { FormErrors } from '../../../../components/form-errors';
 import { metaDataSchema } from '../../../../components/meta-data-form';
 import { ShippingMethodSelect } from '../../../../components/shipping-method-select';
 import { useOptionLists } from '../../../../components/option-lists';
+import { useUserCapabilities } from '../../../../hooks/use-user-capabilities';
 import { useShippingLineData } from '../../../hooks/use-shipping-line-data';
 import { AmountRow, CustomFieldRows } from '../cart-line-rows';
 import { useCartLineAutosave } from '../use-cart-line-autosave';
@@ -64,6 +65,7 @@ function EditShippingLineFormFields({ uuid, item }: Props) {
 	const { taxStatus } = useOptionLists();
 	const { getShippingLineData } = useShippingLineData();
 	const { amount, tax_status, prices_include_tax } = getShippingLineData(item);
+	const { caps } = useUserCapabilities();
 
 	/**
 	 *
@@ -116,7 +118,12 @@ function EditShippingLineFormFields({ uuid, item }: Props) {
 							control={form.control}
 							name="amount"
 							render={({ field }) => (
-								<FormAmountField kind="money" testID="edit-shipping-line-amount-input" {...field} />
+								<FormAmountField
+									kind="money"
+									testID="edit-shipping-line-amount-input"
+									{...field}
+									disabled={!caps.canEditPrices}
+								/>
 							)}
 						/>
 					</AmountRow>
@@ -129,7 +136,11 @@ function EditShippingLineFormFields({ uuid, item }: Props) {
 								control={form.control}
 								name="prices_include_tax"
 								render={({ field }) => (
-									<FormSwitch testID="edit-shipping-line-includes-tax-switch" {...field} />
+									<FormSwitch
+										testID="edit-shipping-line-includes-tax-switch"
+										{...field}
+										disabled={!caps.canEditTaxes}
+									/>
 								)}
 							/>
 						}
@@ -139,7 +150,12 @@ function EditShippingLineFormFields({ uuid, item }: Props) {
 							control={form.control}
 							name="tax_status"
 							render={({ field }) => (
-								<FormSegmentedControl {...field} segments={taxStatus} testID={field.name} />
+								<FormSegmentedControl
+									{...field}
+									segments={taxStatus}
+									testID={field.name}
+									disabled={!caps.canEditTaxes}
+								/>
 							)}
 						/>
 					</PropertyRow>

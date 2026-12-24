@@ -19,6 +19,7 @@ import {
 import { engineCollection } from '../records/engine-collection';
 import { recordCollectionName } from '../records/engine-record';
 import { getRegisterId } from '../register-session/register-document';
+import { whileEditing } from './open-edits';
 import { protectOrderMeta } from './protected-order-meta';
 
 import type { QueryRuntime } from '../provider';
@@ -372,7 +373,11 @@ function withoutEchoedBarcode(
 	return rest;
 }
 
-export async function patchAndEnqueueEngineResident(input: {
+export function patchAndEnqueueEngineResident(input: Parameters<typeof patchAndEnqueue>[0]) {
+	return whileEditing(input.recordId, () => patchAndEnqueue(input));
+}
+
+async function patchAndEnqueue(input: {
 	manager: QueryManager;
 	collection: WriteableCollection;
 	recordId: string;

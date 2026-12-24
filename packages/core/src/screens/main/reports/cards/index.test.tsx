@@ -3,11 +3,13 @@ import * as React from 'react';
 
 import { fireEvent, screen } from '@testing-library/react';
 
-import { mockState, render, setOrders } from './test-utils';
+import { mockProducts, mockState, render, setOrders } from './test-utils';
 import { PeriodSection } from './index';
+import { COST_FIELD, WithheldFieldsContext } from '../../contexts/withheld-fields';
 
 beforeEach(() => {
 	setOrders([]);
+	mockProducts.next([]);
 	mockState.screenSize = 'lg';
 	mockState.from = mockState.to = '2026-07-15';
 });
@@ -102,6 +104,29 @@ it('every card head, Orders included, opens its panel', () => {
 	} finally {
 		spy.mockRestore();
 	}
+});
+
+it('costs alone do not open the Brands card when cost is withheld', () => {
+	setOrders([{ total: '10', cost_of_goods_sold: {} }] as import('../context').ReportOrder[]);
+	render(
+		<WithheldFieldsContext.Provider value={new Set([COST_FIELD])}>
+			<PeriodSection />
+		</WithheldFieldsContext.Provider>
+	);
+	expect(screen.queryByTestId('card-brands')).toBeNull();
+});
+
+it('a branded store keeps the Brands card when cost is withheld', () => {
+	setOrders([
+		{ total: '10', line_items: [{ product_id: 1, total: '10', quantity: 1 }] },
+	] as import('../context').ReportOrder[]);
+	mockProducts.next([{ id: 1, brands: [{ id: 2, name: 'Acme' }] }]);
+	render(
+		<WithheldFieldsContext.Provider value={new Set([COST_FIELD])}>
+			<PeriodSection />
+		</WithheldFieldsContext.Provider>
+	);
+	expect(screen.getByTestId('card-brands')).toBeTruthy();
 });
 
 it('the section renders Where sold after Payments', () => {

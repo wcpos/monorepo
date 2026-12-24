@@ -38,6 +38,9 @@ jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => mockStoreSession,
 	useAppState: () => ({ ...mockStoreSession, store: { timezone: 'UTC' } }),
 }));
+jest.mock('../../screens/main/hooks/use-rest-http-client', () => ({
+	useRestHttpClient: () => ({}),
+}));
 jest.mock('@wcpos/query', () => ({
 	useDocField: (_doc: unknown, select: (value: Record<string, unknown>) => unknown) =>
 		select({ register_sessions: mockSessionsOn, expected_close_time: mockCloseTime }),

@@ -5,6 +5,12 @@ const t = createTestT();
 const context = { readerLabel: 'Paul Solo', failureReason: null };
 const info = (message: string) => ({ message, level: 'info' as const });
 
+it('stored_value_offline text', () => {
+	expect(disabledReasonText('stored_value_offline', 'Gift card', t)).toBe(
+		'Gift cards and store credit need a connection to the store.'
+	);
+});
+
 // Every line Pro's Event_Log and the leg controllers write, as the cashier reads it. The ids a
 // message carried go to the detail line, never into the words (roadmap docs/prototypes/2026-10-05).
 it.each([
@@ -69,6 +75,14 @@ it('reads a captured cash row as Paid and a captured card row as Captured', () =
 // the cancelled line must not read it back as a cancel.
 it("names the leg's own reason for a code-less refusal", () => {
 	expect(failureReasonLabel('refused', t)).toBe('The store refused this payment');
+});
+
+it.each([
+	['wcpos_invalid_field_values', 'This reader cannot take the requested payment options.'],
+	['wcpos_field_values_conflict', 'This payment was started with different payment options.'],
+	['wcpos_reader_conflict', 'This payment was started on a different reader.'],
+])('the 1.4 refusals read in the server’s words (%s)', (code, line) => {
+	expect(failureReasonLabel(code, t)).toBe(line);
 });
 
 it('reads a cancelled line through the row failure reason', () => {

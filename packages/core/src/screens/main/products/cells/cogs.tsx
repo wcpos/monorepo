@@ -30,6 +30,7 @@ export function COGS({
 	const { readOnly } = useProAccess();
 	const { caps } = useUserCapabilities();
 	const canEdit = type === 'variation' ? caps.canEditVariations : caps.canEditProducts;
+	if (cogs === undefined) return null;
 
 	/**
 	 *

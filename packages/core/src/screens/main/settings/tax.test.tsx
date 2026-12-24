@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { act, render } from '@testing-library/react';
+import { act, render, within } from '@testing-library/react';
 
 import { TaxSettings } from './tax';
 import { SettingsDangerZone } from './components/settings-danger-zone';
@@ -17,7 +17,7 @@ const extraData: { taxClasses: { slug: string; name: string }[] } = {
 };
 const site: { url?: string } = { url: 'https://example.test/' };
 
-const store = {
+const store: Record<string, unknown> = {
 	id: 1,
 	calc_taxes: 'yes',
 	prices_include_tax: 'no',
@@ -90,10 +90,22 @@ jest.mock('@wcpos/components/docs-link', () => ({
 }));
 jest.mock('@wcpos/components/form', () => ({
 	Form: ({ children }: React.PropsWithChildren) => children,
-	FormField: () => null,
-	FormInput: () => null,
-	FormSegmentedControl: () => null,
-	FormSelect: () => null,
+	// The tax-display rows and tax_based_on render from the stored value; an editor is a marker.
+	FormField: ({
+		name,
+		render: renderField,
+	}: {
+		name: string;
+		render: (props: { field: Record<string, unknown> }) => React.ReactNode;
+	}) =>
+		/^(tax_display_|tax_total_display|price_display_suffix|tax_based_on)/.test(name) ? (
+			<div data-testid={`field-${name}`}>
+				{renderField({ field: { name, value: store[name], onChange: jest.fn() } })}
+			</div>
+		) : null,
+	FormInput: () => <i data-testid="editor" />,
+	FormSegmentedControl: () => <i data-testid="editor" />,
+	FormSelect: () => <i data-testid="editor" />,
 	FormSwitch: () => null,
 	SavedFieldProvider: ({ children }: React.PropsWithChildren) => children,
 	SavedMark: () => null,
@@ -270,6 +282,35 @@ describe('TaxSettings tax class persistence', () => {
 		} finally {
 			extraData.taxClasses = classes;
 			store.shipping_tax_class = '';
+		}
+	});
+
+	it('a locked tax display shows the translated choices read-only; tax_based_on stays editable', () => {
+		store.till_locks = { tax_display: true };
+		store.price_display_suffix = 'incl. VAT';
+		try {
+			const { getByTestId } = render(<TaxSettings />);
+			const row = (field: string) => getByTestId(`settings-tax-locked-${field}`).textContent;
+			expect(row('tax_total_display')).toBe(
+				'settings.display_tax_totalscommon.itemizedsettings.set_by_your_store'
+			);
+			expect(row('tax_display_shop')).toBe(
+				'settings.display_prices_in_the_shopcommon.excluding_taxsettings.set_by_your_store'
+			);
+			expect(row('tax_display_cart')).toContain('common.excluding_tax');
+			expect(row('price_display_suffix')).toContain('incl. VAT');
+			for (const field of [
+				'tax_total_display',
+				'tax_display_shop',
+				'tax_display_cart',
+				'price_display_suffix',
+			]) {
+				expect(within(getByTestId(`field-${field}`)).queryByTestId('editor')).toBeNull();
+			}
+			expect(within(getByTestId('field-tax_based_on')).getByTestId('editor')).toBeTruthy();
+		} finally {
+			delete store.till_locks;
+			store.price_display_suffix = '';
 		}
 	});
 });

@@ -4,7 +4,7 @@ import {
 	parseServerPressure,
 } from '../../../packages/sync-engine/src/change-signal/server-pressure';
 import { LOADED_COUNT_READY, LOADED_COUNT_TEST_ID } from './catalogue-readiness';
-import { authenticateWithStore, navigateToPage } from './fixtures';
+import { authenticateWithStore, isWcposRestRoute, navigateToPage } from './fixtures';
 import { unwrapWireBody } from './wire-envelope';
 
 import type { Page, Request } from '@playwright/test';
@@ -229,8 +229,11 @@ async function forceRebaselineViaEpoch(
 			await route.fallback().catch(() => undefined);
 		}
 	};
-	await page.route('**/changes/tick*', rewriteEpoch);
-	await page.route('**/changes/sequence-log*', rewriteEpoch);
+	await page.route((url) => isWcposRestRoute(url.href, '/wcpos/v2/changes/tick'), rewriteEpoch);
+	await page.route(
+		(url) => isWcposRestRoute(url.href, '/wcpos/v2/changes/sequence-log'),
+		rewriteEpoch
+	);
 	return {
 		fired: () => mutatedResponseServed,
 		requestCountAtMutation: () => firstMutationRequestCount,

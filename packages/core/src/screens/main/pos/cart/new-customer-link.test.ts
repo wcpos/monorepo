@@ -76,6 +76,30 @@ describe('reconcileCustomerLink', () => {
 		expect(d.value.stampCustomer).toHaveBeenCalledTimes(1);
 	});
 
+	it('a link recorded without an email stamps when the store’s copy of the order has no email', async () => {
+		const { email: _withheld, ...noEmail } = BILLING;
+		const d = deps({ customer: { remoteId: 91 }, order: { customer_id: 0, billing: noEmail } });
+		const recorded = link({ identity: { ...customerLinkIdentity(BILLING), email: '' } });
+		await expect(reconcileCustomerLink(d.value, ORDER, recorded)).resolves.toBe('stamped');
+		expect(d.stamps).toEqual([{ document: d.document, customerId: 91 }]);
+	});
+
+	it('a link recorded without an email does not compare the email, so it stamps whatever email the order holds', async () => {
+		const d = deps({ customer: { remoteId: 91 }, order: { customer_id: 0, billing: BILLING } });
+		const recorded = link({ identity: { ...customerLinkIdentity(BILLING), email: '' } });
+		await expect(reconcileCustomerLink(d.value, ORDER, recorded)).resolves.toBe('stamped');
+		expect(d.stamps).toEqual([{ document: d.document, customerId: 91 }]);
+	});
+
+	it('a link recorded with an email still drops when the order’s email changed', async () => {
+		const d = deps({
+			customer: { remoteId: 91 },
+			order: { customer_id: 0, billing: { ...BILLING, email: 'someone@example.com' } },
+		});
+		await expect(reconcileCustomerLink(d.value, ORDER, link())).resolves.toBe('dropped');
+		expect(d.stamps).toEqual([]);
+	});
+
 	it('waits, without touching the order, while the customer has no Woo id (offline)', async () => {
 		const d = deps({ customer: { remoteId: null } });
 		await expect(reconcileCustomerLink(d.value, ORDER, link())).resolves.toBe('waiting');

@@ -1,11 +1,5 @@
 appId: com.wcpos.main.dev
 env:
-  # The lane's store. Main tests dev-free and dev-pro and nothing else (owner
-  # ruling 2026-08-18, in deploy.yml); this suite is the pro lane. It must match
-  # E2E_STORE_URL in e2e-native.yml, which seeds that store. A flow's env wins
-  # over `-e`, so this cannot be overridden from the command line: change it
-  # here when the lane changes.
-  STORE_URL: https://dev-pro.wcpos.com
   E2E_USERNAME: demo
   E2E_PASSWORD: demo
 ---
@@ -165,9 +159,9 @@ env:
       - evalScript: ${output.urlCharIndex = 0}
       - repeat:
           while:
-            true: ${output.urlCharIndex < STORE_URL.length}
+            true: "${output.urlCharIndex < (typeof STORE_URL === 'undefined' ? 'https://dev-pro.wcpos.com' : STORE_URL).length}"
           commands:
-            - inputText: ${STORE_URL.charAt(output.urlCharIndex)}
+            - inputText: "${(typeof STORE_URL === 'undefined' ? 'https://dev-pro.wcpos.com' : STORE_URL).charAt(output.urlCharIndex)}"
             - evalScript: ${output.urlCharIndex++}
       # Class 7 (run 33513307174, iOS phone, THIS flow): the URL field held
       # "https://dev-" — lost presses do not FAIL inputText, so the loop
@@ -181,7 +175,7 @@ env:
       # a branch taken just before it would assert under the alert. Optional:
       # a miss here is judged by the assert/branch below, not by this wait.
       - extendedWaitUntil:
-          visible: '${STORE_URL.replace(/\./g, "\\.")}|Continue'
+          visible: '${(typeof STORE_URL === ''undefined'' ? ''https://dev-pro.wcpos.com'' : STORE_URL).replace(/\./g, "\\.")}|Continue'
           timeout: 15000
           optional: true
       # iOS, run 33815585789 (iPad): all 25 characters were typed, and 17 s
@@ -202,7 +196,7 @@ env:
             notVisible: 'Continue'
           commands:
             - assertVisible:
-                text: '${STORE_URL.replace(/\./g, "\\.")}'
+                text: '${(typeof STORE_URL === ''undefined'' ? ''https://dev-pro.wcpos.com'' : STORE_URL).replace(/\./g, "\\.")}'
 # hideKeyboard is Android-only here — see flow 01: on iOS it is a flick at the
 # screen centre that lands on "Try the demo store" and connects the wrong store.
 # Skipped, with the two taps, when the consent alert is already up (see the

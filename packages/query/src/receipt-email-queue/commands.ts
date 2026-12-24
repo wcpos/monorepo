@@ -17,7 +17,7 @@ import type { LocalDatabaseWithReset } from '../use-local-collection';
 
 export type ReceiptEmailStoreDatabase = LocalDatabaseWithReset | null | undefined;
 
-function receiptEmailQueue(storeDB: ReceiptEmailStoreDatabase): ReceiptEmailQueuePort {
+export function receiptEmailQueue(storeDB: ReceiptEmailStoreDatabase): ReceiptEmailQueuePort {
 	if (!storeDB) throw new StoreDatabaseUnavailableError();
 	return storeDB.collections.receipt_email_queue as ReceiptEmailQueuePort;
 }

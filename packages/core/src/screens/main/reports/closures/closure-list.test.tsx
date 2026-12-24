@@ -645,6 +645,26 @@ it('badges carried closures by destination, after Unsynced and before Corrected'
 	expect(screen.queryByTestId('closure-badge-4')).toBeNull();
 });
 
+it('C6: incomplete takes precedence over sync and correction badges but preserves set-aside text', () => {
+	const breakdowns = { incomplete: { reason: 'missing', final: true } };
+	const sent = { breakdowns, synced_rows_at: '2026-09-17' };
+	render(
+		<ClosureList
+			rows={[
+				row('1', { breakdowns, sync_status: 'pending' }),
+				row('2', sent),
+				row('3', { ...sent, corrections_count: 1 }),
+				row('4', { breakdowns, sync_status: 'failed', sync_error: SESSION_SET_ASIDE }),
+			]}
+		/>
+	);
+	for (const id of ['1', '2', '3'])
+		expect(screen.getByTestId(`closure-badge-${id}`).textContent).toBe('Incomplete');
+	expect(screen.getByTestId('closure-badge-4').textContent).toBe(
+		'Set aside on this device: the session no longer exists on the store.'
+	);
+});
+
 // #3753: a set-aside close stays in the till's history, with the reason, ahead of Unsynced.
 it('labels a close set aside on this device', () => {
 	render(

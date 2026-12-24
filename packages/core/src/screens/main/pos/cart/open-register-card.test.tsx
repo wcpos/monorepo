@@ -3,6 +3,8 @@ import * as React from 'react';
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+import { Toast } from '@wcpos/components/toast';
+
 import { CountingElsewhereCard, OpenRegisterCard } from './open-register-card';
 
 jest.mock('@wcpos/components/icon', () => ({ Icon: () => null }));
@@ -193,6 +195,13 @@ it("the keypad and the field share the store's separator", async () => {
 	fireEvent.click(screen.getByTestId('open-register-button'));
 	await waitFor(() =>
 		expect(open).toHaveBeenLastCalledWith({ expectedFloat: '200', countedFloat: '6.5' })
+	);
+	await waitFor(() =>
+		expect(Toast.show).toHaveBeenCalledWith({
+			id: 'register-open',
+			title: '✓ Register open · float £6.5',
+			type: 'success',
+		})
 	);
 });
 

@@ -635,6 +635,20 @@ export function createConflictResolution(deps: ConflictResolutionDeps): Conflict
 										};
 									});
 								}
+								// A fetch that finished while the conflicted row existed skipped this order.
+								if (needsRepull !== null) {
+									try {
+										await persistOrderRepull({ database, remoteIds: [needsRepull], nowMs: now() });
+									} catch (error) {
+										log({
+											type: 'queue.write.discard-repull-deferred',
+											level: 'warn',
+											collection: 'orders',
+											message: `discard re-pull re-seed failed: ${error instanceof Error ? error.message : String(error)}`,
+											fields: { mutationId, remoteId: needsRepull },
+										});
+									}
+								}
 							}
 						});
 						if (applied === 'dropped') {

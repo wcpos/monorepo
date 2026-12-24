@@ -12,6 +12,7 @@ import { SectionHeading } from '@wcpos/components/section-heading';
 import { VStack } from '@wcpos/components/vstack';
 
 import { useT } from '../../../../contexts/translations';
+import { useWithheldFields } from '../../contexts/withheld-fields';
 
 export const columnsFormSchema = z.object({
 	columns: z.array(
@@ -33,6 +34,15 @@ export const columnsFormSchema = z.object({
 type ColumnsFormValues = z.infer<typeof columnsFormSchema>;
 type ColumnField = ColumnsFormValues['columns'][number] & { id: string };
 
+export function visibleColumnMove(
+	all: readonly { key: string }[],
+	visible: readonly { key: string }[],
+	fromIndex: number,
+	toIndex: number
+): [number, number] {
+	return [all.indexOf(visible[fromIndex]), all.indexOf(visible[toIndex])];
+}
+
 interface UISettingsColumnsFormProps {
 	getUILabel: (key: string) => string;
 	/** A display sub-option's label, in the owner's words (not the column header). */
@@ -51,6 +61,8 @@ export function UISettingsColumnsForm({ getUILabel, getDisplayLabel }: UISetting
 		name: 'columns',
 	});
 	const fields = rawFields as unknown as ColumnField[];
+	const withheld = useWithheldFields();
+	const visible = fields.filter((field) => !withheld.has(field.key));
 
 	/**
 	 * Handle reorder from SortableList
@@ -60,10 +72,10 @@ export function UISettingsColumnsForm({ getUILabel, getDisplayLabel }: UISetting
 	const handleOrderChange = React.useCallback(
 		({ fromIndex, toIndex }: ReorderResult<ColumnField>) => {
 			if (fromIndex !== toIndex) {
-				move(fromIndex, toIndex);
+				move(...visibleColumnMove(fields, visible, fromIndex, toIndex));
 			}
 		},
-		[move]
+		[move, fields, visible]
 	);
 
 	/**
@@ -101,10 +113,10 @@ export function UISettingsColumnsForm({ getUILabel, getDisplayLabel }: UISetting
 			<VStack className="gap-0">
 				<SortableList
 					listId="columns"
-					items={fields}
+					items={visible}
 					getItemId={(field) => field.key}
 					onOrderChange={handleOrderChange}
-					renderItem={renderColumnItem}
+					renderItem={(column) => renderColumnItem(column, fields.indexOf(column))}
 				/>
 			</VStack>
 		</VStack>

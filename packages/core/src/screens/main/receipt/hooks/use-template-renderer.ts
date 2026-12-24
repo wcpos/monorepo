@@ -85,6 +85,7 @@ export function renderOfflineTemplatePreview({
 }
 
 interface UseTemplateRendererOptions {
+	storedValueBalances?: Readonly<Record<string, string>>;
 	nextLocalClosureCount?: () => Promise<number>;
 	isReprint?: boolean;
 	templateType?: 'receipt' | 'report' | 'closure';
@@ -134,6 +135,7 @@ interface TemplateRendererResult {
 }
 
 export function useTemplateRenderer({
+	storedValueBalances,
 	nextLocalClosureCount,
 	orderId,
 	orderUuid,
@@ -232,6 +234,7 @@ export function useTemplateRenderer({
 		if (document || localDocument) return localReport ?? null;
 		if (order && store) {
 			return buildReceiptData(order, store, dp, {
+				storedValueBalances,
 				getStatusLabel,
 				receiptI18n,
 				register,
@@ -251,6 +254,7 @@ export function useTemplateRenderer({
 		dp,
 		getStatusLabel,
 		receiptI18n,
+		storedValueBalances,
 		register,
 		pluginVersion,
 	]);
@@ -388,6 +392,7 @@ export function useTemplateRenderer({
 		const buildLocal = async () =>
 			order && store
 				? buildReceiptData(order, store, dp, {
+						storedValueBalances,
 						getStatusLabel,
 						receiptI18n,
 						register,
