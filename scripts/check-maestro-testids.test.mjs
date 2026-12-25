@@ -222,12 +222,12 @@ test('derives no digit ids from expressions, commented-out Keypads or other comp
 const a = <Keypad testID={id} />;
 // <Keypad testID="gone" />
 const b = <KeypadField testID="other" />;`;
-	const missing = check(t, "id: 'dynamic-key-0'\nid: 'gone-key-0'\nid: 'other-key-0'", source);
+	const missing = check(t, "id: 'dynamic-key-0'\nid: 'gone-key-0'\nid: 'id-key-0'\nid: 'other-key-0'", source);
 	assert.equal(missing.status, 1);
 	assert.equal(
 		missing.stderr,
 		'✖ Maestro flows reference testIDs missing from source:\n' +
-			'  - dynamic-key-0\n  - gone-key-0\n  - other-key-0\n'
+			'  - dynamic-key-0\n  - gone-key-0\n  - id-key-0\n  - other-key-0\n'
 	);
 });
 
