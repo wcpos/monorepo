@@ -5,6 +5,7 @@
 import { type ScaleStep, scaleVariables } from '@wcpos/components/lib/scale';
 
 import { becomesVisible } from './fixtures';
+import { errorStack } from './request-text';
 import { expect } from './test';
 
 import type { Page, TestInfo } from '@playwright/test';
@@ -216,7 +217,7 @@ export async function cleanUp(
 	for (const [name, step] of steps) {
 		await step().catch((error: unknown) => {
 			if (walked) failures.push(error);
-			else console.error(`[cleanup] ${name} failed after the walk failed:`, error);
+			else console.error(`[cleanup] ${name} failed after the walk failed:`, errorStack(error));
 		});
 	}
 	if (failures.length > 0) throw failures[0];

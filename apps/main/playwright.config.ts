@@ -129,6 +129,8 @@ export default defineConfig<WcposTestOptions>({
 	workers: process.env.E2E_WORKERS ? Number(process.env.E2E_WORKERS) : process.env.CI ? 2 : 1,
 	reporter: process.env.CI
 		? [
+				// Must stay first because the following reporters read the text it rewrites.
+				['./e2e/request-text-reporter.ts'],
 				['github'],
 				['list'],
 				['html', { open: 'never' }],
@@ -141,7 +143,8 @@ export default defineConfig<WcposTestOptions>({
 
 	use: {
 		baseURL: process.env.BASE_URL || 'http://localhost:8081',
-		trace: 'on-first-retry',
+		// CI test reports carry no traces; a local retry still records one.
+		trace: process.env.CI ? 'off' : 'on-first-retry',
 		screenshot: 'only-on-failure',
 		video: 'retain-on-failure',
 	},

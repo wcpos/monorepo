@@ -24,6 +24,7 @@ import {
 	LOADED_COUNT_TEST_ID,
 } from './catalogue-readiness';
 import { cashierAuthStateName, currentShardIndex, getE2ECashierAuth } from './cashier-slot';
+import { clickPastToast } from './click-past-toast';
 import { captureCreatedOrderIds, finalizeCreatedOrders } from './order-cleanup';
 import { restoreOPFS } from './opfs-helpers';
 import {
@@ -33,7 +34,9 @@ import {
 } from './probe-credential';
 import { restoreLocalStorageAsClone, type SavedAuthState } from './indexeddb-helpers';
 import { quarantineGate } from './quarantine';
+import { errorStack, errorText, requestPath, withoutQueries } from './request-text';
 import { trashOrdersAsWriter } from './search-probe';
+import { signInToStore } from './store-sign-in';
 import {
 	assertStillBound,
 	boundRegister,
@@ -141,7 +144,7 @@ export async function closeOrderSheet(page: Page): Promise<void> {
 }
 
 export async function setVariationsStyle(page: Page, style: 'drill' | 'inline'): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`products-variations-style-${style}`) });
@@ -161,7 +164,7 @@ export async function setBrowseBy(
 	page: Page,
 	value: 'all' | 'categories' | 'tags' | 'brands' | 'shortcuts'
 ): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`ui-settings-browse-by-${value}`) });
@@ -466,30 +469,6 @@ export async function waitForAuthEntry(page: Page): Promise<void> {
 	}
 }
 
-export async function waitForOAuthCallback(page: Page, appOrigin: string): Promise<void> {
-	const callback = page.waitForURL(
-		(url) =>
-			url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.origin === appOrigin,
-		{ timeout: 60_000 }
-	);
-	const logPermissionFailure = page
-		.waitForFunction(
-			() => {
-				const text = document.body?.innerText || '';
-				return text.includes('/wp-content/uploads/wc-logs/') && text.includes('Permission denied');
-			},
-			undefined,
-			{ timeout: 60_000 }
-		)
-		.then(() => {
-			throw new Error(
-				'WordPress cannot write to wp-content/uploads/wc-logs, so OAuth callback headers cannot be sent. Restore the dev server directory ownership/permissions and rerun E2E.'
-			);
-		});
-
-	await Promise.race([callback, logPermissionFailure]);
-}
-
 /**
  * Get the store URL from the project config, with env var override.
  */
@@ -542,7 +521,7 @@ export async function stubStoreVersionForE2E(
 				// Not JSON (e.g. a transient wp-env error page). Pass the original
 				// response through unstubbed so only this test sees the failure.
 				console.warn(
-					`[stubStoreVersionForE2E] Non-JSON response (status ${response.status()}) for ${route.request().url()}; passing through unstubbed.`
+					`[stubStoreVersionForE2E] Non-JSON response (status ${response.status()}) for ${requestPath(route.request().url())}; passing through unstubbed.`
 				);
 				await route.fulfill({ response });
 				return;
@@ -583,7 +562,10 @@ export async function stubStoreVersionForE2E(
 			// Throwing from a route handler surfaces as an unhandled rejection and
 			// kills the whole worker process (every test in the shard fails). Log
 			// and let the request continue unstubbed instead.
-			console.warn('[stubStoreVersionForE2E] Route handler failed; continuing unstubbed:', error);
+			console.warn(
+				'[stubStoreVersionForE2E] Route handler failed; continuing unstubbed:',
+				errorStack(error)
+			);
 			await route.fallback().catch(() => {});
 		}
 	});
@@ -1124,38 +1106,12 @@ export async function authenticateWithStore(
 	);
 	console.log(`[auth] ExpoWebBrowserRedirectHandle: ${handle}`);
 
-	// Open the auth URL in a new page and complete login
-	const loginPage = await context.newPage();
-	await loginPage.goto(authUrl);
-	await loginPage.waitForLoadState('networkidle');
-
-	// Fill in credentials
-	const usernameInput = loginPage.locator('#user_login, #wcpos-user-login');
-	const passwordInput = loginPage.locator('#user_pass, #wcpos-user-pass');
-
-	// `becomesVisible` waits for the field to render — `isVisible({ timeout })`
-	// ignores its timeout and would skip filling a slow-rendering login form.
-	if (await becomesVisible(usernameInput.first(), 5_000)) {
-		await usernameInput.first().fill(options.credentials?.username ?? E2E_USERNAME);
-	}
-	if (await becomesVisible(passwordInput.first(), 5_000)) {
-		await passwordInput.first().fill(options.credentials?.password ?? E2E_PASSWORD);
-	}
-
-	// Submit login form
-	const logInButton = loginPage.locator('#wp-submit, #wcpos-submit');
-	await expect(logInButton.first()).toBeVisible({ timeout: 15_000 });
-	await logInButton.first().click();
-
-	// After login, the page redirects back with auth tokens.
-	// Locally this goes to localhost; in CI it redirects to the Expo deployment URL.
-	const appOrigin = new URL(page.url()).origin;
-	await waitForOAuthCallback(loginPage, appOrigin);
-
-	const callbackUrl = loginPage.url();
+	const callbackUrl = await signInToStore(context, authUrl, new URL(page.url()).origin, {
+		username: options.credentials?.username ?? E2E_USERNAME,
+		password: options.credentials?.password ?? E2E_PASSWORD,
+	});
 	// Log only the origin to avoid exposing tokens in CI logs
 	console.log(`[auth] Callback received from: ${new URL(callbackUrl).origin}`);
-	await loginPage.close();
 
 	// The cashier validation API must complete before the user button works —
 	// it populates stores in the local DB, which gives storeID to handleLogin.
@@ -1184,16 +1140,13 @@ export async function authenticateWithStore(
 		console.log(
 			`[auth] Cashier API completed: ${cashierResponse.status()} — stores: ${storeCount}, keys: ${body ? Object.keys(body).join(',') : 'null'}`
 		);
-		if (body?.stores) {
-			console.log(`[auth] Stores data: ${JSON.stringify(body.stores).substring(0, 200)}`);
-		}
 	} else {
 		console.log('[auth] Cashier API call not detected within timeout, proceeding anyway...');
 	}
 
 	// Give RxDB time to flush pending writes to OPFS after the cashier API response.
 	await waitForOPFSPersistence(page);
-	console.log(`[auth] Page URL after auth: ${page.url()}`);
+	console.log(`[auth] Page URL after auth: ${withoutQueries(page.url())}`);
 
 	// The redesigned connect screen splits login into two steps:
 	//   1. Click wp-user-button (ListItem) — selects the user, which mounts
@@ -1234,9 +1187,7 @@ export async function authenticateWithStore(
 			.click({ timeout: 5_000 })
 			.then(() => true)
 			.catch((error) => {
-				console.log(
-					`[auth] wp-user-button click failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`
-				);
+				console.log(`[auth] wp-user-button click failed (attempt ${attempt}): ${errorText(error)}`);
 				return false;
 			});
 		if (!userClicked) {
@@ -1316,7 +1267,7 @@ export async function authenticateWithStore(
 			.then(() => true)
 			.catch((error) => {
 				console.log(
-					`[auth] open-pos-button click failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`
+					`[auth] open-pos-button click failed (attempt ${attempt}): ${errorText(error)}`
 				);
 				return false;
 			});
@@ -1499,7 +1450,7 @@ export async function hydrateAuthenticatedPage(
 		try {
 			state = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
 		} catch (e) {
-			console.warn(`[posPage] Failed to parse saved state, falling back to OAuth:`, e);
+			console.warn(`[posPage] Failed to parse saved state, falling back to OAuth:`, errorStack(e));
 		}
 	}
 
@@ -1569,7 +1520,7 @@ export async function hydrateAuthenticatedPage(
 		} catch (e) {
 			// Ensure the JS-blocking route is removed so the fallback can load scripts
 			await page.unroute('**/*', blockScriptRequests).catch(() => {});
-			console.warn('[posPage] Saved state invalid/expired; falling back to OAuth.', e);
+			console.warn('[posPage] Saved state invalid/expired; falling back to OAuth.', errorStack(e));
 
 			// The OPFS worker is running and holds exclusive createSyncAccessHandle()
 			// locks. Block JS and reload to terminate it before clearing state.
@@ -1597,7 +1548,7 @@ export async function hydrateAuthenticatedPage(
 					}
 				})
 				.catch((err) => {
-					console.warn('[posPage] Failed to clear OPFS/localStorage:', err);
+					console.warn('[posPage] Failed to clear OPFS/localStorage:', errorStack(err));
 				});
 
 			// Unblock JS before re-authenticating
@@ -1743,9 +1694,7 @@ export const authenticatedTest = base.extend<{
 					);
 				}
 			} catch (error) {
-				log.warn(
-					`[order-cleanup] teardown failed: ${error instanceof Error ? error.message : String(error)}`
-				);
+				log.warn(`[order-cleanup] teardown failed: ${errorText(error)}`);
 			}
 		}
 	},

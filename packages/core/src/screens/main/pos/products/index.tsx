@@ -292,6 +292,8 @@ function POSProductsContent({
 		target?: Measurable;
 	} | null>(null);
 	const drilled = drill && drill.search === state.search ? drill.record : null;
+	// Drop the drill during render so restoring the search cannot reopen the variations.
+	if (drill && !drilled) setDrill(null);
 	const setDrilled = React.useCallback(
 		(record: EngineRecord<'products'> | null, target?: Measurable) =>
 			setDrill(record ? { record, search: state.search, target } : null),
