@@ -141,7 +141,8 @@ export default defineConfig<WcposTestOptions>({
 
 	use: {
 		baseURL: process.env.BASE_URL || 'http://localhost:8081',
-		trace: 'on-first-retry',
+		// CI test reports carry no traces; a local retry still records one.
+		trace: process.env.CI ? 'off' : 'on-first-retry',
 		screenshot: 'only-on-failure',
 		video: 'retain-on-failure',
 	},
