@@ -217,12 +217,18 @@ const NATIVE_REGISTERS = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E An
 
 if (storeHost === 'dev-pro.wcpos.com') {
 	const registersApi = (route, init) => authedFetch(route, TRANSPORT, init, 'wcpos/v2');
-	const list = await registersApi(`registers?store_id=${REGISTER_STORE_ID}`);
-	const registers = list.ok ? await list.json().catch(() => null) : null;
-	if (!Array.isArray(registers)) {
-		console.error(`✖ Could not list the registers of store ${REGISTER_STORE_ID}: HTTP ${list.status}`);
-		process.exit(1);
+	async function listRegisters() {
+		const list = await registersApi(`registers?store_id=${REGISTER_STORE_ID}`);
+		const registers = list.ok ? await list.json().catch(() => null) : null;
+		if (!Array.isArray(registers)) {
+			console.error(
+				`✖ Could not list the registers of store ${REGISTER_STORE_ID}: HTTP ${list.status}`
+			);
+			process.exit(1);
+		}
+		return registers;
 	}
+	const registers = await listRegisters();
 	const inStore = (row) => Number(row?.store_id) === REGISTER_STORE_ID;
 	// The suite's own row proves this login may use the store. Without that right
 	// a POST does not fail: it creates a register that belongs to no store.
@@ -253,7 +259,22 @@ if (storeHost === 'dev-pro.wcpos.com') {
 		}
 		console.log(`  created register "${name}" (${created.id})`);
 	}
-	console.log(`✔ Native registers present on store ${REGISTER_STORE_ID}.`);
+	const native = (await listRegisters()).filter(
+		(row) => inStore(row) && NATIVE_REGISTERS.includes(row.name)
+	);
+	const missing = NATIVE_REGISTERS.filter((name) => !native.some((row) => row.name === name));
+	if (missing.length) {
+		console.error(
+			`✖ Store ${REGISTER_STORE_ID} does not list these native registers after the setup: ` +
+				missing.map((name) => `"${name}"`).join(', ')
+		);
+		process.exit(1);
+	}
+	console.log(
+		`✔ Store ${REGISTER_STORE_ID} holds ${native.length} native registers: ` +
+			native.map((row) => `"${row.name}" (${row.id})`).join(', ') +
+			'.'
+	);
 }
 
 // Simple product for flows 04/06 (cash sale, cart quantity editing).

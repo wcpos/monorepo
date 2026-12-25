@@ -49,7 +49,12 @@ function stubStore(scenario) {
 		if (route.startsWith('wcpos/v2/registers')) {
 			if (method === 'GET') return json(scenario.registers, scenario.listStatus);
 			const { status = 201, body } = scenario.post ?? {};
-			return json(body ?? { id: 'reg-new', ...JSON.parse(init.body) }, status);
+			const request = JSON.parse(init.body);
+			const register = body ?? { id: `reg-new-${request.name}`, ...request };
+			const response = json(register, status);
+			if (method === 'POST' && response.ok && !scenario.forgetful)
+				scenario.registers.push(register);
+			return response;
 		}
 		if (route.endsWith('/variations')) return json([option(3, 'Small'), option(4, 'Large')]);
 		if (route === 'wc/v3/products')
@@ -101,7 +106,13 @@ function seed(scenario, storeUrl = 'https://dev-pro.wcpos.com') {
 	);
 	assert.ok(registerCalls.every((call) => call.signedIn));
 	const posts = registerCalls.filter((call) => call.method === 'POST');
-	return { status: child.status, output, calls, registerCalls, posts: posts.map((call) => call.body) };
+	return {
+		status: child.status,
+		output,
+		calls,
+		registerCalls,
+		posts: posts.map((call) => call.body),
+	};
 }
 
 const created = (names) => names.map((name) => ({ name, store_id: STORE_ID }));
@@ -109,7 +120,10 @@ const created = (names) => names.map((name) => ({ name, store_id: STORE_ID }));
 test('adds each missing native register once, and only the missing ones', () => {
 	for (const [listed, missing] of [
 		[[], NATIVE],
-		[['E2E iPad', 'E2E Android phone'], ['E2E iPhone', 'E2E Android tablet']],
+		[
+			['E2E iPad', 'E2E Android phone'],
+			['E2E iPhone', 'E2E Android tablet'],
+		],
 		[NATIVE, []],
 		// Names are case-sensitive: this is some other register.
 		[['e2e iphone'], NATIVE],
@@ -118,9 +132,51 @@ test('adds each missing native register once, and only the missing ones', () => 
 		assert.equal(run.status, 0, run.output);
 		assert.deepEqual(run.posts, created(missing));
 		assert.equal(run.registerCalls[0].storeId, String(STORE_ID));
-		assert.match(run.output, /Native registers present on store 24128/);
+		assert.deepEqual(
+			run.registerCalls.map((call) => call.method),
+			['GET', ...missing.map(() => 'POST'), 'GET']
+		);
+		assert.equal(run.registerCalls.at(-1).storeId, String(STORE_ID));
+		const expected = [
+			...listed.filter((name) => NATIVE.includes(name)).map((name) => `"${name}" (reg-${name})`),
+			...missing.map((name) => `"${name}" (reg-new-${name})`),
+		];
+		assert.equal(
+			run.output.split('\n').find((line) => line.startsWith('✔ Store 24128 holds')),
+			`✔ Store 24128 holds 4 native registers: ${expected.join(', ')}.`
+		);
 		assert.match(run.output, /Variable product .* present/, 'the product steps still run');
 	}
+});
+
+test('reports all missing native registers when the store forgets the created rows', () => {
+	const run = seed({ registers: [SUITE], forgetful: true });
+	assert.equal(run.status, 1, run.output);
+	assert.deepEqual(run.posts, created(NATIVE));
+	assert.equal(
+		run.output.split('\n').find((line) => line.startsWith('✖ Store 24128')),
+		'✖ Store 24128 does not list these native registers after the setup: ' +
+			'"E2E iPhone", "E2E iPad", "E2E Android phone", "E2E Android tablet"'
+	);
+});
+
+test('counts duplicate native registers and excludes rows from another store', () => {
+	const run = seed({
+		registers: [
+			SUITE,
+			...NATIVE.map(row),
+			{ ...row('E2E iPad'), id: 'reg-second-ipad' },
+			{ ...row('E2E iPhone'), id: 'reg-other-store', store_id: 7 },
+		],
+	});
+	assert.equal(run.status, 0, run.output);
+	assert.deepEqual(run.posts, []);
+	assert.equal(
+		run.output.split('\n').find((line) => line.startsWith('✔ Store 24128 holds')),
+		'✔ Store 24128 holds 5 native registers: "E2E iPhone" (reg-E2E iPhone), "E2E iPad" (reg-E2E iPad), ' +
+			'"E2E Android phone" (reg-E2E Android phone), "E2E Android tablet" (reg-E2E Android tablet), ' +
+			'"E2E iPad" (reg-second-ipad).'
+	);
 });
 
 test('reaches the registers over the query transport, without printing the token', () => {
@@ -130,7 +186,12 @@ test('reaches the registers over the query transport, without printing the token
 });
 
 test('creates nothing unless the suite register proves the login may use the store', () => {
-	for (const registers of [[], [row('E2E iPhone')], [{ ...SUITE, store_id: 7 }], [{ ...SUITE, store_id: null }]]) {
+	for (const registers of [
+		[],
+		[row('E2E iPhone')],
+		[{ ...SUITE, store_id: 7 }],
+		[{ ...SUITE, store_id: null }],
+	]) {
 		const run = seed({ registers });
 		assert.equal(run.status, 1, run.output);
 		assert.match(run.output, /No register named "Register" listed for store 24128/);
@@ -139,7 +200,10 @@ test('creates nothing unless the suite register proves the login may use the sto
 });
 
 test('stops when the register list is refused or is not a list', () => {
-	for (const scenario of [{ registers: { code: 'rest_forbidden' }, listStatus: 403 }, { registers: { code: 'x' } }]) {
+	for (const scenario of [
+		{ registers: { code: 'rest_forbidden' }, listStatus: 403 },
+		{ registers: { code: 'x' } },
+	]) {
 		const run = seed(scenario);
 		assert.equal(run.status, 1, run.output);
 		assert.match(run.output, /Could not list the registers of store 24128: HTTP (403|200)/);
@@ -148,7 +212,10 @@ test('stops when the register list is refused or is not a list', () => {
 });
 
 test('stops at the first register that is refused or lands on no store', () => {
-	const refused = seed({ registers: [SUITE], post: { status: 403, body: { code: 'rest_forbidden' } } });
+	const refused = seed({
+		registers: [SUITE],
+		post: { status: 403, body: { code: 'rest_forbidden' } },
+	});
 	assert.equal(refused.status, 1, refused.output);
 	assert.match(refused.output, /Failed to create register "E2E iPhone": HTTP 403 .*rest_forbidden/);
 	assert.deepEqual(refused.posts, created(['E2E iPhone']));
