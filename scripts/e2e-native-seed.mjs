@@ -7,6 +7,8 @@
  * two suite-OWNED products exist and are sellable — the simple product flows
  * 04/06 sell, and the variable product flow 07 opens (created when missing,
  * repaired when drifted; store-agnostic policy).
+ * On dev-pro it also adds the register each native device sells on when it is
+ * missing (#4316); it never renames, changes or deletes one.
  * Fuller reset (pruning accumulated E2E orders/customers) extends here later.
  *
  * Env: E2E_STORE_URL (default https://dev-pro.wcpos.com)
@@ -166,15 +168,15 @@ if (!WRITER_USER || !WRITER_PASS) {
 const TOKEN = await mintWriterToken();
 console.log('✔ Product-writer JWT minted via /wcpos-auth/.');
 
-const authedFetch = (route, transport, init = {}) => {
-	const url = new URL(`${STORE_URL}/wp-json/wc/v3/${route}`);
+const authedFetch = (route, transport, init = {}, namespace = 'wc/v3') => {
+	const url = new URL(`${STORE_URL}/wp-json/${namespace}/${route}`);
 	const headers = { 'content-type': 'application/json', ...init.headers };
 	if (transport.kind === 'header') headers.authorization = transport.value;
 	else url.searchParams.set('authorization', transport.value);
 	const send = () => fetch(url, { ...init, headers });
 	// Only reads retry: a duplicated POST/PUT on the shared store is a defect.
 	if (init.method && init.method !== 'GET') return send();
-	return withStoreRetry(`GET wc/v3/${route}`, async () => {
+	return withStoreRetry(`GET ${namespace}/${route}`, async () => {
 		const r = await send();
 		if (isTransientStatus(r.status)) throw new TransientStoreError(`HTTP ${r.status}`);
 		return r;
@@ -203,6 +205,77 @@ const TRANSPORT = await (async () => {
 })();
 
 const api = (route, init = {}) => authedFetch(route, TRANSPORT, init);
+
+// One register per native test device, so the web suite's session cleanup never
+// closes a till under a native flow (#4316). dev-pro only: the other stores list
+// one register, so the app binds it without showing the picker.
+// Keep the names in step with NATIVE_REGISTER_NAMES in
+// apps/main/e2e/suite-register.ts and with subflows/ensure-pos-ready.yml.
+const REGISTER_STORE_ID = 24128;
+const SUITE_REGISTER = 'Register';
+const NATIVE_REGISTERS = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E Android tablet'];
+
+if (storeHost === 'dev-pro.wcpos.com') {
+	const registersApi = (route, init) => authedFetch(route, TRANSPORT, init, 'wcpos/v2');
+	async function listRegisters() {
+		const list = await registersApi(`registers?store_id=${REGISTER_STORE_ID}`);
+		const registers = list.ok ? await list.json().catch(() => null) : null;
+		if (!Array.isArray(registers)) {
+			console.error(
+				`✖ Could not list the registers of store ${REGISTER_STORE_ID}: HTTP ${list.status}`
+			);
+			process.exit(1);
+		}
+		return registers;
+	}
+	const registers = await listRegisters();
+	const inStore = (row) => Number(row?.store_id) === REGISTER_STORE_ID;
+	// The suite's own row proves this login may use the store. Without that right
+	// a POST does not fail: it creates a register that belongs to no store.
+	if (!registers.some((row) => row?.name === SUITE_REGISTER && inStore(row))) {
+		console.error(
+			`✖ No register named "${SUITE_REGISTER}" listed for store ${REGISTER_STORE_ID}: ` +
+				'the product-writer login may not use that store, so no register was created'
+		);
+		process.exit(1);
+	}
+	for (const name of NATIVE_REGISTERS) {
+		if (registers.some((row) => row?.name === name)) continue;
+		const create = await registersApi('registers', {
+			method: 'POST',
+			body: JSON.stringify({ name, store_id: REGISTER_STORE_ID }),
+		});
+		const body = await create.text();
+		if (!create.ok) {
+			console.error(`✖ Failed to create register "${name}": HTTP ${create.status} ${body}`);
+			process.exit(1);
+		}
+		const created = JSON.parse(body);
+		if (!inStore(created)) {
+			console.error(
+				`✖ Register "${name}" (${created?.id}) was created on store ${created?.store_id}, not ${REGISTER_STORE_ID}`
+			);
+			process.exit(1);
+		}
+		console.log(`  created register "${name}" (${created.id})`);
+	}
+	const native = (await listRegisters()).filter(
+		(row) => inStore(row) && NATIVE_REGISTERS.includes(row.name)
+	);
+	const missing = NATIVE_REGISTERS.filter((name) => !native.some((row) => row.name === name));
+	if (missing.length) {
+		console.error(
+			`✖ Store ${REGISTER_STORE_ID} does not list these native registers after the setup: ` +
+				missing.map((name) => `"${name}"`).join(', ')
+		);
+		process.exit(1);
+	}
+	console.log(
+		`✔ Store ${REGISTER_STORE_ID} holds ${native.length} native registers: ` +
+			native.map((row) => `"${row.name}" (${row.id})`).join(', ') +
+			'.'
+	);
+}
 
 // Simple product for flows 04/06 (cash sale, cart quantity editing).
 //

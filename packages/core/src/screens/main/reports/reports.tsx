@@ -8,6 +8,7 @@ import { cn } from '@wcpos/components/lib/utils';
 import { useGround } from '@wcpos/components/lib/ground';
 
 import { ReportsCurrencyGuard, useReportsScope } from './context';
+import { CoveredPage } from './covered-page';
 import { DetailPanel } from './panels/panel';
 import { Hero, SalesScope } from './hero';
 import { PeriodSection } from './cards';
@@ -27,28 +28,22 @@ export function Reports({
 	const ground = useGround();
 	const { detail } = useReportsScope(),
 		phone = useIsPhone();
-	const phonePanel = !!detail && phone;
+	const phonePanel =
+		detail && phone ? (
+			<ErrorBoundary>
+				<ReportsCurrencyGuard>
+					<DetailPanel key={detail} />
+				</ReportsCurrencyGuard>
+			</ErrorBoundary>
+		) : undefined;
 	return (
-		<View
-			testID="screen-reports"
-			className="h-full gap-2"
-			// A phone panel in the page's place pads the home indicator in its own colour.
-			style={phonePanel ? undefined : bottomInset}
-		>
-			{!phonePanel && (
+		<CoveredPage cover={phonePanel}>
+			<View testID="screen-reports" className="h-full gap-2" style={bottomInset}>
 				<ErrorBoundary>
 					<ReportsSyncProgress />
 				</ErrorBoundary>
-			)}
-			<View className="min-h-0 flex-1 flex-row">
-				{phonePanel ? (
-					<ErrorBoundary>
-						<ReportsCurrencyGuard>
-							<DetailPanel key={detail} />
-						</ReportsCurrencyGuard>
-					</ErrorBoundary>
-				) : (
-					// The page gutter around and between the strip, the hero and the cards.
+				<View className="min-h-0 flex-1 flex-row">
+					{/* The page gutter around and between the strip, the hero and the cards. */}
 					<ScrollView className="flex-1" contentContainerClassName={cn(ground.gap, ground.p)}>
 						{/* The strip stays outside the report's boundary: it is the only way into
 						    Closures, so a failed hero or card must not take it down (Codex, #2720). */}
@@ -61,15 +56,15 @@ export function Reports({
 							</ReportsCurrencyGuard>
 						</ErrorBoundary>
 					</ScrollView>
-				)}
-				{detail && !phonePanel && (
-					<ErrorBoundary>
-						<ReportsCurrencyGuard>
-							<DetailPanel key={detail} />
-						</ReportsCurrencyGuard>
-					</ErrorBoundary>
-				)}
+					{detail && !phone && (
+						<ErrorBoundary>
+							<ReportsCurrencyGuard>
+								<DetailPanel key={detail} />
+							</ReportsCurrencyGuard>
+						</ErrorBoundary>
+					)}
+				</View>
 			</View>
-		</View>
+		</CoveredPage>
 	);
 }

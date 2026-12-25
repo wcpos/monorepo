@@ -4,7 +4,9 @@ import {
 	boundRegister,
 	createRegisterReadRecorder,
 	DOCS_REGISTER_PREFIX,
+	isNativeRegister,
 	isSuiteRegister,
+	NATIVE_REGISTER_NAMES,
 	registerIdOf,
 	suiteRegisterRowIndex,
 } from '../e2e/suite-register';
@@ -41,6 +43,23 @@ describe('isSuiteRegister', () => {
 		expect(isSuiteRegister({ id: `${DOCS_REGISTER_PREFIX}-1111`, name: 'Front till' })).toBe(true);
 		// The prefix is an id rule: a register NAMED after it is not the docs register.
 		expect(isSuiteRegister({ id: 'x', name: DOCS_REGISTER_PREFIX })).toBe(false);
+	});
+});
+
+describe('isNativeRegister', () => {
+	const NATIVE = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E Android tablet'];
+
+	it('accepts exactly the four device registers', () => {
+		expect(NATIVE_REGISTER_NAMES).toEqual(NATIVE);
+		expect(NATIVE.filter(isNativeRegister)).toEqual(NATIVE);
+	});
+
+	it.each(['Register', 'Climb Register', 'e2e iphone', 'E2E iPhone 2'])('refuses "%s"', (name) => {
+		expect(isNativeRegister(name)).toBe(false);
+	});
+
+	it.each(NATIVE)('"%s" is not the suite’s: the web suite may not sell on it', (name) => {
+		expect(isSuiteRegister({ id: 'x', name })).toBe(false);
 	});
 });
 

@@ -11,6 +11,7 @@
 import { expect, type Page, type Route, type TestInfo } from '@playwright/test';
 
 import { getStoreUrl, hydrateAuthenticatedPage, isRouteTeardownError } from '../fixtures';
+import { errorStack } from '../request-text';
 import { SUITE_REGISTER_NAME } from '../suite-register';
 import { rewrapWireBody, unwrapWireBody } from '../wire-envelope';
 import { flagCashier, minor, serverGmt, wirePath } from './register-wire-stub';
@@ -231,7 +232,10 @@ export function twoTillStore() {
 					handle(page, origin, route).catch(async (error: unknown) => {
 						if (isRouteTeardownError(error)) return;
 						// A throw here would kill the worker; an aborted request fails this test alone.
-						console.warn('[two-till-wire-stub] Route handler failed; aborting request:', error);
+						console.warn(
+							'[two-till-wire-stub] Route handler failed; aborting request:',
+							errorStack(error)
+						);
 						await route.abort().catch(() => {});
 					})
 				);
