@@ -384,10 +384,34 @@ describe('logger/index', () => {
 					merchantCopy: {
 						explicitTitle: undefined,
 						errorCode: 'HOST141',
+						helpAction: true,
 						logMessage: 'Host security filter blocked the search',
 					},
 				})
 			);
+		});
+
+		it('omits helpAction for a custom action, a disabled help link or no code', () => {
+			const mockToast = jest.fn();
+			setToast(mockToast);
+			const logger = getLogger(['wcpos', 'test']);
+
+			logger.warn('Custom action', {
+				code: 'HOST141',
+				showToast: true,
+				toast: { action: { label: 'Help', onClick: jest.fn() } },
+			});
+			logger.warn('Hidden help link', {
+				code: 'HOST141',
+				showToast: true,
+				toast: { showErrorCode: false },
+			});
+			logger.warn('No code', { showToast: true });
+
+			expect(mockToast).toHaveBeenCalledTimes(3);
+			for (const [config] of mockToast.mock.calls) {
+				expect(config.merchantCopy).not.toHaveProperty('helpAction');
+			}
 		});
 
 		it('marks an explicit title as explicit so the adapter can honour it', () => {

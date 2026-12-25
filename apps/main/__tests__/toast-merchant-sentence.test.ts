@@ -56,6 +56,15 @@ describe('logger toast → merchant sentence', () => {
 		expect(shown.mock.calls[0][0].description).toBe(catalogue[`health.logs.error_action.${CODE}`]);
 	});
 
+	it('shows the translated Help label for a coded error', () => {
+		const german = (key: string) => (key === 'settings.card_readers.help' ? 'Hilfe' : t(key));
+		setToast(createMerchantToast(german, shown));
+
+		getLogger(['wcpos', 'test']).error(DEV_MESSAGE, { code: CODE, showToast: true });
+
+		expect(shown.mock.calls[0][0].action.label).toBe('Hilfe');
+	});
+
 	it('never leaks the seam’s raw ingredients to the Toaster', () => {
 		getLogger(['wcpos', 'test']).error(DEV_MESSAGE, { code: CODE, showToast: true });
 
