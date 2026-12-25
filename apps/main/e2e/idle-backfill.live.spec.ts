@@ -4,6 +4,7 @@ import { expect, test } from './test';
 import { authenticateWithStore, navigateToPage } from './fixtures';
 import { unwrapWireBody } from './wire-envelope';
 import { resolveIdleSoakMs } from './idle-backfill-soak-duration';
+import { requestPath } from './request-text';
 import { compareBundleIdentity, entryFromHtml, localEntry } from './served-bundle-identity';
 
 /**
@@ -123,7 +124,7 @@ function watchWire(page: import('@playwright/test').Page): WireLog {
 		}
 		const appOrigin = new URL(process.env.BASE_URL ?? 'http://localhost:8091').origin;
 		if (url.origin === appOrigin) return;
-		log.allStoreRequests.push(`${Date.now()} ${request.method()} ${url.toString()}`);
+		log.allStoreRequests.push(`${Date.now()} ${request.method()} ${requestPath(url)}`);
 		const path = url.pathname + (url.searchParams.get('rest_route') ?? '');
 		const params = url.searchParams;
 		// Census probes ride the collection vocabulary's censusRoute, so match the probe

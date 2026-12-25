@@ -3,6 +3,7 @@
 import { type Page } from '@playwright/test';
 
 import { isRouteTeardownError, isWcposRestRoute, wcposRestRoute } from './fixtures';
+import { errorStack } from './request-text';
 
 /** The gateway list, in both permalink spellings. */
 export function isPaymentGatewaysUrl(url: URL): boolean {
@@ -61,7 +62,10 @@ export async function omitPaymentLinkFromPushAcks(page: Page) {
 			}
 			// Throwing from a route handler surfaces as an unhandled rejection and
 			// kills the whole worker process (every test in the shard fails).
-			console.warn('[omitPaymentLinkFromPushAcks] Route handler failed; aborting request:', error);
+			console.warn(
+				'[omitPaymentLinkFromPushAcks] Route handler failed; aborting request:',
+				errorStack(error)
+			);
 			await route.abort().catch(() => {});
 		}
 	});
