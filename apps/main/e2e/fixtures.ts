@@ -24,6 +24,7 @@ import {
 	LOADED_COUNT_TEST_ID,
 } from './catalogue-readiness';
 import { cashierAuthStateName, currentShardIndex, getE2ECashierAuth } from './cashier-slot';
+import { clickPastToast } from './click-past-toast';
 import { captureCreatedOrderIds, finalizeCreatedOrders } from './order-cleanup';
 import { restoreOPFS } from './opfs-helpers';
 import {
@@ -34,6 +35,7 @@ import {
 import { restoreLocalStorageAsClone, type SavedAuthState } from './indexeddb-helpers';
 import { quarantineGate } from './quarantine';
 import { trashOrdersAsWriter } from './search-probe';
+import { signInToStore } from './store-sign-in';
 import {
 	assertStillBound,
 	boundRegister,
@@ -141,7 +143,7 @@ export async function closeOrderSheet(page: Page): Promise<void> {
 }
 
 export async function setVariationsStyle(page: Page, style: 'drill' | 'inline'): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`products-variations-style-${style}`) });
@@ -161,7 +163,7 @@ export async function setBrowseBy(
 	page: Page,
 	value: 'all' | 'categories' | 'tags' | 'brands' | 'shortcuts'
 ): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const dialog = page
 		.getByRole('dialog')
 		.filter({ has: page.getByTestId(`ui-settings-browse-by-${value}`) });
@@ -464,30 +466,6 @@ export async function waitForAuthEntry(page: Page): Promise<void> {
 			await page.waitForTimeout(AUTH_ENTRY_RETRY_DELAY_MS * attempt);
 		}
 	}
-}
-
-export async function waitForOAuthCallback(page: Page, appOrigin: string): Promise<void> {
-	const callback = page.waitForURL(
-		(url) =>
-			url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.origin === appOrigin,
-		{ timeout: 60_000 }
-	);
-	const logPermissionFailure = page
-		.waitForFunction(
-			() => {
-				const text = document.body?.innerText || '';
-				return text.includes('/wp-content/uploads/wc-logs/') && text.includes('Permission denied');
-			},
-			undefined,
-			{ timeout: 60_000 }
-		)
-		.then(() => {
-			throw new Error(
-				'WordPress cannot write to wp-content/uploads/wc-logs, so OAuth callback headers cannot be sent. Restore the dev server directory ownership/permissions and rerun E2E.'
-			);
-		});
-
-	await Promise.race([callback, logPermissionFailure]);
 }
 
 /**
@@ -1124,38 +1102,12 @@ export async function authenticateWithStore(
 	);
 	console.log(`[auth] ExpoWebBrowserRedirectHandle: ${handle}`);
 
-	// Open the auth URL in a new page and complete login
-	const loginPage = await context.newPage();
-	await loginPage.goto(authUrl);
-	await loginPage.waitForLoadState('networkidle');
-
-	// Fill in credentials
-	const usernameInput = loginPage.locator('#user_login, #wcpos-user-login');
-	const passwordInput = loginPage.locator('#user_pass, #wcpos-user-pass');
-
-	// `becomesVisible` waits for the field to render — `isVisible({ timeout })`
-	// ignores its timeout and would skip filling a slow-rendering login form.
-	if (await becomesVisible(usernameInput.first(), 5_000)) {
-		await usernameInput.first().fill(options.credentials?.username ?? E2E_USERNAME);
-	}
-	if (await becomesVisible(passwordInput.first(), 5_000)) {
-		await passwordInput.first().fill(options.credentials?.password ?? E2E_PASSWORD);
-	}
-
-	// Submit login form
-	const logInButton = loginPage.locator('#wp-submit, #wcpos-submit');
-	await expect(logInButton.first()).toBeVisible({ timeout: 15_000 });
-	await logInButton.first().click();
-
-	// After login, the page redirects back with auth tokens.
-	// Locally this goes to localhost; in CI it redirects to the Expo deployment URL.
-	const appOrigin = new URL(page.url()).origin;
-	await waitForOAuthCallback(loginPage, appOrigin);
-
-	const callbackUrl = loginPage.url();
+	const callbackUrl = await signInToStore(context, authUrl, new URL(page.url()).origin, {
+		username: options.credentials?.username ?? E2E_USERNAME,
+		password: options.credentials?.password ?? E2E_PASSWORD,
+	});
 	// Log only the origin to avoid exposing tokens in CI logs
 	console.log(`[auth] Callback received from: ${new URL(callbackUrl).origin}`);
-	await loginPage.close();
 
 	// The cashier validation API must complete before the user button works —
 	// it populates stores in the local DB, which gives storeID to handleLogin.
