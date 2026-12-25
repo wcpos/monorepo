@@ -479,6 +479,32 @@ test('the gate counts superseded shards only on success and never hides a failur
 	}
 });
 
+test('no workflow step turns Playwright traces on', () => {
+	const dir = path.join(ROOT, '.github', 'workflows');
+	const found = new Set();
+	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name))) {
+		for (const [jobName, job] of Object.entries(readWorkflow(file).jobs ?? {})) {
+			for (const [index, step] of (job.steps ?? []).entries()) {
+				if (!step.run?.includes('playwright test')) continue;
+				found.add(file);
+				const location = `${file}: ${jobName}: ${step.name ?? step.id ?? `step ${index + 1}`}`;
+				assert.doesNotMatch(step.run, /--trace/, `${location} uses --trace`);
+				const configs = /(?:^|\s)(?:-c\s+|--config(?:\s+|=))['"]?([^\s'";&|]+)/g;
+				for (const [, config] of step.run.matchAll(configs)) {
+					const configPath = path.join(ROOT, 'apps', 'main', config);
+					assert.ok(
+						existsSync(configPath) && readFileSync(configPath, 'utf8').includes("trace: 'off'"),
+						`${location} requires trace: 'off' in ${config}`
+					);
+				}
+			}
+		}
+	}
+	for (const file of ['deploy.yml', 'test.yml']) {
+		assert.ok(found.has(file), `${file}: no job step runs playwright test`);
+	}
+});
+
 test('every job lists each job whose needs context it reads', () => {
 	// A needs.<job> reference to an unlisted job evaluates to '' without any
 	// error: main-ledger read needs.deploy.result that way, so a cancelled

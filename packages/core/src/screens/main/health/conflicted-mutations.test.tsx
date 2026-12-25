@@ -107,8 +107,18 @@ jest.mock('../hooks/use-user-capabilities', () => ({
 jest.mock('expo-router', () => ({
 	useRouter: () => ({ push: mockPush }),
 }));
+// The real currency formatter runs against a USD store.
+const mockStore = {
+	currency: 'USD',
+	currency_pos: 'left',
+	price_decimal_sep: '.',
+	price_thousand_sep: ',',
+	price_num_decimals: 2,
+};
+jest.mock('../../../contexts/app-state', () => ({ useAppState: () => ({ store: {} }) }));
 jest.mock('@wcpos/query', () => ({
 	COLLECTION_VOCABULARY: jest.requireActual('@wcpos/query').COLLECTION_VOCABULARY,
+	useDocField: (_doc: unknown, select: (store: typeof mockStore) => unknown) => select(mockStore),
 	useQueryRuntime: () => ({ engine: { resolveConflict: mockResolveConflict } }),
 }));
 jest.mock('@wcpos/utils/logger', () => ({
@@ -144,6 +154,7 @@ function row(over: Partial<UnresolvedConflict> = {}): UnresolvedConflict {
 		recordId: '8752430f-d36b-4e81-ac7e-36df56a71d1d',
 		operation: 'update',
 		label: 'Aether Gym Pant',
+		total: null,
 		queuedAt: '2026-08-14T16:30:00.000Z',
 		status: 'conflicted',
 		destroysRecord: false,
@@ -208,12 +219,22 @@ describe('ConflictedMutationsPanel', () => {
 		expect(mockSync).not.toHaveBeenCalled();
 	});
 
+	it("shows a parked order's stored six-decimal total as money", () => {
+		rows = [row({ collectionName: 'orders', label: '#382859', total: '9.000000' })];
+
+		render(<ConflictedMutationsPanel />);
+
+		expect(document.body.textContent).toContain('#382859 · $9.00');
+		expect(document.body.textContent).not.toContain('9.000000');
+	});
+
 	it('warns that discarding an unidentified create deletes its only local copy', async () => {
 		rows = [
 			row({
 				collectionName: 'orders',
 				operation: 'create',
-				label: '#1042 · 25.00',
+				label: '#1042',
+				total: '25.00',
 				destroysRecord: true,
 			}),
 		];

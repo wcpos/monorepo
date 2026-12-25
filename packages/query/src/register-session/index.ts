@@ -20,6 +20,7 @@ export type { ClosureRow, RegisterSessionRow } from '@wcpos/database';
 export { recordRegisterFact, type RegisterFact } from './audit';
 export { failureFacts } from './failure-facts';
 export { sessionRefreshRequests } from './refresh';
+export { joinedSessions } from './joined';
 export {
 	findOpenSession,
 	findUnwrittenCloses,
@@ -44,6 +45,7 @@ export { CLOSURE_DOCUMENT_LIMIT } from '@wcpos/database/collections/schemas/clos
 export {
 	observeRegisterSessionAvailability,
 	readClosure,
+	readSessionSales,
 	observeClosures,
 	observeClosureRegisterNames,
 	observeOpenSessionPresence,

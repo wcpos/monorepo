@@ -297,9 +297,10 @@ export async function retryMovement(storeDB: RegisterStoreDatabase, movementId: 
 	}
 	// A closure dead-lettered by this movement's refusal is never looked at again (the outbox
 	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it;
-	// it still waits for the movement to sync before it sends.
+	// it still waits for the movement to sync before it sends. Found by the ids it names: a joined
+	// till's movement sits in the closure of the session it joined.
 	const closures = await registerCollections(storeDB)
-		.closures.find({ selector: { session_id: row.session_id, sync_status: 'failed' } })
+		.closures.find({ selector: { sync_status: 'failed' } })
 		.exec();
 	await Promise.all(
 		closures

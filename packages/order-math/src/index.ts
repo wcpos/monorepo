@@ -86,6 +86,7 @@ export {
 	readLedger,
 	readOrderPayments,
 	takenLegs,
+	readOfflineManualLeg,
 	withLedger,
 	upsertPaymentRow,
 	samePaymentId,

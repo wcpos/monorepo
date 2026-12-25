@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { OverlayHostProvider } from '@wcpos/components/lib/overlay-host';
 import { withAwaitingCustomer } from '@wcpos/order-math';
+import { joinedSessions } from '@wcpos/query/register-session';
 
 import * as audit from '../../../../services/register-session/audit';
 import { createTestT } from '../../../../../jest/translate';
@@ -201,6 +202,7 @@ jest.mock('./approve-sheet', () => ({
 const enter = (value: string) =>
 	fireEvent.change(screen.getByTestId('count-amount'), { target: { value } });
 beforeEach(() => {
+	joinedSessions.next(new Map());
 	mockSessionStatus = 'counting';
 	mockMovements = [];
 	approved_counted = null;
@@ -572,6 +574,40 @@ it.each([
 		/>
 	);
 	expect(screen.getByTestId('count-unsynced').textContent).toContain(text);
+});
+
+const joined = { id: 'second', opened_at_gmt: '2026-12-01T08:00:00', counted_float: '25.5000' };
+
+it('shows the joined opening float missing from expected cash', () => {
+	joinedSessions.next(new Map([['s', [joined]]]));
+	render(<RegisterCount description="Shop" onBack={jest.fn()} onClosed={jest.fn()} />);
+	expect(screen.getByTestId('count-joined-float').textContent).toBe(
+		'This register was opened on more than one till. A float of £25.50 is not in the expected cash.'
+	);
+});
+
+it('shows each joined float as the session list arrives', () => {
+	render(<RegisterCount description="Shop" onBack={jest.fn()} onClosed={jest.fn()} />);
+	expect(screen.queryByTestId('count-joined-float')).toBeNull();
+	const third = { ...joined, id: 'third', counted_float: '10.0000' };
+	act(() => joinedSessions.next(new Map([['s', [joined, third]]])));
+	const lines = screen.getAllByTestId('count-joined-float');
+	expect(lines).toHaveLength(2);
+	expect(lines[0].textContent).toContain('£25.50');
+	expect(lines[1].textContent).toContain('£10.00');
+});
+
+it.each([null, undefined])('omits a joined float of %s', (counted_float) => {
+	blind = counted_float === undefined;
+	joinedSessions.next(new Map([['s', [{ ...joined, counted_float }]]]));
+	render(<RegisterCount description="Shop" onBack={jest.fn()} onClosed={jest.fn()} />);
+	expect(screen.queryByTestId('count-joined-float')).toBeNull();
+});
+
+it('omits floats joined to another session', () => {
+	joinedSessions.next(new Map([['other', [joined]]]));
+	render(<RegisterCount description="Shop" onBack={jest.fn()} onClosed={jest.fn()} />);
+	expect(screen.queryByTestId('count-joined-float')).toBeNull();
 });
 
 it('retries a failed close without a second approval for the same count', async () => {

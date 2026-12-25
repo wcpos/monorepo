@@ -19,7 +19,10 @@ import {
 	closeRegister,
 	type RegisterCount,
 } from '../../src/register-session/close';
-import { observeSessionAccounting } from '../../src/register-session/reads';
+import {
+	observeSessionAccounting,
+	settleSessionAccounting,
+} from '../../src/register-session/reads';
 import { remintRegister } from '../../src/register-session/register-document';
 import * as sessionStore from '../../src/register-session/session-store';
 
@@ -300,6 +303,35 @@ describe('the accounting read', () => {
 				selector: { $or: [{ session_id: 'session' }, { id: { $in: [20] } }] },
 			})
 		);
+	});
+
+	it('queries refunds by ids referenced on a joined session’s ledger rows', async () => {
+		mockOrders.next([parentHit('A', true, '2026-09-11T10:00:00')]);
+		await settleSessionAccounting(
+			ctx.engine,
+			session as never,
+			[],
+			[{ id: 'A', opened_at_gmt: '2026-09-11T08:00:00.000Z' }]
+		);
+		expect(mockQueryCalls).toHaveBeenCalledWith(
+			expect.objectContaining({
+				collection: 'refunds',
+				selector: { $or: [{ session_id: { $in: ['session', 'A'] } }, { id: { $in: [20] } }] },
+			})
+		);
+	});
+
+	it('N12: reads the old parent of a refund made in a joined session', async () => {
+		mockRefunds.next([refundHit('20', 'A')]);
+		mockOrders.next([parentHit()]);
+		const accounting = await settleSessionAccounting(
+			ctx.engine,
+			session as never,
+			[],
+			[{ id: 'A', opened_at_gmt: '2026-09-11T08:00:00.000Z' }]
+		);
+		expect(accounting.orders).toEqual([parentHit().record]);
+		expect(accounting.refundRecords).toEqual([refundHit('20', 'A').record.payload]);
 	});
 });
 

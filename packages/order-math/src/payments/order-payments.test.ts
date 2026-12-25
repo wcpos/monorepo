@@ -4,7 +4,7 @@
 
 import { derive } from './derive';
 import { readLedger, withLedger } from './ledger';
-import { readOrderPayments, takenLegs } from './order-payments';
+import { readOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
 
 import type { PaymentMethodDescriptor, PaymentRow } from './types';
 
@@ -164,5 +164,30 @@ describe('takenLegs', () => {
 		expect(takenLegs(readLedger(meta_data))).toEqual(
 			readOrderPayments({ total: '10.00', meta_data }).taken
 		);
+	});
+});
+
+describe('readOfflineManualLeg', () => {
+	const offline = row({ id: 'cash', recorded_offline: true });
+	const read = (rows: PaymentRow[]) => readOfflineManualLeg(withLedger([], rows));
+
+	it('is taken while manual money captured offline stands', () => {
+		expect(read([offline])).toBe('taken');
+		expect(read([row({ id: 'cheque', kind: 'other', recorded_offline: true })])).toBe('taken');
+	});
+
+	it('is revoked once every offline manual leg is voided, refused or reversed', () => {
+		expect(read([{ ...offline, status: 'voided' }])).toBe('revoked');
+		expect(read([{ ...offline, status: 'failed' }])).toBe('revoked');
+		expect(read([offline, row({ id: 'minus', amount: '-10.00', reverses: 'cash' })])).toBe(
+			'revoked'
+		);
+	});
+
+	it('is none without offline manual money', () => {
+		expect(readOfflineManualLeg([])).toBeNull();
+		expect(read([row()])).toBeNull();
+		const authorization = { ...offline, capture_mode: 'device', status: 'authorized' } as const;
+		expect(read([authorization])).toBeNull();
 	});
 });

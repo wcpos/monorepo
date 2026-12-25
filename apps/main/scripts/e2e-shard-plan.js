@@ -32,11 +32,15 @@ const path = require('path');
 const E2E_DIR = path.join(__dirname, '..', 'e2e');
 const TIMINGS_FILE = path.join(E2E_DIR, 'spec-timings.json');
 
-/** Spec files Playwright would collect, excluding the opt-in cold-start subset. */
+/**
+ * Spec files the normal Playwright projects collect, at any depth, as `/`-separated paths
+ * relative to `e2e/`. The opt-in cold, live and perf specs are left out.
+ */
 function listSpecFiles() {
 	return fs
-		.readdirSync(E2E_DIR)
-		.filter((name) => name.endsWith('.spec.ts') && !name.endsWith('.cold.spec.ts'))
+		.readdirSync(E2E_DIR, { recursive: true })
+		.map((name) => name.split(path.sep).join('/'))
+		.filter((name) => name.endsWith('.spec.ts') && !/\.(cold|live|perf)\.spec\.ts$/.test(name))
 		.sort();
 }
 
@@ -122,10 +126,13 @@ const files = shards[shardIndex - 1].files;
 // are combined with AND in this version — passing two file names matches
 // nothing at all and the shard would silently run zero tests while reporting
 // success. Verified: `playwright test a.spec.ts b.spec.ts` => "0 tests".
-// Dots are escaped so `.spec.ts` cannot match `Xspec!ts`.
+// Dots are escaped so `.spec.ts` cannot match `Xspec!ts`. Playwright tests the regex against the
+// absolute path, so it is anchored at both ends: `register-captures.spec.ts` must not also match
+// `journeys/open-the-register-captures.spec.ts`. `[/]`, because a leading `/` would be read as a
+// `/regex/flags` literal.
 // An empty shard must NOT emit an empty string either: `playwright test` with no
 // filter runs EVERYTHING. Emit a pattern that matches nothing instead.
 const pattern = files.length
-	? `(${files.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`
+	? `[/]e2e[/](${files.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
 	: '__no_specs_for_this_shard__';
 process.stdout.write(pattern);

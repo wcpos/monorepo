@@ -15,8 +15,10 @@ import {
 	closureIncomplete,
 	closureReleased,
 	countRecorded,
+	isLiveMovement,
 	isSessionSale,
 } from './drawer-rules';
+import { asOneSession } from './joined';
 import {
 	ClosureReleaseError,
 	countedPayment,
@@ -25,6 +27,7 @@ import {
 	releaseItems,
 	releaseLedgerRows,
 } from './release';
+import { adoptMovementRow } from './queue';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
 import { fetchSessionRecords, missingSessionRecords, withTrashed } from './session-records';
@@ -184,21 +187,26 @@ async function closeOnce(
 			: listing?.ledgerRows;
 	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
-	let settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
+	const joined = listing?.joined ?? [];
+	const settle = () => settleSessionAccounting(ctx.engine, closed, trashedOrderIds, joined);
+	let settled = await settle();
 	if (listing && missing) {
 		missing = await missingSessionRecords(ctx.engine, listing);
-		if (!missing) settled = await settleSessionAccounting(ctx.engine, closed, trashedOrderIds);
+		if (!missing) settled = await settle();
 	}
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
 		throw new Error('The store changed while the close was settling; the closure was not written');
 	const after = await readOrderWaits(active?.database, storeDB);
-	const accounting = withTrashed(settled, listing);
+	const { refundSources, ...records } = withTrashed(settled, listing);
+	// Every rule below matches on one session id, so the joined tills' records become this one's here.
+	const accounting = asOneSession(sessionId, joined, records);
+	const sessionIds = [sessionId, ...joined.map(({ id }) => id)];
 	const bound = accounting.orders
 		.filter((order) => isSessionSale(order, sessionId))
 		.map((order) => order.uuid);
 	const awaiting = [...before.awaiting, ...after.awaiting]
-		.filter((entry) => entry.sessionId === sessionId)
+		.filter((entry) => sessionIds.includes(entry.sessionId!))
 		.map((entry) => entry.orderUuid);
 	const previousIds = shown ? written!.order_ids : [];
 	const candidates = [...new Set([...bound, ...awaiting, ...previousIds])];
@@ -248,13 +256,25 @@ async function closeOnce(
 	);
 	if (shown && reason) throw new ClosureReleaseError('changed');
 	const ids = missing ?? { order_ids: [], refund_ids: [], ledger_row_ids: [] };
+	// Read after the accounting's wait and the store's answer, so a movement either brought is in
+	// the closure.
+	const { cash_movements: cash } = registerCollections(storeDB);
+	for (const movement of listing?.movements ?? []) await adoptMovementRow(cash, movement);
+	const stored = await cash.find({ selector: { session_id: { $in: sessionIds } } }).exec();
+	const unknownCash = stored.some(
+		(row) =>
+			['paid_in', 'paid_out'].includes(row.type) &&
+			row.amount == null &&
+			isLiveMovement(row, stored)
+	);
 	let incomplete: ClosureIncomplete | null = null;
 	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
-	else if (!listing || missing) {
+	else if (!listing || missing || unknownCash) {
 		const tries = completing ? closureIncomplete(written)!.tries + 1 : 0;
-		const final = tries >= COMPLETE_WAITS_MS.length + 1;
+		// The store withholds the amount from this cashier on every try, so that alone is final at once.
+		const final = (!!listing && !missing) || tries >= COMPLETE_WAITS_MS.length + 1;
 		incomplete = {
-			reason: listing ? 'missing' : 'no_answer',
+			reason: missing ? 'missing' : 'no_answer',
 			...ids,
 			tries,
 			next_try_at:
@@ -262,10 +282,7 @@ async function closeOnce(
 			final,
 		};
 	}
-	// Read after the accounting's wait, so a movement a refresh stored during it is in the closure.
-	const movements = await registerCollections(storeDB)
-		.cash_movements.find({ selector: { session_id: sessionId } })
-		.exec();
+	const { movements } = asOneSession(sessionId, joined, { movements: stored });
 	const closure = await writeClosure({
 		storeDB,
 		userDB,
@@ -280,7 +297,7 @@ async function closeOnce(
 		},
 		session: closed,
 		// The session as it stands after the wait: a refresh may have moved the server's snapshot.
-		baseline: { session: closed.getLatest(), refundSources: accounting.refundSources },
+		baseline: { session: closed.getLatest(), refundSources },
 		counted: own ? own.cash : count.counted.cash,
 		note: own ? (closed.count_note ?? '') : (count.note ?? closed.count_note ?? ''),
 		denominations: own

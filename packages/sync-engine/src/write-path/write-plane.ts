@@ -17,6 +17,7 @@ import {
 } from './write-drain-lane';
 import { queueFor as defaultQueueFor, enqueueWriteIntent, type WriteIntent } from './write-intents';
 
+import type { OfflineManualLeg } from './offline-coupon-claim';
 import type { SyncCollectionName } from '../collections/engine-collections';
 import type { EngineRequest } from '../transport/engine-transport';
 import type { BarcodeSelectors } from '../materialization/barcode-selectors';
@@ -54,6 +55,7 @@ type WritePlaneDeps = {
 	now: () => number;
 	diagnostics: SyncObserver;
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
+	offlineManualLeg?: (order: Record<string, unknown>) => OfflineManualLeg;
 	onStatusChanged: () => void;
 	connectivity: () => 'online' | 'offline' | 'degraded';
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent | WriteSupersededEvent) => void;
@@ -108,6 +110,7 @@ export function createWritePlane(deps: WritePlaneDeps): WritePlane {
 		connectivity: deps.connectivity,
 		diagnostics: deps.diagnostics,
 		storeCalculatedCouponTypes: deps.storeCalculatedCouponTypes,
+		offlineManualLeg: deps.offlineManualLeg,
 		emitWriteEvent: deps.emitWriteEvent,
 		revert: (mutationId) => conflictResolution.resolveConflict(mutationId, 'discard'),
 		mintUuid: deps.mintUuid,
@@ -140,6 +143,7 @@ export function createWritePlane(deps: WritePlaneDeps): WritePlane {
 		serializeResolution,
 		onQueueChanged,
 		...(deps.barcodeSelectorsFor ? { barcodeSelectorsFor: deps.barcodeSelectorsFor } : {}),
+		offlineManualLeg: deps.offlineManualLeg,
 	});
 	return {
 		write: async (intent) => {

@@ -10,6 +10,7 @@ import {
 } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
 
+import { enqueueOrderMutation, resetOrderMutationQueues } from '../../hooks/order-mutation-queue';
 import { useVoidPayments } from './use-void-payments';
 
 const mockLocalPatch = jest.fn();
@@ -124,6 +125,7 @@ describe('the rounding fee of a voided cash leg (#66, #84)', () => {
 	});
 	afterEach(() => {
 		mockStatus = 'offline';
+		resetOrderMutationQueues();
 	});
 	const sweep = () => mockLocalPatch.mock.calls.map(([{ data }]) => data).find((d) => d.fee_lines);
 
@@ -155,6 +157,56 @@ describe('the rounding fee of a voided cash leg (#66, #84)', () => {
 			mockLocalPatch.mock.invocationCallOrder[0]
 		);
 		expect(sweep()).toMatchObject({ total: '12.04' });
+	});
+
+	// CodeRabbit on #4166: the sweep runs in the order's mutation slot, as the tender flow's does, so a
+	// sale committing there keeps the rounding fee it wrote and the total it checked.
+	it("the sweep waits for a commit in the order's slot and keeps the fee that commit wrote", async () => {
+		mockStatus = 'online-website-available';
+		mockPost.mockResolvedValue({
+			data: {
+				payment: { id: 'payment-1', status: 'voided', amount: '12.04' },
+				order: { status: 'pos-open' },
+			},
+		});
+		let release!: () => void;
+		const commit = enqueueOrderMutation(
+			rounded.uuid,
+			() => new Promise<void>((resolve) => (release = resolve))
+		);
+		const { result } = renderHook(() => useVoidPayments());
+		let voided!: Promise<unknown>;
+		await act(async () => {
+			voided = result.current(rounded);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		// The store has voided the leg, but the slot is held: no sweep yet.
+		expect(mockMirror).toHaveBeenCalledTimes(1);
+		expect(mockLocalPatch).not.toHaveBeenCalled();
+		// The commit in the slot writes its own leg's fee and moves the total by it.
+		const meta = payload.meta_data as MetaDataEntry[];
+		const legB = { id: 'payment-2', status: 'captured', capture_mode: 'manual' } as PaymentRow;
+		payload = {
+			...payload,
+			total: '12.08',
+			fee_lines: [
+				...fees,
+				{ name: 'Rounding', total: '0.02', total_tax: '0.00', meta_data: [posData('payment-2')] },
+			],
+			meta_data: withLedger(meta, upsertPaymentRow(readLedger(meta), legB)),
+		};
+		await act(async () => {
+			release();
+			await commit;
+			await voided;
+		});
+		expect(mockLocalPatch).toHaveBeenCalledTimes(1);
+		expect(sweep()).toMatchObject({ total: '12.06' });
+		expect(sweep()?.fee_lines).toEqual([
+			expect.objectContaining({ id: 7, name: null }),
+			expect.objectContaining({ total: '0.01' }),
+			expect.objectContaining({ total: '0.02', meta_data: [posData('payment-2')] }),
+		]);
 	});
 
 	it('a sweep that cannot write after the store voided returns the void and logs its own row', async () => {

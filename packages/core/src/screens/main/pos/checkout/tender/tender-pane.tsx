@@ -949,7 +949,11 @@ function TenderKeypad({ flow, format, saving = false, slow = false }: Props) {
 							testID="checkout-the-rest"
 							disabled={busy}
 							onPress={() =>
-								flow.commands.dispatch({ type: 'set-entry', minor: flow.balanceMinor })
+								flow.commands.dispatch({
+									// The balance is money: over a percent entry it must not land as a percent (#4331).
+									type: percent ? 'quick-tender' : 'set-entry',
+									minor: flow.balanceMinor,
+								})
 							}
 						/>
 					) : null}
