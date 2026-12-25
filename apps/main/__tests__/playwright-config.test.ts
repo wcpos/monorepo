@@ -7,6 +7,7 @@ describe('Playwright project boundaries', () => {
 	const originalFreeStoreUrl = process.env.E2E_STORE_URL_FREE;
 	const originalProStoreUrl = process.env.E2E_STORE_URL_PRO;
 	const originalCi = process.env.CI;
+	const originalColdStart = process.env.E2E_COLD_START;
 	const originalGenericStoreUrl = process.env.E2E_STORE_URL;
 	const originalBaseUrl = process.env.BASE_URL;
 
@@ -26,6 +27,11 @@ describe('Playwright project boundaries', () => {
 		} else {
 			process.env.CI = originalCi;
 		}
+		if (originalColdStart === undefined) {
+			delete process.env.E2E_COLD_START;
+		} else {
+			process.env.E2E_COLD_START = originalColdStart;
+		}
 		if (originalGenericStoreUrl === undefined) {
 			delete process.env.E2E_STORE_URL;
 		} else {
@@ -37,6 +43,29 @@ describe('Playwright project boundaries', () => {
 			process.env.BASE_URL = originalBaseUrl;
 		}
 		jest.resetModules();
+	});
+
+	it('records no trace in CI and keeps the local retry trace', () => {
+		process.env.CI = 'true';
+		process.env.E2E_STORE_URL_FREE = 'https://dev-free.wcpos.com';
+		process.env.E2E_STORE_URL_PRO = 'https://dev-pro.wcpos.com';
+		process.env.E2E_COLD_START = '1';
+		jest.resetModules();
+
+		const config = require('../playwright.config').default as {
+			use: { trace: string };
+			projects: { name: string; use?: object }[];
+		};
+		expect(config.use.trace).toBe('off');
+		expect(config.projects.map((project) => project.name)).toContain('pro-cold-start');
+		for (const project of config.projects) {
+			expect(project.use ?? {}).not.toHaveProperty('trace');
+		}
+
+		delete process.env.CI;
+		jest.resetModules();
+		const local = require('../playwright.config').default as typeof config;
+		expect(local.use.trace).toBe('on-first-retry');
 	});
 
 	it('keeps manual live specs out of both authenticated projects', () => {
