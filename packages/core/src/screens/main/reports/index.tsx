@@ -34,6 +34,7 @@ import { DateButton } from './date-button';
 import { TillStrip } from './till-strip';
 import { Closures } from './closures';
 import { ClosurePanel } from './closures/closure-panel';
+import { CoveredPage } from './covered-page';
 import { ReportsProvider, ReportsRefunds, ReportsScopeProvider, useReportsPeriod } from './context';
 import {
 	NO_STORE_SCOPE_ID,
@@ -96,7 +97,7 @@ type SalesScreenProps = {
 	hasRoom: boolean;
 	onRoomChange: (room: string) => void;
 	onOpenClosure: (closure: ClosureRow) => void;
-	/** A page in the Sales page's place, under the bar: the phone's Free closure pane. */
+	/** The phone's Free closure pane goes over the Sales page, under the bar. */
 	page?: React.ReactNode;
 };
 
@@ -257,7 +258,7 @@ function ReportsScreenContent({ hasRoom, onRoomChange, onOpenClosure, page }: Sa
 				    query keeps the previous figures until it answers (the provider's drawn handle).
 				    The till strip scrolls with the page as its first row (owner, 2026-10-18), outside
 				    the date: it always shows the till now, and is the way into Closures. */}
-				{page ?? (
+				<CoveredPage cover={page}>
 					<Suspense
 						fallback={
 							// The same scrolling shell as the settled page: on a short phone the strip
@@ -292,7 +293,7 @@ function ReportsScreenContent({ hasRoom, onRoomChange, onOpenClosure, page }: Sa
 							</ErrorBoundary>
 						</ReportsProvider>
 					</Suspense>
-				)}
+				</CoveredPage>
 			</View>
 		</NoStoreProvider>
 	);

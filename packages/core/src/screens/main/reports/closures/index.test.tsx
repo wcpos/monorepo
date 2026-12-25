@@ -281,6 +281,15 @@ it('keeps a local deep link open after historical paging replaces the row', () =
 	rows = localRows;
 });
 
+it('keeps the same list mounted under a phone closure until it closes', () => {
+	render(<Closures scope={scope} initialClosureId="c" />);
+	const button = screen.getByTestId('closures-load-more');
+	expect(button.closest('[aria-hidden="true"]')).not.toBeNull();
+	fireEvent.click(screen.getByTestId('close-panel'));
+	expect(screen.getByTestId('closures-load-more')).toBe(button);
+	expect(button.closest('[aria-hidden="true"]')).toBeNull();
+});
+
 // Revert: dismiss local selection without notifying the host to consume the deep link.
 it.each(['sm', 'lg'])('consumes the deep link when the %s panel closes', (size) => {
 	screenSize = size;
@@ -331,4 +340,6 @@ it('shows an export failure beside the header while the phone shows a closure', 
 	expect(screen.getByTestId('selected-closure')).toBeTruthy();
 	fireEvent.click(screen.getByTestId('closures-export'));
 	await waitFor(() => expect(screen.getByTestId('closures-export-error')).toBeTruthy());
+	expect(screen.getAllByTestId('closures-export-error')).toHaveLength(1);
+	expect(screen.getByTestId('closures-export-error').closest('[aria-hidden="true"]')).toBeNull();
 });
