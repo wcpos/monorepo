@@ -538,6 +538,14 @@ async function walkSales(page: Page) {
 	await expect(page.getByTestId('detail-panel')).toBeVisible();
 	if ((page.viewportSize()?.width ?? 0) < 640) await page.getByTestId('detail-panel-back').click();
 	else await page.getByTestId('detail-panel-close').click();
+	// Revert: replace the page with the panel; the page comes back at the top.
+	const taxes = page.getByTestId('card-taxes');
+	let taxesY: number | undefined;
+	if ((page.viewportSize()?.width ?? 0) < 640) {
+		await expect(page.getByTestId('till-unavailable')).toHaveCount(0);
+		await taxes.scrollIntoViewIfNeeded();
+		taxesY = (await taxes.boundingBox())!.y;
+	}
 	await page.getByTestId('card-taxes-open').click();
 	await expect(page.getByTestId('detail-panel')).toBeVisible();
 	await expect(page.getByTestId('detail-panel-export')).toBeVisible();
@@ -553,6 +561,9 @@ async function walkSales(page: Page) {
 	if ((page.viewportSize()?.width ?? 0) < 640) {
 		await page.getByTestId('detail-panel-back').click();
 		await expect(page.getByTestId('hero-total')).toBeVisible();
+		await expect
+			.poll(async () => Math.abs((await taxes.boundingBox())!.y - taxesY!))
+			.toBeLessThanOrEqual(1);
 	} else {
 		await page.getByTestId('detail-panel-close').click();
 	}
