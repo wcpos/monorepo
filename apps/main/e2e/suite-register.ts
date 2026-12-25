@@ -8,6 +8,9 @@
  * twin is `ensure-pos-ready.yml`, monorepo#3522). Which register is bound comes from the app:
  * the bar's place states its id (`data-register-id`), and the app's own register reads supply
  * the name for that id (#3535).
+ *
+ * The native devices each sell on a register of their own (#4316). Those are listed here for the
+ * session cleanup only: the web suite may not sell on one, so `isSuiteRegister` refuses them.
  */
 import { expect, type Page } from '@playwright/test';
 
@@ -17,6 +20,13 @@ import { unwrapWireBody } from './wire-envelope';
 
 /** The suite's register on the E2E stores: matched whole, never as a prefix or substring. */
 export const SUITE_REGISTER_NAME = 'Register';
+/** One register per native test device; `scripts/e2e-native-seed.mjs` creates them on dev-pro. */
+export const NATIVE_REGISTER_NAMES = [
+	'E2E iPhone',
+	'E2E iPad',
+	'E2E Android phone',
+	'E2E Android tablet',
+] as const;
 /** The docs register's id begins with this; the full id lives on demo, which this code never reads. */
 export const DOCS_REGISTER_PREFIX = '944ef7dc';
 
@@ -70,6 +80,11 @@ export function createRegisterReadRecorder(): RegisterReadRecorder {
 /** A register the suite created: named exactly `Register`, or the docs register on demo (by id). */
 export function isSuiteRegister({ id, name }: RegisterName): boolean {
 	return name === SUITE_REGISTER_NAME || String(id).startsWith(DOCS_REGISTER_PREFIX);
+}
+
+/** A native test device's own register, by exact name. */
+export function isNativeRegister(name: string): boolean {
+	return (NATIVE_REGISTER_NAMES as readonly string[]).includes(name);
 }
 
 /**
