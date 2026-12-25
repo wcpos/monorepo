@@ -129,6 +129,8 @@ export default defineConfig<WcposTestOptions>({
 	workers: process.env.E2E_WORKERS ? Number(process.env.E2E_WORKERS) : process.env.CI ? 2 : 1,
 	reporter: process.env.CI
 		? [
+				// Must stay first because the following reporters read the text it rewrites.
+				['./e2e/request-text-reporter.ts'],
 				['github'],
 				['list'],
 				['html', { open: 'never' }],

@@ -300,7 +300,8 @@ test.describe('#1129 — store-open politeness against the live server', () => {
 			const url = request.url();
 			if (url.includes('/wcpos/v2/')) {
 				const entry: SyncRequest = {
-					path: new URL(url).pathname + new URL(url).search,
+					path:
+						new URL(url).pathname + new URL(url).search.replace(/([?&]authorization)=[^&]*/i, '$1'),
 					atMs: Date.now(),
 					status: null,
 					failed: false,

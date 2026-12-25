@@ -13,6 +13,7 @@ import {
 	hydrateAuthenticatedPage,
 	wcposRestRoute,
 } from './fixtures';
+import { requestPath } from './request-text';
 
 import type { Correction } from '../../../packages/core/src/services/register-session/settled-figures';
 
@@ -349,7 +350,7 @@ const test = authenticatedTest.extend<{ freeLicense: boolean; probe: Probe }>({
 						return route.fulfill({ response, json: body });
 					}
 					if (path === `/wcpos/v2/closures/${probe.ids[1]}/print` && request.method() === 'POST') {
-						probe.printRequests.push(request.url());
+						probe.printRequests.push(requestPath(request.url()));
 						return route.fulfill({
 							headers,
 							json: { print_count: 2, last_printed_at_gmt: new Date().toISOString() },
@@ -433,7 +434,7 @@ const test = authenticatedTest.extend<{ freeLicense: boolean; probe: Probe }>({
 									: [],
 						});
 					if (path === '/wcpos/v2/closures') {
-						probe.closureRequests.push(request.url());
+						probe.closureRequests.push(requestPath(request.url()));
 						const after = url.searchParams.get('after') ?? '';
 						const before = url.searchParams.get('before') ?? '9999';
 						// The probe rows belong to whichever store the list was asked for; the
@@ -456,7 +457,8 @@ const test = authenticatedTest.extend<{ freeLicense: boolean; probe: Probe }>({
 						path === '/wcpos/v2/receipts/0' &&
 						url.searchParams.get('document')?.startsWith('closure:')
 					) {
-						if (url.searchParams.has('intent')) probe.receiptIntents.push(request.url());
+						if (url.searchParams.has('intent'))
+							probe.receiptIntents.push(requestPath(request.url()));
 						return route.fulfill({
 							headers,
 							json: {
