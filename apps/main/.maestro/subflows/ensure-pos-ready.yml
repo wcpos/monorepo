@@ -286,6 +286,22 @@ appId: com.wcpos.main.dev
               id: "open-register-button"
           commands:
             - evalScript: "${console.log('WCPOS_E2E register closed at flow start, opening it')}"
+            # A never-counted register has no amount to pre-fill, so Open
+            # stays disabled until we type one.
+            - runFlow:
+                when:
+                  visible:
+                    id: "open-register-button"
+                    enabled: false
+                commands:
+                  - evalScript: "${console.log('WCPOS_E2E register never counted, opening it with 0')}"
+                  - tapOn:
+                      id: "open-register-key-0"
+                  - extendedWaitUntil:
+                      visible:
+                        id: "open-register-button"
+                        enabled: true
+                      timeout: 10000
             - tapOn:
                 id: "open-register-button"
             - extendedWaitUntil:

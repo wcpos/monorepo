@@ -82,3 +82,25 @@ test('ensure-pos-ready opens a closed suite register before going back to produc
 	assert.ok(wait !== -1, 'the recovery waits for the card to go');
 	assert.ok(log < tap && tap < wait, 'log, tap, then wait');
 });
+
+test('ensure-pos-ready enters 0 before opening a never-counted register', () => {
+	const guard = commands.find((step) => step.runFlow?.when?.visible?.id === 'register-bar-pill')?.runFlow;
+	const open = guard.commands.find((step) => step.runFlow?.when?.visible?.id === 'open-register-button');
+	const steps = open.runFlow.commands;
+	const log = steps.findIndex((step) => /WCPOS_E2E register closed at flow start/.test(step.evalScript ?? ''));
+	const fill = steps.findIndex((step) => step.runFlow?.when?.visible?.id === 'open-register-button');
+	const tap = steps.findIndex((step) => step.tapOn?.id === 'open-register-button');
+	assert.ok(log !== -1 && log < fill && fill < tap, 'check for a disabled button after logging and before opening');
+	const flow = steps[fill].runFlow;
+	assert.deepEqual(flow.when, { visible: { id: 'open-register-button', enabled: false } });
+	assert.deepEqual(flow.commands, [
+		{ evalScript: "${console.log('WCPOS_E2E register never counted, opening it with 0')}" },
+		{ tapOn: { id: 'open-register-key-0' } },
+		{
+			extendedWaitUntil: {
+				visible: { id: 'open-register-button', enabled: true },
+				timeout: 10000,
+			},
+		},
+	]);
+});

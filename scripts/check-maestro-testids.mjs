@@ -73,6 +73,29 @@ function formSegmentIds(file, text) {
 	return ids;
 }
 
+// Every Keypad draws all ten digits. Decimal, backspace and other keys depend on
+// the caller, so leave them out.
+function keypadDigitIds(file, text) {
+	const ids = [];
+	const visit = (node) => {
+		if (
+			(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+			node.tagName.getText() === 'Keypad'
+		) {
+			const init = node.attributes.properties.find(
+				(a) => ts.isJsxAttribute(a) && a.name.getText() === 'testID'
+			)?.initializer;
+			const base = init && ts.isJsxExpression(init) ? init.expression : init;
+			if (base && ts.isStringLiteralLike(base)) {
+				for (let digit = 0; digit < 10; digit++) ids.push(`${base.text}-key-${digit}`);
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+	return ids;
+}
+
 // 1. Collect ids referenced by flows.
 // A quoted value may itself contain quotes when the id interpolates a Maestro
 // expression (e.g. "tile-${typeof VAR === 'undefined' ? '.*' : VAR}"), so the
@@ -156,6 +179,9 @@ for (const dir of isMain ? sourceDirs : []) {
 		}
 		if (text.includes('FormSegmentedControl')) {
 			for (const id of formSegmentIds(file, text)) literals.add(id);
+		}
+		if (text.includes('<Keypad')) {
+			for (const id of keypadDigitIds(file, text)) literals.add(id);
 		}
 		// Template-literal values, including inside short expressions (ternaries).
 		for (const m of text.matchAll(/\w*[tT]estID\s*[=:][^`\n]{0,80}`([^`]+)`/g)) {

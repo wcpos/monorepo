@@ -204,6 +204,33 @@ const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label:
 	assert.equal(present.status, 0, present.stderr);
 });
 
+test('derives only digit key ids from a literal Keypad testID', (t) => {
+	const source = '<Keypad rows={rows} testID="pad" onPress={press} />';
+	const present = check(t, "id: 'pad-key-0'\nid: 'pad-key-9'", source);
+	assert.equal(present.status, 0, present.stderr);
+	const missing = check(t, "id: 'pad-key-x'\nid: 'pad-key-decimal'\nid: 'pad-key-10'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - pad-key-10\n  - pad-key-decimal\n  - pad-key-x\n'
+	);
+});
+
+test('derives no digit ids from expressions, commented-out Keypads or other components', (t) => {
+	const source = `const id = 'dynamic';
+const a = <Keypad testID={id} />;
+// <Keypad testID="gone" />
+const b = <KeypadField testID="other" />;`;
+	const missing = check(t, "id: 'dynamic-key-0'\nid: 'gone-key-0'\nid: 'other-key-0'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - dynamic-key-0\n  - gone-key-0\n  - other-key-0\n'
+	);
+});
+
 test('checks every env assignment for a whole-variable id', (t) => {
 	const source = '<View testID="ready" />';
 	const present = check(t, 'env:\n  READY_ID: ready\nid: "${READY_ID}"', source);
