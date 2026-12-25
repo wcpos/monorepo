@@ -28,6 +28,7 @@ import {
 	readOrder,
 	stampRunLabel,
 } from './order-lifecycle';
+import { requestPath } from './request-text';
 
 function simulatedTerminal(descriptors: Descriptor[]): Descriptor | null {
 	return (
@@ -348,7 +349,11 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 			await page.getByTestId(`open-order-tab-${uuid}`).click();
 			await expect(page.getByTestId('checkout-terminal-leg')).toBeVisible({ timeout: 30_000 });
 			await expect(page.getByTestId('checkout-terminal-cancel')).toBeVisible();
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 			await clickAndExpectPaymentWrite(page, 'checkout-terminal-cancel', orderId, 'void');
 			await expect(page.getByTestId('checkout-terminal-status')).toHaveText(
 				copy['pos_checkout.payment_cancelled_on_terminal'],
@@ -368,7 +373,11 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 			);
 			expect(ledgerRows(server)).toHaveLength(1);
 			expect(ledgerRows(server)[0].status).toBe('voided');
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 		}
 	);
 
@@ -463,7 +472,11 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 			// The logger folds identical rows within its repeat window into one row with a
 			// count, so one row is not exactly-once: the row's own occurrence count must be 1.
 			await expect(logs.getByTestId(/^logs-attempts-/)).toHaveText('1');
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 		}
 	);
 
