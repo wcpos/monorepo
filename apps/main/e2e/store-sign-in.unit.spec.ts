@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 
 import { signInToStore } from './store-sign-in';
@@ -105,6 +106,9 @@ test('keeps typed credentials out of the trace', async ({ context }, testInfo) =
 	const [pageTrace, requestTrace] = [path, requestPath].map((zip) =>
 		execFileSync('unzip', ['-p', zip], { maxBuffer: 64 * 1024 * 1024 })
 	);
+	for (const zip of [path, requestPath]) {
+		rmSync(zip);
+	}
 	expect(pageTrace.includes(nonce)).toBe(true);
 	for (const trace of [pageTrace, requestTrace]) {
 		expect(trace.includes(username)).toBe(false);
