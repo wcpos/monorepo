@@ -1450,7 +1450,7 @@ export async function hydrateAuthenticatedPage(
 		try {
 			state = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
 		} catch (e) {
-			console.warn(`[posPage] Failed to parse saved state, falling back to OAuth:`, e);
+			console.warn(`[posPage] Failed to parse saved state, falling back to OAuth:`, errorStack(e));
 		}
 	}
 
@@ -1520,7 +1520,7 @@ export async function hydrateAuthenticatedPage(
 		} catch (e) {
 			// Ensure the JS-blocking route is removed so the fallback can load scripts
 			await page.unroute('**/*', blockScriptRequests).catch(() => {});
-			console.warn('[posPage] Saved state invalid/expired; falling back to OAuth.', e);
+			console.warn('[posPage] Saved state invalid/expired; falling back to OAuth.', errorStack(e));
 
 			// The OPFS worker is running and holds exclusive createSyncAccessHandle()
 			// locks. Block JS and reload to terminate it before clearing state.
@@ -1694,9 +1694,7 @@ export const authenticatedTest = base.extend<{
 					);
 				}
 			} catch (error) {
-				log.warn(
-					`[order-cleanup] teardown failed: ${error instanceof Error ? error.message : String(error)}`
-				);
+				log.warn(`[order-cleanup] teardown failed: ${errorText(error)}`);
 			}
 		}
 	},

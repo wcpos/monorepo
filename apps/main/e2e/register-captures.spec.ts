@@ -72,7 +72,7 @@ for (const [device, viewport] of Object.entries(CAPTURE_DEVICES)) {
 							y = await capture(page, info, name, settle);
 							captured = true;
 						} catch (error) {
-							skip(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+							skip(`${name}: ${errorText(error)}`);
 							// What the screen showed when the state could not be reached: the run's
 							// diagnosis, not a capture (the board builder ignores `--skipped`).
 							const path = info.outputPath(`${name}--skipped.png`);
@@ -119,7 +119,7 @@ for (const [device, viewport] of Object.entries(CAPTURE_DEVICES)) {
 						await cart();
 						await ensureRegisterOpen(page);
 					} catch (error) {
-						skip(`register bootstrap unavailable: ${String(error)}`);
+						skip(`register bootstrap unavailable: ${errorText(error)}`);
 						return;
 					}
 					await state('session-open-empty-cart', async () => {
