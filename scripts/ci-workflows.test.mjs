@@ -479,7 +479,7 @@ test('the gate counts superseded shards only on success and never hides a failur
 	}
 });
 
-test('no workflow records or uploads a Playwright trace', () => {
+test('no workflow step turns Playwright traces on', () => {
 	const dir = path.join(ROOT, '.github', 'workflows');
 	const found = new Set();
 	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name))) {
