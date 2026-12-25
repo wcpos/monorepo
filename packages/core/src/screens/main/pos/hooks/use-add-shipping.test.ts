@@ -118,7 +118,7 @@ describe('useAddShipping', () => {
 		const { result } = renderHook(() => useAddShipping());
 
 		await act(async () => {
-			await result.current.addShipping(shipping);
+			await expect(result.current.addShipping(shipping)).resolves.toBe(false);
 		});
 
 		expect(mockAddItemToOrder).not.toHaveBeenCalled();
@@ -130,7 +130,7 @@ describe('useAddShipping', () => {
 		const { result } = renderHook(() => useAddShipping());
 
 		await act(async () => {
-			await result.current.addShipping(shipping);
+			await expect(result.current.addShipping(shipping)).resolves.toBe(false);
 		});
 
 		expect(mockAddItemToOrder).not.toHaveBeenCalled();
@@ -141,7 +141,7 @@ describe('useAddShipping', () => {
 		const { result } = renderHook(() => useAddShipping());
 
 		await act(async () => {
-			await result.current.addShipping(shipping);
+			await expect(result.current.addShipping(shipping)).resolves.toBe(true);
 		});
 
 		expect(mockAddItemToOrder).toHaveBeenCalledWith(
@@ -163,6 +163,17 @@ describe('useAddShipping', () => {
 		expect(mockLoggerError).not.toHaveBeenCalled();
 	});
 
+	it('returns false without logging success when addItemToOrder returns null', async () => {
+		mockAddItemToOrder.mockResolvedValueOnce(null);
+		const { result } = renderHook(() => useAddShipping());
+
+		await act(async () => {
+			await expect(result.current.addShipping(shipping)).resolves.toBe(false);
+		});
+
+		expect(mockLoggerInfo).not.toHaveBeenCalled();
+	});
+
 	it('reports a calculation error with its message in context', async () => {
 		(calculateCartLine as unknown as jest.Mock).mockImplementationOnce(() => {
 			throw new Error('boom');
@@ -170,7 +181,7 @@ describe('useAddShipping', () => {
 		const { result } = renderHook(() => useAddShipping());
 
 		await act(async () => {
-			await result.current.addShipping(shipping);
+			await expect(result.current.addShipping(shipping)).resolves.toBe(false);
 		});
 
 		expect(mockLoggerError).toHaveBeenCalledWith('Failed to add shipping to cart', {
