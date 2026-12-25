@@ -69,6 +69,7 @@
     "store-login-retry.spec.ts": 2.0,
     "coupon-probe.spec.ts": 1.2,
     "store-pick.unit.spec.ts": 1.1,
+    "request-text.unit.spec.ts": 1.0,
     "cashier-slot.spec.ts": 0.8,
     "auth-captures.spec.ts": 0.0,
     "coupons-captures.spec.ts": 0.0,

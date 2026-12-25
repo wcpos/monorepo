@@ -18,6 +18,7 @@ import {
 	tryAddProductBySku,
 } from './fixtures';
 import { ensureGridView, ensureTableView } from './pos-view-mode';
+import { errorText } from './request-text';
 import { expect, test } from './test';
 
 import type { Page, TestInfo } from '@playwright/test';
@@ -80,7 +81,9 @@ for (const [device, viewport] of Object.entries(CAPTURE_DEVICES)) {
 						} finally {
 							await unscale();
 							if (leave)
-								await leave().catch((error: unknown) => skip(`${name} cleanup: ${String(error)}`));
+								await leave().catch((error: unknown) =>
+									skip(`${name} cleanup: ${errorText(error)}`)
+								);
 						}
 						// Geometry failures must fail, not be swallowed as unavailable states.
 						if (captured) checkHeader(name, y);

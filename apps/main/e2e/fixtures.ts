@@ -34,6 +34,7 @@ import {
 } from './probe-credential';
 import { restoreLocalStorageAsClone, type SavedAuthState } from './indexeddb-helpers';
 import { quarantineGate } from './quarantine';
+import { errorStack, errorText, requestPath, withoutQueries } from './request-text';
 import { trashOrdersAsWriter } from './search-probe';
 import { signInToStore } from './store-sign-in';
 import {
@@ -520,7 +521,7 @@ export async function stubStoreVersionForE2E(
 				// Not JSON (e.g. a transient wp-env error page). Pass the original
 				// response through unstubbed so only this test sees the failure.
 				console.warn(
-					`[stubStoreVersionForE2E] Non-JSON response (status ${response.status()}) for ${route.request().url()}; passing through unstubbed.`
+					`[stubStoreVersionForE2E] Non-JSON response (status ${response.status()}) for ${requestPath(route.request().url())}; passing through unstubbed.`
 				);
 				await route.fulfill({ response });
 				return;
@@ -561,7 +562,10 @@ export async function stubStoreVersionForE2E(
 			// Throwing from a route handler surfaces as an unhandled rejection and
 			// kills the whole worker process (every test in the shard fails). Log
 			// and let the request continue unstubbed instead.
-			console.warn('[stubStoreVersionForE2E] Route handler failed; continuing unstubbed:', error);
+			console.warn(
+				'[stubStoreVersionForE2E] Route handler failed; continuing unstubbed:',
+				errorStack(error)
+			);
 			await route.fallback().catch(() => {});
 		}
 	});
@@ -1136,16 +1140,13 @@ export async function authenticateWithStore(
 		console.log(
 			`[auth] Cashier API completed: ${cashierResponse.status()} — stores: ${storeCount}, keys: ${body ? Object.keys(body).join(',') : 'null'}`
 		);
-		if (body?.stores) {
-			console.log(`[auth] Stores data: ${JSON.stringify(body.stores).substring(0, 200)}`);
-		}
 	} else {
 		console.log('[auth] Cashier API call not detected within timeout, proceeding anyway...');
 	}
 
 	// Give RxDB time to flush pending writes to OPFS after the cashier API response.
 	await waitForOPFSPersistence(page);
-	console.log(`[auth] Page URL after auth: ${page.url()}`);
+	console.log(`[auth] Page URL after auth: ${withoutQueries(page.url())}`);
 
 	// The redesigned connect screen splits login into two steps:
 	//   1. Click wp-user-button (ListItem) — selects the user, which mounts
@@ -1186,9 +1187,7 @@ export async function authenticateWithStore(
 			.click({ timeout: 5_000 })
 			.then(() => true)
 			.catch((error) => {
-				console.log(
-					`[auth] wp-user-button click failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`
-				);
+				console.log(`[auth] wp-user-button click failed (attempt ${attempt}): ${errorText(error)}`);
 				return false;
 			});
 		if (!userClicked) {
@@ -1268,7 +1267,7 @@ export async function authenticateWithStore(
 			.then(() => true)
 			.catch((error) => {
 				console.log(
-					`[auth] open-pos-button click failed (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`
+					`[auth] open-pos-button click failed (attempt ${attempt}): ${errorText(error)}`
 				);
 				return false;
 			});
@@ -1549,7 +1548,7 @@ export async function hydrateAuthenticatedPage(
 					}
 				})
 				.catch((err) => {
-					console.warn('[posPage] Failed to clear OPFS/localStorage:', err);
+					console.warn('[posPage] Failed to clear OPFS/localStorage:', errorStack(err));
 				});
 
 			// Unblock JS before re-authenticating
