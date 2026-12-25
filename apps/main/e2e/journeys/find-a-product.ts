@@ -12,6 +12,7 @@
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 
+import { clickPastToast } from '../click-past-toast';
 import { getStoreUrl, openOrderSheet, setBrowseBy, setVariationsStyle } from '../fixtures';
 import { resolveProbeOptions, type StoreAuthorization } from '../probe-credential';
 import { ensureGridView, ensureTableView } from '../pos-view-mode';
@@ -271,6 +272,15 @@ const idTiles = (page: Page): Locator =>
 		.getByTestId('screen-pos')
 		.getByTestId(/^(variable-)?product-tile-\d+$/)
 		.filter({ visible: true });
+/**
+ * The search commits 250 ms after the last key; the grid narrowing from `before` is the proof it
+ * did. A grid already this small has nothing to narrow, so it goes straight to the tile.
+ */
+async function searchNarrowed(tiles: Locator, before: number): Promise<void> {
+	if (before > DISTINCT_NAME_MAX) {
+		await expect.poll(() => tiles.count(), { timeout: 30_000 }).toBeLessThan(before);
+	}
+}
 const cartLines = (page: Page) => page.getByTestId('cart-quantity-input');
 /** Pages whose variations style step 8 changed, and what it found. */
 const foundStyle = new WeakMap<Page, 'inline'>();
@@ -328,11 +338,7 @@ export async function search(ctx: FindAProductContext, walk: ProductWalk): Promi
 		const before = await tiles.count();
 		await ctx.onCheckpoint?.(STEPS[1], 'search-started');
 		await productsSearch(page).fill(searchTerm.name);
-		// The search commits 250 ms after the last key; the grid narrowing is the proof it did. A
-		// grid already this small has nothing to narrow, so it goes straight to the tile.
-		if (before > DISTINCT_NAME_MAX) {
-			await expect.poll(() => tiles.count(), { timeout: 30_000 }).toBeLessThan(before);
-		}
+		await searchNarrowed(tiles, before);
 		await expect(tileOf(page, searchTerm.id)).toBeVisible({ timeout: 30_000 });
 		await ctx.onCheckpoint?.(STEPS[1], 'search-settled');
 		await productsSearch(page).clear();
@@ -421,7 +427,7 @@ export async function scanABarcode(ctx: FindAProductContext, walk: ProductWalk):
 
 /** Drill-in for step 8, remembering what it found: E2E auth leaves pages on inline, not drill. */
 async function useDrillStyle(page: Page): Promise<void> {
-	await page.getByTestId('products-settings-button').click();
+	await clickPastToast(page, page.getByTestId('products-settings-button'));
 	const drill = page.getByTestId('products-variations-style-drill');
 	const dialog = page.getByRole('dialog').filter({ has: drill });
 	await expect(drill).toBeVisible({ timeout: 15_000 });
@@ -442,13 +448,18 @@ export async function seeVariations(ctx: FindAProductContext, walk: ProductWalk)
 		const { variableTerm } = walk.catalogue;
 		if (!variableTerm) return declareGap(ctx, 8, 'no published variable product with variations');
 		await useDrillStyle(page);
+		const tiles = idTiles(page);
+		await expect(tiles.first()).toBeVisible({ timeout: 30_000 });
+		const before = await tiles.count();
 		await productsSearch(page).fill(variableTerm.name);
+		await searchNarrowed(tiles, before);
 		const tile = page
 			.getByTestId('variable-product-tile')
 			.filter({ has: page.getByTestId(`variable-product-tile-${variableTerm.id}`) });
 		const pane = page.getByTestId('products-variations-pane');
 		const variation = pane.getByTestId('variation-tile').first();
-		// A drill-in keeps its search (`drill.search`): a tap the debounced search overtakes drops.
+		await expect(tile).toBeVisible({ timeout: 30_000 });
+		// Only a grid too small to narrow can still see the debounced search overtake a tap.
 		await expect(async () => {
 			if (!(await pane.isVisible())) await tile.click({ timeout: 10_000 });
 			await expect(variation).toBeVisible({ timeout: 10_000 });
@@ -473,7 +484,15 @@ export async function restoreProductPanel(page: Page): Promise<void> {
 	if ((await posLayout(page)) === 'phone') await showPhoneTab(page, 'products');
 	const visible = (testID: string) => page.getByTestId(testID).filter({ visible: true });
 	const back = visible('variations-parent-tile');
-	if (await back.count()) await back.first().click();
+	if (await back.count()) {
+		// Escape may already be closing the pane: one that has gone by the limit is closed.
+		await back
+			.first()
+			.click({ timeout: 5_000 })
+			.catch(async (error) => {
+				if (await visible('products-variations-pane').count()) throw error;
+			});
+	}
 	if (await productsSearch(page).count()) await productsSearch(page).clear();
 	const remove = visible('filter-pill-remove-categories');
 	if (await remove.count()) await remove.click();

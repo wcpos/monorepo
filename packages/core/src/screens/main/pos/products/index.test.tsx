@@ -549,6 +549,42 @@ describe('POSProducts query-state wiring', () => {
 		expect(screen.queryByTestId('products-pane-stack')).toBeNull();
 	});
 
+	it('keeps a product drill closed when a new search is cleared', () => {
+		mockViewMode = 'grid';
+		render(<POSProducts />);
+		expect(latestState().search).toBe('');
+		const onDrill = mockGridProps.onDrill as (record: unknown) => void;
+		act(() => onDrill({ uuid: 'hoodie', payload: { type: 'variable' } }));
+		expect(mockFilterBarProps.level).toBe('variations');
+
+		act(() => mockUseBarcode.mock.calls[0]?.[0]?.('lat'));
+		expect(latestState().search).toBe('lat');
+		expect(mockFilterBarProps.level).toBe('products');
+
+		act(() => mockUseBarcode.mock.calls[0]?.[1]?.());
+		expect(latestState().search).toBe('');
+		expect(mockFilterBarProps.level).toBe('products');
+	});
+
+	it('keeps a product drill closed when the original search is restored', () => {
+		mockViewMode = 'grid';
+		render(<POSProducts />);
+		const setSearch = mockUseBarcode.mock.calls[0]?.[0];
+		act(() => setSearch?.('hood'));
+		expect(latestState().search).toBe('hood');
+		const onDrill = mockGridProps.onDrill as (record: unknown) => void;
+		act(() => onDrill({ uuid: 'hoodie', payload: { type: 'variable' } }));
+		expect(mockFilterBarProps.level).toBe('variations');
+
+		act(() => setSearch?.('lat'));
+		expect(latestState().search).toBe('lat');
+		expect(mockFilterBarProps.level).toBe('products');
+
+		act(() => setSearch?.('hood'));
+		expect(latestState().search).toBe('hood');
+		expect(mockFilterBarProps.level).toBe('products');
+	});
+
 	it('drops a product drill when a browse source takes over, and does not bring it back', () => {
 		mockViewMode = 'grid';
 		const { rerender } = render(<POSProducts />);
