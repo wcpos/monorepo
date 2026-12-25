@@ -1,5 +1,6 @@
 import { POS_META_KEYS } from '@wcpos/sync-core';
 
+import { anchoredUnitNet } from './internal/lines/anchor-net';
 import { calculateTaxesForValue } from './internal/lines/calc-taxes-for-value';
 import { consolidateTaxes } from './internal/lines/consolidate-taxes';
 import {
@@ -12,6 +13,7 @@ import {
 } from './internal/lines/pos-data';
 import { getRoundingPrecision, roundHalfUp } from './internal/money/precision';
 import { sumStoredLineTax } from './internal/money/sum-taxes';
+import { retaxLine } from './retax-line';
 import {
 	INHERIT_TAX_CLASS,
 	NO_SHIPPING_TAX,
@@ -60,14 +62,6 @@ import type {
  *
  * Any new fixture for line taxes MUST use an amount whose tax is not a whole cent.
  */
-
-// DB element types — used only for casts at the pos-data helper boundary.
-// (The structural Input types are supertypes of these; see types.assignability.test.ts.)
-type DbLineItem = NonNullable<import('@wcpos/database').OrderDocument['line_items']>[number];
-type DbFeeLine = NonNullable<import('@wcpos/database').OrderDocument['fee_lines']>[number];
-type DbShippingLine = NonNullable<
-	import('@wcpos/database').OrderDocument['shipping_lines']
->[number];
 
 // ===== public types (SPEC §3) =====
 
@@ -201,7 +195,7 @@ function applyLineItemChanges(
 	config: CartConfig
 ): LineItemInput {
 	// get previous line data from meta_data
-	const prevData = extractLineItemData(line as DbLineItem, config.pricesIncludeTax);
+	const prevData = extractLineItemData(line, config.pricesIncludeTax, config.orderHasCoupons);
 
 	// extract the meta_data from the changes
 	const { price, regular_price, tax_status, virtual, downloadable, categories, ...rest } = changes;
@@ -209,10 +203,14 @@ function applyLineItemChanges(
 	// merge the previous line data with the rest of the changes
 	const updatedItem = { ...line, ...rest };
 
-	return updatePosDataMeta(updatedItem as DbLineItem, {
+	return updatePosDataMeta(updatedItem, {
 		price: price ?? prevData.price,
 		regular_price: regular_price ?? prevData.regular_price,
-		tax_status: tax_status ?? prevData.tax_status,
+		// #4136: a line with no pos_data takes the catalog's status, as WC_Order_Item_Product does.
+		tax_status:
+			tax_status ??
+			(parsePosData(line) == null ? config.taxStatusFor?.(line) : undefined) ??
+			prevData.tax_status,
 		...(virtual !== undefined && { virtual }),
 		...(downloadable !== undefined && { downloadable }),
 		...(categories !== undefined && { categories }),
@@ -232,7 +230,7 @@ function applyFeeLineChanges(
 	config: CartConfig
 ): FeeLineInput {
 	// get previous line data from meta_data
-	const prevData = extractFeeLineData(line as DbFeeLine, config.pricesIncludeTax);
+	const prevData = extractFeeLineData(line, config.pricesIncludeTax);
 
 	// extract the meta_data from the changes
 	const { amount, percent, prices_include_tax, percent_of_cart_total_with_tax, ...rest } = changes;
@@ -240,7 +238,7 @@ function applyFeeLineChanges(
 	// merge the previous line data with the rest of the changes
 	const updatedItem = { ...line, ...rest };
 
-	return updatePosDataMeta(updatedItem as DbFeeLine, {
+	return updatePosDataMeta(updatedItem, {
 		amount: amount ?? prevData.amount,
 		percent: percent ?? prevData.percent,
 		prices_include_tax: prices_include_tax ?? prevData.prices_include_tax,
@@ -266,11 +264,7 @@ function applyShippingLineChanges(
 	config: CartConfig
 ): ShippingLineInput {
 	// get previous line data from meta_data
-	const prevData = extractShippingLineData(
-		line as DbShippingLine,
-		config.pricesIncludeTax,
-		config.shippingTaxClass
-	);
+	const prevData = extractShippingLineData(line, config.pricesIncludeTax, config.shippingTaxClass);
 
 	// extract the meta_data from the changes
 	const { amount, prices_include_tax, tax_status, ...rest } = changes;
@@ -279,7 +273,7 @@ function applyShippingLineChanges(
 	// merge the previous line data with the rest of the changes
 	const updatedItem = { ...line, ...rest };
 
-	return updatePosDataMeta(updatedItem as DbShippingLine, {
+	return updatePosDataMeta(updatedItem, {
 		amount: amount ?? prevData.amount,
 		prices_include_tax: prices_include_tax ?? prevData.prices_include_tax,
 		tax_status: tax_status ?? prevData.tax_status,
@@ -301,8 +295,8 @@ function vatExemptTaxFields(config: CartConfig, product = false) {
  * in `packages/core`.
  */
 function computeLineItem(lineItem: LineItemInput, config: CartConfig): LineItemInput {
-	const { pricesIncludeTax, taxRoundAtSubtotal } = config;
-	const { price, tax_status } = extractLineItemData(lineItem as DbLineItem, pricesIncludeTax);
+	const { pricesIncludeTax, taxRoundAtSubtotal, orderHasCoupons } = config;
+	const { price, tax_status } = extractLineItemData(lineItem, pricesIncludeTax, orderHasCoupons);
 	const quantity = lineItem.quantity ?? 0;
 	const dp = config.dp;
 	const roundingPrecision = getRoundingPrecision(dp);
@@ -402,6 +396,81 @@ function computeLineItem(lineItem: LineItemInput, config: CartConfig): LineItemI
 }
 
 /**
+ * #4127: a changes-merge carrying any of these keys re-prices the line or writes its money
+ * directly, so it is computed from P as before; any other change keeps the stored net.
+ */
+const PRICE_BASIS_CHANGE_KEYS = [
+	'price',
+	'regular_price',
+	'tax_status',
+	'tax_class',
+	'subtotal',
+	'total',
+	'subtotal_tax',
+	'total_tax',
+	'taxes',
+] as const;
+
+/**
+ * #4127: keep `prev`'s stored unit subtotal and unit total on `computed` (same line, new quantity
+ * or a non-price edit) when `anchoredUnitNet` says the stored net is neither the one P gives nor
+ * the one the pos_data regular price gives (either shape is an unmoved line); taxes are then
+ * recomputed from those nets. Otherwise `computed` is returned as is.
+ */
+function anchorTo(prev: LineItemInput, computed: LineItemInput, config: CartConfig): LineItemInput {
+	const stored = extractLineItemData(prev, config.pricesIncludeTax, config.orderHasCoupons);
+	// pos_data only: a regular price derived from the stored line nets back to its stored subtotal.
+	const posData = parsePosData(prev);
+	const regular_price = parseFloat(String(posData?.regular_price));
+	const status = posData == null ? parsePosData(computed)?.tax_status : undefined;
+	const basis =
+		(status === 'taxable' || status === 'none') && status !== stored.tax_status
+			? applyLineItemChanges(prev, { tax_status: status }, config)
+			: prev;
+	const netsFromPrices = [Number(computeLineItem(basis, config).subtotal)];
+	if (Number.isFinite(regular_price) && regular_price !== stored.price) {
+		const atRegular = applyLineItemChanges(prev, { price: regular_price }, config);
+		netsFromPrices.push(Number(computeLineItem(atRegular, config).subtotal));
+	}
+	const unit = anchoredUnitNet({
+		pricesIncludeTax: config.pricesIncludeTax,
+		calcTaxes: config.calcTaxes,
+		subtotal: prev.subtotal,
+		quantity: prev.quantity,
+		netsFromPrices,
+		dp: config.dp,
+	});
+	if (unit === undefined) return computed;
+	// Subtotal and total anchor separately: a legacy-shape line keeps its POS discount in total.
+	const rp = getRoundingPrecision(config.dp);
+	const storedTotal = parseFloat(String(prev.total));
+	const unitTotal = Number.isFinite(storedTotal)
+		? roundHalfUp(storedTotal / (prev.quantity ?? 1), rp)
+		: unit;
+	const at = (perUnit: number) => String(roundHalfUp(perUnit * (computed.quantity ?? 0), rp));
+	return retaxLine(
+		{
+			kind: 'line_item',
+			line: { ...computed, subtotal: at(unit), total: at(unitTotal), price: unitTotal },
+		},
+		config
+	).line;
+}
+
+/**
+ * #4127: the line at a new quantity (cart merge, split), keeping the stored unit net as
+ * WooCommerce does. Tombstones pass through unchanged. #4131: it goes through the changes
+ * path, so the unit price is read at the stored quantity, as a quantity edit does.
+ */
+export function requantifyLineItem(
+	line: LineItemInput,
+	quantity: number,
+	config: CartConfig
+): CalcLineResult<LineItemInput> {
+	return calculateCartLine({ kind: 'line_item', line, changes: { quantity } }, config);
+}
+
+/**
  * If fee is a fixed percent of the order total, calculate the amount.
  *
  * Port of `calculatePercentAmount` (use-calculate-fee-line-tax-and-totals.ts);
@@ -450,7 +519,7 @@ function computeFeeLine(
 ): FeeLineInput {
 	const { pricesIncludeTax, taxRoundAtSubtotal } = config;
 	const { amount, percent, prices_include_tax, percent_of_cart_total_with_tax } =
-		extractFeeLineData(feeLine as DbFeeLine, pricesIncludeTax);
+		extractFeeLineData(feeLine, pricesIncludeTax);
 	const dp = config.dp;
 	const roundingPrecision = getRoundingPrecision(dp);
 	let value = amount;
@@ -506,7 +575,7 @@ function computeShippingLine(
 ): ShippingLineInput {
 	const { pricesIncludeTax, taxRoundAtSubtotal } = config;
 	const { amount, prices_include_tax, tax_status, tax_class } = extractShippingLineData(
-		shippingLine as DbShippingLine,
+		shippingLine,
 		pricesIncludeTax,
 		config.shippingTaxClass
 	);
@@ -524,8 +593,7 @@ function computeShippingLine(
 			? resolveInheritedShippingTaxClass(
 					cartLineItems.filter(isActiveLineItem).map((item) => ({
 						tax_class: item.tax_class,
-						taxable:
-							extractLineItemData(item as DbLineItem, pricesIncludeTax).tax_status === 'taxable',
+						taxable: extractLineItemData(item, pricesIncludeTax).tax_status === 'taxable',
 					})),
 					config.taxClassSlugs
 				)
@@ -607,17 +675,22 @@ export function calculateCartLine(
 			if (!isActiveLineItem(input.line)) {
 				return { line: input.line, warnings: [] };
 			}
-			detectMalformedPosData(input.line as DbLineItem, 'line_item', warnings);
+			detectMalformedPosData(input.line, 'line_item', warnings);
 			const line = input.changes
 				? applyLineItemChanges(input.line, input.changes, config)
 				: input.line;
-			return { line: computeLineItem(line, config), warnings };
+			const computed = computeLineItem(line, config);
+			const changes = input.changes;
+			if (changes && !PRICE_BASIS_CHANGE_KEYS.some((key) => key in changes)) {
+				return { line: anchorTo(input.line, computed, config), warnings };
+			}
+			return { line: computed, warnings };
 		}
 		case 'fee': {
 			if (!isActiveFeeLine(input.line)) {
 				return { line: input.line, warnings: [] };
 			}
-			detectMalformedPosData(input.line as DbFeeLine, 'fee_line', warnings);
+			detectMalformedPosData(input.line, 'fee_line', warnings);
 			const line = input.changes
 				? applyFeeLineChanges(input.line, input.changes, config)
 				: input.line;
@@ -627,7 +700,7 @@ export function calculateCartLine(
 			if (!isActiveShippingLine(input.line)) {
 				return { line: input.line, warnings: [] };
 			}
-			detectMalformedPosData(input.line as DbShippingLine, 'shipping_line', warnings);
+			detectMalformedPosData(input.line, 'shipping_line', warnings);
 			const line = input.changes
 				? applyShippingLineChanges(input.line, input.changes, config)
 				: input.line;

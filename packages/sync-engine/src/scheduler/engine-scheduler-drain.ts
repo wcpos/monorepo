@@ -83,11 +83,11 @@ export const ORDER_SCHEDULER_COVERAGE_FRESH_FOR_MS = 5 * 60 * 1_000;
 // ---------------------------------------------------------------------------
 
 const SUPPORTED_ORDER_QUERY_KEY = 'orders:custom-pull';
-const SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX = 'orders:ids:';
+export const SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX = 'orders:ids:';
 // Every orders:ids: state with priority >= 1000 can run in other drains.
-// Write-path repulls (persistOrderRepull, repullOrdersNow) seed at 1000. A task already
-// queued below 1000 keeps its stored priority and waits for maintenance or a targeted walk.
-const WRITE_PATH_ORDER_REPULL_PRIORITY = 1000;
+// Write-path repulls seed at 1000. Only persistOrderRepull raises the priority of a
+// queued, failed or running task so a closure waits for the fetch.
+export const WRITE_PATH_ORDER_REPULL_PRIORITY = 1000;
 const SUPPORTED_TARGETED_PRODUCT_QUERY_KEY_PREFIX = 'products:ids:';
 const SUPPORTED_PRODUCT_SEARCH_QUERY_KEY_PATTERN = /^products:search:.+$/;
 const SUPPORTED_VARIATION_SEARCH_QUERY_KEY_PATTERN = /^variations:search:.+$/;
@@ -314,6 +314,9 @@ export type RunEngineSchedulerDrainInput = {
 	refundHistory?: 'exclude';
 	/** An abandoned targeted orders walk must not ride another requirement's drain. */
 	targetedOrders?: 'exclude' | undefined;
+	/** #4052: tasks a `targetedOrders: 'exclude'` drain still runs at any priority (a readopt
+	 * walk's own seeds, which can sit below 1000). */
+	keepTaskIds?: readonly string[];
 	/** Override for an explicitly requested foreground drain. Background drains
 	 * keep the bounded default when this is omitted. */
 	maxRequestsPerTask?: number;
@@ -598,6 +601,7 @@ export async function runEngineSchedulerDrain(
 			const referenceLanes = input.referenceLanes;
 			const refundHistory = input.refundHistory;
 			const targetedOrders = input.targetedOrders;
+			const keepTaskIds = input.keepTaskIds ?? [];
 			const repository =
 				taskId === undefined &&
 				referenceLanes === undefined &&
@@ -613,7 +617,8 @@ export async function runEngineSchedulerDrain(
 										targetedOrders === 'exclude' &&
 										taskId === undefined &&
 										state.queryKey.startsWith(SUPPORTED_TARGETED_ORDER_QUERY_KEY_PREFIX) &&
-										state.priority < WRITE_PATH_ORDER_REPULL_PRIORITY
+										state.priority < WRITE_PATH_ORDER_REPULL_PRIORITY &&
+										!keepTaskIds.includes(state.taskId)
 									)
 										return false;
 									if (

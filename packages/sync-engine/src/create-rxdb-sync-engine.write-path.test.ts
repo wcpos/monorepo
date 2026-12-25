@@ -26,6 +26,8 @@ import {
 	type RxdbSyncEngine,
 } from './create-rxdb-sync-engine';
 import { writeFacetFor } from './collections/collection-descriptors';
+import { emptySeedPersistedSchedulerTasksResult, ordersAwaitingRepull } from './scheduler';
+import * as orderTaskSeeder from './scheduler/rx-order-scheduler-task-seeder';
 import { queueFor, requeueBornTwiceSnapshot } from './write-path/write-intents';
 import { discardConsequence } from './write-path/conflict-resolution';
 import { heldOpenCartMutations } from './write-path/open-cart-hold';
@@ -879,6 +881,48 @@ describe('write() + sync("write-drain") through the public handle', () => {
 				sync: { revision: server.applied.get(UUID_A)?.revision },
 				local: { dirty: false, pendingMutationIds: [] },
 			});
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('the acknowledgement event carries the store’s refused list and the row never stores it', async () => {
+		const server = createFakeWriteServer({ firstId: 900_000_106 });
+		const refused = [{ code: 'wcpos_discount_not_permitted', kept: false, message: 'm' }];
+		const fetch = async (url: string, init?: RequestInit) => {
+			const response = await server.fetch(url, init as never);
+			if (!url.includes('/push/') || !response.ok) return response;
+			const body = (await response.json()) as { document?: Record<string, unknown> | null };
+			// The store's answer: 200, the list at the top level (and echoed on the document).
+			return Response.json({ ...body, document: { ...body.document, refused }, refused });
+		};
+		const engine = engineWith({ fetch });
+		try {
+			await engine.ready;
+			const events: EngineEvent[] = [];
+			engine.events((event) => events.push(event));
+			const localPayload = {
+				status: 'pos-open',
+				meta_data: [{ key: '_woocommerce_pos_uuid', value: UUID_A }],
+			};
+			await insertBornLocalOrder(engine, UUID_A, localPayload);
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'create',
+				recordId: UUID_A,
+				payload: localPayload,
+			});
+
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			const ack = events.find(
+				(event) => event.type === 'write-acknowledged' && event.mutationId === receipt.mutationId
+			);
+			expect(ack).toMatchObject({ collection: 'orders', recordId: UUID_A });
+			expect((ack as { refused?: unknown }).refused).toEqual(refused);
+			const order = await orderJson(engine, UUID_A);
+			expect(order?.remoteId).toBe(remoteId(900_000_106));
+			expect(order).not.toHaveProperty('refused');
+			expect(order?.payload).not.toHaveProperty('refused');
 		} finally {
 			await engine.dispose();
 		}
@@ -2894,6 +2938,173 @@ describe('write() + sync("write-drain") through the public handle', () => {
 		}
 	});
 
+	// Observed 2026-12-23: the one re-push sent a stale `pos-open` over an order the store had
+	// closed, and the server took it as a reopen. Ruled: a refusal, not a parked conflict.
+	it('refuses a reopen the store settled meanwhile: no re-push, the store copy adopts, Send again names no pos-open', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		const paid = { status: 'completed', date_paid_gmt: '2026-12-23T04:48:30' };
+		const { state, fetch: routed } = routedFetch(server, () => ({
+			number: '1042',
+			...paid,
+			total: '10.00',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-12-23T04:48:31',
+			customer_id: 0,
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		let pushes = 0;
+		const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+			if (url.includes('/push/') && (pushes += 1) === 1)
+				return Response.json(
+					{ current: { id: 42, ...paid }, currentRevision: 'sha256:server-r2' },
+					{ status: 409 }
+				);
+			return routed(url, init);
+		};
+		const engine = engineWith({ fetch });
+		const events: EngineEvent[] = [];
+		engine.events((event) => events.push(event));
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'on-hold',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'pos-open' },
+				explicit: true,
+			});
+			await engine.sync('write-drain');
+
+			expect(pushes).toBe(1);
+			expect(
+				events.filter((event) => 'mutationId' in event && event.mutationId === receipt.mutationId)
+			).toContainEqual(expect.objectContaining({ type: 'write-rejected', status: 409 }));
+			expect(await queueRows(engine)).toEqual([
+				expect.objectContaining({ status: 'rejected', rejectedStatus: 409 }),
+			]);
+			// Nothing parked holds the record, so the store's paid copy can land (the undo's readopt).
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			expect(await engine.orderRevision.readopt(42)).toBe(true);
+			expect(state.orderPulls).toEqual([[42]]);
+			expect(await orderJson(engine, UUID_A)).toMatchObject({
+				status: 'completed',
+				payload: expect.objectContaining(paid),
+			});
+
+			// Store health's Send again rebuilds from the resident and never names the refused status.
+			await engine.resolveConflict(receipt.mutationId, 'requeue-rebuilt');
+			const [requeued] = await queueRows(engine);
+			expect(requeued).toMatchObject({ status: 'pending', requeuedFrom: receipt.mutationId });
+			expect((requeued.payload as Record<string, unknown>).status).toBeUndefined();
+			await engine.sync('write-drain');
+			expect(server.received.map((envelope) => envelope.payload?.status)).not.toContain('pos-open');
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	// The drain stores the refusal, then the lane clears the resident's marker. A crash in
+	// between must not leave the order protected from every pull for good.
+	it("clears a dead letter's leftover pending marker on the next tick", async () => {
+		const server = createFakeWriteServer();
+		const engine = engineWith({ fetch: async (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const refused = await queue.enqueue({
+				mutationId: 'refused-reopen',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { status: 'pos-open' },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-12-23T04:48:00.000Z',
+			});
+			await queue.replace({ ...refused, status: 'rejected', rejectedStatus: 409 });
+			const resident = await (
+				scope.database.collections.orders as {
+					findOne(id: string): {
+						exec(): Promise<{
+							incrementalModify(
+								fn: (d: Record<string, unknown>) => Record<string, unknown>
+							): Promise<unknown>;
+						}>;
+					};
+				}
+			)
+				.findOne(UUID_A)
+				.exec();
+			await resident.incrementalModify((data) => ({
+				...data,
+				local: { dirty: true, pendingMutationIds: ['refused-reopen'] },
+			}));
+
+			await engine.sync('write-drain');
+
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			expect(server.received).toEqual([]);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('still re-pushes a reopen of an order the store still holds unpaid', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		let pushes = 0;
+		const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+			if (url.includes('/push/') && (pushes += 1) === 1)
+				return Response.json(
+					{ current: { id: 42, status: 'cancelled' }, currentRevision: 'sha256:server-r2' },
+					{ status: 409 }
+				);
+			return server.fetch(url, init as never);
+		};
+		const engine = engineWith({ fetch });
+		const events: EngineEvent[] = [];
+		engine.events((event) => events.push(event));
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'cancelled',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'pos-open' },
+				explicit: true,
+			});
+			await engine.sync('write-drain');
+
+			expect(pushes).toBe(2);
+			expect(events).toContainEqual(
+				expect.objectContaining({ type: 'write-acknowledged', mutationId: receipt.mutationId })
+			);
+			expect(await queueRows(engine)).toEqual([]);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	it('starts a fresh push streak after a parked conflict is retried on the server base', async () => {
 		const server = createFakeWriteServer();
 		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
@@ -3181,6 +3392,110 @@ describe('#507 offline write flows through the public handle', () => {
 			expect(order?.status).toBe('refunded'); // server truth applied
 			expect(order?.local).toMatchObject({ dirty: false, pendingMutationIds: [] });
 		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('a discard seeds the owed fetch again when another seed took the task (#4278)', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		conflictPastAutoRecovery(server, 'sha256:server-r2');
+		const { fetch } = routedFetch(server, () => ({
+			number: '1042',
+			status: 'refunded',
+			total: '99.00',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-07-10T00:00:01',
+			customer_id: 0,
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		const owedAtPull: boolean[] = [];
+		const engine = engineWith({
+			fetch: async (url, init) => {
+				if (!url.includes('/push/') && new URL(url).pathname.endsWith('/orders')) {
+					const owed = await ordersAwaitingRepull(engine.active()!.database);
+					owedAtPull.push(owed?.has(remoteId(42)) === true);
+				}
+				return fetch(url, init);
+			},
+		});
+		const seed = orderTaskSeeder.seedTargetedOrderSchedulerTask;
+		let raises = 0;
+		const spy = vi.spyOn(orderTaskSeeder, 'seedTargetedOrderSchedulerTask');
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'cancelled' },
+			});
+			await engine.sync('write-drain');
+			expect(await engine.conflicts()).toHaveLength(1);
+			spy.mockImplementation(async (input) => {
+				if (!input.raisePriority) return seed(input);
+				raises += 1;
+				if (raises !== 2) return seed(input);
+				const tasks = engine.active()!.database.collections.schedulerTaskStates;
+				const task = await tasks.findOne({ selector: { queryKey: 'orders:ids:42' } }).exec();
+				await task!.incrementalPatch({
+					status: 'queued',
+					priority: 600,
+					ownerId: null,
+					claimedUntilMs: null,
+				});
+				return { ...emptySeedPersistedSchedulerTasksResult(), claimLost: 1 };
+			});
+
+			await engine.resolveConflict(receipt.mutationId, 'discard');
+			expect(owedAtPull).toEqual([true]);
+			expect(raises).toBe(3);
+			expect((await orderJson(engine, UUID_A))?.status).toBe('refunded');
+		} finally {
+			spy.mockRestore();
+			await engine.dispose();
+		}
+	});
+
+	it('a discard whose fetch can never be queued is refused and keeps the edit (#4278)', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r2' });
+		conflictPastAutoRecovery(server, 'sha256:server-r2');
+		const { fetch } = routedFetch(server, () => ({ status: 'refunded' }));
+		const engine = engineWith({ fetch });
+		const seed = orderTaskSeeder.seedTargetedOrderSchedulerTask;
+		let raises = 0;
+		const spy = vi.spyOn(orderTaskSeeder, 'seedTargetedOrderSchedulerTask');
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, {
+				wooOrderId: 42,
+				revision: 'sha256:server-r1',
+				status: 'cancelled',
+			});
+			const receipt = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { status: 'cancelled' },
+			});
+			await engine.sync('write-drain');
+			expect(await engine.conflicts()).toHaveLength(1);
+			spy.mockImplementation(async (input) => {
+				if (!input.raisePriority) return seed(input);
+				raises += 1;
+				return { ...emptySeedPersistedSchedulerTasksResult(), claimLost: 1 };
+			});
+
+			await expect(engine.resolveConflict(receipt.mutationId, 'discard')).rejects.toThrow(
+				'The order re-pull could not be queued'
+			);
+			expect(raises).toBe(3);
+			expect(await engine.conflicts()).toHaveLength(1);
+			expect((await orderJson(engine, UUID_A))?.status).toBe('cancelled');
+		} finally {
+			spy.mockRestore();
 			await engine.dispose();
 		}
 	});

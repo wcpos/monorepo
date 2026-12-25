@@ -24,6 +24,14 @@ const mockGuard = jest.fn(() => {
 	return false;
 });
 
+jest.mock('../checkout/payments/stored-value/use-return-stored-value-sales', () => ({
+	useReturnStoredValueSales: () => async () => ({ kind: 'clear', lineIds: [] }),
+	withoutReturnedLines: (payload: unknown) => payload,
+}));
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('../hooks/use-action-context', () => ({
 	useActionContext: () => ({
 		ctx: {
@@ -108,8 +116,8 @@ jest.mock('@wcpos/query', () => ({
 	useQueryRuntime: () => ({ engine: { write: mockDelete } }),
 	useRecordField: (record: unknown, select: (value: unknown) => unknown) => select(record),
 }));
-jest.mock('@wcpos/query/register-session', () => ({
-	getCurrentBoundRegisterId: () => undefined,
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
 }));
 jest.mock('../../hooks/mutations/use-local-mutation', () => ({}));
 jest.mock('../../hooks/use-storage-health', () => ({

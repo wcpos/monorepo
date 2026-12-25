@@ -4,11 +4,10 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	activeAwaitingCustomer,
 	type AwaitingCustomerStamp,
-	derive,
 	fromMinor,
 	type PaymentMethodDescriptor,
 	type PaymentRow,
-	readLedger,
+	readOrderPayments,
 	toMinor,
 } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
@@ -46,8 +45,7 @@ export function useLedgerView(
 	const { methods, byId } = usePaymentMethods();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const splitStore = useSplitStore(order.uuid);
-	const rows = readLedger(payload.meta_data);
-	const derived = derive(payload.total, rows, methods, { dp });
+	const { rows, paidMinor, balanceMinor } = readOrderPayments(payload, { dp, methods });
 	const { format: formatCurrency } = useCurrencyFormat({ currencySymbol: payload.currency_symbol });
 	const format = React.useCallback(
 		(minor: number) => formatCurrency(Number(fromMinor(minor, dp))),
@@ -60,8 +58,8 @@ export function useLedgerView(
 		byId,
 		dp,
 		totalMinor: toMinor(payload.total, dp),
-		paidMinor: toMinor(derived.paid, dp),
-		balanceMinor: toMinor(derived.balance, dp),
+		paidMinor,
+		balanceMinor,
 		// No plan: the bill and the order view show what was paid, never a leg to come.
 		split: splitView({
 			payload,

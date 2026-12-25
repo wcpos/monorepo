@@ -22,6 +22,7 @@ import { FormAmountField } from '../../components/amount-field';
 import { FormErrors } from '../../components/form-errors';
 import { ShippingMethodSelect } from '../../components/shipping-method-select';
 import { useOptionLists } from '../../components/option-lists';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useAddShipping } from '../hooks/use-add-shipping';
 
 /**
@@ -47,6 +48,7 @@ type FormValues = z.infer<typeof formSchema>;
  */
 export function AddShipping() {
 	const t = useT();
+	const { caps } = useUserCapabilities();
 	const { taxStatus } = useOptionLists();
 	const { addShipping } = useAddShipping();
 	const { close: closeDialog } = useDialog();
@@ -69,14 +71,14 @@ export function AddShipping() {
 		async (data: FormValues) => {
 			const { method_title, method_id, amount, tax_status, prices_include_tax } = data;
 
-			await addShipping({
+			const added = await addShipping({
 				method_title: isEmpty(method_title) ? t('common.shipping') : (method_title ?? ''),
 				method_id: isEmpty(method_id) ? 'local_pickup' : (method_id ?? ''),
 				amount: isEmpty(amount) ? '0' : (amount ?? '0'),
 				tax_status,
 				prices_include_tax: prices_include_tax ?? true,
 			});
-			closeDialog();
+			if (added) closeDialog();
 		},
 		[addShipping, closeDialog, t]
 	);
@@ -141,7 +143,11 @@ export function AddShipping() {
 								name="prices_include_tax"
 								render={({ field }) => (
 									<FormItem nativeID="shipping-includes-tax">
-										<FormSwitch testID="shipping-includes-tax-switch" {...field} />
+										<FormSwitch
+											testID="shipping-includes-tax-switch"
+											{...field}
+											disabled={!caps.canEditTaxes}
+										/>
 									</FormItem>
 								)}
 							/>
@@ -153,7 +159,12 @@ export function AddShipping() {
 							name="tax_status"
 							render={({ field }) => (
 								<FormItem nativeID="shipping-tax">
-									<FormSegmentedControl {...field} segments={taxStatus} testID={field.name} />
+									<FormSegmentedControl
+										{...field}
+										segments={taxStatus}
+										testID={field.name}
+										disabled={!caps.canEditTaxes}
+									/>
 								</FormItem>
 							)}
 						/>

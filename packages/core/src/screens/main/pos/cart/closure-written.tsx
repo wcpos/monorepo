@@ -6,7 +6,11 @@ import { Notice } from '@wcpos/components/notice';
 import { Text } from '@wcpos/components/text';
 import { ToneDisc } from '@wcpos/components/tone-disc';
 import { useDocField } from '@wcpos/query';
-import type { ReadonlyClosureDocument } from '@wcpos/query/register-session';
+import {
+	closureHeld,
+	closureIncomplete,
+	type ReadonlyClosureDocument,
+} from '@wcpos/query/register-session';
 
 import { useT } from '../../../../contexts/translations';
 import { formatClosureDate } from '../../../../services/register-session/closure-document';
@@ -35,6 +39,13 @@ export function ClosureWritten({ count, onDone }: { count: ClosureCount; onDone:
 	const [sheetOpen, setSheetOpen] = React.useState(false);
 	const names = useRegisterNames(row.store_id ?? undefined);
 	const printed = !!row.printed_at || printCount > 0;
+	const marked = closureIncomplete(row);
+	const n = row.server_number ?? row.number;
+	const title = marked
+		? closureHeld(row)
+			? t('register.register_closed')
+			: t('register.closure_n_incomplete', { n })
+		: t('register.closure_n_written', { n });
 	return (
 		<>
 			<DialogHeader testID="closure-written" className="flex-row items-center gap-3">
@@ -43,8 +54,8 @@ export function ClosureWritten({ count, onDone }: { count: ClosureCount; onDone:
 					row={row}
 					settled={settled}
 					blind={count.blind}
-					title={t('register.closure_n_written', { n: row.server_number ?? row.number })}
-					leading={<ToneDisc tone="ok" size="sm" />}
+					title={title}
+					leading={<ToneDisc tone={marked ? 'warning' : 'ok'} size="sm" />}
 				/>
 			</DialogHeader>
 			<ScrollView className="min-h-0 flex-1" contentContainerClassName="gap-4 px-4">

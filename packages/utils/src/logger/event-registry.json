@@ -470,7 +470,7 @@
 	{
 		"type": "payment.cancelled",
 		"domain": "CHECKOUT",
-		"label": "Cashier cancelled a card payment",
+		"label": "Cashier cancelled a payment",
 		"introducedIn": "2.0.0"
 	},
 	{
@@ -779,6 +779,13 @@
 		"label": "This device was linked to a register",
 		"description": "This device was linked to a register, so its sales now record where they were taken.",
 		"introducedIn": "2.0.0"
+	},
+	{
+		"type": "register.closure-released",
+		"domain": "REGISTER",
+		"label": "A manager released a closure",
+		"description": "A closure that was waiting for a payment was sent without it. If your store accepts the payment later, it arrives as a correction.",
+		"introducedIn": "2.1.0"
 	},
 	{
 		"type": "register.counting-abandoned",

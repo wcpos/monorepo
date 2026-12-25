@@ -21,16 +21,18 @@ import type {
 	RefundDocumentType,
 	RegisterSessionRow,
 } from '@wcpos/database';
-import { readLedger } from '@wcpos/order-math';
+import { fromMinor, readLedger, toMinor } from '@wcpos/order-math';
 import { mintRemoteId, POS_META_KEYS } from '@wcpos/sync-core';
 import type { RequirementHandle, RxdbSyncEngine } from '@wcpos/sync-engine';
 import { getLogger } from '@wcpos/utils/logger';
 
 import { openSessionSelector } from './session-store';
+import { isoGmt } from './register-document';
 import { observeEngineQuery } from '../engine-query';
 import { declareRequirements } from '../requirement-bridge';
 import { observeFollowedCollection } from '../use-local-collection';
 
+import type { JoinedSession } from './joined';
 import type { RxCollection } from 'rxdb';
 import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 import type { RegisterStoreDatabase } from './store-database';
@@ -214,10 +216,35 @@ export function observeSessionAccounting(
 	return sessionAccounting(engine, current, createSessionAccountingState());
 }
 
+export async function readSessionSales(
+	engine: RxdbSyncEngine,
+	session: { id: string; opened_at_gmt: string }
+): Promise<{ count: number; total: string }> {
+	const { hits } = await firstValueFrom(
+		observeEngineQuery(engine, {
+			collection: 'orders',
+			selector: { date_modified_gmt: { $gte: isoGmt(session.opened_at_gmt) } },
+			limit: Number.MAX_SAFE_INTEGER,
+		})
+	);
+	let count = 0;
+	let total = 0;
+	for (const { record } of hits) {
+		const captured = readLedger(record.payload.meta_data).filter(
+			(row) => row.session_id === session.id && row.status === 'captured'
+		);
+		if (captured.length) count++;
+		for (const row of captured) total += toMinor(row.amount, 4) - toMinor(row.refunded_amount, 4);
+	}
+	return { count, total: fromMinor(total, 4) };
+}
+
 function sessionAccounting(
 	engine: RxdbSyncEngine,
 	current: Observable<RegisterSessionRow | undefined | null>,
-	state: ReturnType<typeof createSessionAccountingState>
+	state: ReturnType<typeof createSessionAccountingState>,
+	trashedOrderIds: number[] = [],
+	joined: readonly JoinedSession[] = []
 ) {
 	const { missingParentKey, pendingParents, accountingChanges, latestAccounting } = state;
 	const stream: Observable<{
@@ -236,21 +263,25 @@ function sessionAccounting(
 					refundRecords: [] as RefundDocumentType[],
 					refundSources: [] as ReadonlyEngineRecord<'refunds'>[],
 				});
+			const sessions = [current, ...joined];
+			const sessionIds = sessions.map(({ id }) => id);
+			const sessionFilter = joined.length ? { $in: sessionIds } : current.id;
+			const opened = sessions.map(({ opened_at_gmt }) => isoGmt(opened_at_gmt)).sort()[0];
 			return observeEngineQuery(engine, {
 				collection: 'orders',
-				selector: { date_modified_gmt: { $gte: current.opened_at_gmt } },
+				selector: { date_modified_gmt: { $gte: opened } },
 				limit: Number.MAX_SAFE_INTEGER,
 			}).pipe(
 				switchMap((recent) => {
 					const ids = recent.hits.flatMap(({ record }) =>
 						readLedger(record.payload.meta_data)
-							.filter((row) => row.session_id === current.id)
+							.filter((row) => sessionIds.includes(row.session_id!))
 							.flatMap((row) => (row.refunds ?? []).map(({ id }) => id))
 					);
 					return observeEngineQuery(engine, {
 						collection: 'refunds',
 						selector: {
-							$or: [{ session_id: current.id }, { id: { $in: ids } }],
+							$or: [{ session_id: sessionFilter }, { id: { $in: ids } }],
 						},
 						limit: Number.MAX_SAFE_INTEGER,
 					}).pipe(
@@ -261,7 +292,8 @@ function sessionAccounting(
 							const parentIds = refundRecords
 								.filter((refund) =>
 									refund.meta_data?.some(
-										({ key, value }) => key === POS_META_KEYS.session && value === current.id
+										({ key, value }) =>
+											key === POS_META_KEYS.session && sessionIds.includes(value as string)
 									)
 								)
 								.map((refund) => refund.parent_id);
@@ -278,7 +310,7 @@ function sessionAccounting(
 								tap((parents) => {
 									const held = new Set(parents.hits.map(({ record }) => record.payload.id));
 									const missing = [...new Set(parentIds)]
-										.filter((id) => !held.has(id))
+										.filter((id) => !held.has(id) && !trashedOrderIds.includes(id))
 										.sort((a, b) => a - b);
 									const key = missing.join(',');
 									missingParentKey.current = key;
@@ -289,6 +321,7 @@ function sessionAccounting(
 										? declareRequirements(engine, [
 												{
 													id: 'register-session:refund-parents',
+													ownTasksOnly: true,
 													kind: 'targeted-records',
 													collection: 'orders',
 													remoteIds: missing.map((id) => mintRemoteId(id, 'refund parent')),
@@ -341,13 +374,24 @@ const REFUND_PARENT_WAIT_MS = 15_000;
  * passed (§ 4.9 invariant 2: a close waits for its accounting). The read is the close's own,
  * so no rebinding of another read can end the wait early.
  */
-export async function settleSessionAccounting(engine: RxdbSyncEngine, session: RegisterSessionRow) {
+export async function settleSessionAccounting(
+	engine: RxdbSyncEngine,
+	session: RegisterSessionRow,
+	trashedOrderIds: number[] = [],
+	joined: readonly JoinedSession[] = []
+) {
 	const state = createSessionAccountingState();
 	const { missingParentKey, pendingParents, accountingChanges, latestAccounting } = state;
 	let subscription: Subscription | undefined;
 	try {
 		await new Promise<void>((resolve, reject) => {
-			subscription = sessionAccounting(engine, of(session), state).subscribe({
+			subscription = sessionAccounting(
+				engine,
+				of(session),
+				state,
+				trashedOrderIds,
+				joined
+			).subscribe({
 				next: () => resolve(),
 				error: reject,
 			});

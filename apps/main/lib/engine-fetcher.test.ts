@@ -1,4 +1,5 @@
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
+import type { SiteTransport } from '@wcpos/utils/request-preamble';
 import { SYNC_PROTOCOL_VERSION } from '@wcpos/utils/sync-protocol';
 
 const mockNetworkInfo = jest.fn();
@@ -40,16 +41,15 @@ function createFetcherHarness(
 		auth?: typeof BASE_AUTH & {
 			refreshAuth?: (context?: { operationId?: string }) => Promise<string | null>;
 			onAuthExhausted?: (token: string | null) => void;
-			useJwtAsParam?: boolean;
 			bareAuthParam?: boolean;
-			useProtocolHeaders?: boolean;
-			useInstanceHeader?: boolean;
+			transport?: SiteTransport;
 		};
 		clockSkew?: { generation: number; evaluated: boolean };
 		scope?: { storeId?: number | string | null };
 		fetch?: typeof globalThis.fetch;
 		useRestRouteParam?: boolean;
 		wpJsonRoot?: string;
+		onPermissionsSignal?: (signal: { kind: 'stamp'; stamp: string } | { kind: 'refused' }) => void;
 	} = {}
 ) {
 	const { createEngineFetcher, fetchWooQueryTotal } = loadEngineFetcher();
@@ -81,11 +81,15 @@ function createFetcherHarness(
 	};
 	const scope = input.scope ?? {};
 	const fetcher = createEngineFetcher({
-		auth: input.auth ?? { ...BASE_AUTH, useRestRouteParam: input.useRestRouteParam ?? false },
+		auth: input.auth ?? {
+			...BASE_AUTH,
+			transport: { use_rest_route_param: input.useRestRouteParam ?? false },
+		},
 		clockSkew: input.clockSkew ?? { generation: 0, evaluated: false },
 		scope,
 		emitTransport,
 		fetch: input.fetch,
+		onPermissionsSignal: input.onPermissionsSignal,
 		wpJsonRoot: input.wpJsonRoot ?? 'https://store.example.test/wp-json/',
 	});
 	return {
@@ -112,6 +116,87 @@ beforeEach(() => {
 });
 
 describe('createEngineFetcher', () => {
+	it('emits a permissions stamp from a successful response header', async () => {
+		const onPermissionsSignal = jest.fn();
+		const fetch = jest.fn().mockResolvedValue(
+			new Response(null, {
+				headers: { 'X-WCPOS-Permissions': '0123456789abcdef' },
+			})
+		);
+		const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+		await fetcher('https://store.example.test/wp-json/wcpos/v2/products');
+		expect(onPermissionsSignal).toHaveBeenCalledTimes(1);
+		expect(onPermissionsSignal).toHaveBeenCalledWith({ kind: 'stamp', stamp: '0123456789abcdef' });
+	});
+
+	it('emits a permissions stamp from a 304 response header', async () => {
+		const onPermissionsSignal = jest.fn();
+		const fetch = jest.fn().mockResolvedValue(
+			new Response(null, {
+				status: 304,
+				headers: { 'X-WCPOS-Permissions': '0123456789abcdef' },
+			})
+		);
+		const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+		await fetcher('https://store.example.test/wp-json/wcpos/v2/changes');
+		expect(onPermissionsSignal).toHaveBeenCalledWith({ kind: 'stamp', stamp: '0123456789abcdef' });
+	});
+
+	it('emits a permissions stamp restored from a header-stripped envelope', async () => {
+		const onPermissionsSignal = jest.fn();
+		const fetch = jest.fn().mockResolvedValue(
+			Response.json({
+				data: [],
+				_wcpos: { v: 1, permissions: '0123456789abcdef' },
+			})
+		);
+		const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+		const response = await fetcher('https://store.example.test/wp-json/wcpos/v2/products');
+		expect(await response?.json()).toEqual([]);
+		expect(onPermissionsSignal).toHaveBeenCalledWith({ kind: 'stamp', stamp: '0123456789abcdef' });
+	});
+
+	it('does not emit a malformed permissions header', async () => {
+		const onPermissionsSignal = jest.fn();
+		const fetch = jest.fn().mockResolvedValue(
+			new Response(null, {
+				headers: { 'X-WCPOS-Permissions': '0123456789ABCDEF' },
+			})
+		);
+		const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+		await fetcher('https://store.example.test/wp-json/wcpos/v2/products');
+		expect(onPermissionsSignal).not.toHaveBeenCalled();
+	});
+
+	it.each(['products', 'push'])('emits refused on every 403 for %s', async (route) => {
+		const onPermissionsSignal = jest.fn();
+		const fetch = jest.fn().mockImplementation(async () => new Response(null, { status: 403 }));
+		const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+		const url = `https://store.example.test/wp-json/wcpos/v2/${route}`;
+		await fetcher(url);
+		await fetcher(url);
+		expect(onPermissionsSignal.mock.calls).toEqual([[{ kind: 'refused' }], [{ kind: 'refused' }]]);
+	});
+
+	it.each([200, 403])(
+		'preserves the %s response when the permissions observer throws',
+		async (status) => {
+			const original = new Response(null, {
+				status,
+				headers: { 'X-WCPOS-Permissions': '0123456789abcdef' },
+			});
+			const fetch = jest.fn().mockResolvedValue(original);
+			const onPermissionsSignal = jest.fn(() => {
+				throw new Error('Observer failed');
+			});
+			const { fetcher } = createFetcherHarness({ fetch, onPermissionsSignal });
+			await expect(fetcher('https://store.example.test/wp-json/wcpos/v2/products')).resolves.toBe(
+				original
+			);
+			expect(onPermissionsSignal).toHaveBeenCalledTimes(1);
+		}
+	);
+
 	it('logs one coded warning when six consecutive responses are rate-limited', async () => {
 		const fetch = jest.fn().mockResolvedValue(new Response(null, { status: 200 }));
 		const { fetcher, networkWarn } = createFetcherHarness({ fetch });
@@ -877,7 +962,7 @@ describe('createEngineFetcher', () => {
 		const fetch = jest.fn().mockResolvedValue(new Response(null, { status: 200 }));
 		const { fetcher, networkInfo, appMetricsObserver } = createFetcherHarness({
 			fetch,
-			auth: { ...BASE_AUTH, useJwtAsParam: true },
+			auth: { ...BASE_AUTH, transport: { use_jwt_as_param: true } },
 		});
 
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/push/orders?cursor=secret', {
@@ -1825,7 +1910,7 @@ it.each([true, false, undefined])(
 		try {
 			const fetch = jest.fn(async () => new Response('{}'));
 			const { fetcher } = createFetcherHarness({
-				auth: { ...BASE_AUTH, useInstanceHeader: flag },
+				auth: { ...BASE_AUTH, transport: { use_instance_header: flag } },
 				fetch,
 			});
 			await fetcher('https://store.example.test/wp-json/wcpos/v2/changes/tick', {

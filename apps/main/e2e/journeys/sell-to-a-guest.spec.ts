@@ -108,6 +108,9 @@ async function openQuantityKeypad(page: Page) {
 }
 
 test.describe('J2 Sell to a guest', () => {
+	// No single press may wait out the whole test: a stuck one fails here, with its name.
+	test.use({ actionTimeout: 60_000 });
+
 	test('a cashier sells to a guest for cash', async ({
 		posPage,
 		request,
@@ -132,7 +135,8 @@ test.describe('J2 Sell to a guest', () => {
 				authorization,
 				sale.orderId,
 				(order) => ledgerRows(order).length === 1,
-				'the server must record exactly one payment leg'
+				'the server must record exactly one payment leg',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			const [row] = ledgerRows(server);
@@ -268,7 +272,8 @@ test.describe('J2 Sell to a guest', () => {
 			authorization,
 			sale.orderId,
 			(order) => ledgerRows(order).length === 2,
-			'the server must record two payment legs'
+			'the server must record two payment legs',
+			storeAuthorization
 		);
 		expectOrderPaid(server);
 		const legs = ledgerRows(server).reduce((sum, row) => sum + Number(row.amount), 0);
@@ -423,6 +428,8 @@ test.describe('J2 Sell to a guest', () => {
 		const ctx = journeyContext({ posPage, request, storeAuthorization, trackOrder }, testInfo);
 		const { page } = ctx;
 		const started = await startGuestSale(ctx);
+		// "Register open" may still be up: wait it out, so every toast counted below is an add's.
+		await expect(page.getByTestId('success-toast')).toHaveCount(0, { timeout: 15_000 });
 
 		// With writer credentials step 2 adds the run-private probe, and the burst taps its control.
 		// Without them the burst taps the shared-SKU tile from its first add. One product either way,

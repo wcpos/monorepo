@@ -4,6 +4,7 @@ import {
 	BackHandler,
 	findNodeHandle,
 	type GestureResponderEvent,
+	type LayoutChangeEvent,
 	Platform,
 	ScrollView,
 	type StyleProp,
@@ -35,6 +36,13 @@ import { useSpacingUnit } from '../use-spacing-unit';
 import { KeyboardAvoidingView, useKeyboardState } from '../../keyboard-controller';
 import { TextClassContext } from '../../text/context';
 import { useIsPhone } from '../device';
+import {
+	capNativePanel,
+	getNativeListFrame,
+	getPhoneSheetMaxHeight,
+	NATIVE_LIST_MAX_HEIGHT,
+	usePhoneSheetMetrics,
+} from '../native-popover-sizing';
 import {
 	EASE,
 	EASE_EXIT,
@@ -147,6 +155,17 @@ export function useOverlay(): OverlayContextValue {
 export function useOverlayPresentation(): OverlayPresentation | undefined {
 	return React.useContext(OverlayContext)?.presentation;
 }
+/**
+ * Inside the overlay, a searched list's native frame (`AnchoredOverlay`'s `searched`): an explicit
+ * height for its rows, room for one (an empty state's) when there are none, capped by the sheet's
+ * metrics on a sheet and by the anchored panel elsewhere. Undefined on web, where the list sizes by flex.
+ */
+export function useOverlayListFrame(rowCount: number, estimatedRowSize: number) {
+	const presentation = useOverlayPresentation();
+	const { listMaxHeight } = usePhoneSheetMetrics();
+	const maxHeight = presentation === 'bottom' ? listMaxHeight : NATIVE_LIST_MAX_HEIGHT;
+	return getNativeListFrame(rowCount, estimatedRowSize, maxHeight);
+}
 type PanelInset = Partial<
 	Record<'paddingTop' | 'paddingBottom' | 'paddingLeft' | 'paddingRight', number>
 >;
@@ -180,6 +199,14 @@ export function useSheetInset(
 	return { ...ends, paddingLeft: insets.left, paddingRight: insets.right };
 }
 /**
+ * Every sheet's height cap, 92% of the screen (c3b4cabca): on web the Radix wrapper's and the
+ * panel's, natively the keyboard wrapper's. A searched list's sheet stops lower (`searched`).
+ */
+const SHEET_CAP = {
+	box: 'max-h-[92%]',
+	radixWrapper: '[&>[role=dialog]:not([data-sheet])]:max-h-[92%]',
+} as const;
+/**
  * Web: Radix mounts an auto-sized `role="dialog"` wrapper between the scrim and the panel.
  * The panel's `h-full` / `max-h-full` must resolve against the scrim, which the wrapper
  * used to be flattened out of (`display: contents`). But a `display: contents` wrapper
@@ -205,7 +232,7 @@ export const SCRIM_WRAPPER: Record<OverlayPresentation, string> = {
 	left: `[&>[role=dialog]:not([data-sheet])]:flex [&>[role=dialog]:not([data-sheet])]:max-h-full [&>[role=dialog]:not([data-sheet])]:max-w-full ${WRAPPER_FILLS_WITH_PANEL}`,
 	right: `[&>[role=dialog]:not([data-sheet])]:flex [&>[role=dialog]:not([data-sheet])]:max-h-full [&>[role=dialog]:not([data-sheet])]:max-w-full ${WRAPPER_FILLS_WITH_PANEL}`,
 	page: `[&>[role=dialog]:not([data-sheet])]:flex [&>[role=dialog]:not([data-sheet])]:max-h-full [&>[role=dialog]:not([data-sheet])]:max-w-full [&>[role=dialog]:not([data-sheet])]:w-full ${WRAPPER_FILLS_WITH_PANEL}`,
-	bottom: `[&>[role=dialog]:not([data-sheet])]:flex [&>[role=dialog]:not([data-sheet])]:max-h-[92%] [&>[role=dialog]:not([data-sheet])]:max-w-full ${WRAPPER_FILLS_WITH_PANEL}`,
+	bottom: `[&>[role=dialog]:not([data-sheet])]:flex ${SHEET_CAP.radixWrapper} [&>[role=dialog]:not([data-sheet])]:max-w-full ${WRAPPER_FILLS_WITH_PANEL}`,
 };
 const SHEET_MARK = { dataSet: { sheet: '' } } as object;
 /** Web: marks a scrim or panel whose Radix wrapper must wait for its exit (`overlay-hold` in global.css). */
@@ -221,7 +248,7 @@ export const OVERLAY_PANEL = {
 	// (`max-w-80` on the variations popover left a 280 dp sheet, Pixel 2026-10-06).
 	// Native caps the sheet on the shell's wrappers (a percentage on the panel resolved against
 	// its own content); web has no such wrapper for a `[data-sheet]`, so the panel keeps the cap.
-	bottom: `bg-card border-border w-full max-w-full ${isWeb ? 'max-h-[92%]' : 'max-h-full'} rounded-t-2xl border-t p-2`,
+	bottom: `bg-card border-border w-full max-w-full ${isWeb ? SHEET_CAP.box : 'max-h-full'} rounded-t-2xl border-t p-2`,
 };
 export const OVERLAY_MOTION: Record<
 	OverlayPresentation,
@@ -691,7 +718,9 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 					'max-w-full',
 					fullHeight && 'h-full',
 					fill && 'h-full w-full',
-					presentation === 'bottom' ? 'max-h-[92%] w-full' : 'max-h-full'
+					// A w-full phone page needs window-wide wrappers or it sizes to content (Android emulator, 2026-12-13: 393 of 1080 px).
+					presentation === 'page' && 'w-full',
+					presentation === 'bottom' ? cn(SHEET_CAP.box, 'w-full') : 'max-h-full'
 				)}
 			>
 				{/* No `entering` here (#3678): Reanimated's Android layout-animation fade could strand
@@ -706,6 +735,7 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 						'max-h-full max-w-full',
 						fullHeight && 'h-full',
 						fill && 'h-full w-full',
+						presentation === 'page' && 'w-full',
 						presentation === 'bottom' && 'w-full'
 					)}
 				>
@@ -761,7 +791,38 @@ export type AnchoredOverlayProps = {
 	 * unset, the panel's own size. The sheet is `w-full` either way. A caller's style comes after it.
 	 */
 	fit?: TriggerFit;
+	/**
+	 * A searched, virtualised list, whose rows size through `useOverlayListFrame`: the sheet stops at
+	 * 70% of the window so a tall phone keeps the screen above it (#1960), before a caller's
+	 * `sheetStyle`; the native anchored panel at 300 pt, after a caller's `content.style`.
+	 */
+	searched?: boolean;
 };
+type Held = { open: boolean; height: number };
+/**
+ * A searched anchored panel's height while it is open: never under the tallest it has been
+ * (owner, 2026-12-16: the panel never jumps mid-search). It used to shrink with its list as the
+ * cashier typed and the primitive re-placed the smaller box: on web Radix flipped a panel that had
+ * opened above its field back below once the short list fitted there, natively the collision
+ * clamp slid it down; the search field moved under the typing either way. Held, a short list
+ * leaves room under its rows. Growth past the room on its side (a longer list, a smaller window)
+ * is still the primitive's to re-place. It closes at that size and opens again at its own.
+ */
+function useHeldHeight(open: boolean, active: boolean, onLayout?: unknown) {
+	const [held, setHeld] = React.useState<Held>({ open, height: 0 });
+	if (held.open !== open) setHeld({ open, height: open ? 0 : held.height });
+	const callerLayout = onLayout as ((event: LayoutChangeEvent) => void) | undefined;
+	const onPanelLayout = React.useCallback(
+		(event: LayoutChangeEvent) => {
+			const { height } = event.nativeEvent.layout;
+			setHeld((now) => (now.open && height > now.height ? { ...now, height } : now));
+			callerLayout?.(event);
+		},
+		[callerLayout]
+	);
+	if (!active) return { onLayout: callerLayout, style: undefined };
+	return { onLayout: onPanelLayout, style: held.height ? { minHeight: held.height } : undefined };
+}
 /**
  * Every menu, select and popover on a trigger: on a phone the bottom sheet, else the primitive's
  * positioned panel (the standards' rule, decided once), with both panels' skin, motion and dismiss.
@@ -776,10 +837,18 @@ export function AnchoredOverlay({
 	list,
 	outsidePress,
 	fit,
+	searched,
 }: AnchoredOverlayProps) {
 	const { className, testID, inline, portalHost, children, insets, ...position } = content;
 	const fitted = useTriggerFit(fit);
+	const { height: windowHeight } = useWindowDimensions();
+	const style = position.style as StyleProp<ViewStyle>;
 	const phone = useIsPhone();
+	const held = useHeldHeight(open, Boolean(searched) && !phone, position.onLayout);
+	const own = searched ? capNativePanel(style) : style;
+	// The held height last: it is a measured height, so never under a caller's own minHeight.
+	const sized = [fitted.style, own, held.style].filter(Boolean);
+	const panelStyle = sized.length > 1 ? sized : sized[0];
 	const { height: stripHeight } = useTitleBarStrip();
 	// The primitives' name for Radix's collisionPadding: a menu never slides over the title bar,
 	// whatever else its caller keeps it clear of.
@@ -801,7 +870,15 @@ export function AnchoredOverlay({
 		>
 			<TextClassContext.Provider value="text-foreground">
 				{phone ? (
-					<OverlaySheetPanel testID={testID} className={className} style={sheetStyle}>
+					<OverlaySheetPanel
+						testID={testID}
+						className={className}
+						style={
+							searched
+								? [{ maxHeight: getPhoneSheetMaxHeight(windowHeight) }, sheetStyle]
+								: sheetStyle
+						}
+					>
 						{list ? (
 							<ScrollView>
 								<View role={list} className="gap-2">
@@ -816,9 +893,8 @@ export function AnchoredOverlay({
 					<anchor.Content
 						{...(collision ? { insets: collision } : null)}
 						{...position}
-						{...(fitted.style && {
-							style: position.style ? [fitted.style, position.style] : fitted.style,
-						})}
+						onLayout={held.onLayout}
+						{...(panelStyle ? { style: panelStyle } : null)}
 						testID={testID}
 						className={cn(
 							OVERLAY_PANEL.anchored,

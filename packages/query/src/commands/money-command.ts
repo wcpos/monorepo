@@ -17,15 +17,18 @@ import {
 	type CommandPhase,
 	deferEntry,
 	dropLeftovers,
+	dropRefused,
 	dropUnsent,
 	isDeferred,
 	markSent,
 	type MoneyCommandEntry,
 	type MoneyCommandKind,
 	type OrderApproval,
+	owesAnswer,
 	phaseOf,
 	readMoneyJournal,
 	readOrderCommands,
+	refuseEntry,
 	releaseClaim,
 	retireChain,
 	retireRoute,
@@ -117,6 +120,11 @@ export function refusedCommand(
 	const entry = error instanceof Error ? refusedEntries.get(error) : undefined;
 	return entry ? { kind: entry.kind, target: entry.target, body: entry.body } : null;
 }
+/** The answers a Try again re-sent and settled before the re-send that threw. */
+const answersBefore = new WeakMap<object, ResentCommand[]>();
+export function answeredBefore(error: unknown): ResentCommand[] {
+	return (error instanceof Error && answersBefore.get(error)) || [];
+}
 
 /** The cashier's approval is re-checked for the commands that move money on a total. */
 const APPROVED_KINDS = new Set<MoneyCommandKind>(['intent', 'submit', 'close']);
@@ -169,8 +177,9 @@ export async function answerAdopted(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string
 ): Promise<boolean> {
+	const { entries } = await readOrderCommands(storeDB, orderUuid);
 	return (
-		(await readOrderCommands(storeDB, orderUuid)).entries.length === 0 &&
+		entries.every((entry) => phaseOf(entry) === 'refused') &&
 		(await residentHoldsAnswer(runtime, storeDB, orderUuid))
 	);
 }
@@ -394,7 +403,8 @@ export async function sendMoneyCommand(
 				const payment = failure?.data?.payment as PaymentRow | undefined;
 				if (payment)
 					await mirrorMoneyAnswer(runtime, entry.orderUuid, { payment, sentRevision: revision });
-				await settleCommand(storeDB, entry.orderUuid, entry.id, undefined, claimant);
+				if (isDeferred(entry)) await refuseEntry(storeDB, entry.orderUuid, entry.id, claimant);
+				else await settleCommand(storeDB, entry.orderUuid, entry.id, undefined, claimant);
 				if (vetoed && APPROVED_KINDS.has(entry.kind))
 					throw new MoneyCommandError(
 						'order_changed',
@@ -422,6 +432,7 @@ export async function settleMoneyCommand(
 	// An order the store has not created has no revision and no chain: nothing to settle.
 	if (!order.payload.id) return;
 	const read = await readopt(runtime, storeDB, orderUuid, order.payload.id);
+	if (read.adopted) await dropRefused(storeDB, orderUuid);
 	if (read.known && read.chain && read.adopted && holdsAuthority(read.order, read.chain))
 		await settleCommand(
 			storeDB,
@@ -516,41 +527,56 @@ export async function resendOpenCommands(
 	// A crash leftover put nothing on the server. One a live poster holds is its pre-flight's,
 	// and stays (CodeRabbit 4332935302 on #2798).
 	await dropLeftovers(storeDB, orderUuid, scope, entries);
-	for (const entry of entries) {
-		if (phaseOf(entry) === 'unsent') continue;
-		const sent = await poster(entry.path, entry.body).catch(async (error: Error) => {
-			if (error.message === 'money_command_unclaimed') return null;
-			if (error instanceof Error) refusedEntries.set(error, entry);
-			// A definitive refusal settled its entry and says the resident's money is stale: the
-			// poster's settle runs the corrective refresh before the refusal propagates (Codex
-			// 4342609024 on #2831). The refusal is what the caller acts on, so a refresh that fails
-			// leaves the resident to the next adoption instead of replacing it.
-			await poster.settle().catch(() => undefined);
-			throw error;
-		});
-		// Settled since the snapshot by its own sender: nothing to replay (adversarial 2 on #2798).
-		if (!sent) continue;
-		const { data } = sent as { data: Record<string, unknown> };
-		// A replayed submit or cancel cannot carry the awaiting-customer stamp its first answer wrote
-		// or cleared (the stamp needs the press's destination and cashier); only the store's document
-		// does (Codex 4333124084 on #2798). So it settles only once the refresh run after the answer
-		// has adopted that document: a pull adopted while the re-send was in flight, or in the
-		// answer's own millisecond, does not count. A resident with a gateway's `pending` status and
-		// no stamp would read as a settled sale.
-		if (
-			(entry.kind === 'submit' || entry.kind === 'cancel') &&
-			!(await refreshAdopts(runtime, storeDB, orderUuid))
-		) {
-			await poster.abandon();
-			throw new Error('money_command_unconfirmed');
+	if (entries.some((entry) => phaseOf(entry) === 'refused')) {
+		try {
+			if (await findEngineResident(runtime, 'orders', orderUuid))
+				await settleMoneyCommand(runtime, storeDB, orderUuid);
+			else await dropRefused(storeDB, orderUuid);
+		} catch {
+			// Keep the mark for the next recovery and re-send the other commands.
 		}
-		// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
-		// the summary is mirrored and the refresh brings the pair together (#3647).
-		await poster.mirror({
-			payment: entry.kind === 'correct' ? undefined : (data.payment as PaymentRow | undefined),
-			order: data.order as OrderPaymentSummary | undefined,
-		});
-		answers.push({ kind: entry.kind, data });
+	}
+	try {
+		for (const entry of entries) {
+			if (!owesAnswer(entry)) continue;
+			const sent = await poster(entry.path, entry.body).catch(async (error: Error) => {
+				if (error.message === 'money_command_unclaimed') return null;
+				if (error instanceof Error) refusedEntries.set(error, entry);
+				// A definitive refusal settled its entry and says the resident's money is stale: the
+				// poster's settle runs the corrective refresh before the refusal propagates (Codex
+				// 4342609024 on #2831). The refusal is what the caller acts on, so a refresh that fails
+				// leaves the resident to the next adoption instead of replacing it.
+				await poster.settle().catch(() => undefined);
+				throw error;
+			});
+			// Settled since the snapshot by its own sender: nothing to replay (adversarial 2 on #2798).
+			if (!sent) continue;
+			const { data } = sent as { data: Record<string, unknown> };
+			// A replayed submit or cancel cannot carry the awaiting-customer stamp its first answer wrote
+			// or cleared (the stamp needs the press's destination and cashier); only the store's document
+			// does (Codex 4333124084 on #2798). So it settles only once the refresh run after the answer
+			// has adopted that document: a pull adopted while the re-send was in flight, or in the
+			// answer's own millisecond, does not count. A resident with a gateway's `pending` status and
+			// no stamp would read as a settled sale.
+			if (
+				(entry.kind === 'submit' || entry.kind === 'cancel') &&
+				!(await refreshAdopts(runtime, storeDB, orderUuid))
+			) {
+				await poster.abandon();
+				throw new Error('money_command_unconfirmed');
+			}
+			// A correct's answer carries R+ without its R-: mirrored alone it reads as paid twice, so only
+			// the summary is mirrored and the refresh brings the pair together (#3647).
+			await poster.mirror({
+				payment: entry.kind === 'correct' ? undefined : (data.payment as PaymentRow | undefined),
+				order: data.order as OrderPaymentSummary | undefined,
+			});
+			answers.push({ kind: entry.kind, data });
+		}
+	} catch (error) {
+		// The answers before it are settled: no later Try again re-sends them, so they ride the error.
+		if (error instanceof Error) answersBefore.set(error, answers);
+		throw error;
 	}
 	return answers;
 }
@@ -591,10 +617,8 @@ export async function recoverMoneyCommands(
 			continue;
 		}
 		try {
-			recovered.push({
-				orderUuid,
-				answers: await resendOpenCommands(runtime, storeDB, orderUuid, deps),
-			});
+			const answers = await resendOpenCommands(runtime, storeDB, orderUuid, deps);
+			if (sent.some(owesAnswer)) recovered.push({ orderUuid, answers });
 		} catch (error) {
 			// Not definitive, or refused: the poster kept or settled the entry accordingly. A
 			// refusal that settled a command is reported, never swallowed: an offline record refused
@@ -602,7 +626,11 @@ export async function recoverMoneyCommands(
 			// no refusal of the command. One left journaled is retried by the session's schedule.
 			const journaled = (await readOrderCommands(storeDB, orderUuid)).entries;
 			const failure = moneyRefusalOf(error);
-			const settled = sent.filter(({ id }) => !journaled.some((entry) => entry.id === id));
+			const settled = sent.filter(
+				(entry) =>
+					owesAnswer(entry) &&
+					!journaled.some((now) => now.id === entry.id && phaseOf(now) !== 'refused')
+			);
 			// A refusal that stored nothing carries no row: the till's own record is the money taken.
 			const refusedEntry = error instanceof Error ? refusedEntries.get(error) : undefined;
 			const recorded = refusedEntry?.kind === 'record' ? refusedEntry.body.payment : undefined;
@@ -614,7 +642,10 @@ export async function recoverMoneyCommands(
 							summary: (failure.data?.order as OrderPaymentSummary | undefined) ?? null,
 						}
 					: undefined;
-			if (refused) recovered.push({ orderUuid, answers: [], refused });
+			// The re-sends answered before the throw are settled and never re-sent: their answers stay.
+			const answers = answeredBefore(error);
+			if (refused || answers.length > 0)
+				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
@@ -757,10 +788,7 @@ export function moneyCommandPoster(input: {
 			target: route.target,
 			id: rowId ?? mintUuid(),
 			body: provenance ? { ...frozen, provenance } : frozen,
-			approval: await freezeApproval(
-				entries.filter((entry) => phaseOf(entry) !== 'unsent'),
-				route.target
-			),
+			approval: await freezeApproval(entries.filter(owesAnswer), route.target),
 			sentAt: null,
 			sentRevision: null,
 			scope,
@@ -854,4 +882,24 @@ export function moneyCommandPoster(input: {
 			for (const { id } of open) await release(id);
 		},
 	});
+}
+
+/** The current revision for a stored-value confirm, after pushing edits and re-adopting the order. */
+export async function storedValueRevision(
+	runtime: QueryRuntime,
+	storeDB: StoreLocalDatabase,
+	orderUuid: string,
+	orderId: number
+) {
+	const { resident, order: current } = await readOrder(runtime, orderUuid);
+	let order = current;
+	if (order.local?.dirty || order.local?.pendingMutationIds?.length) {
+		await pushRecord(runtime, resident as never);
+		({ order } = await readOrder(runtime, orderUuid));
+	}
+	const { chain } = await readOrderCommands(storeDB, orderUuid);
+	if (!holdsAuthority(order, chain))
+		({ order } = await readopt(runtime, storeDB, orderUuid, orderId));
+	const { revision } = residentRevision(order);
+	return revision ? { revision, total: String(order.payload.total) } : null;
 }

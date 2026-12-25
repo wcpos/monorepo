@@ -14,10 +14,12 @@ import { AppInfo } from '@wcpos/utils/app-info';
 import type { TaxId } from '@wcpos/database';
 import type { RegisterDocument } from '@wcpos/query/register-session';
 
+import { orderStoredValue } from '../../pos/checkout/payments/stored-value/order-stored-value';
 import {
 	decimalSeparatorFormatter,
 	quickDiscountLabel,
 	readQuickDiscountIntent,
+	readRefusedCouponCode,
 } from '../../pos/hooks/quick-discount';
 
 interface ReceiptOrder {
@@ -138,9 +140,14 @@ interface ReceiptTotals {
 
 interface ReceiptAdjustment {
 	label: string;
+	stored_value?: true;
+	balance_after?: string;
 	total: string;
 	total_incl: string;
 	total_excl: string;
+	/** Discount rows only: set together on a store-named row, which every template prints alone. */
+	code?: string;
+	cashier_label?: string;
 }
 
 interface ReceiptPayment {
@@ -623,6 +630,8 @@ function capitalizeStatus(status: string): string {
 }
 
 export interface BuildReceiptDataOptions {
+	/** This till's own quote figures for its stored-value lines, keyed by line_id (#4035 row e). A line missing here prints no balance. */
+	storedValueBalances?: Readonly<Record<string, string>>;
 	register?: Pick<RegisterDocument, 'id' | 'name'> | null;
 	pluginVersion?: string;
 	printCount?: number;
@@ -760,10 +769,10 @@ export function buildReceiptData(
 		(sum, line) => sum + toNum(line.discounts_incl),
 		0
 	);
-	const discountTotalExcl =
+	let discountTotalExcl =
 		order.discount_total != null ? toNum(order.discount_total) : lineDiscountTotalExcl;
 	const discountTax = toNum(order.discount_tax);
-	const discountTotalIncl =
+	let discountTotalIncl =
 		order.discount_total != null ? discountTotalExcl + discountTax : lineDiscountTotalIncl;
 	const saleSavingsTotals: Record<TaxBasis, number | null> = { incl: 0, excl: 0 };
 	const additionalSavings: Record<TaxBasis, number> = { incl: 0, excl: 0 };
@@ -817,21 +826,59 @@ export function buildReceiptData(
 	const mappedDiscounts: ReceiptAdjustment[] = (order.coupon_lines || []).map(
 		(line: Record<string, any>) => {
 			const intent = readQuickDiscountIntent(line);
-			return mapAdjustment(
-				intent
-					? quickDiscountLabel(
-							intent,
-							getI18n().t,
-							decimalSeparatorFormatter(store.price_decimal_sep)
-						)
-					: String(line.code || ''),
+			const refusedCode = readRefusedCouponCode(line);
+			// Ruled 2026-12-23: a discount naming the refused code ("Discount (SAVE10)"), never that coupon's row.
+			const refused =
+				refusedCode && getI18n().t('pos_cart.discount_refused_coupon', { code: refusedCode });
+			const row = mapAdjustment(
+				refused ??
+					(intent
+						? quickDiscountLabel(
+								intent,
+								getI18n().t,
+								decimalSeparatorFormatter(store.price_decimal_sep)
+							)
+						: String(line.code || '')),
 				toNum(line.discount),
 				toNum(line.discount_tax),
 				displayTax,
 				dp
 			);
+			// The store's row for it (woocommerce-pos Receipt_Data_Builder): printed alone by every template.
+			return refused ? { ...row, code: String(line.code || ''), cashier_label: refused } : row;
 		}
 	);
+
+	for (const entry of orderStoredValue(order)) {
+		let row: ReceiptAdjustment;
+		if (entry.order_shape === 'coupon_line') {
+			const couponLines: Record<string, any>[] = order.coupon_lines || [];
+			let index = couponLines.findIndex(
+				(line) => line.id != null && String(line.id) === entry.line_id
+			);
+			if (index < 0) {
+				index = couponLines.findIndex(
+					(line) => line.code?.toLowerCase() === entry.code.toLowerCase()
+				);
+			}
+			if (index < 0) continue;
+			row = mappedDiscounts[index]!;
+			row.label = entry.display;
+			if (totalSaved.incl !== null)
+				totalSaved.incl = Math.max(0, totalSaved.incl - Number(row.total_incl));
+			if (totalSaved.excl !== null)
+				totalSaved.excl = Math.max(0, totalSaved.excl - Number(row.total_excl));
+		} else {
+			const amount = toNum(entry.amount).toFixed(dp);
+			row = { label: entry.display, total: amount, total_incl: amount, total_excl: amount };
+			mappedDiscounts.push(row);
+			discountTotalIncl += Number(amount);
+			discountTotalExcl += Number(amount);
+		}
+		row.stored_value = true;
+		const balance = options.storedValueBalances?.[entry.line_id];
+		if (typeof balance === 'string') row.balance_after = balance;
+	}
 
 	const taxSummary = buildTaxSummary(order);
 

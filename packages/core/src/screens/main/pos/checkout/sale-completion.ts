@@ -4,9 +4,11 @@ import {
 	activeAwaitingCustomer,
 	type AwaitingCustomerStamp,
 	isCompletingStatus,
+	isLivePaymentStatus,
 	type MetaDataEntry,
 	type OrderPaymentSummary,
 	type PaymentRow,
+	readGatewayAttempts,
 	readLedger,
 	takenLegs,
 	toMinor,
@@ -91,6 +93,32 @@ export async function recordSaleAttempt(
 		});
 }
 
+function mayHoldMoney(row: PaymentRow): boolean {
+	return (
+		isLivePaymentStatus(row.status) ||
+		row.failure_reason === 'released' ||
+		row.failure_reason === 'reader_session_lost'
+	);
+}
+
+/** An order that holds or may hold money keeps the session its first press stamped. */
+export function manualPressMeta(
+	latest: OrderPayload,
+	press: { sessionId: string | null; owesAnswer: boolean; extraMeta?: MetaDataEntry[] }
+): MetaDataEntry[] | undefined {
+	if (
+		!press.sessionId ||
+		press.owesAnswer ||
+		isCompletingStatus(latest.status ?? '') ||
+		readLedger(latest.meta_data).some(mayHoldMoney) ||
+		readGatewayAttempts(latest.meta_data).unanswered !== null
+	)
+		return press.extraMeta;
+	return withMetaReplaced(press.extraMeta, [
+		{ key: POS_META_KEYS.session, value: press.sessionId },
+	]);
+}
+
 /** Online provenance must reach the store BEFORE payment; offline only the split plan is saved. */
 export async function persistSaleProvenance(
 	ctx: SaleContext,
@@ -103,13 +131,18 @@ export async function persistSaleProvenance(
 	}
 ): Promise<void> {
 	const latest = input.order.getLatest().payload;
-	// Tender legs already took money in their first session; only unpaid gateways can move.
+	// Unpaid pay-page sales can move sessions. A new tender gateway press can also move
+	// the sale if no leg may hold money and no attempt is unanswered.
 	if (
 		input.online &&
-		(input.source === 'gateway-contract' || input.source === 'gateway-snapshot') &&
+		(input.source === 'gateway-contract' ||
+			input.source === 'gateway-snapshot' ||
+			(input.source === 'gateway' && readGatewayAttempts(latest.meta_data).unanswered === null)) &&
 		input.sessionId &&
 		!isCompletingStatus(latest.status ?? '') &&
-		!readLedger(latest.meta_data).some((row) => row.status === 'captured')
+		!readLedger(latest.meta_data).some(
+			input.source === 'gateway' ? mayHoldMoney : ({ status }) => status === 'captured'
+		)
 	) {
 		// The counter is the order's identity for the day; the session is where the money will land.
 		input = {
@@ -201,11 +234,8 @@ export type SaleOutcome =
 	  };
 
 /**
- * Statuses that never settle a sale whatever the merchant stored: the parked POS statuses
- * are open carts, `failed`/`cancelled` are a payment that did not happen, and `refunded`/
- * `trash` are a sale that is undone or gone. The settings picker offers every registered
- * status, so a stored `failed` is reachable through the UI; honouring it would report a
- * failed payment as a finished sale.
+ * Statuses that never settle a sale whatever the merchant stored: open carts, a payment that did
+ * not happen, a sale undone or gone, and a `checkout-draft` that is no order yet.
  */
 const NEVER_SETTLED_STATUSES = [
 	'pos-open',
@@ -213,6 +243,7 @@ const NEVER_SETTLED_STATUSES = [
 	'failed',
 	'cancelled',
 	'refunded',
+	'checkout-draft',
 	'trash',
 ];
 

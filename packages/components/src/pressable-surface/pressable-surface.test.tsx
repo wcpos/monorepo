@@ -94,6 +94,7 @@ it.each([
 	['rail', 'active:bg-rail-accent', 'web:hover:bg-rail-accent'],
 	['card', 'active:bg-card', 'web:hover:bg-card'],
 	['destructive', 'active:bg-destructive/10', 'web:hover:bg-destructive/10'],
+	['bad', 'active:bg-bad/20', 'web:hover:bg-bad/20'],
 ] as const)('washes %s on press, and on hover for a fine pointer only', (wash, active, hover) => {
 	const fine = surface({ wash, onPress: press });
 	expect(classes(fine.el)).toEqual(expect.arrayContaining([active, hover]));

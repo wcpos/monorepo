@@ -1,14 +1,19 @@
 import { combineLatest, defer, map, shareReplay } from 'rxjs';
 
 import type { UserDatabase } from '@wcpos/database';
-import { readLedger } from '@wcpos/order-math';
+import { readCompletions, readLedger } from '@wcpos/order-math';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 
 import { afterBaseline, baselineContains, outsideBaseline } from './baseline';
 import {
+	closureHeld,
+	closureIncomplete,
+	closureReleased,
 	currentSession,
 	isSessionOrder,
+	isSessionSale,
 	refusedCashOf,
+	saleCount,
 	SESSION_SET_ASIDE,
 	sessionUnreachable,
 	unaccepted,
@@ -32,6 +37,7 @@ type Movements = NonNullable<ObservedValueOf<ReturnType<typeof observeCashMoveme
 type Closures = NonNullable<ObservedValueOf<ReturnType<typeof observeRegisterClosures>>>;
 
 type StoreDB = NonNullable<RegisterStoreDatabase> & { name?: string };
+
 export type DrawerContext = {
 	storeDB: StoreDB;
 	userDB: UserDatabase;
@@ -77,7 +83,9 @@ function deriveDrawer(
 	// The closure row's refused cash, by SESSION: what the count asks the cashier to acknowledge.
 	const refusedCash = refusedCashOf(movements);
 	const records = accounting.orders.hits.map(({ record }) => record);
-	const orders = session ? records.filter((record) => isSessionOrder(record, session.id)) : [];
+	const orders = session ? records.filter((record) => isSessionSale(record, session.id)) : [];
+	const sales = (list: typeof orders) =>
+		list.reduce((sum, { payload }) => sum + (session ? saleCount(payload, session.id) : 0), 0);
 	const drawerInput = session
 		? {
 				session,
@@ -114,6 +122,10 @@ function deriveDrawer(
 	const live = bucket?.live;
 	const lastClosure =
 		[...closures].sort((a, b) => b.closed_at.localeCompare(a.closed_at))[0] ?? null;
+	const pending =
+		lastClosure?.sync_status === 'pending'
+			? closures.filter((row) => row.sync_status === 'pending' && row.number <= lastClosure.number)
+			: [];
 	// A stale server listing's marker for this device's own close is not another till (F46).
 	// A closed row with that id proves nothing by itself: refresh adopts every server row,
 	// whichever till closed it. The real invariant is that closures are only ever written
@@ -144,10 +156,18 @@ function deriveDrawer(
 		salesCount:
 			session?.server_sales_count != null && session.server_expected_at != null
 				? session.server_sales_count +
-					orders.filter((record) =>
-						outsideBaseline(record, session.server_expected_at, serverOrderIds)
-					).length
-				: orders.length,
+					sales(
+						orders.filter((record) => {
+							if (!outsideBaseline(record, session.server_expected_at, serverOrderIds))
+								return false;
+							if (isSessionOrder(record, session.id)) return true;
+							// Older plugins count a sale paid elsewhere without listing it.
+							const history = readCompletions(record.payload.meta_data);
+							const at = history[history.length - 1]?.at_gmt;
+							return typeof at === 'string' && afterBaseline(at, session.server_expected_at);
+						})
+					)
+				: sales(records),
 		/** § 4.9 invariant 1: a seeded session's figures are unknown until the server's baseline. */
 		figuresPending:
 			!!session &&
@@ -164,6 +184,16 @@ function deriveDrawer(
 				? { by: lastClosure.closed_by, at: lastClosure.closed_at }
 				: null,
 		lastClosure,
+		/** The sales the last closure waits for before it can send: its own, and those of the earlier unsent closures ahead of it. */
+		heldClosureOrderIds: pending.flatMap((row) => {
+			const reason = closureIncomplete(row)?.reason;
+			if (reason === 'payment' || reason === 'sale') return row.order_ids;
+			return row.order_ids.filter((id) => !closureReleased(row).some((r) => r.order_uuid === id));
+		}),
+		releasableClosure:
+			pending
+				.filter((row) => closureHeld(row) && closureIncomplete(row)?.reason === 'payment')
+				.sort((a, b) => a.number - b.number)[0] ?? null,
 		lastClosed:
 			[...rows.closed].sort((a, b) =>
 				(b.closed_at_gmt ?? '').localeCompare(a.closed_at_gmt ?? '')

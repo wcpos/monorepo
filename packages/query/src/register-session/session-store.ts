@@ -28,6 +28,7 @@ import type {
 
 import {
 	advancePerpetual,
+	correctEarlierClosure,
 	isoGmt,
 	mintClosureNumber,
 	mintUuid,
@@ -38,19 +39,25 @@ import {
 import { reversalsInFlight } from './reversal-claims';
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { attributeRefunds, deriveExpected, refundSessionId } from './expected';
-import { baselineContains } from './baseline';
+import { baselineContains, type ClosureRefund } from './baseline';
 import {
+	closureHeld,
+	type ClosureIncomplete,
+	closureIncomplete,
 	countRecorded,
 	currentSession,
 	isSessionOrder,
+	isSessionSale,
 	isUnsyncedMovement,
+	lastNamedCompletion,
+	type ReleasedPayment,
+	saleCount,
+	saleSession,
 	SESSION_SET_ASIDE,
 	unaccepted,
-	unsyncedCount,
 } from './drawer-rules';
 
 import type { DeepReadonly } from 'rxdb';
-import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 import type { ReadonlyClosureDocument } from './reads';
 
 export const pending = {
@@ -290,9 +297,10 @@ export async function retryMovement(storeDB: RegisterStoreDatabase, movementId: 
 	}
 	// A closure dead-lettered by this movement's refusal is never looked at again (the outbox
 	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it;
-	// it still waits for the movement to sync before it sends.
+	// it still waits for the movement to sync before it sends. Found by the ids it names: a joined
+	// till's movement sits in the closure of the session it joined.
 	const closures = await registerCollections(storeDB)
-		.closures.find({ selector: { session_id: row.session_id, sync_status: 'failed' } })
+		.closures.find({ selector: { sync_status: 'failed' } })
 		.exec();
 	await Promise.all(
 		closures
@@ -444,6 +452,7 @@ export async function writeClosure({
 	otherTenders,
 	movements,
 	orders,
+	awaitingOrderIds = [],
 	baseline,
 	refundRecords = [],
 	labels,
@@ -451,8 +460,12 @@ export async function writeClosure({
 	timezone = 'device',
 	note = '',
 	denominations = [],
+	incomplete,
+	released = [],
 	revise = false,
 }: {
+	incomplete?: ClosureIncomplete | null;
+	released?: ReleasedPayment[];
 	timezone?: string;
 	/** Rewrite an unaccepted closure with these figures (a refused close's retry, #3304). */
 	revise?: boolean;
@@ -483,10 +496,11 @@ export async function writeClosure({
 	otherTenders: Record<string, string>;
 	movements: readonly CashMovementRow[];
 	orders: readonly ClosureOrder[];
+	awaitingOrderIds?: string[];
 	/** The session as it stands now and its refunds: what the server's snapshot already counts. */
 	baseline?: {
 		session: RegisterSessionRow;
-		refundSources: readonly ReadonlyEngineRecord<'refunds'>[];
+		refundSources: readonly ClosureRefund[];
 	};
 	refundRecords?: readonly RefundDocumentType[];
 	resolveCashierName?: (id: number) => string;
@@ -507,22 +521,13 @@ export async function writeClosure({
 		});
 		return existing;
 	}
-	const bound = orders.filter((order) => isSessionOrder(order, session.id));
-	const sold = bound.filter((order) =>
-		readLedger(order.payload.meta_data).some(
-			(row) => row.session_id === session.id && row.status === 'captured'
-		)
-	);
+	const bound = orders.filter((order) => isSessionSale(order, session.id));
+	const sessionOrders = bound.filter((order) => isSessionOrder(order, session.id));
+	const orderIds = bound.map((order) => order.uuid);
+	const extraOrderIds = new Set([...awaitingOrderIds, ...released.map((r) => r.order_uuid)]);
+	for (const id of orderIds) extraOrderIds.delete(id);
 	// Money belongs to each captured leg; sale facts belong only to the completing session.
-	const completedHere = sold.filter((order) => {
-		const completions = readCompletions(order.payload.meta_data);
-		if (completions.length) return completions[completions.length - 1].session === session.id;
-		const captured = readLedger(order.payload.meta_data).filter((row) => row.status === 'captured');
-		const latest = captured.reduce((last, row) =>
-			(row.created_at_gmt ?? '') >= (last.created_at_gmt ?? '') ? row : last
-		);
-		return latest.session_id === session.id;
-	});
+	const completedHere = bound.filter(({ payload }) => saleSession(payload) === session.id);
 	const ledgerRows = orders.flatMap((order) => readLedger(order.payload.meta_data));
 	const refunds = attributeRefunds(session.id, ledgerRows, refundRecords);
 	const rows = ledgerRows.filter(
@@ -545,8 +550,8 @@ export async function writeClosure({
 			4
 		);
 	const methodName = (method: string) =>
-		bound.find((order) => order.payload.payment_method === method)?.payload.payment_method_title ??
-		'';
+		sessionOrders.find((order) => order.payload.payment_method === method)?.payload
+			.payment_method_title ?? '';
 	const payment_methods: Record<
 		string,
 		{ method: string; name: string; sales: string; refunds: string }
@@ -573,7 +578,8 @@ export async function writeClosure({
 		string,
 		{ rate?: number; name: string; net: string; tax: string; gross: string }
 	> = {};
-	const addTaxRates = (document: ClosureOrder['payload'] | RefundDocumentType) => {
+	type TaxSource = ClosureOrder['payload'] | RefundDocumentType;
+	const addTaxRates = (rates: typeof tax_rates, document: TaxSource, forSale = false) => {
 		const netByRate: Record<string, number> = {};
 		const lines = [
 			...(document.line_items ?? []).filter(isActiveLineItem),
@@ -587,33 +593,52 @@ export async function writeClosure({
 			const key = String(tax.rate_id);
 			const amount = toMinor(tax.tax_total ?? '0', 4) + toMinor(tax.shipping_tax_total ?? '0', 4);
 			const net = netByRate[key] ?? 0;
-			const previous = tax_rates[key];
-			tax_rates[key] = {
-				rate: tax.rate_percent,
-				name:
-					tax.rate_percent == null ? (tax.label ?? '') : `${tax.label ?? ''} ${tax.rate_percent}%`,
+			const previous = rates[key];
+			const percent = forSale ? undefined : tax.rate_percent;
+			rates[key] = {
+				rate: forSale ? Number(tax.rate_id) : percent,
+				name: percent == null ? (tax.label ?? '') : `${tax.label ?? ''} ${percent}%`,
 				net: sum([previous?.net ?? '0', fromMinor(net, 4)]),
 				tax: sum([previous?.tax ?? '0', fromMinor(amount, 4)]),
 				gross: sum([previous?.gross ?? '0', fromMinor(net + amount, 4)]),
 			};
 		}
+		return rates;
 	};
 	// Unpaid orders have no tax to report; session refunds reduce the same tax bases.
-	for (const order of completedHere) addTaxRates(order.payload);
+	for (const order of completedHere) addTaxRates(tax_rates, order.payload);
 	for (const refund of refundRecords) {
-		if (refundSessionId(refund) === session.id) addTaxRates(refund);
+		if (refundSessionId(refund) === session.id) addTaxRates(tax_rates, refund);
 	}
+	const discounts = (sales: ClosureOrder[]) => ({
+		count: sales.reduce(
+			(n, { payload }) => n + (payload.coupon_lines ?? []).filter(isActiveCouponLine).length,
+			0
+		),
+		amount: sum(sales.flatMap(({ payload }) => [payload.discount_total, payload.discount_tax])),
+	});
+	const itemsSold = (sales: ClosureOrder[]) =>
+		fromMinor(
+			sales
+				.flatMap((order) => order.payload.line_items ?? [])
+				.filter(isActiveLineItem)
+				.reduce((total, item) => total + toMinor(String(item.quantity ?? 0), 4), 0),
+			4
+		).replace(/\.?0+$/, '');
 	const dirtyOrders = bound.filter(hasPendingLocalWork);
 	// A refused movement is cash the server's ledger does not hold: the closure records it (#3271).
 	const dirtyMovements = entries.filter(isUnsyncedMovement);
 
-	const counters = bound
+	const counters = sessionOrders
 		.map((order) =>
 			Number(order.payload.meta_data?.find(({ key }) => key === '_wcpos_sale_counter')?.value)
 		)
 		.filter((value) => value > 0);
 	const period_sales_total = sum(rows.map((row) => row.amount));
-	const transaction_count = sold.length;
+	const transaction_count = orders.reduce(
+		(sum, order) => sum + saleCount(order.payload, session.id),
+		0
+	);
 	const draft: ClosureRow = {
 		id: session.id,
 		session_id: session.id,
@@ -631,7 +656,7 @@ export async function writeClosure({
 				{ in: timezone === 'device' ? undefined : tz(timezone) }
 			),
 		closed_by: session.closed_by ?? null,
-		closed_at: session.closed_at_gmt!,
+		closed_at: closureHeld(existing) ? existing!.closed_at : session.closed_at_gmt!,
 		till_expected,
 		expected: till_expected,
 		counted: counts,
@@ -648,7 +673,8 @@ export async function writeClosure({
 		),
 		perpetual_sales_total: '0',
 		perpetual_refunds_total: '0',
-		unsynced_count: unsyncedCount(session, bound, entries),
+		// Exclude the session because it is always pending at close.
+		unsynced_count: dirtyOrders.length + dirtyMovements.length,
 		unsynced_total: sum([
 			...dirtyMovements.map((row) => row.amount),
 			...dirtyOrders
@@ -662,6 +688,8 @@ export async function writeClosure({
 		printed_at: null,
 		print_count: 0,
 		breakdowns: {
+			...(incomplete ? { incomplete } : {}),
+			...(released.length ? { released } : {}),
 			...labels,
 			opened_by: session.opened_by ?? null,
 			approved_by: session.approved_by ?? null,
@@ -685,26 +713,30 @@ export async function writeClosure({
 				})
 			),
 			transaction_count,
-			discounts: {
-				count: completedHere.reduce(
-					(count, order) =>
-						count + (order.payload.coupon_lines ?? []).filter(isActiveCouponLine).length,
-					0
-				),
-				amount: sum(
-					completedHere.flatMap((order) => [
-						order.payload.discount_total,
-						order.payload.discount_tax,
-					])
-				),
-			},
-			items_sold: fromMinor(
-				completedHere
-					.flatMap((order) => order.payload.line_items ?? [])
-					.filter(isActiveLineItem)
-					.reduce((total, item) => total + toMinor(String(item.quantity ?? 0), 4), 0),
-				4
-			).replace(/\.?0+$/, ''),
+			counted_sales: completedHere.map((order) => {
+				const history = readCompletions(order.payload.meta_data);
+				const last = lastNamedCompletion(history);
+				// The store otherwise reverses completion figures. Sending all facts bloats busy days’ closes.
+				const changed =
+					!!last?.reopened_at_gmt ||
+					(last?.total != null &&
+						toMinor(String(last.total), 4) !== toMinor(order.payload.total, 4)) ||
+					hasPendingLocalWork(order);
+				return {
+					order_uuid: order.uuid,
+					count: history.filter((c) => c.session === session.id).length || 1,
+					...(changed && {
+						counted_facts: {
+							transaction_count: 1,
+							items_sold: itemsSold([order]),
+							discounts: discounts([order]),
+							tax_rates: addTaxRates({}, order.payload, true),
+						},
+					}),
+				};
+			}),
+			discounts: discounts(completedHere),
+			items_sold: itemsSold(completedHere),
 			average_sale: fromMinor(
 				transaction_count ? Math.round(toMinor(period_sales_total, 4) / transaction_count) : 0,
 				4
@@ -721,7 +753,7 @@ export async function writeClosure({
 			refund_count: refunds.count,
 			cashiers: [
 				...new Set(
-					bound
+					sessionOrders
 						.map((order) =>
 							String(order.payload.meta_data?.find(({ key }) => key === '_pos_user')?.value ?? '')
 						)
@@ -729,21 +761,47 @@ export async function writeClosure({
 				),
 			].map((id) => ({ id: Number(id), name: resolveCashierName?.(Number(id)) || id })),
 		},
-		order_ids: bound.map((order) => order.uuid),
+		order_ids: [...orderIds, ...extraOrderIds],
 		movement_ids: entries.map((row) => row.id),
 		...pending,
 	};
 	let row: ClosureDocument;
 	if (existing) {
-		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
-		// first: a crash before the row leaves the session held, and the next retry takes the
-		// reserved period out of the totals, so the period is still counted once.
-		const reserved = await reviseClosureReservation(userDB, siteUuid, session.register_id, {
+		const registerId = session.register_id;
+		const site = (await readRegister(userDB))?.sites[siteUuid];
+		const reservation = site?.registers?.[registerId]?.closure_reservation;
+		const revision = {
 			...draft,
 			printed_at: existing.printed_at,
 			print_count: existing.print_count,
 			printed_number: existing.printed_number,
-		});
+		};
+		// A re-mint drops a held closure's reservation but keeps it in the totals, so correct it like an earlier one.
+		if (reservation ? reservation.row.id !== existing.id : closureHeld(existing)) {
+			// Save the correction first and leave this closure held until every later row has it.
+			const selector = {
+				register_id: registerId,
+				number: { $gt: existing.number },
+				sync_status: 'pending',
+			} as const;
+			const later = await closures.find({ selector }).exec();
+			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
+				existing,
+				...later,
+			]);
+			for (const pendingRow of later) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
+				...previous,
+				...revision,
+				number: previous.number,
+				...totals[existing.id],
+			}));
+			return row;
+		}
+		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
+		// first: a crash before the row leaves the session held, and the next retry takes the
+		// reserved period out of the totals, so the period is still counted once.
+		const reserved = await reviseClosureReservation(userDB, siteUuid, registerId, revision);
 		// The receipt snapshot holds the old figures, and the closure pane prefers it.
 		row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 			...previous,
@@ -820,12 +878,30 @@ export async function findUnwrittenCloses(storeDB: RegisterStoreDatabase, regist
 	return unwritten;
 }
 
-type ClosureOrder = {
+export async function findHeldCloses(storeDB: RegisterStoreDatabase, now = Date.now()) {
+	const { register_sessions: sessions, closures } = registerCollections(storeDB);
+	const rows = await closures.find({ selector: { sync_status: 'pending' } }).exec();
+	const held = [];
+	for (const row of rows.sort((a, b) => a.number - b.number)) {
+		if (!closureHeld(row)) continue;
+		const next = closureIncomplete(row)!.next_try_at;
+		if (next && Date.parse(next) > now) continue;
+		const session = await sessions.findOne(row.session_id).exec();
+		if (session && countRecorded(session)) held.push(session);
+	}
+	return held;
+}
+
+export type ClosureOrder = {
 	uuid: string;
 	local?: { dirty: boolean };
 	payload: Partial<
 		Pick<
 			OrderDocument,
+			| 'id'
+			| 'status'
+			| 'date_paid_gmt'
+			| 'total'
 			| 'discount_total'
 			| 'discount_tax'
 			| 'payment_method'

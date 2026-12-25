@@ -247,14 +247,85 @@ appId: com.wcpos.main.dev
             visible:
               id: "register-picker-row-.*"
           commands:
-            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking the suite register')}"
+            # Each device sells on its own register, created by e2e-native-seed.mjs, so
+            # the web suite's cleanup cannot close it under a flow (#4316). No fallback:
+            # without its row the tap fails. No DEVICE_CLASS (a local run) means phone.
+            - evalScript: "${output.laneRegister = typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'tablet' ? (maestro.platform === 'ios' ? 'E2E iPad' : 'E2E Android tablet') : (maestro.platform === 'ios' ? 'E2E iPhone' : 'E2E Android phone')}"
+            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking ' + output.laneRegister)}"
             - tapOn:
                 id: "register-picker-row-.*"
-                text: "Register, .*"
+                text: "${output.laneRegister}, .*"
             - extendedWaitUntil:
                 notVisible:
                   id: "register-picker-row-.*"
                 timeout: 15000
+      # The web setup's stale-session cleanup closes the suite register (#4066)
+      # and nothing native reopens it; a closed register is price-check only, so
+      # the add does nothing (#4100, run 48383607796). The amount is pre-filled
+      # with the last count, which the cleanup always records, so the button is
+      # tapped as it stands. Gated on the button: a card without the cash
+      # permission has none, and the last wait below fails there.
+      # Picking a register moves a phone to Products (run 51257516283), and the
+      # picker row can go before that move, undoing a single tap: hence the loop.
+      # A settled cart is the open form, the no-cash notice, an open cart (empty
+      # or with a line), or a counting/gate card; a gate read while the session
+      # still loads leaves the register closed (#4126, run 48412822215).
+      # The last wait, after the open, stops the flow when the register is not open.
+      - repeat:
+          times: 3
+          while:
+            notVisible:
+              id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
+          commands:
+            - runFlow:
+                when:
+                  visible:
+                    id: "pos-tab-cart"
+                commands:
+                  - evalScript: "${console.log('WCPOS_E2E cart not settled on this tab, opening the Cart tab')}"
+                  - tapOn:
+                      id: "pos-tab-cart"
+            - extendedWaitUntil:
+                visible:
+                  id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
+                timeout: 10000
+                optional: true
+      - extendedWaitUntil:
+          visible:
+            id: "(open-register-button|open-register-no-cash-permission|cart-empty|cart-subtotal|counting-elsewhere-card|register-gate-card)"
+          timeout: 30000
+      - runFlow:
+          when:
+            visible:
+              id: "open-register-button"
+          commands:
+            - evalScript: "${console.log('WCPOS_E2E register closed at flow start, opening it')}"
+            # A never-counted register has no amount to pre-fill, so Open
+            # stays disabled until we type one.
+            - runFlow:
+                when:
+                  visible:
+                    id: "open-register-button"
+                    enabled: false
+                commands:
+                  - evalScript: "${console.log('WCPOS_E2E register never counted, opening it with 0')}"
+                  - tapOn:
+                      id: "open-register-key-0"
+                  - extendedWaitUntil:
+                      visible:
+                        id: "open-register-button"
+                        enabled: true
+                      timeout: 10000
+            - tapOn:
+                id: "open-register-button"
+            - extendedWaitUntil:
+                notVisible:
+                  id: "open-register-card"
+                timeout: 30000
+      - extendedWaitUntil:
+          visible:
+            id: "(cart-empty|cart-subtotal)"
+          timeout: 30000
       - runFlow:
           when:
             visible:

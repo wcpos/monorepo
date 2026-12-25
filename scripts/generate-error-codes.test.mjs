@@ -10,10 +10,7 @@ import * as errorCodeGenerator from './generate-error-codes.mjs';
 const { generateErrorCodes, renderLocale, summaryKey } = errorCodeGenerator;
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-const LOCALE_PATH = join(
-	repoRoot,
-	'packages/core/src/contexts/translations/locales/en/core.json'
-);
+const LOCALE_PATH = join(repoRoot, 'packages/core/src/contexts/translations/locales/en/core.json');
 const ARTIFACTS = [
 	['error-codes.generated.ts', 'packages/utils/src/logger/generated/error-codes.generated.ts'],
 	[
@@ -72,7 +69,11 @@ test('every code in the registry has a summary string in the English catalogue',
 	const locale = JSON.parse(readFileSync(LOCALE_PATH, 'utf8'));
 
 	for (const entry of registry) {
-		assert.equal(locale[summaryKey(entry.code)], entry.summary, `summary for ${entry.code}`);
+		assert.equal(
+			locale[summaryKey(entry.code, entry.copyRevision)],
+			entry.summary,
+			`summary for ${entry.code}`
+		);
 	}
 });
 
@@ -86,7 +87,7 @@ test('every code in the registry has an action string in the English catalogue',
 		assert.equal(typeof entry.actionHint, 'string', `actionHint for ${entry.code}`);
 		assert.notEqual(entry.actionHint.trim(), '', `actionHint for ${entry.code}`);
 		assert.equal(
-			locale[`health.logs.error_action.${entry.code}`],
+			locale[errorCodeGenerator.actionKey(entry.code, entry.copyRevision)],
 			entry.actionHint,
 			`action for ${entry.code}`
 		);
@@ -94,10 +95,7 @@ test('every code in the registry has an action string in the English catalogue',
 });
 
 test('actionKey returns the extractor-visible action locale key', () => {
-	assert.equal(
-		errorCodeGenerator.actionKey?.('SYNC101'),
-		'health.logs.error_action.SYNC101'
-	);
+	assert.equal(errorCodeGenerator.actionKey?.('SYNC101'), 'health.logs.error_action.SYNC101');
 });
 
 test('renderLocale leaves every other key untouched, value and position', () => {
@@ -136,6 +134,31 @@ test('renderLocale leaves every other key untouched, value and position', () => 
 	// a key translators keep paying for.
 	assert.equal(rendered['health.logs.error_summary.OLD999'], undefined);
 	assert.equal(rendered['health.logs.error_action.OLD999'], undefined);
+});
+
+/**
+ * App English is served from the pinned translations CDN bundle by key, so a
+ * re-worded summary under its old key keeps showing the old sentence. A
+ * `copyRevision` gives the re-worded copy new keys the bundle cannot shadow.
+ */
+test('a copyRevision moves the summary and action to new keys', () => {
+	assert.equal(summaryKey('SYNC101', 2), 'health.logs.error_summary.SYNC101_v2');
+	assert.equal(errorCodeGenerator.actionKey('SYNC101', 2), 'health.logs.error_action.SYNC101_v2');
+
+	const rendered = JSON.parse(
+		renderLocale(
+			[{ code: 'SYNC101', summary: 'New words.', actionHint: 'New step.', copyRevision: 2 }],
+			{
+				'health.logs.error_summary.SYNC101': 'Old words.',
+				'health.logs.error_action.SYNC101': 'Old step.',
+			}
+		)
+	);
+
+	assert.deepEqual(rendered, {
+		'health.logs.error_summary.SYNC101_v2': 'New words.',
+		'health.logs.error_action.SYNC101_v2': 'New step.',
+	});
 });
 
 test('renderLocale appends the block when the catalogue has none yet', () => {

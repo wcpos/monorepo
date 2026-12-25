@@ -78,6 +78,7 @@ import { writeFacetFor } from '../collections/collection-descriptors';
 import { sanitizeOutboundOrderPayload } from '../materialization/sanitize-outbound-order-payload';
 import { sanitizeOutboundProductPayload } from '../materialization/sanitize-outbound-product-payload';
 import { rejectionSuggestsServerRecord } from './conflict-resolution';
+import { conflictRepushReopensClosedOrder } from './order-pull-guard';
 import { coalescedPayload, decideWritePlacement } from './write-placement';
 
 import type { RxCollection, RxDatabase } from 'rxdb';
@@ -931,17 +932,21 @@ function rebuiltRecoveryPayload(
 	residentPayload: Record<string, unknown>,
 	sameRecordQueued: readonly QueuedMutation[]
 ): Record<string, unknown> {
+	// A `pos-open` the drain refused over an order the store closed is never sent again.
+	const refusedReopen = conflictRepushReopensClosedOrder(entry, entry.conflictDocument ?? null);
 	const recovered =
 		entry.operation === 'update'
 			? Object.fromEntries(
-					Object.entries(entry.payload ?? {}).filter(([key]) => key !== 'meta_data')
+					Object.entries(entry.payload ?? {}).filter(
+						([key]) => key !== 'meta_data' && !(refusedReopen && key === 'status')
+					)
 				)
 			: {};
 	// Status is an intent, never an echo (ADR 0040): only the dead letter's own payload
 	// names it, so a create keeps its birth status and a note edit sends none.
 	const { status: _echo, ...resident } = residentPayload;
 	const named =
-		entry.collectionName === 'orders' && entry.payload?.status !== undefined
+		entry.collectionName === 'orders' && entry.payload?.status !== undefined && !refusedReopen
 			? { status: entry.payload.status }
 			: {};
 	const merged: Record<string, unknown> =

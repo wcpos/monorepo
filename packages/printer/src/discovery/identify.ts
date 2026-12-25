@@ -1,6 +1,6 @@
 // Doctrine: packages/printer/README.md — identify classifies what a printer ANSWERS; a label must
 // never come from the name alone, and "no response" is an outcome of its own. Lessons log lives there.
-import { probeEposEndpoint } from '../transport/epos-endpoint';
+import { EPOS_HTTP_PORTS, probeEposEndpoint } from '../transport/epos-endpoint';
 import { parseEposResponse } from '../transport/epson-epos-protocol';
 import { type DiscoveredPrinter } from '../types';
 import { printerLogger } from '../logger';
@@ -48,10 +48,17 @@ export interface IdentifyProbes {
 		timeoutMs: number
 	) => Promise<{ status: number; body: string }>;
 	fetchStar: (
-		host: string
+		host: string,
+		typedPort?: number
 	) => Promise<{ port: number; protocol: 'http' | 'https'; status?: number } | null>;
 }
 const EXPIRED = Symbol('expired');
+/**
+ * Time kept back from the HTTP probes for raw 9100/631. A raw TCP connect on a LAN answers in well
+ * under a second; without the reserve, a host that silently drops HTTPS spent the whole budget on
+ * that probe and the raw probes never ran, so a working raw printer read "No connection".
+ */
+const RAW_PROBE_RESERVE_MS = 1_200;
 
 export function canPrintLane(protocol: LaneProtocol, probes: IdentifyProbes): boolean {
 	return probes.printableLanes?.has(protocol) ?? true;
@@ -84,10 +91,20 @@ export async function identifyPrinter(
 	host: string,
 	hints: { name?: string; vendor?: Vendor },
 	probes: IdentifyProbes,
-	opts: { timeoutMs?: number } = {}
+	opts: { timeoutMs?: number; port?: number } = {}
 ): Promise<PrinterIdentity> {
 	const startedAt = Date.now();
 	const deadline = startedAt + (opts.timeoutMs ?? 4_000);
+	// The HTTP probes stop short of the deadline so the raw probes, which still run only after them,
+	// keep a slice of their own.
+	const httpDeadline = deadline - RAW_PROBE_RESERVE_MS;
+	const httpPort = probes.connectTcp || opts.port === 9100 ? undefined : opts.port;
+	const rawPort =
+		probes.connectTcp &&
+		opts.port !== undefined &&
+		![...EPOS_HTTP_PORTS, 631, 9143].includes(opts.port)
+			? opts.port
+			: 9100;
 	const ports: PrinterIdentity['ports'] = [];
 	const namedVendor = vendorFromName(hints.name);
 	const hintedVendor =
@@ -106,7 +123,7 @@ export async function identifyPrinter(
 				state,
 				protocol: port === 631 ? 'ipp' : port === 9143 ? 'raw-tls' : 'raw',
 			});
-			if (port === 9100) rawOpen = state === 'open';
+			if (port === rawPort) rawOpen = state === 'open';
 		} catch {
 			ports.push({ port, state: 'error', protocol: null });
 		}
@@ -114,11 +131,11 @@ export async function identifyPrinter(
 	const eposStatusByPort = new Map<number, number>();
 	const epsonTask = (async () => {
 		let request: { path: string; xml: string } | undefined;
-		eposPort = await probeEposEndpoint(host, async (port, path, xml, timeoutMs) => {
+		const post = async (port: number, path: string, xml: string, timeoutMs: number) => {
 			request = { path, xml };
 			try {
-				const response = await beforeDeadline(deadline, () =>
-					probes.postEpos(host, port, path, xml, Math.min(timeoutMs, deadline - Date.now()))
+				const response = await beforeDeadline(httpDeadline, () =>
+					probes.postEpos(host, port, path, xml, Math.min(timeoutMs, httpDeadline - Date.now()))
 				);
 				if (response === EXPIRED) throw EXPIRED;
 				eposStatusByPort.set(port, response.status);
@@ -131,7 +148,8 @@ export async function identifyPrinter(
 				ports.push({ port, state: eposFailureState(error), protocol: 'epos-print' });
 				throw error;
 			}
-		});
+		};
+		eposPort = await probeEposEndpoint(host, post, httpPort);
 		if (eposPort === null) return;
 		ports.push({
 			port: eposPort,
@@ -141,8 +159,8 @@ export async function identifyPrinter(
 		});
 		if (eposPort === 443 && request) {
 			try {
-				const response = await beforeDeadline(deadline, () =>
-					probes.postEpos(host, 80, request!.path, request!.xml, deadline - Date.now())
+				const response = await beforeDeadline(httpDeadline, () =>
+					probes.postEpos(host, 80, request!.path, request!.xml, httpDeadline - Date.now())
 				);
 				if (response === EXPIRED) throw EXPIRED;
 				if (response.status >= 200 && response.status < 300) {
@@ -161,7 +179,9 @@ export async function identifyPrinter(
 	})();
 	const starTask = (async () => {
 		try {
-			const result = await beforeDeadline(deadline, () => probes.fetchStar(host));
+			const result = await beforeDeadline(httpDeadline, () =>
+				httpPort === undefined ? probes.fetchStar(host) : probes.fetchStar(host, httpPort)
+			);
 			if (result === EXPIRED || !result) return null;
 			ports.push({
 				port: result.port,
@@ -191,10 +211,10 @@ export async function identifyPrinter(
 				: null;
 	if (rawProbeSkipReason) {
 		printerLogger.debug('Raw probe skipped', {
-			context: { host, ports: [9100, 631], reason: rawProbeSkipReason },
+			context: { host, ports: [rawPort, 631], reason: rawProbeSkipReason },
 		});
 	} else {
-		await Promise.all([tcp(9100), tcp(631)]);
+		await Promise.all([tcp(rawPort), tcp(631)]);
 	}
 	const lane: PrinterIdentity['lane'] = eposPort
 		? {
@@ -205,7 +225,7 @@ export async function identifyPrinter(
 		: star
 			? { port: star.port, protocol: 'webprnt', encrypted: star.protocol === 'https' }
 			: rawOpen
-				? { port: 9100, protocol: 'raw', encrypted: false }
+				? { port: rawPort, protocol: 'raw', encrypted: false }
 				: null;
 	const vendor: Vendor = eposPort
 		? 'epson'
@@ -279,7 +299,12 @@ export async function identifyDiscoveredPrinters(
 	const identified = [...printers];
 	const pending = printers
 		.map((printer, index) => ({ printer, index }))
-		.filter(({ printer }) => printer.connectionType === 'network' && !printer.identity);
+		// A vendor-SDK row (it carries a native interface type) is addressed by its SDK identifier,
+		// not a host: probing it reads every port as closed and labels a Star LAN printer "office".
+		.filter(
+			({ printer }) =>
+				printer.connectionType === 'network' && !printer.identity && !printer.nativeInterfaceType
+		);
 	for (let offset = 0; offset < pending.length; offset += 4) {
 		await Promise.all(
 			pending.slice(offset, offset + 4).map(async ({ printer, index }) => {

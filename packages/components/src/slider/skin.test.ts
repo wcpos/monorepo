@@ -1,10 +1,30 @@
-import * as fs from 'fs';
-import * as path from 'path';
+import * as React from 'react';
 
-const source = fs.readFileSync(path.join(__dirname, 'index.tsx'), 'utf8');
+import { render, screen } from '@testing-library/react';
+
+import { Slider } from './index';
+
+jest.mock('@rn-primitives/slider', () => {
+	const part = (testID: string) => {
+		function Part({
+			children,
+			className,
+			hitSlop,
+		}: React.PropsWithChildren<{ className?: string; hitSlop?: number }>) {
+			return React.createElement(
+				'div',
+				{ 'data-testid': testID, className, 'data-hit-slop': hitSlop },
+				children
+			);
+		}
+		return Part;
+	};
+	return { Root: part('root'), Track: part('track'), Range: part('range'), Thumb: part('thumb') };
+});
 
 it('uses the controls-tier skin', () => {
-	expect(source).toContain('bg-card border-primary block size-5');
-	expect(source).toContain('hitSlop={12}');
-	expect(source).toContain('opacity-45');
+	render(React.createElement(Slider, { value: 50, disabled: true }));
+	expect(screen.getByTestId('thumb')).toHaveClass('bg-card', 'border-primary', 'block', 'size-5');
+	expect(screen.getByTestId('thumb')).toHaveAttribute('data-hit-slop', '12');
+	expect(screen.getByTestId('root')).toHaveClass('opacity-45');
 });

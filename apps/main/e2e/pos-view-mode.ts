@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
+import { clickPastToast } from './click-past-toast';
+
 /**
  * The products stage under a Browse by source (roadmap#392) opens on its term set, not the
  * products: `BrowseRootGrid` and `BrowseRootTable` render neither the products grid's scroller
@@ -59,7 +61,7 @@ export async function ensureTableView(page: Page) {
 	}
 
 	await expect(toggle).toBeVisible({ timeout: 15_000 });
-	await toggle.click();
+	await clickPastToast(page, toggle);
 
 	// Wait until table indicators appear after toggling from grid.
 	await expect
@@ -101,6 +103,6 @@ export async function ensureGridView(page: Page) {
 	}
 
 	await expect(toggle).toBeVisible({ timeout: 15_000 });
-	await toggle.click();
+	await clickPastToast(page, toggle);
 	await expect(gridIndicator).toBeVisible({ timeout: 15_000 });
 }

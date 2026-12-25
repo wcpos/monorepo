@@ -17,6 +17,7 @@ import { OPEN_CART_ORDER_STATUS } from './open-cart-hold';
 import { requeueRejectedMutation } from './write-intents';
 import { scopeBoundObserver } from '../scope-bound';
 import { removeRefundChildren } from './refund-children';
+import { type OfflineManualLeg, settledStamp } from './offline-coupon-claim';
 
 import type { BarcodeSelectors } from '../materialization/barcode-selectors';
 import type { RxDatabase } from 'rxdb';
@@ -128,6 +129,8 @@ export type ConflictResolutionDeps = {
 	/** The active scope's barcode carriers — a discard rebuilds the optimistic
 	 * document through the same projection an ordinary pull uses. */
 	barcodeSelectorsFor?: (scopeId: string) => BarcodeSelectors | null;
+	/** An order's offline manual money, from its ledger: a rebase settles the coupon stamp on it. */
+	offlineManualLeg?: (order: Record<string, unknown>) => OfflineManualLeg;
 };
 
 export type ConflictResolution = {
@@ -370,6 +373,10 @@ export function createConflictResolution(deps: ConflictResolutionDeps): Conflict
 									entry.operation !== 'delete'
 										? writeFacetFor(entry.collectionName)?.graftAckIdentity
 										: undefined;
+								// The stamp settles on the ledger this write replaces (offline-coupon-claim.ts).
+								const leg = entry.collectionName === 'orders' ? deps.offlineManualLeg : undefined;
+								const settle = (payload: Record<string, unknown>) =>
+									leg ? settledStamp(payload, leg) : payload;
 								const reconcile = (payload: Record<string, unknown>) =>
 									graft && entry.conflictDocument
 										? graft(payload, entry.conflictDocument, { serverLinesComplete: true })
@@ -394,7 +401,7 @@ export function createConflictResolution(deps: ConflictResolutionDeps): Conflict
 									const revision = serverBase;
 									await doc.incrementalModify((data) => ({
 										...data,
-										payload: reconcile((data.payload ?? {}) as Record<string, unknown>),
+										payload: reconcile(settle((data.payload ?? {}) as Record<string, unknown>)),
 										sync: stampedSync((data.sync ?? {}) as ResidentSync, revision),
 									}));
 								}
@@ -634,6 +641,20 @@ export function createConflictResolution(deps: ConflictResolutionDeps): Conflict
 											local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
 										};
 									});
+								}
+								// A fetch that finished while the conflicted row existed skipped this order.
+								if (needsRepull !== null) {
+									try {
+										await persistOrderRepull({ database, remoteIds: [needsRepull], nowMs: now() });
+									} catch (error) {
+										log({
+											type: 'queue.write.discard-repull-deferred',
+											level: 'warn',
+											collection: 'orders',
+											message: `discard re-pull re-seed failed: ${error instanceof Error ? error.message : String(error)}`,
+											fields: { mutationId, remoteId: needsRepull },
+										});
+									}
 								}
 							}
 						});

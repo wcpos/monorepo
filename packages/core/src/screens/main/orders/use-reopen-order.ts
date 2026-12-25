@@ -21,6 +21,7 @@ import { useT } from '../../../contexts/translations';
 import { useOrderRecord, useUndoRefusedReopen } from './commands/use-order-record';
 import { isPaidSale } from './paid-sale';
 import { useStorageMoneyPathGuard } from '../hooks/use-storage-health';
+import { permissionMessage } from '../pos/checkout/permission-message';
 import { openTill, standaloneCheckoutHref } from '../pos/checkout/till-route';
 
 const logger = getLogger(['wcpos', 'orders', 'reopen']);
@@ -80,6 +81,16 @@ export function useReopenOrder(order: EngineRecord<'orders'>) {
 	 */
 	const reportRefusal = React.useCallback(
 		(error: WriteOutcomeError) => {
+			// The store refused the cashier the reopen (roadmap#627): the table's one line says why.
+			const permission = permissionMessage(t, error.reason);
+			if (permission) {
+				logger.debug('Reopen refused', {
+					showToast: true,
+					toast: { title: permission, type: 'error' },
+					context: { orderId: order.uuid, reason: error.reason ?? null },
+				});
+				return;
+			}
 			// The refusal names the work in motion by its ledger row or by its gateway attempt.
 			const paymentId = error.data?.payment_id;
 			const attemptId = error.data?.attempt_id;

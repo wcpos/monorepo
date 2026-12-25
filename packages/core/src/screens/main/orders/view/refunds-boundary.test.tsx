@@ -73,7 +73,50 @@ jest.mock('../../../../contexts/translations', () => ({
 jest.mock('../../hooks/use-currency-format', () => ({
 	useCurrencyFormat: () => ({ format: String }),
 }));
-jest.mock('../../hooks/use-date-format', () => ({ useDateFormat: () => '' }));
+jest.mock('../../hooks/use-date-format', () => ({
+	useDateFormat: (value: unknown) => (typeof value === 'string' && value ? `when ${value}` : ''),
+}));
+jest.mock('../../hooks/use-cashier-label', () => ({
+	useCashierLabel: (id: unknown) => ({ label: id === 2 ? 'Jane Cashier' : '' }),
+}));
+
+it('names the cashier who refunded, not their user id', () => {
+	mockRefundsHandle = fakeQueryHandle({
+		result: {
+			hits: [{ id: 'refund', record: { payload: { id: 7, total: '-5.00', refunded_by: 2 } } }],
+		},
+	});
+	try {
+		render(
+			<RefundsBoundary order={mockOrder.payload} orderUuid={mockOrder.uuid} orderId={23858} />
+		);
+		expect(screen.getByText(/refunded_by Jane Cashier/)).toBeInTheDocument();
+		expect(screen.queryByText(/refunded_by 2/)).toBeNull();
+	} finally {
+		mockRefundsHandle = {};
+	}
+});
+
+it('dates the refund row from date_created_gmt, not the store-local date_created', () => {
+	const payload = {
+		id: 7,
+		total: '-5.00',
+		date_created: '2026-12-12T14:40:48',
+		date_created_gmt: '2026-12-12T13:40:48',
+	};
+	mockRefundsHandle = fakeQueryHandle({
+		result: { hits: [{ id: 'refund', record: { payload } }] },
+	});
+	try {
+		render(
+			<RefundsBoundary order={mockOrder.payload} orderUuid={mockOrder.uuid} orderId={23858} />
+		);
+		expect(screen.getByText('when 2026-12-12T13:40:48')).toBeInTheDocument();
+		expect(screen.queryByText('when 2026-12-12T14:40:48')).toBeNull();
+	} finally {
+		mockRefundsHandle = {};
+	}
+});
 
 it.each([12, undefined])('opens the receipt for refund %s only when it has an id', (id) => {
 	mockRefundsHandle = fakeQueryHandle({

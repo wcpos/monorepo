@@ -16,6 +16,10 @@ const mockPush = jest.fn();
 const mockNavigate = jest.fn();
 const mockCanDismiss = jest.fn(() => false);
 const mockDismiss = jest.fn();
+// The store session's register binding, read at write time.
+jest.mock('../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('expo-router', () => ({
 	useRouter: () => ({
 		push: mockPush,
@@ -235,6 +239,45 @@ it('a reopen refused for another reason says the store refused it and stays put'
 	});
 });
 
+// The engine refuses a reopen the store settled meanwhile with a bare 409 (no reason, no
+// sentence): the store-refused toast, the store's copy re-adopted, and on that paid copy a
+// second press meets the paid-sale guard instead of queueing anything.
+it('a reopen the store settled meanwhile is refused, re-adopted, and a second press gets the refund toast', async () => {
+	const onHold = { ...order, payload: { ...order.payload, status: 'on-hold' } };
+	jest
+		.mocked(applyLocalPatch)
+		.mockResolvedValueOnce({ document: onHold, mutationId: 'm-reopen' } as never);
+	mockOnDrain = () =>
+		emit({
+			type: 'write-rejected',
+			collection: 'orders',
+			recordId: 'order-1',
+			mutationId: 'm-reopen',
+			status: 409,
+		} as EngineEvent);
+	const { result } = renderHook(() => useReopenOrder(onHold));
+	await act(async () => result.current.reopen());
+	expect(reportedToast()).toMatchObject({
+		title: 'pos_checkout.order_refused',
+		text2: 'pos_checkout.order_refused_no_reason',
+		action: { label: 'pos_checkout.open_store_health' },
+	});
+	expect(mockEngine.require).toHaveBeenCalledWith(expect.objectContaining({ readopt: true }));
+	expect(patchEngineResident).not.toHaveBeenCalled();
+	expect(mockNavigate).not.toHaveBeenCalled();
+
+	const adopted = { ...order, payload: { ...order.payload, date_paid_gmt: '2026-12-23T04:48:30' } };
+	const second = renderHook(() => useReopenOrder({ ...onHold, getLatest: () => adopted }));
+	await act(async () => second.result.current.reopen());
+	expect(log.debug).toHaveBeenCalledWith(
+		'Reopen refused: the sale is already paid',
+		expect.objectContaining({
+			toast: { title: 'orders.reopen_paid_refund_instead', type: 'warning' },
+		})
+	);
+	expect(applyLocalPatch).toHaveBeenCalledTimes(1);
+});
+
 it('an offline reopen stays queued and reports the refusal when it drains', async () => {
 	mockConnectivity = 'offline';
 	jest
@@ -431,6 +474,31 @@ it("a refused reopen re-adopts the store's copy of the order", async () => {
 	);
 	expect(patchEngineResident).not.toHaveBeenCalled();
 	expect(reportedToast()).toMatchObject({ action: { label: 'pos_checkout.cancel_payment' } });
+});
+
+it('a permission-refused reopen titles the toast with the permission message and still undoes', async () => {
+	jest
+		.mocked(applyLocalPatch)
+		.mockResolvedValueOnce({ document: reopenedPaidOrder, mutationId: 'm-reopen' } as never);
+	mockOnDrain = () =>
+		emit({
+			type: 'write-rejected',
+			collection: 'orders',
+			recordId: 'order-1',
+			mutationId: 'm-reopen',
+			status: 403,
+			reason: 'wcpos_reopen_not_permitted',
+			serverMessage: 'You are not allowed to reopen orders.',
+		});
+	const { result } = renderHook(() => useReopenOrder(reopenedPaidOrder));
+	await act(async () => result.current.reopen());
+	expect(reportedToast()).toEqual({ title: 'permissions.refused_reopen', type: 'error' });
+	expect(mockPush).not.toHaveBeenCalled();
+	expect(mockNavigate).not.toHaveBeenCalled();
+	// The optimistic pos-open is undone exactly as for any other refusal.
+	expect(mockEngine.require).toHaveBeenCalledWith(
+		expect.objectContaining({ collection: 'orders', remoteIds: ['42'], readopt: true })
+	);
 });
 
 it('a refused reopen whose store copy cannot be fetched puts the order back as it was before the reopen', async () => {

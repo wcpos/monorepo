@@ -15,7 +15,12 @@ export {
 	withMetaReplaced,
 	readCompletions,
 } from './provenance';
-export { availableForRefund, hasRefundableMoney, netRefundable } from './derive';
+export {
+	availableForRefund,
+	hasRefundableBalance,
+	hasRefundableMoney,
+	netRefundable,
+} from './derive';
 export {
 	allowedOrderStatuses,
 	countedLegs,
@@ -25,7 +30,7 @@ export {
 	hasUnverifiedMoney,
 	isCompletingStatus,
 } from './derive';
-export { readOrderPayments, takenLegs } from './order-payments';
+export { readOfflineManualLeg, readOrderPayments, takenLegs } from './order-payments';
 export type { OrderPayments } from './order-payments';
 export {
 	correctionOf,
@@ -69,7 +74,13 @@ export { toMinor, fromMinor } from './money';
 export { roundToIncrement, roundedDue, settlesAtRoundedDue } from './rounding';
 export type { PaymentRounding } from './rounding';
 export type { PaymentMoney } from './money';
-export { FIELDS_SCHEMA, KNOWN_CAPTURE_MODES, KNOWN_KINDS, KNOWN_PREFILLS } from './types';
+export {
+	FIELDS_SCHEMA,
+	KNOWN_CAPTURE_MODES,
+	KNOWN_KINDS,
+	KNOWN_PAYMENT_STATUSES,
+	KNOWN_PREFILLS,
+} from './types';
 export {
 	activeAwaitingCustomer,
 	readAwaitingCustomer,

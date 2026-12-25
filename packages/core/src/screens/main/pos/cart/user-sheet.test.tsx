@@ -25,7 +25,13 @@ import { PENDING_USER_DB_READ } from '@wcpos/query/user-db';
 import { LEDGER_META_KEY } from '@wcpos/order-math';
 
 import { createTestT } from '../../../../../jest/translate';
+import * as switchConfirm from './switch-confirm';
 import { DrawerTile, UserSheet, useSalesToday } from './user-sheet';
+import {
+	getTillLock,
+	lockTill,
+	resetTillLockForTests,
+} from '../../../../services/till-lock/till-lock-store';
 // The hand-over door imports the print sheet and the session report; neither renders here, and the
 // real sheet drags the receipt encoder (ImageData) into jsdom.
 jest.mock('../../receipt/print-sheet', () => ({ PrintSheet: () => null }));
@@ -37,6 +43,7 @@ jest.mock('@wcpos/query/user-db', () => ({
 	observeSiteCredentials: () => of(mockCredentials),
 	observeCredentialStores: () => of(PENDING_USER_DB_READ, mockOtherStores),
 	recordCashierProfile: (...args: unknown[]) => mockRecordCashierProfile(...args),
+	readSessionPointer: (...args: unknown[]) => mockReadSessionPointer(...args),
 }));
 const mockRecordCashierProfile = jest.fn();
 const mockCashierHttp = { get: jest.fn() };
@@ -447,6 +454,7 @@ describe('handing the till to a login this device has not validated', () => {
 			expect(mockRecordCashierProfile).toHaveBeenCalledWith(mockUserDB, other, profile, {
 				userUuid: 'user',
 				siteUuid: 'site',
+				registry: false,
 			});
 			expect(mockLogin).toHaveBeenCalledWith({
 				siteID: 'site',
@@ -946,7 +954,11 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 			'../../../../services/register-session/register-state'
 		);
 		const facts = {
-			binding: { status: mockDrawer.binding.status, failed: false, retrying: false },
+			binding: {
+				status: mockDrawer.binding.status,
+				failed: false,
+				retrying: (mockDrawer.binding as { retrying?: false | 'none' }).retrying ?? false,
+			},
 			sessionsOn: true,
 			loaded: mockDrawer.loaded,
 			session: mockDrawer.session,
@@ -1387,15 +1399,65 @@ describe('switch confirmations and guards', () => {
 			mockDrawer.countingHere = previous;
 		}
 	});
-	// Pins today's sheet, unruled: the cart treats this as the till's own count (#2016) and asks for
-	// the count pane, while the sheet reads only the count mark, which went with the close.
-	it('a close the store refused back at counting reads as open here: register door, rows free', () => {
+	// Row 10 of the register state table. Paul, 2026-12-08, asked whether the cashier sheet should
+	// follow the cart when a close is refused while another till's count is in progress: "A". The
+	// cart treats it as this till's count (#2016); the sheet shows the count in progress and holds
+	// its rows, as for this till's own count (row 9).
+	it.each([
+		['row 9: this till counting', { countingHere: true }],
+		['row 9: this till counting, a close refused', { countingHere: true, refusedClose: true }],
+		['row 10: a close the store refused back at counting', { refusedClose: true }],
+	])('%s: shows the count in progress and holds the cashier rows', (_label, facts) => {
 		const previous = mockDrawer;
+		const timezone = mockStoreTimezone;
+		mockStoreTimezone = 'UTC';
 		mockDrawer = {
 			...mockDrawer,
 			session: { ...mockDrawer.session!, status: 'counting' },
 			countingHere: false,
-			refusedClose: true,
+			countingBy: { id: 7, name: 'Cashier', at: '2026-10-30T13:05:00Z' },
+			...facts,
+		} as typeof mockDrawer;
+		const onOpenRegister = jest.fn();
+		try {
+			render(<UserSheet open onOpenChange={jest.fn()} onOpenRegister={onOpenRegister} />);
+			expect(screen.getByTestId('user-sheet-drawer-verbs').textContent).toBe(
+				'Counting since 13:05 · back to the count'
+			);
+			expect(screen.getByTestId('user-sheet-user-other').getAttribute('aria-disabled')).toBe(
+				'true'
+			);
+			expect(screen.getByTestId('user-sheet-switch-user').textContent).toContain(
+				'Finish or abandon the count first'
+			);
+			for (const id of ['user-sheet-store-switch', 'user-sheet-register-switch'])
+				expect(screen.getByTestId(id).getAttribute('aria-disabled')).not.toBe('true');
+			fireEvent.click(screen.getByTestId('user-sheet-drawer'));
+			expect(onOpenRegister).toHaveBeenLastCalledWith('count');
+		} finally {
+			mockDrawer = previous;
+			mockStoreTimezone = timezone;
+		}
+	});
+	// Row 10's neighbours keep the open verbs, the register door and free rows: rows 8, 11 and 12,
+	// and a refused close at counting while a directory retry runs (the gate, row 1).
+	it.each([
+		['row 8: a close refused back at open', { status: 'open' }, { refusedClose: true }],
+		['row 11: another till counting', { status: 'counting' }, {}],
+		['row 12: closed, closure unwritten', { status: 'closed' }, {}],
+		['row 12: closed, close refused', { status: 'closed' }, { refusedClose: true }],
+		[
+			'a refused close at counting while a directory retry runs',
+			{ status: 'counting' },
+			{ refusedClose: true, binding: { ...mockDrawer.binding, retrying: 'none' } },
+		],
+	])('%s: open verbs, register door, rows free', (_label, session, facts) => {
+		const previous = mockDrawer;
+		mockDrawer = {
+			...mockDrawer,
+			session: { ...mockDrawer.session!, ...session },
+			countingHere: false,
+			...facts,
 		} as typeof mockDrawer;
 		const onOpenRegister = jest.fn();
 		try {
@@ -1675,5 +1737,381 @@ describe('carrying the drawer before a store switch', () => {
 		await confirm();
 		expect(mockCarry).toHaveBeenCalledTimes(1);
 		expect(mockSwitch).toHaveBeenCalledTimes(2);
+	});
+});
+
+// Cashier PINs (roadmap#635). With PINs off every case above runs as before; these turn them on.
+let mockPinSettings = { cashierPins: false, lockAfter: 'never' };
+let mockPinStatus = 'unknown';
+let mockAuthAnswer: unknown = null;
+const mockVerifyOnline = jest.fn();
+const mockVerifyOffline = jest.fn(async (..._args: unknown[]) => 'unavailable');
+const mockStorePinVerifier = jest.fn(async (..._args: unknown[]) => undefined);
+const mockReadSessionPointer = jest.fn();
+const mockHandleLoginSuccess = jest.fn(async (_input: unknown) => undefined);
+jest.mock('../../../../services/till-lock/pin-settings', () => ({
+	...jest.requireActual('../../../../services/till-lock/pin-settings'),
+	usePinSettings: () => mockPinSettings,
+}));
+jest.mock('../../../../services/till-lock/verify-pin-offline', () => ({
+	storePinVerifier: (...args: unknown[]) => mockStorePinVerifier(...args),
+	verifyPinOffline: (...args: unknown[]) => mockVerifyOffline(...args),
+	pinStatusOnDevice: () => mockPinStatus,
+}));
+jest.mock('../../../../services/till-lock/verify-pin-online', () => ({
+	verifyPinOnline: (...args: unknown[]) => mockVerifyOnline(...args),
+}));
+jest.mock('../../../auth/hooks/use-login-handler', () => ({
+	useLoginHandler: () => ({ handleLoginSuccess: mockHandleLoginSuccess, isProcessing: false }),
+}));
+// The WordPress sign-in answers through the hook's response, as the real redirect does.
+jest.mock('../../../../hooks/use-wcpos-auth', () => ({
+	useWcposAuth: () => {
+		const [response, setResponse] = jest.requireActual('react').useState(null);
+		return { isReady: true, response, promptAsync: async () => setResponse(mockAuthAnswer) };
+	},
+}));
+
+describe('cashier PINs (roadmap#635)', () => {
+	const [current, other] = mockCredentials as Record<string, unknown>[];
+	const en = createTestT();
+	const toOther = { siteID: 'site', wpCredentialsID: 'other', storeID: 'other-store' };
+	// The file's Text mock drops testID, so a pane error is found by its words.
+	const error = (text: string) => expect(screen.getByText(text)).toBeTruthy();
+	let storeId = mockStoreId;
+	const row = (uuid: string) => screen.getByTestId(`user-sheet-user-${uuid}`);
+	const field = () => screen.getByTestId('pin-pane-field').textContent;
+	const enter = (digits: string) => {
+		for (const digit of digits) fireEvent.click(screen.getByTestId(`pin-pane-keypad-key-${digit}`));
+	};
+	const submit = () => act(async () => fireEvent.click(screen.getByTestId('pin-pane-submit')));
+	const lockedSheet = (onOpenChange = jest.fn()) => {
+		lockTill('current');
+		render(<UserSheet open onOpenChange={onOpenChange} />);
+	};
+	let restore = () => {};
+	beforeEach(() => {
+		mockT = en;
+		mockPinSettings = { cashierPins: true, lockAfter: 'never' };
+		mockPinStatus = 'unknown';
+		// The sales-today cases above leave the session store at 0; the hand-over needs store 2.
+		storeId = mockStoreId;
+		mockStoreId = 2;
+		Object.assign(current, { id: 7 });
+		Object.assign(other, { id: 9 });
+		mockVerifyOnline.mockReset().mockResolvedValue({ kind: 'ok', verifier: null });
+		mockVerifyOffline.mockClear();
+		mockStorePinVerifier.mockClear();
+		mockReadSessionPointer.mockReset().mockResolvedValue({ wpCredentialsID: 'other' });
+		mockHandleLoginSuccess.mockClear();
+		[mockLogin, mockLogout, mockSwitch, mockReplace, mockPush].forEach((fn) => fn.mockClear());
+	});
+	afterEach(() => {
+		restore();
+		restore = () => {};
+		mockStores = ['store-a'];
+		act(() => resetTillLockForTests());
+		mockT = (key) => key;
+		mockPinSettings = { cashierPins: false, lockAfter: 'never' };
+		mockOnline = true;
+		mockStoreId = storeId;
+		delete current.id;
+		delete other.id;
+		delete other.capabilities;
+	});
+
+	// The render that takes the lock must show nothing that acts, whatever reset follows it.
+	// Records the store rows or a confirm rendered while locked, and the confirm's props.
+	const watchLocked = () => {
+		const seen: string[] = [];
+		const latest: { confirm?: React.ComponentProps<typeof switchConfirm.SwitchConfirm> } = {};
+		const hooks = jest.requireMock('observable-hooks');
+		const suspense = hooks.useObservableSuspense;
+		hooks.useObservableSuspense = (resource: unknown) => {
+			if (resource === 'stores' && getTillLock().locked) seen.push('store rows');
+			return suspense(resource);
+		};
+		const real = switchConfirm.SwitchConfirm;
+		const spy = jest.spyOn(switchConfirm, 'SwitchConfirm').mockImplementation((props) => {
+			latest.confirm = props;
+			if (props.request && getTillLock().locked) seen.push('confirm');
+			return real(props);
+		});
+		restore = () => {
+			hooks.useObservableSuspense = suspense;
+			spy.mockRestore();
+		};
+		return { seen, latest };
+	};
+
+	it('a lock while the Store pane is open drops it: the locked sheet, no store row, nothing switches', () => {
+		mockStores = ['store-a', 'store-b'];
+		const { seen } = watchLocked();
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('user-sheet-store-switch'));
+		expect(screen.getByTestId('user-sheet-store-store-b')).toBeTruthy();
+		act(() => lockTill('current'));
+		expect(seen).toEqual([]);
+		expect(screen.queryByTestId('user-sheet-store-store-b')).toBeNull();
+		expect(screen.queryByTestId('user-sheet-pane-back')).toBeNull();
+		expect(screen.getByText('Till locked')).toBeTruthy();
+		for (const fn of [mockSwitch, mockBind, mockLogin]) expect(fn).not.toHaveBeenCalled();
+	});
+
+	it('a lock with a confirm open closes it, and a confirm reached while locked does nothing', async () => {
+		// PINs off: unlocked, a cashier confirm would sign straight in.
+		mockPinSettings = { cashierPins: false, lockAfter: 'never' };
+		mockDrawer.actions.startCounting.mockClear();
+		mockStores = ['store-a', 'store-b'];
+		const { seen, latest } = watchLocked();
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(screen.getByTestId('user-sheet-store-switch'));
+		fireEvent.click(screen.getByTestId('user-sheet-store-store-b'));
+		expect(screen.getByTestId('switch-confirm')).toBeTruthy();
+		act(() => lockTill('current'));
+		expect(seen).toEqual([]);
+		expect(screen.queryByTestId('switch-confirm')).toBeNull();
+		expect(screen.getByText('Till locked')).toBeTruthy();
+		// The locked render's own handlers, as a confirm opened in that render would call them.
+		const { onConfirm, onSignOutAnyway } = latest.confirm!;
+		const register = { id: 'back', name: 'Back office' } as never;
+		await act(async () => {
+			onConfirm({ kind: 'sign-out' });
+			onConfirm({ kind: 'register', register, state: '', open: false });
+			onConfirm({ kind: 'store', store: { localID: 'store-b', id: 3 } as never });
+			onConfirm({ kind: 'cashier', credential: other as never });
+			onSignOutAnyway();
+		});
+		for (const fn of [mockLogout, mockBind, mockSwitch, mockLogin])
+			expect(fn).not.toHaveBeenCalled();
+		expect(mockDrawer.actions.startCounting).not.toHaveBeenCalled();
+		expect(getTillLock().locked).toBe(true);
+	});
+
+	it('a lock taken with the sheet open still lets a locked row open the PIN pane', () => {
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		act(() => lockTill('current'));
+		fireEvent.click(row('other'));
+		expect(field()).toBe('Enter PIN');
+		expect(screen.getByTestId('pin-pane-submit').textContent).toContain(
+			'Take over as Other cashier'
+		);
+	});
+
+	it('PINs off: a cashier row hands over exactly as today, with no PIN pane', async () => {
+		mockPinSettings = { cashierPins: false, lockAfter: 'never' };
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(row('other'));
+		await act(async () => fireEvent.click(screen.getByTestId('switch-confirm-confirm')));
+		expect(screen.queryByTestId('pin-pane-field')).toBeNull();
+		expect(mockLogin).toHaveBeenCalledWith(toOther);
+		expect(mockVerifyOnline).not.toHaveBeenCalled();
+		expect(mockReadSessionPointer).not.toHaveBeenCalled();
+	});
+
+	it('locked: the sheet cannot be closed (onOpenChange(false) is ignored) and hides store, register and sign out', () => {
+		const onOpenChange = jest.fn();
+		lockedSheet(onOpenChange);
+		fireEvent.click(screen.getByTestId('dismiss'));
+		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(screen.getByText('Till locked')).toBeTruthy();
+		expect(screen.getByTestId('user-sheet-description').textContent).toContain(
+			"Cashier's sale is kept"
+		);
+		for (const id of [
+			'user-sheet-store-switch',
+			'user-sheet-register-switch',
+			'user-sheet-sign-out',
+			'user-sheet-foot',
+		])
+			expect(screen.queryByTestId(id)).toBeNull();
+	});
+
+	it('locked: lists the locking cashier first with "On the till"', () => {
+		lockedSheet();
+		const rows = Array.from(
+			screen.getByTestId('user-sheet-switch-user').querySelectorAll('[data-testid]')
+		)
+			.map((element) => element.getAttribute('data-testid'))
+			.filter((id) => /^user-sheet-user-[a-z]+$/.test(id ?? ''));
+		expect(rows).toEqual(['user-sheet-user-current', 'user-sheet-user-other']);
+		expect(row('current').textContent).toContain('On the till');
+		expect(row('other').textContent).not.toContain('On the till');
+	});
+
+	it("locked: the locking cashier's correct PIN unlocks without login() and leaves the current order id unchanged", async () => {
+		const onOpenChange = jest.fn();
+		const cart = mockCart;
+		lockedSheet(onOpenChange);
+		fireEvent.click(row('current'));
+		expect(screen.getByTestId('pin-pane-submit').textContent).toContain('Unlock');
+		enter('1234');
+		await submit();
+		expect(mockVerifyOnline).toHaveBeenCalledWith(mockHttp, 7, '1234');
+		expect(getTillLock().locked).toBe(false);
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+		// The session, the store and the order stay exactly as they were.
+		for (const fn of [mockLogin, mockLogout, mockSwitch, mockReplace, mockPush])
+			expect(fn).not.toHaveBeenCalled();
+		expect(mockCart).toBe(cart);
+	});
+
+	it('an online PIN ok stores the verifier with lift', async () => {
+		const verifier = { alg: 'pbkdf2-sha256', iterations: 1000, salt: 'c2FsdA', hash: 'aGFzaA' };
+		mockVerifyOnline.mockResolvedValue({ kind: 'ok', verifier });
+		lockedSheet();
+		fireEvent.click(row('current'));
+		enter('1234');
+		await submit();
+		expect(mockStorePinVerifier).toHaveBeenCalledWith(7, verifier, { lift: true });
+	});
+
+	it("locked: another cashier's correct PIN unlocks and calls login() with that credential", async () => {
+		lockedSheet();
+		fireEvent.click(row('other'));
+		expect(screen.getByTestId('pin-pane-submit').textContent).toContain(
+			'Take over as Other cashier'
+		);
+		enter('1234');
+		await submit();
+		await waitFor(() => expect(getTillLock().locked).toBe(false));
+		expect(mockLogin).toHaveBeenCalledWith(toOther);
+		expect(mockReadSessionPointer).toHaveBeenCalledWith(mockUserDB);
+	});
+
+	it('locked: a take-over whose login fails stays locked with the first cashier active', async () => {
+		lockedSheet();
+		mockLogin.mockImplementationOnce(async () => {
+			throw new Error('the store refused');
+		});
+		fireEvent.click(row('other'));
+		enter('1234');
+		await submit();
+		await waitFor(() => expect(screen.getByText('Till locked')).toBeTruthy());
+		expect(mockLogin).toHaveBeenCalledTimes(1);
+		expect(getTillLock()).toMatchObject({ locked: true, by: 'current' });
+		expect(mockReadSessionPointer).not.toHaveBeenCalled();
+		// login() returned without committing (an incomplete session): the pointer still names the first.
+		mockReadSessionPointer.mockResolvedValueOnce({ wpCredentialsID: 'current' });
+		fireEvent.click(row('other'));
+		enter('1234');
+		await submit();
+		await waitFor(() => expect(mockReadSessionPointer).toHaveBeenCalledTimes(1));
+		expect(mockLogin).toHaveBeenCalledTimes(2);
+		expect(getTillLock()).toMatchObject({ locked: true, by: 'current' });
+		expect(screen.getByText('Till locked')).toBeTruthy();
+	});
+
+	it('unlocked with PINs on: confirm in SwitchConfirm leads to the PIN pane, and login() is not called before the PIN', async () => {
+		render(<UserSheet open onOpenChange={jest.fn()} />);
+		fireEvent.click(row('other'));
+		await act(async () => fireEvent.click(screen.getByTestId('switch-confirm-confirm')));
+		expect(field()).toBe('Enter PIN');
+		expect(mockLogin).not.toHaveBeenCalled();
+		enter('1234');
+		await submit();
+		await waitFor(() => expect(mockLogin).toHaveBeenCalledWith(toOther));
+	});
+
+	it('a cashier holding every capability is still asked for the PIN', () => {
+		other.capabilities = [
+			'manage_woocommerce',
+			'manage_woocommerce_pos',
+			'manage_woocommerce_pos_cash',
+			'manage_woocommerce_pos_closures',
+			'view_woocommerce_pos_reports',
+			'view_woocommerce_pos_costs',
+			'reassign_woocommerce_pos_sales',
+			'edit_products',
+			'edit_others_products',
+			'edit_published_products',
+			'publish_products',
+		];
+		lockedSheet();
+		fireEvent.click(row('other'));
+		expect(field()).toBe('Enter PIN');
+		expect(mockLogin).not.toHaveBeenCalled();
+		expect(getTillLock().locked).toBe(true);
+	});
+
+	it('wrong PIN shows "Wrong PIN. Try again." and clears the digits', async () => {
+		mockVerifyOnline.mockResolvedValue({ kind: 'wrong' });
+		lockedSheet();
+		fireEvent.click(row('other'));
+		enter('1234');
+		expect(field()).toBe('••••');
+		await submit();
+		error('Wrong PIN. Try again.');
+		expect(field()).toBe('Enter PIN');
+		expect(getTillLock().locked).toBe(true);
+		expect(mockLogin).not.toHaveBeenCalled();
+	});
+
+	it('lockout shows "Too many tries. Try again in 15 min." and disables the pad', async () => {
+		mockVerifyOnline.mockResolvedValue({ kind: 'locked', minutes: 15 });
+		lockedSheet();
+		fireEvent.click(row('other'));
+		enter('1234');
+		await submit();
+		error('Too many tries. Try again in 15 min.');
+		expect(screen.getByTestId('pin-pane-keypad-key-1').getAttribute('aria-disabled')).toBe('true');
+		enter('5678');
+		expect(field()).toBe('Enter PIN');
+		expect(screen.getByTestId('pin-pane-submit').getAttribute('aria-disabled')).toBe('true');
+	});
+
+	it('no-pin from the store moves to the password pane; success for the same uuid switches, another uuid stays locked', async () => {
+		mockVerifyOnline.mockResolvedValue({ kind: 'no-pin' });
+		lockedSheet();
+		fireEvent.click(row('other'));
+		enter('1234');
+		await submit();
+		expect(
+			screen.getByText('No PIN is set for Other cashier, so the store checks the password.')
+		).toBeTruthy();
+		// Another account signs in: it is saved, as "Another account…" saves it; the till stays locked.
+		mockAuthAnswer = { type: 'success', params: { uuid: 'someone-else' } };
+		await act(async () => fireEvent.click(screen.getByTestId('password-pane-submit')));
+		expect(mockHandleLoginSuccess).toHaveBeenCalledWith({ params: { uuid: 'someone-else' } });
+		expect(mockLogin).not.toHaveBeenCalled();
+		expect(getTillLock().locked).toBe(true);
+		mockAuthAnswer = { type: 'success', params: { uuid: 'other' } };
+		await act(async () => fireEvent.click(screen.getByTestId('password-pane-submit')));
+		await waitFor(() => expect(getTillLock().locked).toBe(false));
+		expect(mockLogin).toHaveBeenCalledWith(toOther);
+	});
+
+	it('offline with pinStatusOnDevice "not-set" disables the row with "Needs a connection. No PIN set."', () => {
+		mockOnline = false;
+		mockPinStatus = 'not-set';
+		lockedSheet();
+		expect(row('other').getAttribute('aria-disabled')).toBe('true');
+		expect(row('other').textContent).toContain('Needs a connection. No PIN set.');
+		fireEvent.click(row('other'));
+		expect(screen.queryByTestId('pin-pane-field')).toBeNull();
+	});
+
+	it("offline submit calls verifyPinOffline and, on 'unavailable', shows the check-connection line", async () => {
+		mockOnline = false;
+		lockedSheet();
+		fireEvent.click(row('other'));
+		enter('1234');
+		await submit();
+		expect(mockVerifyOnline).not.toHaveBeenCalled();
+		expect(mockVerifyOffline).toHaveBeenCalledWith(9, '1234');
+		error(en('register.check_connection_then_try_again'));
+		expect(getTillLock().locked).toBe(true);
+	});
+
+	it('submit is disabled until 4 digits and the field takes no seventh digit', () => {
+		lockedSheet();
+		fireEvent.click(row('other'));
+		const button = () => screen.getByTestId('pin-pane-submit');
+		enter('123');
+		expect(button().getAttribute('aria-disabled')).toBe('true');
+		enter('4');
+		expect(button().getAttribute('aria-disabled')).not.toBe('true');
+		enter('567');
+		expect(field()).toBe('••••••');
 	});
 });

@@ -7,6 +7,7 @@ import * as SelectPrimitive from '@rn-primitives/select';
 import { Slot } from '@rn-primitives/slot';
 
 import { shouldToggleFromPress } from './pointer-type';
+import { type InvalidAria } from '../field-box';
 import { cn } from '../lib/utils';
 
 /**
@@ -32,10 +33,11 @@ function Trigger({
 	disabled,
 	ref,
 	...props
-}: SelectPrimitive.TriggerProps & {
-	ref?: React.Ref<ViewInstance>;
-	onPointerDown?: (ev: React.PointerEvent) => void;
-}) {
+}: SelectPrimitive.TriggerProps &
+	InvalidAria & {
+		ref?: React.Ref<ViewInstance>;
+		onPointerDown?: (ev: React.PointerEvent) => void;
+	}) {
 	const { open, onOpenChange } = SelectPrimitive.useRootContext();
 
 	const localRef = React.useRef<ViewInstance>(null);
@@ -107,7 +109,8 @@ function Trigger({
 				role="button"
 				disabled={disabled}
 				{...props}
-				className={cn(className, open && 'border-ring')}
+				// An invalid field keeps its red border while open (`field-box` line 6).
+				className={cn(className, open && !props['aria-invalid'] && 'border-ring')}
 			/>
 		</Select.Trigger>
 	);

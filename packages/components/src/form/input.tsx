@@ -1,7 +1,6 @@
 import * as React from 'react';
 
-import { useFormControlAria } from './aria';
-import { FormDescription, FormItem, FormLabel, FormMessage } from './common';
+import { FieldFrame } from './frame';
 import { Input } from '../input';
 
 import type { FormItemProps } from './common';
@@ -22,11 +21,6 @@ export function FormInput({
 		descriptionTone?: 'warning';
 	}) {
 	const inputRef = React.useRef<React.ComponentRef<typeof Input>>(null);
-	const { itemNativeID, labelNativeID, ariaProps } = useFormControlAria({
-		label,
-		description,
-		onLabelPress: handleOnLabelPress,
-	});
 
 	React.useImperativeHandle(ref, () => {
 		if (!inputRef.current) {
@@ -52,28 +46,22 @@ export function FormInput({
 	}
 
 	return (
-		<FormItem nativeID={itemNativeID}>
-			{!!label && (
-				<FormLabel nativeID={labelNativeID} onPress={handleOnLabelPress}>
-					{label}
-				</FormLabel>
+		<FieldFrame
+			label={label}
+			description={description}
+			descriptionTone={descriptionTone}
+			onLabelPress={handleOnLabelPress}
+		>
+			{({ aria }) => (
+				<Component
+					ref={inputRef}
+					{...aria}
+					onChangeText={handleChangeText}
+					type={type}
+					value={value != null ? String(value) : ''}
+					{...props}
+				/>
 			)}
-			<Component
-				ref={inputRef}
-				{...ariaProps}
-				onChangeText={handleChangeText}
-				type={type}
-				value={value != null ? String(value) : ''}
-				{...props}
-			/>
-			{!!description && (
-				<FormDescription
-					className={descriptionTone === 'warning' ? 'text-warning-text' : undefined}
-				>
-					{description}
-				</FormDescription>
-			)}
-			<FormMessage />
-		</FormItem>
+		</FieldFrame>
 	);
 }

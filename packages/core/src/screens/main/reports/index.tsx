@@ -6,7 +6,6 @@ import { format } from 'date-fns/format';
 import { parseISO } from 'date-fns/parseISO';
 
 import { Text } from '@wcpos/components/text';
-import { useDocField } from '@wcpos/query';
 import type { ClosureRow } from '@wcpos/query/register-session';
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
 import { Suspense } from '@wcpos/components/suspense';
@@ -35,6 +34,7 @@ import { DateButton } from './date-button';
 import { TillStrip } from './till-strip';
 import { Closures } from './closures';
 import { ClosurePanel } from './closures/closure-panel';
+import { CoveredPage } from './covered-page';
 import { ReportsProvider, ReportsRefunds, ReportsScopeProvider, useReportsPeriod } from './context';
 import {
 	NO_STORE_SCOPE_ID,
@@ -47,6 +47,7 @@ import { HeroShell, SalesScope } from './hero';
 import { Reports } from './reports';
 import { NoStoreProvider } from './no-store';
 import { useAppState } from '../../../contexts/app-state';
+import { useUserCapabilities } from '../hooks/use-user-capabilities';
 import { useUISettings } from '../contexts/ui-settings';
 import {
 	QueryStateProvider,
@@ -96,7 +97,7 @@ type SalesScreenProps = {
 	hasRoom: boolean;
 	onRoomChange: (room: string) => void;
 	onOpenClosure: (closure: ClosureRow) => void;
-	/** A page in the Sales page's place, under the bar: the phone's Free closure pane. */
+	/** The phone's Free closure pane goes over the Sales page, under the bar. */
 	page?: React.ReactNode;
 };
 
@@ -257,7 +258,7 @@ function ReportsScreenContent({ hasRoom, onRoomChange, onOpenClosure, page }: Sa
 				    query keeps the previous figures until it answers (the provider's drawn handle).
 				    The till strip scrolls with the page as its first row (owner, 2026-10-18), outside
 				    the date: it always shows the till now, and is the way into Closures. */}
-				{page ?? (
+				<CoveredPage cover={page}>
 					<Suspense
 						fallback={
 							// The same scrolling shell as the settled page: on a short phone the strip
@@ -292,7 +293,7 @@ function ReportsScreenContent({ hasRoom, onRoomChange, onOpenClosure, page }: Sa
 							</ErrorBoundary>
 						</ReportsProvider>
 					</Suspense>
-				)}
+				</CoveredPage>
 			</View>
 		</NoStoreProvider>
 	);
@@ -306,6 +307,7 @@ function SalesScreen({ hasRoom, onRoomChange, onOpenClosure, page }: SalesScreen
 	const { wpCredentials, store } = useAppState();
 	const binding = useRegisterBinding();
 	const { license } = useAppInfo();
+	const { caps } = useUserCapabilities();
 	const { presets, rangeToFilter, timezone } = useStoreDay();
 	const cashierScopeID = String(wpCredentials?.id);
 	const storeScopeID = store?.id ? String(store.id) : 'woocommerce-pos';
@@ -330,8 +332,10 @@ function SalesScreen({ hasRoom, onRoomChange, onOpenClosure, page }: SalesScreen
 	return (
 		<QueryStateProvider
 			// The plan is part of the key: a licence that drops to Free remounts the query on
-			// today and the bound register instead of keeping a Pro-chosen scope alive.
-			key={`${cashierScopeID}:${storeScopeID}:${license?.isPro ? 'pro' : `free:${binding.registerId || 'unbound'}:${storeToday}:${timezone}`}`}
+			// today and the bound register instead of keeping a Pro-chosen scope alive. The own-sales
+			// scope is too: a filter chosen before the scope was lost must not survive behind a hidden
+			// chip, so the query remounts on the resting scope.
+			key={`${cashierScopeID}:${storeScopeID}:${license?.isPro ? 'pro' : `free:${binding.registerId || 'unbound'}:${storeToday}:${timezone}`}:${caps.canViewOthersSales ? 'all' : 'own'}`}
 			collection="orders"
 			initialPageSize={REPORTS_ALL_RESULTS_LIMIT}
 			initialSort={initialSort}
@@ -516,11 +520,10 @@ export function ReportsScreen() {
 			registerId: closure.register_id,
 		});
 	};
-	const { wpCredentials } = useAppState();
-	const capabilities = useDocField(wpCredentials, (value) => value.capabilities);
+	const { caps } = useUserCapabilities();
 	const t = useT();
 	const ground = useGround();
-	return !capabilities || capabilities.includes('view_woocommerce_pos_reports') ? (
+	return caps.canViewReports ? (
 		<ReportsDirectoriesProvider>
 			<ReportsShell key={link.key} pressed={pressed} onOpenClosure={openClosure} />
 		</ReportsDirectoriesProvider>

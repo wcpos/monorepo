@@ -49,6 +49,7 @@ import {
 	webCryptoUuid,
 } from '@wcpos/sync-core';
 import type {
+	PermissionRefusedEntry,
 	QueuedMutation,
 	ScopeDatabase,
 	ScopeEvent,
@@ -92,6 +93,7 @@ import {
 	adoptOrderSnapshot as adoptActiveOrderSnapshot,
 	type CensusTotals,
 	exactSkuLegRequired,
+	isOwedOrderFetch,
 	mintSchedulerOwnerId,
 	ORDER_SCHEDULER_COVERAGE_FRESH_FOR_MS,
 	type ProductBrowseWindowOrderby,
@@ -128,6 +130,12 @@ import {
 } from './write-path/write-plane';
 import { queueFor } from './write-path/write-intents';
 import { EngineOrderRepository } from './write-path/engine-order-repository';
+import {
+	captureLocalWork,
+	type KeptLocalWork,
+	restoreLocalWork,
+	sanitiseQueuedWrites,
+} from './write-path/keep-local-work';
 import { createOrderRevisionDoor, type OrderRevisionDoor } from './write-path/order-revision';
 import { armReadinessWatchdog } from './readiness-watchdog';
 import { createCensusPublisher } from './census-publisher';
@@ -301,6 +309,8 @@ export type RxdbSyncEnginePorts = {
 	pullsPaused?: () => boolean;
 	/** The coupon types the store declares `calc:"store"`, or null while unknown. Read at each order ack. */
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
+	/** An order's offline manual money, from its payment ledger: the drain's offline coupon claim. */
+	offlineManualLeg?: (order: Record<string, unknown>) => 'taken' | 'revoked' | null;
 	/**
 	 * The host's authored default product sort (initial-settings), for the work
 	 * the engine does BEFORE any grid declares a window: the boot browse-window
@@ -397,6 +407,8 @@ export type EngineEvent =
 			recordId: string;
 			mutationId: string;
 			currentRevision: string | null;
+			/** The store's `refused[]` from the 200 answer (roadmap#627 B); present only when non-empty. */
+			refused?: readonly PermissionRefusedEntry[];
 	  }
 	| {
 			type: 'write-ack-rematerialized';
@@ -597,6 +609,10 @@ export type RxdbSyncEngine = {
 			opts?: {
 				confirmDestroyQueue?: boolean;
 				beforeDrop?: (active: ActiveScope) => Promise<void>;
+				/** Reset only while this scope is the active one: checked inside the FIFO turn; on a mismatch throw `Error('resetCollection: active scope changed')` and touch nothing. */
+				expectScopeId?: string;
+				/** Keep residents that carry local work through the drop, re-inserted without the withheld keys; strip the withheld keys from this collection's queued writes. */
+				keepLocalWork?: { withheld: ReadonlySet<string> };
 			}
 		): Promise<'reset' | 'needs-confirmation'>;
 	};
@@ -1163,6 +1179,7 @@ export function createRxdbSyncEngine(
 	// scheduler-task, and coverage state. The shared change-signal cursor stays:
 	// later signals targeted-fetch wiped records through normal apply arms, while
 	// an empty existence manifest derives zero reconcile buckets instead of bulk-healing.
+	// Owed order fetches survive reset so a failed drop cannot release a closure early.
 	for (const collection of SYNC_COLLECTION_NAMES) {
 		manager.registerCursorInvalidator(collection, (scopeId) =>
 			removeCheckpoint(scopeId, collection)
@@ -1220,9 +1237,12 @@ export function createRxdbSyncEngine(
 			const taskDocs = await findAllUncached(schedulerTasks, {
 				selector: { collectionName: collection },
 			});
-			if (taskDocs.length > 0)
+			const tasksToRemove = taskDocs.filter(
+				(doc) => collection !== 'orders' || !isOwedOrderFetch(doc.toJSON())
+			);
+			if (tasksToRemove.length > 0)
 				assertBulkSuccess(
-					await schedulerTasks.bulkRemove(taskDocs.map((doc) => doc.primary)),
+					await schedulerTasks.bulkRemove(tasksToRemove.map((doc) => doc.primary)),
 					'create-rxdb-sync-engine remove'
 				);
 			const coverageRecords = db.collections.coverageRecords;
@@ -1665,6 +1685,7 @@ export function createRxdbSyncEngine(
 		now: nowMs,
 		diagnostics,
 		storeCalculatedCouponTypes: ports.storeCalculatedCouponTypes,
+		offlineManualLeg: ports.offlineManualLeg,
 		onStatusChanged: scheduleStatusChange,
 		connectivity: () => {
 			try {
@@ -1677,13 +1698,20 @@ export function createRxdbSyncEngine(
 		onActivityChange: changeCollectionActivity,
 		barcodeSelectorsFor,
 		persistOrderRepull: async ({ database, remoteIds, nowMs: repullNowMs }) => {
-			await seedTargetedOrderSchedulerTask({
+			const repull = {
 				remoteIds,
 				priority: 1_000,
+				raisePriority: true,
 				completedDedupeForMs: 0,
 				...(repullNowMs === undefined ? {} : { nowMs: repullNowMs }),
 				database,
-			});
+			};
+			// A lost write leaves another seed's lower priority, so a closure would not wait.
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				const result = await seedTargetedOrderSchedulerTask(repull);
+				if (result.claimLost === 0) return;
+			}
+			throw new Error('The order re-pull could not be queued');
 		},
 		repullOrdersNow: async ({ remoteIds, reason }) => {
 			await requirePlane.require({
@@ -1692,6 +1720,7 @@ export function createRxdbSyncEngine(
 				kind: 'targeted-records',
 				remoteIds,
 				forceRefresh: true,
+				readopt: true,
 				priority: 1_000,
 			}).ready;
 		},
@@ -2176,6 +2205,11 @@ export function createRxdbSyncEngine(
 						`Unknown collection "${name}" — resettable collections: ${[...SYNC_COLLECTION_NAMES, MUTATION_QUEUE_COLLECTION].join(', ')}`
 					);
 				}
+				const withheld = opts?.keepLocalWork?.withheld;
+				const keepName = withheld && name;
+				if (keepName === MUTATION_QUEUE_COLLECTION) {
+					throw new Error('keepLocalWork cannot apply to the mutation queue');
+				}
 				// The target scope resolves INSIDE the FIFO turn: a reset enqueued
 				// behind a pending switch resets the scope that is active once that
 				// switch settled — never the one it happened to race past.
@@ -2186,18 +2220,30 @@ export function createRxdbSyncEngine(
 							'Cannot reset a collection: no active scope (did the initial open fail?)'
 						);
 					}
+					if (opts?.expectScopeId !== undefined && scopeId !== opts.expectScopeId) {
+						throw new Error('resetCollection: active scope changed');
+					}
 					const beforeDrop = opts?.beforeDrop;
+					let kept: KeptLocalWork;
 					const outcome = await manager.resetCollection(scopeId, name, {
 						...(opts?.confirmDestroyQueue !== undefined
 							? { confirmDestroyQueue: opts.confirmDestroyQueue }
 							: {}),
 						beforeDrop: async () => {
 							await beforeDrop?.(activeScopeOf(scopeId));
+							if (keepName && withheld) {
+								const { database } = activeScopeOf(scopeId);
+								kept = await captureLocalWork(database, keepName, withheld);
+								await sanitiseQueuedWrites(database, keepName, withheld);
+							}
 						},
+						...(keepName && {
+							afterDrop: () => restoreLocalWork(activeScopeOf(scopeId).database, keepName, kept),
+						}),
 					});
 					if (name === 'orders' && outcome === 'reset') {
-						// No parents survive a reset. Repeating this after a failed cascade
-						// needs no pre-drop ids; independently POS-stamped refunds stay held.
+						// Remove refunds without a POS stamp even when their order was kept.
+						// The refund history refresh below requests them again.
 						const refunds = activeScopeOf(scopeId).database.collections.refunds;
 						const held = await findAllUncached(refunds);
 						const orphanIds = held

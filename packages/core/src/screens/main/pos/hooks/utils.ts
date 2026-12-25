@@ -16,10 +16,17 @@ import {
 	sanitizePrice,
 	updatePosDataMeta,
 } from '@wcpos/order-math/internal';
-import type { CartLine } from '@wcpos/order-math/internal';
 import { MISC_PRODUCT_ID, NO_STORE, POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
+import type { OrderFeeLine, OrderLineItem, OrderShippingLine } from '@wcpos/query';
 
 import { resolveImageEntry } from '../../components/product/resolve-image-src';
+import { dropWithheldBlanks } from '../../hooks/withheld-contact-details';
+
+/**
+ * A cart line as the order record stores it. order-math's own `CartLine` is its structural
+ * `*Input` union, which does not model `id`; the cart table keys rows on it.
+ */
+export type CartLine = OrderLineItem | OrderFeeLine | OrderShippingLine;
 
 // Local barrel: the POS cart's line vocabulary in one import. These are pure
 // functions owned by @wcpos/order-math/internal, re-exported alongside the
@@ -39,7 +46,6 @@ export {
 	extractShippingLineData,
 	calculateDefaultAmount,
 };
-export type { CartLine };
 
 const posLogger = getLogger(['wcpos', 'pos', 'utils']);
 
@@ -172,13 +178,16 @@ export const findByProductVariationID = (
 /**
  * @NOTE - we have to be careful here because if a property is undefined or null, it will be ingnored when
  * we send the data to the server.
+ * The copy omits missing contact keys and counts the account email as a billing email.
  */
 type CustomerJSON = import('@wcpos/query').CustomerPayload;
 export const transformCustomerJSONToOrderJSON = (
 	customer: CustomerJSON,
-	defaultCountry: string
+	defaultCountry: string,
+	/** `contactDetails: false` (a cashier without them, roadmap#633) leaves out every blank withheld key. */
+	options?: { contactDetails?: boolean }
 ) => {
-	return {
+	const result = {
 		customer_id: customer.id,
 		billing: {
 			first_name: customer?.billing?.first_name || customer.first_name || customer?.username || '',
@@ -206,6 +215,9 @@ export const transformCustomerJSONToOrderJSON = (
 		},
 		tax_ids: snapshotCustomerTaxIds(customer),
 	};
+	const { billing, email, shipping } = customer;
+	const carried = 'email' in customer ? { billing: { email, ...billing }, shipping } : customer;
+	return dropWithheldBlanks(result, options?.contactDetails === false ? undefined : carried);
 };
 
 /**

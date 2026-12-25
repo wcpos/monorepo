@@ -246,6 +246,8 @@ export async function noSale(
 	return journeyStep(ctx, 6, async () => {
 		const { page } = ctx;
 		await recordMovement(page, 'register-panel-no-sale', null, 'movement-reason-drawer-check');
+		// The ledger folds under Expected; the press is a toggle, so press it once.
+		await page.getByTestId('register-panel-expected').click();
 		await expect(page.getByTestId('register-panel-movements')).toBeVisible({ timeout: 15_000 });
 		const drawer = page.getByTestId('register-panel-drawer');
 		await expect(drawer).toHaveText(/\d/, { timeout: 30_000 });

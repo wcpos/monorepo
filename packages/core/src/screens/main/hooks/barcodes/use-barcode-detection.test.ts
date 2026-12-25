@@ -12,6 +12,7 @@ import type { ScanEvent } from '@wcpos/scanner';
 import { resetScanOwnersForTests } from './scan-owner';
 import { resetHeuristicTooShortRateLimit } from './too-short-feedback';
 import { useBarcodeDetection } from './use-barcode-detection';
+import { lockTill, resetTillLockForTests } from '../../../../services/till-lock/till-lock-store';
 
 const minChars$ = new BehaviorSubject(8);
 const prefix$ = new BehaviorSubject('');
@@ -887,6 +888,33 @@ describe('useBarcodeDetection', () => {
 		rerender();
 
 		expect(mockUseAttributedWedge).toHaveBeenLastCalledWith(false);
+	});
+
+	it('a scan while locked reaches no callback', () => {
+		const barcodes: string[] = [];
+		const events: ScanEvent[] = [];
+		const { result } = renderHook(() => useBarcodeDetection({ isActive: true }));
+		const barcodeSubscription = result.current.barcode$.subscribe((code) => barcodes.push(code));
+		const eventSubscription = result.current.scanEvents$.subscribe((event) => events.push(event));
+		const scan = () => {
+			hubEvents$.next({ code: '9310988001234', source: { kind: 'serial' }, timestamp: 1 });
+			dispatchBarcode('12345678');
+			jest.advanceTimersByTime(151);
+		};
+		try {
+			act(() => lockTill('cashier'));
+			act(scan);
+			expect(barcodes).toEqual([]);
+			expect(events).toEqual([]);
+			expect(mockUseAttributedWedge).toHaveBeenLastCalledWith(false);
+		} finally {
+			act(() => resetTillLockForTests());
+		}
+		act(() => jest.advanceTimersByTime(2000));
+		act(scan);
+		expect(barcodes).toEqual(['9310988001234', '12345678']);
+		barcodeSubscription.unsubscribe();
+		eventSubscription.unsubscribe();
 	});
 
 	it('passes the active override to attributed capture', () => {

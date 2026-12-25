@@ -27,7 +27,7 @@ export type {
 	TaxLineOutput,
 } from './settle';
 
-export { calculateCartLine } from './cart-line';
+export { calculateCartLine, requantifyLineItem } from './cart-line';
 export { retaxCartLines } from './retax-cart-lines';
 export { retaxLine, type TaxStatus } from './retax-line';
 export type { RetaxLineInput } from './retax-line';
@@ -66,6 +66,7 @@ export {
 	allowedOrderStatuses,
 	availableForRefund,
 	countsTowardPaid,
+	hasRefundableBalance,
 	hasRefundableMoney,
 	hasUnverifiedMoney,
 	netRefundable,
@@ -85,6 +86,7 @@ export {
 	readLedger,
 	readOrderPayments,
 	takenLegs,
+	readOfflineManualLeg,
 	withLedger,
 	upsertPaymentRow,
 	samePaymentId,
@@ -119,6 +121,7 @@ export {
 	captureEntry,
 	serverHardware,
 	KNOWN_KINDS,
+	KNOWN_PAYMENT_STATUSES,
 	KNOWN_PREFILLS,
 	FIELDS_SCHEMA,
 	activeAwaitingCustomer,

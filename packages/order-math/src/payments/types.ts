@@ -51,6 +51,8 @@ export type DeclaredComponent =
 			label: string;
 			default: boolean;
 			prefill: OpenEnum<FieldPrefill> | null;
+			/** Contract 1.4: 'reader' = shown on the reader tile, for the readers that list this id in their `fields`. */
+			scope?: OpenEnum<'reader'>;
 	  }
 	| {
 			component: 'select';
@@ -84,6 +86,8 @@ export type PaymentHardware =
 				label: string;
 				status: OpenEnum<'online' | 'offline'>;
 				default: boolean;
+				/** Contract 1.4: the reader-scoped component ids this reader accepts; absent = none. */
+				fields?: string[];
 			}[];
 			default_reader: string | null;
 			lock_to_default: boolean;
@@ -152,8 +156,15 @@ export interface PaymentMethodsEnvelope {
 	default_method?: string | null;
 }
 
-export type PaymentStatus = 'pending' | 'authorized' | 'captured' | 'failed' | 'voided';
-export type PaymentSource = 'app' | 'webview';
+export const KNOWN_PAYMENT_STATUSES = [
+	'pending',
+	'authorized',
+	'captured',
+	'failed',
+	'voided',
+] as const;
+export type PaymentStatus = (typeof KNOWN_PAYMENT_STATUSES)[number];
+export type PaymentSource = 'app' | 'webview' | 'woocommerce';
 export interface PaymentRefundEntry {
 	id: number;
 	amount: string;
@@ -259,7 +270,10 @@ export type PaymentErrorCode =
 	| 'wcpos_order_already_paid'
 	| 'wcpos_refund_not_allocatable'
 	| 'wcpos_provider_error'
-	| 'wcpos_fields_invalid';
+	| 'wcpos_fields_invalid'
+	| 'wcpos_invalid_field_values'
+	| 'wcpos_field_values_conflict'
+	| 'wcpos_reader_conflict';
 
 /** A refused row is stored server-side as failed and may be returned with the WP_Error body. */
 export interface PaymentRefusalBody {

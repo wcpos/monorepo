@@ -388,8 +388,10 @@ function baselineView(
 				...plainRow(row),
 				voided_by: baselineHas(row.voided_by) ? row.voided_by : null,
 			})),
+		// The snapshot lists this session's legs only. A leg outside the session adds no sale, but
+		// stays, so a baseline refund allocated to it keeps that leg's tender, not cash.
 		ledgerRowsBySession: input.ledgerRowsBySession
-			.filter((row) => baselineHas(row.id))
+			.filter((row) => baselineHas(row.id) || row.session_id !== input.session.id)
 			.map((row) => ({
 				...row,
 				refunds: row.refunds?.filter((refund) => baselineHas(refund.id)),

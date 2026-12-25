@@ -6,6 +6,8 @@ import { isLivePaymentStatus, type PaymentRow, readLedger } from '@wcpos/order-m
 import { type EngineRecord, useRecordField } from '@wcpos/query';
 import { isPaidStatus } from '@wcpos/sync-core';
 
+import { resetSaleReceiptPrints } from '../../receipt/drawer-kick';
+
 import type { CurrentOrderRecord } from '../contexts/current-order/context';
 import type { RefusedWire } from './refused-wire';
 import type { TenderLineId, TenderPlan } from './tender/tender-state';
@@ -284,6 +286,7 @@ export function useHeadlessPrints() {
 
 export function resetCheckoutMode() {
 	receiptPrintAttempts.clear();
+	resetSaleReceiptPrints();
 	finishedBeforeCompletion.clear();
 	headlessPrintsQueued.clear();
 	publishHeadlessPrints(new Set());

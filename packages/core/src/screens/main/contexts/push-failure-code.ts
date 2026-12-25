@@ -1,4 +1,5 @@
 import { WriteDeferredError, WriteOutcomeError, WriteOutcomeTimeoutError } from '@wcpos/query';
+import { permissionRefusalOf } from '@wcpos/sync-core';
 import { getErrorMessage } from '@wcpos/utils/logger';
 import {
 	ERROR_CATALOGUE,
@@ -51,6 +52,8 @@ interface PushFailureReport {
 	fallback?: ErrorCode;
 	/** Already-translated "what failed" title, e.g. "Failed to save order". */
 	title?: string;
+	/** Already-translated title for a store refusal with reason `tender_taken` (a stored-value sale holds the order's coupons); replaces the store's sentence. */
+	tenderTakenTitle?: string;
 	/**
 	 * Already-translated title for a write that is still queued when the wait gave
 	 * up. The store may yet accept it, so it must never read as "failed, enter it
@@ -63,6 +66,11 @@ interface PushFailureReport {
 	 * not SYNC191's "nothing to do" — Pay's is "press Checkout again".
 	 */
 	stillSendingText2?: string;
+	/**
+	 * The app's own line for a store refusal code (roadmap#627; `permissionMessage`), or null.
+	 * Without it, or without a line for the code, the store's sentence is shown.
+	 */
+	messageFor?: (code: string) => string | null;
 	context?: Record<string, unknown>;
 }
 
@@ -83,16 +91,27 @@ export function reportPushFailure(
 	{
 		fallback = ERROR_CODES.SYNC_UNEXPECTED,
 		title,
+		tenderTakenTitle,
 		stillSendingTitle,
 		stillSendingText2,
+		messageFor,
 		context,
 	}: PushFailureReport
 ): void {
-	const code = pushFailureCode(error, fallback);
+	// A refusal for the cashier's permission is the role code whatever its status, and its toast
+	// is the app's one line for the code; the store's sentence only when no translator was given.
+	const permission = error instanceof WriteOutcomeError ? permissionRefusalOf(error.reason) : null;
+	const code = permission ? ERROR_CODES.INSUFFICIENT_ROLE : pushFailureCode(error, fallback);
 	const fullContext = { ...context, error: getErrorMessage(error) };
 
 	if (isEngineReportedWriteFailure(error)) {
-		const serverMessage = error instanceof WriteOutcomeError ? error.serverMessage : undefined;
+		const serverMessage =
+			(permission && messageFor ? messageFor((error as WriteOutcomeError).reason ?? '') : null) ??
+			(error instanceof WriteOutcomeError
+				? error.reason === 'tender_taken' && tenderTakenTitle
+					? tenderTakenTitle
+					: error.serverMessage
+				: undefined);
 		const severity = ERROR_CATALOGUE[code].severity;
 		logger.debug(message, {
 			showToast: true,

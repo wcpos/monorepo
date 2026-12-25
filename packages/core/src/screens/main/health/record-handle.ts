@@ -5,6 +5,39 @@ type LabelSource = Record<string, unknown> | null | undefined;
 const trimmed = (value: unknown): string =>
 	typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
 
+/** How a handle shows an order's stored total; null leaves it out of the handle. */
+export type FormatTotal = (total: string) => string | null;
+
+/**
+ * An order's stored total ("9.000000") as money, through the caller's currency
+ * formatter (`useCurrencyFormat().format`); a total that is not a number stays as stored.
+ */
+export const moneyTotal =
+	(format: (amount: number) => string): FormatTotal =>
+	(total) => {
+		const amount = Number(total);
+		return Number.isFinite(amount) ? format(amount) : total;
+	};
+
+/** Each source top-level first, then its `payload`; a blank value names nothing. */
+function pickFrom(sources: readonly LabelSource[], key: string): unknown {
+	for (const source of sources) {
+		if (!source) continue;
+		const payload = source.payload as Record<string, unknown> | undefined;
+		for (const value of [source[key], payload?.[key]]) {
+			if (value === undefined || value === null) continue;
+			if (typeof value === 'string' && value.trim() === '') continue;
+			return value;
+		}
+	}
+	return undefined;
+}
+
+/** The record's stored total, read like the handle reads it; null when it has none. */
+export function recordTotal(sources: readonly LabelSource[]): string | null {
+	return trimmed(pickFrom(sources, 'total')) || null;
+}
+
 /**
  * Best-effort human handle for a record: products by name, variations by
  * their own attribute options, orders by `#number · total` (a born-local
@@ -15,22 +48,16 @@ const trimmed = (value: unknown): string =>
  * records keep promoted columns beside the Woo payload), and earlier sources
  * win — so a caller can put the resident ahead of a queued snapshot whose
  * partial UPDATE payload may carry no name at all. Null when nothing names it.
+ *
+ * The stored total keeps six decimals, so a caller that renders the handle
+ * passes `formatTotal` (`moneyTotal`); without one the total stays as stored.
  */
-export function recordHandle(collection: string, ...sources: LabelSource[]): string | null {
-	const pick = (key: string): unknown => {
-		for (const source of sources) {
-			if (!source) continue;
-			const payload = source.payload as Record<string, unknown> | undefined;
-			// A blank value names nothing: skip it so the payload, or a later
-			// source, still gets its turn.
-			for (const value of [source[key], payload?.[key]]) {
-				if (value === undefined || value === null) continue;
-				if (typeof value === 'string' && value.trim() === '') continue;
-				return value;
-			}
-		}
-		return undefined;
-	};
+export function recordHandle(
+	collection: string,
+	sources: readonly LabelSource[],
+	formatTotal: FormatTotal = (total) => total
+): string | null {
+	const pick = (key: string): unknown => pickFrom(sources, key);
 	// A variation's stored name can be just the parent's (Woo collapses it at
 	// three or more attributes), so every sibling would read the same.
 	if (collection === 'variations') {
@@ -43,7 +70,8 @@ export function recordHandle(collection: string, ...sources: LabelSource[]): str
 	const name = pick('name');
 	if (typeof name === 'string' && name.trim() !== '') return name.trim();
 	const number = trimmed(pick('number'));
-	const total = trimmed(pick('total'));
+	const stored = recordTotal(sources);
+	const total = stored === null ? '' : (formatTotal(stored) ?? '');
 	if (number !== '') return total !== '' ? `#${number} · ${total}` : `#${number}`;
 	// A sale rejected before the store numbered it: who it was for and how much,
 	// so several stranded sales stay distinguishable.

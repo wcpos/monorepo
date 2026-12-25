@@ -6,6 +6,7 @@ import { couponValidationContext, resolveCouponReplay } from './internal/coupons
 import { validateCoupon } from './internal/coupons/validate';
 import { calculateOrderTotals, type OrderTotals } from './internal/order-totals';
 import { extractFeeLineData } from './internal/lines/pos-data';
+import { fromMinor, toMinor } from './payments/money';
 import {
 	isActiveCouponLine,
 	isActiveFeeLine,
@@ -27,13 +28,16 @@ import type {
 	ShippingLineInput,
 } from './types';
 
-// DB element type — used only for the cast at the pos-data helper boundary.
-// (The structural Input types are supertypes of these; see types.assignability.test.ts.)
-type DbFeeLine = NonNullable<import('@wcpos/database').OrderDocument['fee_lines']>[number];
-
 // ===== public types (SPEC §3) =====
 
 export interface SettleOptions {
+	/** What the store already took at a stored-value confirm (#4035, contract §6). */
+	storeHeld?: {
+		/** Lower-cased SC codes: their coupon lines are never replayed and keep the snapshot discount and discount_tax. */
+		couponCodes: ReadonlySet<string>;
+		/** Sum of every stored-value amount, taken off the computed total. */
+		totalReduction: MoneyString;
+	};
 	taxStatusFor?: (line: LineItemInput) => TaxStatus | undefined;
 	/** Required iff snapshot has >=1 active coupon line OR validate is given. */
 	coupons?: CouponContext;
@@ -197,7 +201,7 @@ function settleOverLines(args: {
 	let percentFeeRecomputed = false;
 	const postFeeLines = args.feeLines.map((fee) => {
 		if (!isActiveFeeLine(fee)) return fee;
-		const { percent } = extractFeeLineData(fee as DbFeeLine, config.pricesIncludeTax);
+		const { percent } = extractFeeLineData(fee, config.pricesIncludeTax);
 		if (!percent) return fee;
 		const result = calculateCartLine({ kind: 'fee', line: fee, cartLineItems: lineItems }, config);
 		warnings.push(...result.warnings);
@@ -294,7 +298,12 @@ export function settleCart(
 	const shippingLines = [...(snapshot.shipping_lines ?? [])];
 	const couponLines = [...(snapshot.coupon_lines ?? [])];
 
-	const activeCouponLines = couponLines.filter((cl): cl is CouponLineInput & { code: string } =>
+	const storeHeld = options?.storeHeld;
+	const isHeld = (line: CouponLineInput) =>
+		line.code != null && storeHeld?.couponCodes.has(line.code.toLowerCase());
+	const heldLines = couponLines.filter(isHeld);
+	const replayLines = heldLines.length ? couponLines.filter((line) => !isHeld(line)) : couponLines;
+	const activeCouponLines = replayLines.filter((cl): cl is CouponLineInput & { code: string } =>
 		isActiveCouponLine(cl)
 	);
 	const activeCodes = activeCouponLines.map((cl) => cl.code.toLowerCase());
@@ -376,7 +385,7 @@ export function settleCart(
 	if (activeCouponLines.length > 0) {
 		const replay = recalculateCoupons({
 			lineItems,
-			couponLines,
+			couponLines: replayLines,
 			couponConfigs: replayContext.couponConfigs,
 			pricesIncludeTax: config.pricesIncludeTax,
 			vatExempt: config.vatExempt,
@@ -394,12 +403,16 @@ export function settleCart(
 			productCategories: replayContext.productCategories,
 			taxRoundAtSubtotal: config.taxRoundAtSubtotal,
 			dp: config.dp,
+			calcTaxes: config.calcTaxes,
 		});
 		postReplayLineItems = replay.lineItems;
 		postReplayCouponLines = replay.couponLines;
 	}
 
 	// 5-7. Percent fees on the post-replay basis → order totals → patch.
+	if (postReplayCouponLines && heldLines.length) {
+		postReplayCouponLines = [...postReplayCouponLines, ...heldLines];
+	}
 	const { patch, totals } = settleOverLines({
 		config,
 		lineItems: postReplayLineItems ?? lineItems,
@@ -408,6 +421,7 @@ export function settleCart(
 		couponLines: postReplayCouponLines ?? couponLines,
 		warnings,
 	});
+	applyStoreHeld(patch, totals, heldLines, storeHeld, config.dp);
 
 	// The replay's own output. Present IFF stage 4 ran — zero active coupons
 	// leaves line_items and coupon_lines out of the patch entirely.
@@ -417,6 +431,31 @@ export function settleCart(
 	}
 
 	return { ok: true, changed: computeChanged(snapshot, patch), patch, totals, warnings };
+}
+
+function applyStoreHeld(
+	patch: SettlePatch,
+	totals: OrderTotals,
+	heldLines: readonly CouponLineInput[],
+	storeHeld: SettleOptions['storeHeld'],
+	dp: number
+) {
+	if (!storeHeld) return;
+	const reduction = toMinor(storeHeld.totalReduction, dp);
+	if (!reduction && !heldLines.length) return;
+	if (heldLines.length) {
+		for (const [field, lineField] of [
+			['discount_total', 'discount'],
+			['discount_tax', 'discount_tax'],
+		] as const) {
+			const sum = heldLines.reduce(
+				(value, line) => value + toMinor(line[lineField], dp),
+				toMinor(totals[field], dp)
+			);
+			patch[field] = totals[field] = fromMinor(sum, dp);
+		}
+	}
+	patch.total = totals.total = fromMinor(Math.max(0, toMinor(totals.total, dp) - reduction), dp);
 }
 
 // ===== entry point 2: settleAggregate =====
@@ -454,7 +493,11 @@ export interface SettleAggregateResult {
  * `settleCart` skips its replay and runs exactly these steps. Pinned in
  * settle.test.ts.
  */
-export function settleAggregate(snapshot: CartSnapshot, config: CartConfig): SettleAggregateResult {
+export function settleAggregate(
+	snapshot: CartSnapshot,
+	config: CartConfig,
+	options?: Pick<SettleOptions, 'storeHeld'>
+): SettleAggregateResult {
 	const warnings: EngineWarning[] = [];
 
 	const { patch, totals } = settleOverLines({
@@ -465,6 +508,13 @@ export function settleAggregate(snapshot: CartSnapshot, config: CartConfig): Set
 		couponLines: [...(snapshot.coupon_lines ?? [])],
 		warnings,
 	});
+	const storeHeld = options?.storeHeld;
+	if (storeHeld) {
+		const heldLines = (snapshot.coupon_lines ?? []).filter(
+			(line) => line.code != null && storeHeld.couponCodes.has(line.code.toLowerCase())
+		);
+		applyStoreHeld(patch, totals, heldLines, storeHeld, config.dp);
+	}
 
 	return { changed: computeChanged(snapshot, patch), patch, totals, warnings };
 }

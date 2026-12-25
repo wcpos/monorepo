@@ -35,12 +35,14 @@ import { VStack } from '@wcpos/components/vstack';
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import { hasUnverifiedMoney, readLedger } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
+import { roundingFeeLine } from '@wcpos/sync-core';
 import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import {
 	calculateLineItemRefund,
-	calculateRefundTotal,
+	calculateLineItemRefunds,
 	computeMaxRefundable,
+	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatLineItemRefundWithTax,
 	formatRefundUnitPrice,
@@ -67,19 +69,22 @@ const refundLogger = getLogger(['wcpos', 'mutations', 'refund']);
 type OrderPayload = EngineRecord<'orders'>['payload'];
 type RefundDetail = NonNullable<OrderPayload['refunds']>[number] & {
 	amount?: string | number | null;
-	line_items?: {
-		id?: number;
-		item_id?: number;
-		quantity?: number | string;
-		meta_data?: { key?: string; value?: unknown }[];
-	}[];
+	line_items?: RefundDetailLine[];
+	fee_lines?: RefundDetailLine[];
+};
+type RefundDetailLine = {
+	id?: number;
+	item_id?: number;
+	quantity?: number | string;
+	total?: string;
+	meta_data?: { key?: string; value?: unknown }[];
 };
 
 interface Props {
 	order: EngineRecord<'orders'>;
 }
 
-function createRefundFormSchema(dp: number) {
+function createRefundFormSchema(dp: number, decimalQty: boolean) {
 	const decimalPattern = dp === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{0,${dp}})?$`);
 
 	return z
@@ -93,7 +98,7 @@ function createRefundFormSchema(dp: number) {
 					total: z.string(),
 					total_tax: z.string(),
 					taxes: z.array(z.object({ id: z.number(), total: z.string() })),
-					refund_qty: z.number().int().min(0),
+					refund_qty: decimalQty ? z.number().min(0) : z.number().int().min(0),
 				})
 			),
 			custom_amount: z
@@ -147,6 +152,7 @@ export function RefundOrderForm({ order }: Props) {
 	const router = useRouter();
 	const taxRates = useTaxSettingsOptional();
 	const storeDp = useDocField(store, (value) => value.wc_price_decimals) as number | undefined;
+	const decimalQty = useDocField(store, (value) => value.decimal_qty) === true;
 	const taxDisplayCart = useDocField(store, (value) => value.tax_display_cart) as
 		'incl' | 'excl' | undefined;
 	const displayTax: 'incl' | 'excl' = taxDisplayCart === 'excl' ? 'excl' : 'incl';
@@ -155,11 +161,15 @@ export function RefundOrderForm({ order }: Props) {
 		storeDp,
 	});
 	const [loading, setLoading] = React.useState(false);
+	// `loading` is state: two presses before a re-render both read false, and each refund mints its
+	// own idempotency key, so both would refund. Set before the first await, released in `finally`.
+	const submitting = React.useRef(false);
 	const [confirmOpen, setConfirmOpen] = React.useState(false);
 	const [providerRefusal, setProviderRefusal] = React.useState<{
 		title: string;
 		customAmount: string;
 		quantities: string;
+		amount: string;
 	} | null>(null);
 	const orderData = useRecordField(order, (record) => record.payload);
 	const [refundDetails, setRefundDetails] = React.useState<RefundDetail[]>(() =>
@@ -179,7 +189,10 @@ export function RefundOrderForm({ order }: Props) {
 		return normalizeRefundDetails(Array.isArray(refunds) ? refunds : []);
 	}, [refundsFallback]);
 
-	const refundFormSchema = React.useMemo(() => createRefundFormSchema(dp), [dp]);
+	const refundFormSchema = React.useMemo(
+		() => createRefundFormSchema(dp, decimalQty),
+		[dp, decimalQty]
+	);
 	const {
 		gateway,
 		loading: gatewaysLoading,
@@ -283,11 +296,32 @@ export function RefundOrderForm({ order }: Props) {
 		return refundDetails.reduce((sum, r) => sum + Math.abs(parseFloat(r.total || '0')), 0);
 	}, [refundDetails]);
 
-	const maxRefundable = computeMaxRefundable(
-		orderData.total || '0',
-		refundDetails,
-		dp,
-		readLedger(orderData.meta_data)
+	const maxRefundable = React.useMemo(
+		() =>
+			computeMaxRefundable(
+				orderData.total || '0',
+				refundDetails,
+				dp,
+				readLedger(orderData.meta_data)
+			),
+		[orderData.total, orderData.meta_data, refundDetails, dp]
+	);
+	// A full refund returns the cash-rounding fee with the goods, as the fee's own refund line
+	// (computeRefundAmount), so only a fee line the store has numbered takes a share, and only of
+	// what is still unrefunded on it.
+	const roundingLine = React.useMemo(() => roundingFeeLine(orderData), [orderData]);
+	const roundingFeeId = roundingLine?.id;
+	const roundingFee = React.useMemo(
+		() =>
+			roundingFeeId
+				? computeRemainingFeeTotal({
+						feeId: roundingFeeId,
+						total: String(roundingLine?.total),
+						refunds: refundDetails,
+						dp,
+					})
+				: undefined,
+		[roundingFeeId, roundingLine, refundDetails, dp]
 	);
 
 	const initialLineItems = React.useMemo(() => {
@@ -417,7 +451,7 @@ export function RefundOrderForm({ order }: Props) {
 			name={`line_items.${index}.refund_qty`}
 			render={({ field: qtyField }) => (
 				<FormAmountField
-					kind="count"
+					kind={decimalQty ? 'quantity' : 'count'}
 					live
 					{...qtyField}
 					disabled={linesLocked}
@@ -439,34 +473,39 @@ export function RefundOrderForm({ order }: Props) {
 		control: form.control,
 		name: 'refund_destination',
 	});
-	// The notice promises the same amount, so show it only while the form holds what was refused.
+	const { lineItemRefunds, amount: refundTotal } = React.useMemo(
+		() =>
+			calculateLineItemRefunds(
+				watchedLineItems.map((item) => ({
+					quantity: item.quantity,
+					total: item.total,
+					taxes: item.taxes,
+					refundQty: item.refund_qty,
+					dp,
+					id: item.id,
+					remainingQuantity: item.remaining_quantity,
+					refunds: refundDetails,
+				})),
+				{
+					lineItems: watchedLineItems,
+					customAmount: watchedCustomAmount || '',
+					maxRefundable,
+					roundingFee,
+					dp,
+				}
+			),
+		[watchedLineItems, watchedCustomAmount, dp, refundDetails, maxRefundable, roundingFee]
+	);
+
+	// The notice promises the same amount, so show it only while the form holds what was refused;
+	// the refundable balance can move the amount (the rounding share) under the same entries.
 	const refusalNotice =
 		providerRefusal !== null &&
 		providerRefusal.customAmount === (watchedCustomAmount || '') &&
-		providerRefusal.quantities === watchedLineItems.map((item) => item.refund_qty).join(',')
+		providerRefusal.quantities === watchedLineItems.map((item) => item.refund_qty).join(',') &&
+		providerRefusal.amount === refundTotal
 			? providerRefusal.title
 			: null;
-
-	const lineItemRefunds = React.useMemo(() => {
-		return watchedLineItems.map((item) =>
-			calculateLineItemRefund({
-				quantity: item.quantity,
-				total: item.total,
-				taxes: item.taxes,
-				refundQty: item.refund_qty,
-				dp,
-			})
-		);
-	}, [watchedLineItems, dp]);
-
-	const refundTotal = React.useMemo(() => {
-		return calculateRefundTotal({
-			lineItemRefunds,
-			customAmount: watchedCustomAmount || '',
-			dp,
-		});
-	}, [lineItemRefunds, watchedCustomAmount, dp]);
-
 	const refundTotalNum = parseFloat(refundTotal);
 	const formattedRefundTotal = format(refundTotalNum);
 	const isValid = !refundDetailsLoading && refundTotalNum > 0 && refundTotalNum <= maxRefundable;
@@ -503,28 +542,43 @@ export function RefundOrderForm({ order }: Props) {
 			setConfirmOpen(false);
 			return;
 		}
-		const valid = await form.trigger();
-		if (!valid) return;
+		if (submitting.current) return;
+		submitting.current = true;
+		const valid = await form.trigger().catch((error: unknown) => {
+			submitting.current = false;
+			throw error;
+		});
+		if (!valid) {
+			submitting.current = false;
+			return;
+		}
 		setConfirmOpen(false);
 		setLoading(true);
 		const values = form.getValues();
+		let freshRefundTotal = '';
 
 		try {
-			const freshLineItemRefunds = values.line_items.map((item) =>
-				calculateLineItemRefund({
+			const fresh = calculateLineItemRefunds(
+				values.line_items.map((item) => ({
 					quantity: item.quantity,
 					total: item.total,
 					taxes: item.taxes,
 					refundQty: item.refund_qty,
 					dp,
-				})
+					id: item.id,
+					remainingQuantity: item.remaining_quantity,
+					refunds: refundDetails,
+				})),
+				{
+					lineItems: values.line_items,
+					customAmount: values.custom_amount || '',
+					maxRefundable,
+					roundingFee,
+					dp,
+				}
 			);
-
-			const freshRefundTotal = calculateRefundTotal({
-				lineItemRefunds: freshLineItemRefunds,
-				customAmount: values.custom_amount || '',
-				dp,
-			});
+			const freshLineItemRefunds = fresh.lineItemRefunds;
+			freshRefundTotal = fresh.amount;
 
 			const refundLineItems = values.line_items
 				.map((item, index) => {
@@ -539,6 +593,15 @@ export function RefundOrderForm({ order }: Props) {
 					};
 				})
 				.filter(Boolean);
+			// The rounding fee as its own line: the lines then add up to the amount in both directions.
+			if (fresh.rounding !== null && roundingFeeId) {
+				refundLineItems.push({
+					id: roundingFeeId,
+					quantity: 0,
+					refund_total: fresh.rounding,
+					refund_tax: [],
+				});
+			}
 
 			await refundMutation({
 				order,
@@ -553,7 +616,8 @@ export function RefundOrderForm({ order }: Props) {
 				refundDestination: values.refund_destination,
 			});
 
-			refundLogger.success(t('orders.refund_processed', { amount: freshRefundTotal }), {
+			const shownTotal = format(parseFloat(freshRefundTotal));
+			refundLogger.success(t('orders.refund_processed', { amount: shownTotal }), {
 				showToast: true,
 				context: {
 					orderId: orderData.id,
@@ -574,6 +638,7 @@ export function RefundOrderForm({ order }: Props) {
 					title: report.title,
 					customAmount: values.custom_amount || '',
 					quantities: values.line_items.map((item) => item.refund_qty).join(','),
+					amount: freshRefundTotal,
 				});
 			const options = {
 				showToast: true,
@@ -597,6 +662,7 @@ export function RefundOrderForm({ order }: Props) {
 			}
 			if (report.refunded) router.back();
 		} finally {
+			submitting.current = false;
 			setLoading(false);
 		}
 	}, [
@@ -613,6 +679,11 @@ export function RefundOrderForm({ order }: Props) {
 		router,
 		t,
 		dp,
+		format,
+		maxRefundable,
+		refundDetails,
+		roundingFee,
+		roundingFeeId,
 	]);
 	const cashInstead = {
 		label: t('orders.refund_as_cash_instead'),

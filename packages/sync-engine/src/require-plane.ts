@@ -173,6 +173,8 @@ type EngineRequirementCommon = {
 	/** Orders only, with `forceRefresh`: adopt the fetched documents even under an equal stamp
 	 * (ADR 0040 §1.3's corrective refresh). */
 	readopt?: boolean;
+	/** Run only the tasks this walk seeded so a fetch the caller gave up on cannot use up its wait. */
+	ownTasksOnly?: boolean;
 };
 
 export type RefundBrowseDimensions = {
@@ -391,6 +393,7 @@ type RequirementDrainOverrides = Pick<
 	| 'referenceLanes'
 	| 'refundHistory'
 	| 'targetedOrders'
+	| 'keepTaskIds'
 	| 'maxRequestsPerTask'
 	| 'refreshBrowseWindowKey'
 	| 'nowMs'
@@ -1458,8 +1461,15 @@ export function createRequirePlane(deps: RequirePlaneDeps): RequirePlane {
 							database,
 							item.requirement.readopt ? remaining : [],
 							// A targeted walk drains every runnable orders:ids: task, including
-							// any left behind by an earlier walk that was released.
-							() => drainScheduler({ nowMs, targetedOrders: undefined })
+							// any left behind by an earlier walk that was released. A readopt walk
+							// (a cashier waits on it after every money command, #4052) drains only
+							// its own seeds, at any priority, and write-path repulls (>= 1000).
+							() =>
+								drainScheduler(
+									item.requirement.readopt || item.requirement.ownTasksOnly
+										? { nowMs, targetedOrders: 'exclude', keepTaskIds: seedResult.taskIds }
+										: { nowMs, targetedOrders: undefined }
+								)
 						);
 						appliedRecordIds.push(
 							...drainResult.tasks

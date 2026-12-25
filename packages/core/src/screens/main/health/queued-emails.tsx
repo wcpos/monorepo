@@ -201,5 +201,5 @@ function describeRow(row: QueuedEmail, t: Translate): string {
 	const order = row.orderNumber
 		? `#${row.orderNumber}`
 		: t('health.database.emails.order', { id: row.orderId });
-	return `${row.email} · ${order}`;
+	return `${row.email || t('health.database.emails.on_file')} · ${order}`;
 }

@@ -5,6 +5,7 @@ import type { CartConfig, CouponContext, SettleOptions } from '@wcpos/order-math
 
 import { type SettleOutcome, settlePayload } from './settle-payload';
 import { type ActionRefusal, isActionRefusal } from '../../../../extensions/actions';
+import * as storedValue from '../checkout/payments/stored-value/order-stored-value';
 
 import type { BoundaryOutcome } from './boundary-commit';
 import type { PayloadChanges } from '../../hooks/mutations/use-local-mutation';
@@ -61,15 +62,21 @@ export function settleCartWrite<T>(
 	const written = deps.localPatch({
 		document,
 		changes: (currentPayload) => {
-			closed = false;
+			closed = !OPEN_ORDER_STATUSES.some((status) => status === currentPayload.status);
 			boundary = false;
 			refusal = undefined;
+			if (deps.commitAtBoundary && !closed) {
+				if (storedValue.orderStoredValue(currentPayload).length)
+					refusal = storedValue.STORED_VALUE_LOCKED;
+				else if (storedValue.storedValuePaying(input.document.uuid))
+					refusal = storedValue.STORED_VALUE_CHECKING;
+				if (refusal) return {};
+			}
 			const data = typeof input.data === 'function' ? input.data(currentPayload) : input.data;
 			if (isActionRefusal(data)) {
 				refusal = data;
 				return {};
 			}
-			closed = !OPEN_ORDER_STATUSES.some((status) => status === currentPayload.status);
 			if (closed) return {};
 			const payload = cloneDeep(currentPayload) as OrderPayload;
 			// localPatch omits undefined fields; settle what it will actually persist.

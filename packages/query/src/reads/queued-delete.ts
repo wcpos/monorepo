@@ -11,3 +11,19 @@ export async function orderHasQueuedDelete(engine: Pick<RxdbSyncEngine, 'active'
 		(row) => row.status !== 'internal' && !row.supersededBy?.startsWith('coalesce:')
 	);
 }
+
+// A queue that cannot be read counts as holding every order.
+export async function ordersWithQueuedWrite(
+	database: NonNullable<ReturnType<RxdbSyncEngine['active']>>['database'] | undefined
+): Promise<ReadonlySet<string> | null> {
+	const queue = database?.collections[MUTATION_QUEUE_RXDB_COLLECTION];
+	if (!queue) return null;
+	try {
+		const rows = await queue.find({ selector: { collectionName: 'orders' } }).exec();
+		return new Set<string>(
+			rows.filter((row) => row.status !== 'internal').map((row) => row.recordId)
+		);
+	} catch {
+		return null;
+	}
+}

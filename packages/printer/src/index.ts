@@ -59,6 +59,7 @@ export {
 	isOrderBasedCloudProfile,
 } from './transport/cloud-adapter';
 export { usesSystemPrintDialog } from './transport/device-key';
+export { isStarLanSdkProfile } from './transport/star-lan-sdk';
 export { canOpenDrawer } from './capabilities';
 export { isWebUsbSupported, isWebBluetoothSupported } from './transport/device-capabilities';
 export type { CloudEnqueueFn, CloudPrintJob } from './transport/cloud-adapter';

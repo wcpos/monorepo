@@ -28,6 +28,7 @@ import {
 	readOrder,
 	stampRunLabel,
 } from './order-lifecycle';
+import { requestPath } from './request-text';
 
 function simulatedTerminal(descriptors: Descriptor[]): Descriptor | null {
 	return (
@@ -147,7 +148,8 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 					const rows = ledgerRows(order);
 					return rows.length === 1 && rows[0].status === 'captured';
 				},
-				'the terminal must capture exactly one leg'
+				'the terminal must capture exactly one leg',
+				storeAuthorization
 			);
 			const [row] = ledgerRows(server);
 			expect(row).toMatchObject({
@@ -205,7 +207,8 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 					const rows = ledgerRows(order);
 					return rows.length === 2 && rows.some((row) => row.status === 'captured');
 				},
-				'retry must create a second payment row'
+				'retry must create a second payment row',
+				storeAuthorization
 			);
 			const rows = ledgerRows(server);
 			expect(rows).toHaveLength(2);
@@ -253,7 +256,8 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 					const rows = ledgerRows(order);
 					return rows.length === 1 && rows[0].status === 'captured';
 				},
-				'late capture must win over the cancel request'
+				'late capture must win over the cancel request',
+				storeAuthorization
 			);
 			expect(ledgerRows(server)).toHaveLength(1);
 			expect(ledgerRows(server)[0].status).toBe('captured');
@@ -301,7 +305,8 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 					const rows = ledgerRows(order);
 					return rows.length === 1 && rows[0].status === 'voided';
 				},
-				'the deadline must void the only leg'
+				'the deadline must void the only leg',
+				storeAuthorization
 			);
 			expect(ledgerRows(server)).toHaveLength(1);
 			expect(ledgerRows(server)[0].status).toBe('voided');
@@ -344,7 +349,11 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 			await page.getByTestId(`open-order-tab-${uuid}`).click();
 			await expect(page.getByTestId('checkout-terminal-leg')).toBeVisible({ timeout: 30_000 });
 			await expect(page.getByTestId('checkout-terminal-cancel')).toBeVisible();
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 			await clickAndExpectPaymentWrite(page, 'checkout-terminal-cancel', orderId, 'void');
 			await expect(page.getByTestId('checkout-terminal-status')).toHaveText(
 				copy['pos_checkout.payment_cancelled_on_terminal'],
@@ -359,11 +368,16 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 					const rows = ledgerRows(order);
 					return rows.length === 1 && rows[0].status === 'voided';
 				},
-				'resumed cancellation must void the same leg'
+				'resumed cancellation must void the same leg',
+				storeAuthorization
 			);
 			expect(ledgerRows(server)).toHaveLength(1);
 			expect(ledgerRows(server)[0].status).toBe('voided');
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 		}
 	);
 
@@ -431,7 +445,8 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 						!!(order.date_paid ?? order.date_paid_gmt)
 					);
 				},
-				'the reloaded terminal must capture exactly one leg and mark the order paid'
+				'the reloaded terminal must capture exactly one leg and mark the order paid',
+				storeAuthorization
 			);
 			expectOrderPaid(server);
 			expect(ledgerRows(server)).toHaveLength(1);
@@ -457,7 +472,11 @@ liveTest.describe('POS terminal (server capture-mode) checkout (live store)', ()
 			// The logger folds identical rows within its repeat window into one row with a
 			// count, so one row is not exactly-once: the row's own occurrence count must be 1.
 			await expect(logs.getByTestId(/^logs-attempts-/)).toHaveText('1');
-			expect(intents.filter((sent) => terminalRoute(sent, orderId, 'intent'))).toHaveLength(1);
+			expect(
+				intents
+					.filter((sent) => terminalRoute(sent, orderId, 'intent'))
+					.map((sent) => requestPath(sent.url()))
+			).toHaveLength(1);
 		}
 	);
 

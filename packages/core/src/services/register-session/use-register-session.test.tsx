@@ -141,14 +141,29 @@ function mockAccounting(row: Row | undefined, orders: Hit[], refunds: Hit[]) {
 }
 
 let mockHasSessions = true;
-let mockCapabilities: string[] | undefined = ['view_woocommerce_pos_reports'];
+// The site runs a registry plugin (2.1.0): the expected figure follows its own capability.
+const FIGURES = ['view_woocommerce_pos_reports', 'view_woocommerce_pos_expected_cash'];
+let mockCapabilities: string[] | undefined = FIGURES;
 let mockGeneration = {};
-const mockBinding = { registerId: 'register', registerName: 'Front' };
+const mockBinding = {
+	status: 'bound' as const,
+	failed: false,
+	retrying: false as const,
+	registerId: 'register',
+	registerName: 'Front',
+};
 const mockRuntime = { engine: {}, locale: 'en' };
 let mockCloseTime: string | null | undefined = null;
 const mockStoreSession = {
 	store: { id: 1 },
-	wpCredentials: { id: 7, display_name: 'Pat', username: 'pat' },
+	get wpCredentials() {
+		return {
+			id: 7,
+			display_name: 'Pat',
+			username: 'pat',
+			...(mockCapabilities === undefined ? {} : { capabilities: mockCapabilities }),
+		};
+	},
 	userDB: { getLocal$: () => of(null) } as Pick<UserDatabase, 'getLocal$'>,
 	storeDB: {},
 	site: {
@@ -169,18 +184,29 @@ jest.mock('@wcpos/query/user-db', () => ({
 jest.mock('../register/use-register-binding', () => ({
 	useRegisterBinding: () => mockBinding,
 }));
+const mockHttp = { get: jest.fn(), post: jest.fn() };
+jest.mock('../../screens/main/hooks/use-rest-http-client', () => ({
+	useRestHttpClient: () => mockHttp,
+}));
 jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => mockStoreSession,
-	useAppState: () => ({ ...mockStoreSession, store: { timezone: 'America/Los_Angeles' } }),
+	useAppState: () => ({
+		...mockStoreSession,
+		store: { timezone: 'America/Los_Angeles' },
+		site: { wcpos_version: '2.1.0' },
+	}),
 }));
 jest.mock('@wcpos/query', () => ({
 	useQueryRuntime: () => mockRuntime,
-	useDocField: (_doc: unknown, select: (value: Record<string, unknown>) => unknown) =>
+	useDocField: (
+		doc: Record<string, unknown>,
+		select: (value: Record<string, unknown>) => unknown
+	) =>
 		select({
 			register_sessions: true,
 			variance_threshold: null,
 			expected_close_time: mockCloseTime,
-			capabilities: mockCapabilities,
+			...doc,
 		}),
 }));
 
@@ -213,7 +239,7 @@ async function settled() {
 
 beforeEach(() => {
 	mockHasSessions = true;
-	mockCapabilities = ['view_woocommerce_pos_reports'];
+	mockCapabilities = FIGURES;
 	jest.clearAllMocks();
 	active = [
 		{
@@ -245,12 +271,46 @@ it('reports not loaded until the combined query first emits, so an open register
 it.each([
 	[['manage_woocommerce_pos_cash'], true],
 	[['view_woocommerce_pos_reports'], false],
-	[undefined, true],
+	[undefined, false],
 	[[], false],
-])('canManageCash follows the cash capability and fails open when unknown', (caps, expected) => {
+])('canManageCash follows the cash capability and denies when unknown', (caps, expected) => {
 	mockCapabilities = caps;
 	const { result } = renderHook(() => useRegisterSession());
 	expect(result.current.canManageCash).toBe(expected);
+});
+
+it('denies cash management and keeps figures blind when capabilities are unknown', () => {
+	mockCapabilities = undefined;
+	const { result } = renderHook(() => useRegisterSession());
+	expect(result.current.canManageCash).toBe(false);
+	expect(result.current.blind).toBe(true);
+});
+
+it('reveals figures when the expected-cash capability is granted', () => {
+	mockCapabilities = FIGURES;
+	const { result } = renderHook(() => useRegisterSession());
+	expect(result.current.blind).toBe(false);
+});
+
+it('blind follows view_woocommerce_pos_expected_cash, not reports', () => {
+	mockCapabilities = ['view_woocommerce_pos_reports'];
+	const reportsOnly = renderHook(() => useRegisterSession());
+	expect(reportsOnly.result.current.blind).toBe(true);
+	reportsOnly.unmount();
+	mockCapabilities = ['view_woocommerce_pos_expected_cash'];
+	const expectedOnly = renderHook(() => useRegisterSession());
+	expect(expectedOnly.result.current.blind).toBe(false);
+});
+
+it.each([
+	[['view_woocommerce_pos_reports'], false],
+	[['view_woocommerce_pos_expected_cash'], true],
+	[['view_woocommerce_pos_reports', 'view_woocommerce_pos_expected_cash'], false],
+	[undefined, true],
+])('reportsDenied follows view_woocommerce_pos_reports only (%j)', (caps, denied) => {
+	mockCapabilities = caps;
+	const { result } = renderHook(() => useRegisterSession());
+	expect(result.current.reportsDenied).toBe(denied);
 });
 
 it('reports loaded with no session for a closed register', async () => {
@@ -460,6 +520,7 @@ it('hands the close to closeRegister with the till’s context and returns its c
 			siteUuid: 'site',
 			actor: { id: '7', name: 'Pat' },
 			engine: mockRuntime.engine,
+			http: mockHttp,
 			site: mockStoreSession.site,
 			credentials: mockStoreSession.wpCredentials,
 			timezone: 'America/Los_Angeles',
@@ -592,6 +653,7 @@ function parentHit(
 			local: { dirty: false },
 			payload: {
 				id: 1,
+				status: 'completed',
 				date_modified_gmt: modified,
 				date_created_gmt: modified,
 				meta_data: [
@@ -1403,10 +1465,10 @@ it('reports counting on this device from the cached mark', async () => {
 		await markCountingHere(userDB, 'site', 'register', true);
 		const result = await settled();
 		expect(result.current.countingHere).toBe(true);
-		expect(result.current.countingElsewhere).toBe(false);
+		expect(result.current.state.kind).toBe('own-count');
 		await act(() => markCountingHere(userDB, 'site', 'register', false));
 		await waitFor(() => expect(result.current.countingHere).toBe(false));
-		expect(result.current.countingElsewhere).toBe(true);
+		expect(result.current.state.kind).toBe('counting-elsewhere');
 	} finally {
 		mockStoreSession.userDB = previous;
 		await userDB.remove();
@@ -1440,7 +1502,7 @@ it.each([
 it('does not name a counter while selling', async () => {
 	const result = await settled();
 	expect(result.current.countingBy).toBeNull();
-	expect(result.current.countingElsewhere).toBe(false);
+	expect(result.current.state.kind).toBe('open');
 });
 
 it.each(['elsewhere', 'here', 'no-marker', 'no-closure', 'different-session', 'own-recreated'])(
@@ -1610,7 +1672,7 @@ describe('#2016: a refused close', () => {
 		closureRows = [closure('failed')];
 		const result = await current();
 		expect(result.current.refusedClose).toBe(true);
-		expect(result.current.countingElsewhere).toBe(false);
+		expect(result.current.state.kind).toBe('own-count');
 	});
 	it.each([
 		['abandoned', { status: 'open', sync_status: 'pending', pending_status: 'open' }],

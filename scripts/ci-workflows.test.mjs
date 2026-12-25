@@ -479,6 +479,32 @@ test('the gate counts superseded shards only on success and never hides a failur
 	}
 });
 
+test('no workflow step turns Playwright traces on', () => {
+	const dir = path.join(ROOT, '.github', 'workflows');
+	const found = new Set();
+	for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name))) {
+		for (const [jobName, job] of Object.entries(readWorkflow(file).jobs ?? {})) {
+			for (const [index, step] of (job.steps ?? []).entries()) {
+				if (!step.run?.includes('playwright test')) continue;
+				found.add(file);
+				const location = `${file}: ${jobName}: ${step.name ?? step.id ?? `step ${index + 1}`}`;
+				assert.doesNotMatch(step.run, /--trace/, `${location} uses --trace`);
+				const configs = /(?:^|\s)(?:-c\s+|--config(?:\s+|=))['"]?([^\s'";&|]+)/g;
+				for (const [, config] of step.run.matchAll(configs)) {
+					const configPath = path.join(ROOT, 'apps', 'main', config);
+					assert.ok(
+						existsSync(configPath) && readFileSync(configPath, 'utf8').includes("trace: 'off'"),
+						`${location} requires trace: 'off' in ${config}`
+					);
+				}
+			}
+		}
+	}
+	for (const file of ['deploy.yml', 'test.yml']) {
+		assert.ok(found.has(file), `${file}: no job step runs playwright test`);
+	}
+});
+
 test('every job lists each job whose needs context it reads', () => {
 	// A needs.<job> reference to an unlisted job evaluates to '' without any
 	// error: main-ledger read needs.deploy.result that way, so a cancelled
@@ -872,16 +898,35 @@ test('a release-native dry run cannot publish, build, submit or dispatch', () =>
 	const publishing = jobs.filter(
 		([, job]) =>
 			/\/(build|publish-mobile-update)\.yml$/.test(job.uses) ||
-			/dispatches/.test(JSON.stringify(job.steps))
+			/dispatches|gh workflow run/.test(JSON.stringify(job.steps))
 	);
 	for (const entries of [gated, publishing]) {
-		assert.deepEqual(entries.map(([id]) => id).sort(), ['desktop', 'ota', 'store']);
+		assert.deepEqual(entries.map(([id]) => id).sort(), ['desktop', 'ota', 'store', 'web']);
 	}
 	for (const [, job] of gated) assert.doesNotMatch(job.if, /\|\|/);
 	const write = /eas (update|submit)|eas build(?!:)|--auto-submit/;
 	for (const [, job] of jobs) {
 		for (const step of job.steps ?? []) assert.doesNotMatch(step.run ?? '', write);
 	}
+});
+
+test('release-native publishes production web at the tag and fails the release if the dispatch fails', () => {
+	const { web } = readWorkflow('release-native.yml').jobs;
+	assert.ok(web, 'missing web job');
+	assert.equal(web.needs, 'preflight');
+	assert.equal(web.if, "${{ needs.preflight.outputs.dry_run == 'false' }}");
+	assert.equal(web.permissions?.actions, 'write');
+	assert.equal(web['continue-on-error'], undefined);
+	const step = web.steps.find(({ run }) => /gh workflow run deploy\.yml/.test(run ?? ''));
+	assert.ok(step, 'missing deploy.yml dispatch step');
+	assert.equal(step['continue-on-error'], undefined);
+	assert.match(step.run, /set -euo pipefail/);
+	assert.match(
+		step.run,
+		/gh workflow run deploy\.yml [^\n]*--ref "\$TAG"[^\n]*-f target=production/
+	);
+	assert.doesNotMatch(step.run, /\|\|\s*true/);
+	assert.equal(step.env.TAG, '${{ needs.preflight.outputs.tag }}');
 });
 
 test('release-native routes with native-route.mjs and fails closed', () => {
@@ -1700,11 +1745,9 @@ test("native E2E pre-warm requests the device's bundle URL on both platforms", (
 	assert.equal(runs.split(relativeUrl).length - 1, 2);
 });
 
-test('native E2E flows 01 and 02 connect to the store the main lane seeds', () => {
-	// A flow's env wins over `-e`, so the store is pinned in the flow file. It has to be
-	// the one e2e-native.yml seeds for main (dev-pro), or the seeded product belongs to
-	// another store and the run fails on data that was never there. dev-next is the
-	// retired `next` lane and still runs its frozen plugin (#3206).
+test('native E2E connects to the store the workflow seeds, dev-pro when none is passed', () => {
+	// The workflow passes the store with `-e`. A flow's own env entry would shadow it,
+	// leaving the seeded product in another store.
 	const workflow = readWorkflow('e2e-native.yml');
 	assert.match(workflow.env.E2E_STORE_URL, /'https:\/\/dev-pro\.wcpos\.com'/);
 	for (const filename of ['01-clean-launch-connect.yml', '02-auth-setup.yml']) {
@@ -1712,8 +1755,12 @@ test('native E2E flows 01 and 02 connect to the store the main lane seeds', () =
 			readFileSync(path.join(ROOT, 'apps', 'main', '.maestro', 'flows', filename), 'utf8')
 		);
 		const { env } = documents[0].toJS();
-		assert.equal(env.STORE_URL, 'https://dev-pro.wcpos.com', filename);
+		assert.equal(env.STORE_URL, undefined, filename);
 	}
+	const runs = JSON.stringify(workflow).match(/maestro (--udid \S+ )?test (-e STORE_URL=\S+)?/g);
+	assert.deepEqual(runs.map((run) => run.endsWith('{E2E_STORE_URL}\\"')), Array(5).fill(true));
+	const fallback = "typeof STORE_URL === 'undefined' ? 'https://dev-pro.wcpos.com' : STORE_URL";
+	assert.equal(JSON.stringify(readMaestroFlow('02-auth-setup.yml')).split(fallback).length, 5);
 });
 
 test('native E2E probes the store before the flows and after a failure on both platforms', () => {
@@ -2580,8 +2627,77 @@ test('main web E2E tests its own production deploy, never the alias', () => {
 	);
 	assert.match(
 		findStep(workflow, 'e2e-gate', 'Check shard results').run,
-		/\[ -n "\$DEPLOY_URL" \] \|\| \{ echo "::error::Production deployed, but its own URL was not captured/
+		/\[ -n "\$DEPLOY_URL" \] \|\| \{ echo "::error::The main preview deployed, but its own URL was not captured from 'eas deploy --json' \(see 🚀 Deploy preview\)/
 	);
+});
+
+test('a push to main deploys a preview and can never reach Deploy production', () => {
+	const workflow = readWorkflow('deploy.yml');
+	const production = findStep(workflow, 'deploy', '🚀 Deploy production').if;
+	const preview = findStep(workflow, 'deploy', '🚀 Deploy preview').if;
+	assert.doesNotMatch(production, /push/);
+	for (const [event, target, expectedProduction, expectedPreview] of [
+		['push', '', false, true],
+		// A push never carries a target; this proves the guard does not read target alone.
+		['push', 'production', false, true],
+		['pull_request', '', false, true],
+		['schedule', '', false, true],
+		['workflow_dispatch', 'production', true, false],
+		['workflow_dispatch', 'preview', false, true],
+	]) {
+		const context = {
+			'github.event_name': event,
+			'github.ref_name': 'main',
+			'github.event.inputs.target': target,
+		};
+		const label = `${event} target=${target || '(none)'}`;
+		assert.equal(
+			evaluateExpression(production, context),
+			expectedProduction,
+			`production: ${label}`
+		);
+		assert.equal(evaluateExpression(preview, context), expectedPreview, `preview: ${label}`);
+	}
+});
+
+test('the push export carries the E2E hook and get-url treats a push as a preview', (t) => {
+	const workflow = readWorkflow('deploy.yml');
+	const hook = findStep(workflow, 'deploy', '🌐 Export apps/main for web').env
+		.EXPO_PUBLIC_WCPOS_E2E;
+	for (const [event, target, expected] of [
+		['push', '', '1'],
+		['workflow_dispatch', 'production', ''],
+	]) {
+		const context = { 'github.event_name': event, 'github.event.inputs.target': target };
+		assert.equal(evaluateExpression(hook, context), expected, `${event} target=${target}`);
+	}
+	const { run } = findStep(workflow, 'deploy', '📝 Get deployment URL');
+	const previewBranch = run.split('\n').find((line) => line.trim().startsWith('if ['));
+	assert.match(previewBranch, /\[ "\$\{\{ github\.event_name \}\}" = "push" \]/);
+	const dir = mkdtempSync(path.join(tmpdir(), 'wcpos-get-url-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const output = path.join(dir, 'output');
+	for (const [event, target, url, isProduction] of [
+		['push', '', 'https://preview.example', 'false'],
+		['workflow_dispatch', 'production', 'https://production.example', 'true'],
+	]) {
+		writeFileSync(output, '');
+		const script = run
+			.replaceAll('${{ github.event_name }}', event)
+			.replaceAll('${{ github.event.inputs.target }}', target)
+			.replaceAll('${{ steps.deploy-preview.outputs.preview_url }}', 'https://preview.example')
+			.replaceAll(
+				'${{ steps.deploy-production.outputs.deploy_url }}',
+				'https://production.example'
+			);
+		assert.doesNotMatch(script, /\$\{\{/);
+		const result = runShell(script, { env: { GITHUB_OUTPUT: output } });
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(readFileSync(output, 'utf8').trim().split('\n'), [
+			`url=${url}`,
+			`is_production=${isProduction}`,
+		]);
+	}
 });
 
 test('a failed shared login fails e2e-setup and the shards refuse to start', () => {

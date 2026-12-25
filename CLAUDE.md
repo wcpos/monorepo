@@ -91,9 +91,7 @@ Use `adhoc` or `production` in both places for those profiles.
 
 **Historical only — shipped 1.10.16 production baseline:** these binaries included
 version fields in their hashes and can never receive updates from this OTA lane.
-The first OTA-capable cohort is the first store build made after the fingerprint
-config change. When it ships, record its per-platform `.runtime.version` here
-using `eas build:view <build-id> --json` from `apps/main`, not a local fingerprint.
+The OTA-capable cohorts below replaced it.
 
 | Platform | Build ID | Runtime version |
 | --- | --- | --- |
@@ -102,14 +100,19 @@ using `eas build:view <build-id> --json` from `apps/main`, not a local fingerpri
 
 There is no single production hash: compare each platform with its shipped build of the same profile before OTA.
 
-**First OTA-capable cohort — 1.10.18 store build from `e962c8b6` (after #2087), run 35059240821.**
-This is the baseline every `eas update` on the `production` channel is compared against; a patch
-version bump no longer moves it. Read from `eas build:view <build-id> --json`, not a local fingerprint.
+**OTA baseline: the newest finished `production` build of each platform.** The route job of
+`release-native.yml` (`scripts/release/native-route.mjs`) compares the release commit's
+fingerprint with that build's runtime: equal ships an EAS update, different routes the platform
+to a store build. The baseline moves with every store build, so read it from the route job's log
+or from `eas build:view <build-id> --json` in `apps/main`, never from a list in this file.
 
-| Platform | Build ID | Runtime version |
+Cohorts so far, for reading old update logs (runtime versions, Android / iOS where known):
+
+| Store builds | Runtime versions | Updates sent to them |
 | --- | --- | --- |
-| Android | `247b12c8-4d98-47d2-8f3e-9840666d211d` | `050c0144c106f24ab23db6509c37f998f4c1dddd` |
-| iOS | `d650ce31-d233-481f-99dc-edc037e58fab` | `612a275dcc877f7d400f203cd56c0b8f77490683` |
+| 1.10.18, from `e962c8b6` (after #2087), run 35059240821 | `050c0144c106f24ab23db6509c37f998f4c1dddd` / `612a275dcc877f7d400f203cd56c0b8f77490683` | — |
+| 2.0.0, 13 Nov 2026 | `b5747f6d…`, `ee732a81…` | 2.0.3 |
+| 2.0.5 | `909e2370399e282fd5e942a61a96c59c8f2a576a` / `8530a297a1955cef0eb780a960b96aba8933206d` | 2.0.6, 2.0.7 |
 
 ## E2E store-agnostic policy
 
@@ -126,13 +129,14 @@ The `e2e-product-writer` (shop_manager) identity exists on every dev server with
 
 ## Branch lanes
 
-Three live trunks since 2026-11-23 (`next` was deleted on 2026-11-03 and re-cut from `main` on 2026-11-23):
+Four live trunks since 2026-12-22 (`next` was deleted on 2026-11-03 and re-cut from `main` on 2026-11-23; `2.0.x` was cut from `main` on 2026-12-22):
 
-- **`main`** — WCPOS 2.0, this branch: released, not a beta (plugin releases `v2.0.x`, `v2.0.5` on 2026-11-21). A `main` merge reaches merchants' web app as soon as `@2.0` is published; a plugin change reaches them only in the next plugin release. dev-free and dev-pro run it; the web lane is `@2.0`. Fixes for 2.0 and work that ships in 2.0.x branch from `origin/main` and target `main`.
-- **`1.11.x`** — the stable patch line for merchants still on 1.11. A 1.11 fix branches from `origin/1.11.x` and targets `1.11.x`; it has no dev site and no E2E. A fix 2.0 also needs is re-applied to `main` through a PR of its own.
-- **`next`** — the development lane for work that ships after 2.0.x: v2.2.0 cashier permissions (roadmap#599) and v2.1.0 fiscal compliance (Paul, 2026-11-23: *"All work on permissions and fiscal compliance should be done on the next branch"*). That work branches from `origin/next` and targets `next`. 2.0.x fixes still land on `main` and reach `next` through a main→next sync PR.
+- **`main`** — the WCPOS 2.1 line, this branch: 2.1.0 since #4314 (2026-12-24). dev-free and dev-pro run it; its web lane is `@2.1`. 2.1 work branches from `origin/main` and targets `main`; a `main` merge never reaches a released 2.0 build by itself. Until 2.1.0 is released, nothing is dispatched from `main` for a released lane (a mobile update, a production build or web deploy, or a web bundle for `@2.0`).
+- **`2.0.x`** — the released-2.0 patch lane, cut from `main` on 2026-12-22 (the 2.0 plugins stay `v2.0.x`, released, not a beta). A fix for a fault in a released 2.0 build is its own PR: branch from `origin/2.0.x` and target `2.0.x`. A fix 2.1 also needs is re-applied to `main` through a PR of its own. The branch has no ruleset yet, so a push there runs no tests and E2E on its PRs stops red: prove a `2.0.x` change on the hosted stores or its preview before merging, and say so in the PR.
+- **`1.11.x`** — the stable patch line for merchants still on 1.11. A 1.11 fix branches from `origin/1.11.x` and targets `1.11.x`; it has no dev site and no E2E. A fix the released 2.0 builds also need is re-applied to `2.0.x` through a PR of its own, and to `main` through another when 2.1 needs it too.
+- **`next`** — the development lane for work that ships after 2.0.x: v2.2.0 cashier permissions (roadmap#599) and v2.1.0 fiscal compliance (Paul, 2026-11-23: *"All work on permissions and fiscal compliance should be done on the next branch"*). That work branches from `origin/next` and targets `next`.
 
-Never commit directly to a trunk — branch off the right one in a worktree and target the PR's base at the same lane. When the lane is not explicit, ask "main, next or 1.11.x?" rather than defaulting.
+Never commit directly to a trunk — branch off the right one in a worktree and target the PR's base at the same lane. When the lane is not explicit, ask "main, 2.0.x, next or 1.11.x?" rather than defaulting.
 
 ### Web bundle ref per lane (cdn.wcpos.com, jsDelivr as fallback)
 

@@ -16,6 +16,7 @@ import { FormAmountField } from '../../components/amount-field';
 import { FormErrors } from '../../components/form-errors';
 import { TaxSelect } from '../../components/tax-select';
 import { taxClassToWire } from '../../hooks/tax-class';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useAddFee } from '../hooks/use-add-fee';
 import { feeAmountSchema } from './cells/cart-line-rows';
 
@@ -38,6 +39,7 @@ type FormValues = z.infer<typeof formSchema>;
  */
 export function AddFee() {
 	const t = useT();
+	const { caps } = useUserCapabilities();
 	const { addFee } = useAddFee();
 	const { close: closeDialog } = useDialog();
 
@@ -67,7 +69,7 @@ export function AddFee() {
 	const handleAdd = React.useCallback(
 		async (data: FormValues) => {
 			const { name, amount, percent, tax_status, tax_class, prices_include_tax } = data;
-			await addFee({
+			const added = await addFee({
 				name: isEmpty(name) ? t('pos_cart.fee') : (name ?? ''),
 				amount: amount ?? '0',
 				tax_status,
@@ -76,7 +78,7 @@ export function AddFee() {
 				prices_include_tax: prices_include_tax ?? true,
 				meta_data: [],
 			});
-			closeDialog();
+			if (added) closeDialog();
 		},
 		[addFee, closeDialog, t]
 	);
@@ -140,7 +142,11 @@ export function AddFee() {
 								name="prices_include_tax"
 								render={({ field }) => (
 									<FormItem nativeID="fee-includes-tax">
-										<FormSwitch testID="fee-includes-tax-switch" {...field} />
+										<FormSwitch
+											testID="fee-includes-tax-switch"
+											{...field}
+											disabled={!caps.canEditTaxes}
+										/>
 									</FormItem>
 								)}
 							/>
@@ -155,6 +161,8 @@ export function AddFee() {
 								form.setValue('tax_class', next.tax_class);
 							}}
 							testID="fee-tax-select"
+							// Without edit_woocommerce_pos_taxes the tax keeps its default (§3).
+							disabled={!caps.canEditTaxes}
 							aria-labelledby="fee-tax-form-item"
 						/>
 					</PropertyRow>

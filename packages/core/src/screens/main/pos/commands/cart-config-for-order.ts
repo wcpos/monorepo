@@ -70,17 +70,21 @@ export function cartConfigForOrder({
 		settings,
 		rates,
 		location,
-		!settings.pricesIncludeTax && wooMetaCarrier.vatExempt(order?.meta_data)
+		!settings.pricesIncludeTax && wooMetaCarrier.vatExempt(order?.meta_data),
+		// Deleted coupons are code-null tombstones, the filter order-totals.ts uses (#4137).
+		(order?.coupon_lines ?? []).some((line) => line.code != null)
 	);
 }
 export function cartConfigFromLocation(
 	settings: CartConfigInputs['settings'],
 	rates: TaxRateData[],
 	location: TaxLocation,
-	vatExempt = false
+	vatExempt = false,
+	orderHasCoupons = false
 ) {
 	return createCartConfig({
 		vatExempt,
+		...(orderHasCoupons && { orderHasCoupons: true }),
 		rates: filterTaxRates(
 			rates,
 			location.country,

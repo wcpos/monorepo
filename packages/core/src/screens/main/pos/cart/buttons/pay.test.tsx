@@ -28,6 +28,7 @@ let mockUnmet: { id: string; lineUuid: string }[] = [];
 const mockScrollToLine = jest.fn();
 const mockInfo = jest.fn();
 const mockError = jest.fn();
+const mockDebug = jest.fn();
 jest.mock('../../conditions/use-cart-conditions', () => ({
 	useCartUnmet: () => mockUnmet,
 	scrollToLine: (uuid: string) => mockScrollToLine(uuid),
@@ -36,6 +37,7 @@ jest.mock('@wcpos/utils/logger', () => {
 	const logger = {
 		info: (...args: unknown[]) => mockInfo(...args),
 		error: (...args: unknown[]) => mockError(...args),
+		debug: (...args: unknown[]) => mockDebug(...args),
 		with: () => logger,
 	};
 	return { ...jest.requireActual('@wcpos/utils/logger'), getLogger: () => logger };
@@ -71,9 +73,16 @@ jest.mock('../../checkout/checkout-mode', () => ({
 jest.mock('../../contexts/current-order', () => ({
 	useCurrentOrder: () => ({ currentOrderRecord: mockOrder }),
 }));
-jest.mock('@wcpos/query', () => ({
-	useRecordField: <T,>(source: T, select: (value: T) => unknown) => select(source),
-}));
+jest.mock('@wcpos/query', () => {
+	const { WriteDeferredError, WriteOutcomeError, WriteOutcomeTimeoutError } =
+		jest.requireActual('@wcpos/query');
+	return {
+		useRecordField: <T,>(source: T, select: (value: T) => unknown) => select(source),
+		WriteDeferredError,
+		WriteOutcomeError,
+		WriteOutcomeTimeoutError,
+	};
+});
 jest.mock('../../../contexts/use-push-document', () => ({ usePushDocument: () => mockLegacySave }));
 jest.mock('../../../hooks/use-current-order-currency-format', () => ({
 	useCurrentOrderCurrencyFormat: () => ({ format: String }),
@@ -196,6 +205,42 @@ it('leaves checkout and shows the refusal once', async () => {
 	await waitFor(() => expect(mockRefusal).toHaveBeenCalledTimes(1));
 	expect(mockRefusal).toHaveBeenCalledWith(expect.objectContaining({ rejection }));
 	expect(mockLeave).toHaveBeenCalledWith('order-1');
+});
+it('a 403 permission refusal on Pay shows the table message and no second generic toast', async () => {
+	const { WriteOutcomeError } = jest.requireActual('@wcpos/query');
+	mockLoaded = false; // the push lane: the refusal comes back as the push's own error
+	mockLegacySave.mockRejectedValue(
+		new WriteOutcomeError(
+			'write-rejected',
+			'm-1',
+			403,
+			'wcpos_order_status_not_permitted',
+			'You are not allowed to change order status.'
+		)
+	);
+	render(<PayButton />);
+	fireEvent.click(screen.getByTestId('checkout-button'));
+	await waitFor(() => expect(mockDebug).toHaveBeenCalledTimes(1));
+	expect(mockDebug).toHaveBeenCalledWith(
+		'Checkout failed',
+		expect.objectContaining({
+			showToast: true,
+			toast: expect.objectContaining({ title: 'permissions.refused_status' }),
+		})
+	);
+	expect(mockError).not.toHaveBeenCalled();
+	expect(mockRefusal).not.toHaveBeenCalled();
+});
+it('a 403 permission rejection in checkout toasts once, through the refusal toast', async () => {
+	const refused = { status: 403, reason: 'wcpos_order_status_not_permitted', message: 'No.' };
+	mockSave.mockResolvedValue({ outcome: 'rejected', rejection: refused });
+	render(<PayButton />);
+	fireEvent.click(screen.getByTestId('checkout-button'));
+	await waitFor(() => expect(mockRefusal).toHaveBeenCalledTimes(1));
+	expect(mockRefusal).toHaveBeenCalledWith(expect.objectContaining({ rejection: refused }));
+	// The log row is for the record only: no second toast.
+	for (const [, fields] of [...mockError.mock.calls, ...mockDebug.mock.calls])
+		expect(fields).not.toHaveProperty('showToast');
 });
 it('keeps queued-offline checkout open without clearing the save entry', async () => {
 	mockSave.mockResolvedValue({ outcome: 'queued-offline' });

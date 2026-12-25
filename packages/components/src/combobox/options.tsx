@@ -31,7 +31,11 @@ export function OptionsCombobox({ searchPlaceholder, emptyLabel, ...props }: Opt
 	const { options, value, onChange, fallbackLabel, triggerTestID: id, disabled } = props;
 	const label = options.find((option) => option.value === value)?.label ?? fallbackLabel ?? '';
 	return (
-		<Combobox value={{ value: value ?? '', label }} onValueChange={(o) => onChange?.(o?.value, o)}>
+		<Combobox
+			value={{ value: value ?? '', label }}
+			onValueChange={(o) => onChange?.(o?.value, o)}
+			aria-invalid={props['aria-invalid']}
+		>
 			<ComboboxTrigger testID={id} disabled={disabled} aria-labelledby={props['aria-labelledby']}>
 				<ComboboxValue placeholder={props.placeholder} />
 			</ComboboxTrigger>

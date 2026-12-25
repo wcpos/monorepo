@@ -64,6 +64,8 @@ jest.mock('./closures', () => ({
 }));
 let mockPro = true;
 let mockCapabilities: string[] | undefined = ['view_woocommerce_pos_reports'];
+// Undefined keeps every test on a pre-registry plugin (`registry: false`).
+let mockWcposVersion: string | undefined;
 jest.mock('../../../hooks/use-app-info', () => ({
 	useAppInfo: () => ({ license: { isPro: mockPro } }),
 }));
@@ -188,6 +190,7 @@ beforeEach(() => {
 	mockAnswered = true;
 	mockProvided = null;
 	mockPro = true;
+	mockWcposVersion = undefined;
 	mockBinding = { registerId: 'r', registerName: 'Front' };
 	mockPhone = true;
 	mockRoute = {};
@@ -280,8 +283,12 @@ jest.mock('./reports', () => ({
 jest.mock('../../../contexts/app-state', () => ({
 	useStoreSession: () => mockSession,
 	useAppState: () => ({
-		wpCredentials: { id: 7, capabilities: mockCapabilities, populate$: () => mockViewedStores },
-		site: { timezone_string: 'UTC', gmt_offset: '0' },
+		wpCredentials: {
+			id: 7,
+			...(mockCapabilities === undefined ? {} : { capabilities: mockCapabilities }),
+			populate$: () => mockViewedStores,
+		},
+		site: { timezone_string: 'UTC', gmt_offset: '0', wcpos_version: mockWcposVersion },
 		store:
 			mockStoreID === undefined
 				? undefined
@@ -693,6 +700,20 @@ it('shows Sales actual scope initially and after a legacy filter changes', () =>
 	expect(mockBarScope).toHaveBeenLastCalledWith(expect.objectContaining({ registerId: 'other' }));
 });
 
+it('re-keys Sales onto its resting scope when the own-sales scope is lost', () => {
+	mockPro = true;
+	mockWcposVersion = '2.1.0';
+	mockCapabilities = ['view_woocommerce_pos_reports', 'view_others_woocommerce_pos_sales'];
+	const view = render(<ReportsScreen />);
+	fireEvent.click(screen.getByTestId('legacy-register'));
+	expect(latestState().filters.register).toBe('other');
+
+	mockCapabilities = ['view_woocommerce_pos_reports'];
+	view.rerender(<ReportsScreen />);
+
+	expect(latestState().filters.register).not.toBe('other');
+});
+
 // Revert: let an unanswered Sales handle suspend the page bar and trap the room switch.
 // The date button is the only way out of a slow range: the loading shell keeps it.
 it('keeps the date button while the Sales handle has not answered', () => {
@@ -790,6 +811,7 @@ jest.mock('../components/management-bar', () => ({
 }));
 // Revert: ignore the register-panel route selector and mount Sales instead of the requested closure.
 it('opens the requested closure room and business day for Pro', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockPro = true;
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = { closureId: 'c', businessDay: '2026-09-16', registerId: 'r' };
@@ -808,6 +830,7 @@ it('opens the requested closure room and business day for Pro', () => {
 
 // Revert: derive an unstamped closure route from closedAt instead of openedAt.
 it('opens an unstamped last closure on the day used by the local list', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockPro = true;
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = {
@@ -841,18 +864,21 @@ it('gives a denied cashier the page bar above the denial without mounting report
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 });
 
-// Revert: treat an absent legacy capability payload as an explicit denial.
-it('keeps Sales and Closures accessible when capabilities are unknown', () => {
+// Revert: allow the reports shell to mount with an unknown capability list.
+it('denies reports when capabilities are unknown', () => {
 	mockCapabilities = undefined;
+	mockUseCollectionQueryHandle.mockClear();
+	mockClosureScope.mockClear();
 	render(<ReportsScreen />);
-	expect(screen.queryByTestId('reports-denied')).toBeNull();
-	fireEvent.click(screen.getByTestId('till-closures'));
-	expect(mockClosureScope).toHaveBeenCalled();
+	expect(screen.getByTestId('reports-denied')).toBeTruthy();
+	expect(mockUseCollectionQueryHandle).not.toHaveBeenCalled();
+	expect(mockClosureScope).not.toHaveBeenCalled();
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 });
 
 // Revert: retain the consumed closureId, or remount the shell when it is cleared.
 it('clears a closed deep link without leaving Closures or reopening it after Sales', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-09-20T12:00:00Z'));
 	mockCapabilities = ['view_woocommerce_pos_reports'];
 	mockRoute = { closureId: 'c', businessDay: '2026-09-16', registerId: 'r' };
 	const view = render(<ReportsScreen />);
@@ -920,7 +946,8 @@ it.each([true, false])('opens a Free deep link over Sales (phone: %s)', async (p
 	await waitFor(() => expect(screen.getByTestId('closure-panel').textContent).toBe('c'));
 	expect(screen.queryByTestId('reports-closures')).toBeNull();
 	expect(mockClosureScope).not.toHaveBeenCalled();
-	expect(!!screen.queryByTestId('legacy-register')).toBe(!phone);
+	const register = await screen.findByTestId('legacy-register');
+	expect(!!register.closest('[aria-hidden="true"]')).toBe(phone);
 	// The phone's page keeps the Sales bar above it: the bar pads the status-bar inset.
 	expect(screen.getByTestId('reports-back-sales')).toBeTruthy();
 	expect(mockReadClosure).toHaveBeenCalledTimes(1);
@@ -930,6 +957,8 @@ it.each([true, false])('opens a Free deep link over Sales (phone: %s)', async (p
 	view.rerender(<ReportsScreen />);
 	expect(screen.queryByTestId('closure-panel')).toBeNull();
 	expect(screen.getByTestId('legacy-register')).toBeTruthy();
+	expect(screen.getByTestId('legacy-register')).toBe(register);
+	expect(register.closest('[aria-hidden="true"]')).toBeNull();
 });
 it('clears a missing local Free closure without opening a pane or room', async () => {
 	mockPro = false;

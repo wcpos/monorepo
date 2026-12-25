@@ -1,4 +1,4 @@
-import { fieldBox, type FieldBoxState } from './index';
+import { fieldBox } from './index';
 
 const BOX = ['h-ctl', 'rounded-field', 'text-foreground', 'text-base'];
 // The resting outline is the theme's (0 px in Bold money); a state that must be seen keeps its own
@@ -12,10 +12,14 @@ const RING = ['border-ring', 'web:ring-1', 'web:ring-ring'];
 const DIM = ['opacity-45', 'web:cursor-not-allowed'];
 const MARK = ['border-attention', 'bg-attention/15'];
 
+type Look = NonNullable<Parameters<typeof fieldBox>[0]>;
+const INVALID_RING = ['web:ring-1', 'web:ring-bad'];
+
 /** Every state draws the one box; each adds only its own mark and none of the others'. */
-const MATRIX: [FieldBoxState, { has: string[]; not: string[] }][] = [
+const MATRIX: [string, Look, { has: string[]; not: string[] }][] = [
 	[
 		'rest',
+		{},
 		{
 			has: ['border-chip-border', THEME_WIDTH],
 			not: [...RING, ...DIM, ...MARK, 'border-bad', SEEN],
@@ -23,6 +27,7 @@ const MATRIX: [FieldBoxState, { has: string[]; not: string[] }][] = [
 	],
 	[
 		'open',
+		{ open: true },
 		{
 			has: [...RING, SEEN],
 			not: ['border-chip-border', THEME_WIDTH, ...DIM, ...MARK, 'border-bad'],
@@ -30,6 +35,7 @@ const MATRIX: [FieldBoxState, { has: string[]; not: string[] }][] = [
 	],
 	[
 		'disabled',
+		{ disabled: true },
 		{
 			has: ['border-chip-border', THEME_WIDTH, ...DIM],
 			not: [...RING, ...MARK, 'border-bad', SEEN],
@@ -37,22 +43,47 @@ const MATRIX: [FieldBoxState, { has: string[]; not: string[] }][] = [
 	],
 	[
 		'invalid',
+		{ invalid: true },
 		{
 			has: ['border-bad', SEEN],
-			not: ['border-chip-border', THEME_WIDTH, ...RING, ...DIM, ...MARK],
+			not: ['border-chip-border', THEME_WIDTH, ...RING, ...INVALID_RING, ...DIM, ...MARK],
 		},
 	],
 	[
+		'invalid and focused: the one ring, in red, so focus still shows',
+		{ invalid: true, open: true },
+		{
+			has: ['border-bad', SEEN, ...INVALID_RING],
+			not: ['border-chip-border', THEME_WIDTH, 'border-ring', 'web:ring-ring', ...DIM, ...MARK],
+		},
+	],
+	[
+		'invalid outranks the attention mark',
+		{ invalid: true, tone: 'attention' },
+		{ has: ['border-bad', SEEN], not: [...MARK, ...RING, ...DIM] },
+	],
+	[
+		'disabled outranks every other state',
+		{ disabled: true, invalid: true, open: true, tone: 'attention' },
+		{ has: [...DIM, 'border-chip-border'], not: ['border-bad', ...RING, ...INVALID_RING, ...MARK] },
+	],
+	[
+		'open outranks the attention mark',
+		{ open: true, tone: 'attention' },
+		{ has: [...RING, SEEN], not: [...MARK, 'border-bad'] },
+	],
+	[
 		'attention',
+		{ tone: 'attention' },
 		{ has: [...MARK, SEEN], not: ['border-chip-border', THEME_WIDTH, 'bg-chip', ...RING, ...DIM] },
 	],
 ];
 
 describe('fieldBox', () => {
-	it.each(MATRIX)('%s', (state, { has, not }) => {
-		const classes = fieldBox({ state }).split(/\s+/);
+	it.each(MATRIX)('%s', (_name, look, { has, not }) => {
+		const classes = fieldBox(look).split(/\s+/);
 		expect(classes).toEqual(expect.arrayContaining([...BOX, PLACEHOLDER, PLACEHOLDER_VAR, ...has]));
-		if (state !== 'attention') expect(classes).toContain('bg-chip');
+		if (_name !== 'attention') expect(classes).toContain('bg-chip');
 		for (const absent of not) expect(classes).not.toContain(absent);
 	});
 

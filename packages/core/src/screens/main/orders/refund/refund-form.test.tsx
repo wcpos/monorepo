@@ -22,6 +22,7 @@ function mockWebProps({ testID, ...props }: any) {
 }
 
 let mockEnableRefundActions = false;
+let mockDecimalQty = false;
 let mockOnlineStatus = 'online-website-available';
 let mockSpacingUnit = 4;
 // The refund form's heads grow with their text (TableHead's own h-9 does not).
@@ -92,17 +93,19 @@ jest.mock('@wcpos/components/form', () => ({
 }));
 
 // FormInput is mocked; its keypad fields never render. The custom amount renders a plain input, and
-// the count fields render too, addressed by their field name.
+// the count and quantity fields render too, addressed by their field name.
 jest.mock('../../components/amount-field', () => ({
 	AmountField: () => null,
 	FormAmountField: ({ testID, name, kind, onChange, disabled, ...props }: any) => {
-		const id = testID ?? (kind === 'count' ? name : undefined);
+		const numeric = kind === 'count' || kind === 'quantity';
+		const id = testID ?? (numeric ? name : undefined);
 		return id ? (
 			<input
 				data-testid={id}
+				data-kind={kind}
 				disabled={disabled}
 				aria-labelledby={props['aria-labelledby']}
-				onChange={(e) => onChange(kind === 'count' ? Number(e.target.value) : e.target.value)}
+				onChange={(e) => onChange(numeric ? Number(e.target.value) : e.target.value)}
 			/>
 		) : null;
 	},
@@ -280,6 +283,10 @@ jest.mock('../../../../contexts/translations', () => ({
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({
 		store: {
+			decimal_qty$: {
+				getValue: () => mockDecimalQty,
+				subscribe: () => ({ unsubscribe() {} }),
+			},
 			wc_price_decimals$: {
 				getValue: () => 2,
 				subscribe: () => ({ unsubscribe() {} }),
@@ -317,10 +324,13 @@ describe('RefundOrderForm', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		mockEnableRefundActions = false;
+		mockDecimalQty = false;
 		mockOnlineStatus = 'online-website-available';
 		mockSpacingUnit = 4;
 	});
 
+	// The first test pays the form's cold first render (59 ms here vs 13 ms for the next);
+	// slow CI runners took it past jest's 5 s default (#4065).
 	it('formats the summary totals and enables original-method refunds when supported', async () => {
 		mockGet.mockImplementation((url: string) => {
 			if (url === 'payment-gateways') {
@@ -356,7 +366,7 @@ describe('RefundOrderForm', () => {
 			expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
 		);
 		expect(screen.getByLabelText('orders.refund_to_cash')).toBeEnabled();
-	});
+	}, 20000);
 
 	it('holds Process Refund while gateways load, then defaults the destination from the gateway', async () => {
 		let resolveGateways!: (value: unknown) => void;
@@ -527,6 +537,38 @@ describe('RefundOrderForm', () => {
 
 		await waitFor(() => expect(pendingRefund).toHaveBeenCalledTimes(1));
 		expect(processLabel()).toHaveAttribute('data-loading', 'true');
+	});
+
+	// Each mutation call mints its own idempotency key, so a second call is a second refund
+	// (two 201s on dev-pro order 371524, 2026-12-10).
+	it('two confirm presses before a re-render send one refund', async () => {
+		mockEnableRefundActions = true;
+		const refund = jest.fn(() => new Promise<void>(() => {}));
+		mockUseRefundMutation.mockReturnValue(refund);
+		mockGet.mockImplementation((url: string) => {
+			if (url === 'payment-gateways') return Promise.resolve({ data: [] });
+			return Promise.resolve({ data: [], headers: { 'x-wp-totalpages': '1' } });
+		});
+
+		render(<RefundOrderForm order={order} />);
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId('process-refund-button')).getByText(/^orders\./)
+			).toBeTruthy()
+		);
+		fireEvent.change(screen.getByTestId('refund-custom-amount'), { target: { value: '5' } });
+		fireEvent.click(screen.getByTestId('process-refund-button'));
+		const confirm = screen.getByTestId('confirm-process-refund-button');
+		act(() => {
+			fireEvent.click(confirm);
+			fireEvent.click(confirm);
+		});
+
+		await waitFor(() => expect(refund).toHaveBeenCalled());
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		expect(refund).toHaveBeenCalledTimes(1);
 	});
 
 	it('gives the number columns a floor and lets the product name wrap to two lines', async () => {
@@ -911,6 +953,488 @@ describe('RefundOrderForm', () => {
 					expect.objectContaining({ refundDestination: 'cash' })
 				)
 			);
+		});
+
+		describe('decimal quantities', () => {
+			const lineOrder = {
+				...order,
+				payment_method: 'pos_cash',
+				refunds: [],
+				line_items: [
+					{ id: 81, name: 'Rope', quantity: 1.5, total: '4.95', total_tax: '0.00', taxes: [] },
+				],
+			};
+			beforeEach(() => {
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data: [], headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			});
+
+			it('posts a fractional refund quantity when the store sells decimal quantities', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '1.65',
+							lineItems: [expect.objectContaining({ id: 81, quantity: 0.5 })],
+						})
+					)
+				);
+			});
+
+			it('refuses a fractional refund quantity when the store does not sell decimal quantities', async () => {
+				mockDecimalQty = false;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '0.5' } });
+				await labelReads('orders.submit_refund_cash:€1.65');
+				fireEvent.click(processButton());
+				const confirm = screen.queryByTestId('confirm-process-refund-button');
+				if (confirm)
+					await act(async () => {
+						fireEvent.click(confirm);
+					});
+				await waitFor(() => expect(mockRefundCall).not.toHaveBeenCalled());
+			});
+
+			it('shows a fractional line with the decimal quantity field', async () => {
+				mockDecimalQty = true;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Rope').closest('tr') as HTMLElement;
+					expect(within(row).getByText('1.5')).toBeInTheDocument();
+				});
+				expect(qty).toHaveAttribute('data-kind', 'quantity');
+			});
+
+			it('refunds the last 0.1 of a 0.3 line after two 0.1 refunds', async () => {
+				mockDecimalQty = true;
+				const refunds = [6, 7].map((id) => ({ id, total: '-1.00' }));
+				const twineOrder = {
+					...lineOrder,
+					refunds,
+					line_items: [
+						{ id: 82, name: 'Twine', quantity: 0.3, total: '3.00', total_tax: '0.00', taxes: [] },
+					],
+				};
+				const data = refunds.map((refund) => ({
+					...refund,
+					line_items: [{ id: 82, quantity: -0.1 }],
+				}));
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				render(<RefundOrderForm order={twineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Twine').closest('tr') as HTMLElement;
+					expect(within(row).getByText('0.1')).toBeInTheDocument();
+				});
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.1' },
+				});
+				await labelReads('orders.submit_refund_cash:€1.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '1.00',
+							lineItems: [expect.objectContaining({ id: 82, quantity: 0.1 })],
+						})
+					)
+				);
+			});
+
+			it('refuses more than the rounded remaining and takes exactly it', async () => {
+				mockDecimalQty = true;
+				const refunds = [8, 9, 10].map((id) => ({ id, total: '-3.00' }));
+				const cordOrder = {
+					...lineOrder,
+					refunds,
+					line_items: [
+						{ id: 83, name: 'Cord', quantity: 1.2, total: '12.00', total_tax: '0.00', taxes: [] },
+					],
+				};
+				const data = refunds.map((refund) => ({
+					...refund,
+					line_items: [{ id: 83, quantity: -0.3 }],
+				}));
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				render(<RefundOrderForm order={cordOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				await waitFor(() => {
+					const row = screen.getByText('Cord').closest('tr') as HTMLElement;
+					expect(within(row).getByText('0.3')).toBeInTheDocument();
+				});
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.300001' },
+				});
+				fireEvent.click(processButton());
+				const confirm = screen.queryByTestId('confirm-process-refund-button');
+				if (confirm)
+					await act(async () => {
+						fireEvent.click(confirm);
+					});
+				expect(mockRefundCall).not.toHaveBeenCalled();
+				fireEvent.change(screen.getByTestId('line_items.0.refund_qty'), {
+					target: { value: '0.3' },
+				});
+				await labelReads('orders.submit_refund_cash:€3.00');
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({
+							amount: '3.00',
+							lineItems: [expect.objectContaining({ id: 83, quantity: 0.3 })],
+						})
+					)
+				);
+			});
+
+			it('keeps the whole-number count field when the store does not sell decimal quantities', async () => {
+				mockDecimalQty = false;
+				render(<RefundOrderForm order={lineOrder} />);
+				const qty = await screen.findByTestId('line_items.0.refund_qty');
+				await waitFor(() => expect(qty).toBeEnabled());
+				expect(qty).toHaveAttribute('data-kind', 'count');
+			});
+		});
+
+		describe('cash rounding', () => {
+			// The checkout's rounding fee: a posData `rounding` naming the cash row it rounds.
+			const fee = (total: string, rounding: object | null = { payment_ref: 'cash-row' }) => ({
+				id: 90,
+				name: 'Rounding',
+				total,
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify({ rounding }) }],
+			});
+			const line = (id: number, total: string) => ({
+				id,
+				name: `Item ${id}`,
+				quantity: 1,
+				total,
+				total_tax: '0.00',
+				taxes: [],
+			});
+			const sale = (total: string, lines: object[], fees: object[], extra: object = {}) =>
+				({
+					...order,
+					payment_method: 'pos_cash',
+					total,
+					refunds: [],
+					line_items: lines,
+					fee_lines: fees,
+					...extra,
+				}) as never;
+			const history = (data: object[] = []) =>
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? { data: [] }
+							: { data, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+			async function select(index: number) {
+				const qty = await screen.findByTestId(`line_items.${index}.refund_qty`);
+				await waitFor(() => expect(qty).toBeEnabled());
+				fireEvent.change(qty, { target: { value: '1' } });
+			}
+			async function refunds(amount: string, lineItems: object[]) {
+				fireEvent.click(processButton());
+				fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				await waitFor(() =>
+					expect(mockRefundCall).toHaveBeenCalledWith(
+						expect.objectContaining({ amount, lineItems })
+					)
+				);
+			}
+			const posted = (id: number, refund_total: string) =>
+				expect.objectContaining({ id, quantity: 1, refund_total });
+			// The rounding fee refunded as its own line, so the lines add up to the amount.
+			const rounding = (refund_total: string) => ({
+				id: 90,
+				quantity: 0,
+				refund_total,
+				refund_tax: [],
+			});
+
+			beforeEach(() => history());
+
+			it('order 377537: every item of a rounded-up sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
+			});
+
+			it('order 378863: every item of a rounded-down sale refunds the cash taken', async () => {
+				render(<RefundOrderForm order={sale('10.00', [line(81, '10.02')], [fee('-0.02')])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.00');
+				expect(processButton()).toBeEnabled();
+				await refunds('10.00', [posted(81, '10.02'), rounding('-0.02')]);
+			});
+
+			it('a partial refund of a rounded sale stays the item amount', async () => {
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '5.01'), line(82, '5.02')], [fee('0.02')])}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€5.01');
+				await refunds('5.01', [posted(81, '5.01')]);
+			});
+
+			it.each([
+				['0.02', '10.05', '5.04', '5.02'],
+				['-0.02', '10.00', '4.99', '5.01'],
+			])(
+				'the last item of a partly refunded rounded sale (fee %s) carries the rounding',
+				async (feeTotal, saleTotal, amount, lastItem) => {
+					const earlier = [{ id: 7, total: '-5.01', line_items: [{ id: 81, quantity: -1 }] }];
+					history(earlier);
+					render(
+						<RefundOrderForm
+							order={sale(saleTotal, [line(81, '5.01'), line(82, lastItem)], [fee(feeTotal)], {
+								refunds: [{ id: 7, total: '-5.01' }],
+							})}
+						/>
+					);
+					await select(1);
+					await labelReads(`orders.submit_refund_cash:€${amount}`);
+					await refunds(amount, [posted(82, lastItem), rounding(feeTotal)]);
+				}
+			);
+
+			it.each([
+				['returns the cent the others left', [], '3.35'],
+				// The cent already returned by a custom amount: the share, which fits, as before.
+				[
+					'keeps its share once a custom amount returned the cent',
+					[{ id: 9, total: '-0.01', line_items: [] }],
+					'3.34',
+				],
+			])('the last unit of a line refunded unit by unit %s', async (_, byAmount, amount) => {
+				// Two earlier refunds of one unit each, as the store holds them: 3.34 + 3.34 of 10.03.
+				const unit = (id: number) => ({
+					id,
+					total: '-3.34',
+					line_items: [
+						{
+							id: 500 + id,
+							quantity: -1,
+							total: '-3.34',
+							taxes: [],
+							meta_data: [{ key: '_refunded_item_id', value: '81' }],
+						},
+					],
+				});
+				const earlier = [unit(7), unit(8), ...byAmount];
+				history(earlier);
+				render(
+					<RefundOrderForm
+						order={sale('10.03', [{ ...line(81, '10.03'), quantity: 3 }], [], {
+							refunds: earlier.map(({ id, total }) => ({ id, total })),
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads(`orders.submit_refund_cash:€${amount}`);
+				await refunds(amount, [posted(81, amount)]);
+			});
+
+			it.each([
+				[
+					'a custom amount typed beside it keeps the share',
+					'10.03',
+					[],
+					'0.00',
+					'0.01',
+					'3.35',
+					'3.34',
+					[],
+				],
+				[
+					'a rounded-down sale returns the line and the fee',
+					'11.01',
+					[fee('-0.02')],
+					'-0.33',
+					'',
+					'3.67',
+					'3.35',
+					[rounding('-0.02')],
+				],
+			])(
+				'the last unit of a line refunded unit by unit: %s',
+				async (_, saleTotal, fees, taxRefunded, custom, amount, lastUnit, extra) => {
+					const taxes = taxRefunded === '0.00' ? [] : [{ id: 1, total: '1.00' }];
+					const unit = (id: number) => ({
+						id,
+						total: (-3.34 + Number(taxRefunded)).toFixed(2),
+						line_items: [
+							{
+								id: 500 + id,
+								quantity: -1,
+								total: '-3.34',
+								taxes: taxes.length ? [{ id: 1, total: taxRefunded }] : [],
+								meta_data: [{ key: '_refunded_item_id', value: '81' }],
+							},
+						],
+					});
+					const earlier = [unit(7), unit(8)];
+					history(earlier);
+					const sold = {
+						...line(81, '10.03'),
+						quantity: 3,
+						total_tax: taxes.length ? '1.00' : '0.00',
+						taxes,
+					};
+					render(
+						<RefundOrderForm
+							order={sale(saleTotal, [sold], fees, {
+								refunds: earlier.map(({ id, total }) => ({ id, total })),
+							})}
+						/>
+					);
+					await select(0);
+					if (custom) {
+						fireEvent.change(screen.getByTestId('refund-custom-amount'), {
+							target: { value: custom },
+						});
+					}
+					await labelReads(`orders.submit_refund_cash:€${amount}`);
+					await refunds(amount, [posted(81, lastUnit), ...extra]);
+				}
+			);
+
+			it('order 377545: the split sale whose cash leg was rounded refunds both legs', async () => {
+				// prettier-ignore
+				const leg = (id: string, method_id: string, kind: string, amount: string) => ({
+					id, source: 'app', order_id: order.id, method_id, provider: null, kind,
+					capture_mode: 'manual', transport: null, recorded_offline: false, amount,
+					currency: 'EUR', tendered: null, change: null, tip: null, status: 'captured',
+					failure_reason: null, refunded_amount: '0.00', refunds: [], provider_refs: {},
+					receipt: {}, cashier_id: 1, store_id: null, events: [], created_at_gmt: '',
+					captured_at_gmt: '', updated_at_gmt: '',
+				});
+				const payments = [
+					leg('card-row', 'pos_card', 'card', '5.00'),
+					leg('cash-row', 'pos_cash', 'cash', '5.05'),
+				];
+				render(
+					<RefundOrderForm
+						order={sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+							meta_data: [{ key: '_wcpos_payments', value: { schema: 1, payments } }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.05');
+				await refunds('10.05', [posted(81, '10.03'), rounding('0.02')]);
+			});
+
+			it('a provider refusal stops offering cash once the rounding share moves', async () => {
+				const refused = {
+					response: {
+						status: 422,
+						data: {
+							code: 'wcpos_refund_refused',
+							message: 'Declined.',
+							data: { status: 422, reason: 'provider_refused' },
+						},
+					},
+				};
+				const refund = jest.fn().mockRejectedValueOnce(refused);
+				mockUseRefundMutation.mockReturnValue(refund);
+				let refundRows: object[] = [];
+				mockGet.mockImplementation((url: string) =>
+					Promise.resolve(
+						url === 'payment-gateways'
+							? supportedGateway
+							: { data: refundRows, headers: { 'x-wp-totalpages': '1' } }
+					)
+				);
+				const rounded = (refunds: object[]) =>
+					sale('10.05', [line(81, '10.03')], [fee('0.02')], {
+						payment_method: order.payment_method,
+						refunds,
+					});
+				const { rerender } = render(<RefundOrderForm order={rounded([])} />);
+				await waitFor(() =>
+					expect(screen.getByRole('radiogroup')).toHaveAttribute('data-value', 'original_method')
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_original:€10.05');
+				fireEvent.click(processButton());
+				await act(async () => {
+					fireEvent.click(screen.getByTestId('confirm-process-refund-button'));
+				});
+				expect(screen.getByTestId('refund-provider-refused')).toBeInTheDocument();
+
+				// Another register refunds 0.01 by amount: the same selection now refunds 10.04.
+				refundRows = [{ id: 9, total: '-0.01', line_items: [] }];
+				rerender(<RefundOrderForm order={rounded([{ id: 9, total: '-0.01' }])} />);
+				await labelReads('orders.submit_refund_original:€10.04');
+				expect(screen.queryByTestId('refund-provider-refused')).toBeNull();
+			});
+
+			it('another fee is not rounding: every item refunds the item amount, as before', async () => {
+				render(<RefundOrderForm order={sale('10.05', [line(81, '10.03')], [fee('0.02', null)])} />);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
+
+			it('a rounding fee an earlier refund returned takes no share again', async () => {
+				// Goods 10.03, rounding 0.02 and a service fee 0.02; the rounding fee went back first.
+				const returned = {
+					id: 5,
+					total: '-0.02',
+					meta_data: [{ key: '_refunded_item_id', value: 90 }],
+				};
+				history([{ id: 7, total: '-0.02', line_items: [], fee_lines: [returned] }]);
+				const service = { ...fee('0.02', null), id: 91 };
+				render(
+					<RefundOrderForm
+						order={sale('10.07', [line(81, '10.03')], [fee('0.02'), service], {
+							refunds: [{ id: 7, total: '-0.02' }],
+						})}
+					/>
+				);
+				await select(0);
+				await labelReads('orders.submit_refund_cash:€10.03');
+				await refunds('10.03', [posted(81, '10.03')]);
+			});
 		});
 
 		describe('record only', () => {
@@ -1614,7 +2138,7 @@ describe('RefundOrderForm', () => {
 
 			await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
 			expect(success).toHaveBeenCalledWith(
-				'orders.refund_processed:5.00',
+				'orders.refund_processed:€5.00',
 				expect.objectContaining({ showToast: true })
 			);
 			expect(warn).not.toHaveBeenCalledWith('Refund failed', expect.anything());

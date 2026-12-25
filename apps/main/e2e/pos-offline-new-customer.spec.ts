@@ -187,7 +187,8 @@ liveTest.describe('Cart: new customer while the store is unreachable (#1523)', (
 				(candidate) =>
 					Number(candidate.customer_id) > 0 &&
 					Boolean(candidate.date_paid_gmt ?? candidate.date_paid),
-				'the paid server order must carry the customer created offline'
+				'the paid server order must carry the customer created offline',
+				storeAuthorization
 			);
 			expectOrderPaid(order);
 
@@ -316,7 +317,8 @@ liveTest.describe('Cart: new customer while the store is unreachable (#1523)', (
 					(candidate) =>
 						Number(candidate.customer_id) > 0 &&
 						Boolean(candidate.date_paid_gmt ?? candidate.date_paid),
-					'the paid server order must carry the customer acknowledged after the pay page push'
+					'the paid server order must carry the customer acknowledged after the pay page push',
+					storeAuthorization
 				);
 				expectOrderPaid(order);
 				expect(Number(order.customer_id)).toBe(created);

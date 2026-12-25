@@ -4,7 +4,6 @@ export {
 	readCarriedFrom,
 	boundRegisterIdOf,
 	getBoundRegister,
-	getCurrentBoundRegisterId,
 	mintUuid,
 	nextSaleCounter,
 	observeRegister$,
@@ -21,9 +20,11 @@ export type { ClosureRow, RegisterSessionRow } from '@wcpos/database';
 export { recordRegisterFact, type RegisterFact } from './audit';
 export { failureFacts } from './failure-facts';
 export { sessionRefreshRequests } from './refresh';
+export { joinedSessions } from './joined';
 export {
 	findOpenSession,
 	findUnwrittenCloses,
+	findHeldCloses,
 	isRegisterCounting,
 	readCurrentSession,
 	openSession,
@@ -44,16 +45,31 @@ export { CLOSURE_DOCUMENT_LIMIT } from '@wcpos/database/collections/schemas/clos
 export {
 	observeRegisterSessionAvailability,
 	readClosure,
+	readSessionSales,
 	observeClosures,
 	observeClosureRegisterNames,
 	observeOpenSessionPresence,
 	type ReadonlyClosureDocument,
 } from './reads';
 export { runRegisterSessionCycle } from './cycle';
-export { sessionRestored } from './queue';
+export { sessionAlreadyOpen, sessionRestored } from './queue';
 export { observeRegisterDrawer, observeRegisterStatus } from './drawer';
-export { countRecorded, isLiveMovement, SESSION_SET_ASIDE } from './drawer-rules';
+export {
+	closureHeld,
+	closureIncomplete,
+	closureReleased,
+	countRecorded,
+	isLiveMovement,
+	SESSION_SET_ASIDE,
+} from './drawer-rules';
 export { abandonCount, beginCount } from './count';
-export { type CloseResult, closeRegister, isCloseInFlight, type RegisterCount } from './close';
+export {
+	type CloseResult,
+	closeRegister,
+	releaseClosure,
+	isCloseInFlight,
+	type RegisterCount,
+} from './close';
 
+export { readClosureRelease, ClosureReleaseError, type ReleaseItem } from './release';
 export { carryDrawer, CarryAdoptionError, type CarryTarget } from './carry';

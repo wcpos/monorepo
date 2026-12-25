@@ -14,7 +14,11 @@ import { Card } from '@wcpos/components/card';
 import { Badge } from '@wcpos/components/badge';
 import { ListRow } from '@wcpos/components/list-row';
 import { Text } from '@wcpos/components/text';
-import { type ClosureRow, SESSION_SET_ASIDE } from '@wcpos/query/register-session';
+import {
+	closureIncomplete,
+	type ClosureRow,
+	SESSION_SET_ASIDE,
+} from '@wcpos/query/register-session';
 
 import { useStoreDayLabel } from '../../../../hooks/use-store-day-label';
 import { useT } from '../../../../contexts/translations';
@@ -210,7 +214,11 @@ export function ClosureList({
 							: null;
 				// A session the store no longer has, kept here as history (#3753).
 				const setAside = row.sync_error === SESSION_SET_ASIDE;
-				const badge = setAside ? t('register.set_aside_history') : status;
+				const badge = setAside
+					? t('register.set_aside_history')
+					: closureIncomplete(row)
+						? t('register.incomplete')
+						: status;
 				return (
 					<React.Fragment key={row.id}>
 						{row.business_day !== today &&

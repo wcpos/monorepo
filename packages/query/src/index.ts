@@ -28,6 +28,12 @@ export { useSearchFields } from './use-search-fields';
 export { warmSearchBlobs } from './search-warmup';
 export { resetCollectionsAndRefill } from './requirement-bridge';
 export {
+	resetCashierCollections,
+	scopeHoldsField,
+	type CashierResetCollection,
+} from './cashier-reset';
+export { createContactClearer } from './withheld-contacts';
+export {
 	OPEN_ORDER_STATUSES,
 	acquireOpenOrdersQueryHandle,
 	inOpenOrdersScope,
@@ -88,11 +94,13 @@ export {
 export { setTemplatePrinterOverride } from './commands/template-printer-overrides';
 export {
 	answerAdopted,
+	answeredBefore,
 	MoneyCommandError,
 	moneyCommandPoster,
 	refusedCommand,
 	resendOpenCommands,
 	residentHoldsAnswer,
+	storedValueRevision,
 	type CommandProvenance,
 	type MoneyCommandErrorReason,
 	type MoneyCommandPoster,

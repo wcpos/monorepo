@@ -19,6 +19,10 @@ let mockBindingStatus = 'bound';
 let mockDirectoryFailed = false;
 let mockRetrying: false | 'none' | 'failed' = false;
 
+// Every permission held: this suite tests the controls, not their gates (roadmap#627).
+jest.mock('../../hooks/use-user-capabilities', () => ({
+	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
+}));
 jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 jest.mock('@wcpos/components/receipt-edge', () => ({ ReceiptEdge: () => null }));
 jest.mock('./register-bar', () => ({ RegisterBar: () => null }));

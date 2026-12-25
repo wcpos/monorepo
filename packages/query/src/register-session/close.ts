@@ -1,13 +1,36 @@
+import { deepEqual } from 'rxdb/plugins/utils';
 import { filter, firstValueFrom } from 'rxjs';
 
 import type { SiteDocument } from '@wcpos/database';
 import { toMinor } from '@wcpos/order-math';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
+import { getLogger } from '@wcpos/utils/logger';
+import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { recordRegisterFact } from './audit';
-import { countRecorded } from './drawer-rules';
+import { closureWait, readOrderWaits, waitingMark } from './closure-wait';
+import {
+	closureHeld,
+	type ClosureIncomplete,
+	closureIncomplete,
+	closureReleased,
+	countRecorded,
+	isLiveMovement,
+	isSessionSale,
+} from './drawer-rules';
+import { asOneSession } from './joined';
+import {
+	ClosureReleaseError,
+	countedPayment,
+	releasedOrder,
+	type ReleaseItem,
+	releaseItems,
+	releaseLedgerRows,
+} from './release';
+import { adoptMovementRow } from './queue';
 import { recordLiveSession } from './register-document';
 import { settleSessionAccounting } from './reads';
+import { fetchSessionRecords, missingSessionRecords, withTrashed } from './session-records';
 import {
 	closeSession,
 	RegisterSessionRequiredError,
@@ -15,13 +38,20 @@ import {
 	writeClosure,
 } from './session-store';
 import { registerCollections } from './store-database';
+import { engineCollection } from '../records/engine-collection';
 import { observeSiteCredentials, PENDING_USER_DB_READ } from '../user-db/reads';
 
 import type { CountContext } from './count';
+import type { SessionHttp } from './queue';
 import type { ReadonlySiteRecord } from '../user-db/records';
+
+const logger = getLogger(['wcpos', 'registerSession']);
+// The first try is immediate, so five tries span 18 minutes.
+const COMPLETE_WAITS_MS = [60_000, 120_000, 300_000, 600_000];
 
 export type CloseContext = CountContext & {
 	engine: RxdbSyncEngine;
+	http: SessionHttp;
 	/** Its credentials name the closure's cashiers; the signed-in user's own record names the closer. */
 	site: ReadonlySiteRecord | SiteDocument;
 	credentials: { id?: number; display_name?: string };
@@ -79,21 +109,39 @@ export function closeRegister(
 	return run;
 }
 
+export async function releaseClosure(ctx: CloseContext, sessionId: string, shown: ReleaseItem[]) {
+	while (closing.has(sessionId)) await closing.get(sessionId)!.catch(() => undefined);
+	const run = closeOnce(ctx, sessionId, undefined, shown).finally(() => {
+		closing.delete(sessionId);
+	});
+	closing.set(sessionId, run);
+	return run;
+}
+
 async function closeOnce(
 	ctx: CloseContext,
 	sessionId: string,
-	count: RegisterCount
+	count?: RegisterCount,
+	shown?: ReleaseItem[]
 ): Promise<CloseResult> {
 	const { storeDB, userDB, siteUuid, credentials } = ctx;
 	// The scope whose orders this close reads; a store switch mid-close must not write its closure.
-	const scope = ctx.engine.active()?.scopeId ?? null;
+	const active = ctx.engine.active();
+	const scope = active?.scopeId ?? null;
 	const current = await registerCollections(storeDB).register_sessions.findOne(sessionId).exec();
+	if (shown && !current) throw new ClosureReleaseError('changed');
 	if (!current) throw new RegisterSessionRequiredError();
 	// A retry of a refused close (#3304) closes again, so a corrected count reaches the status
 	// POST; closeSession holds it out of the outbox until the closure below is rewritten.
 	// A kept count without cash closes again like a fresh close: the row and the closure both take
 	// the entered count, never a cash figure nobody counted.
 	const reused = countRecorded(current);
+	const written = await registerCollections(storeDB).closures.findOne(sessionId).exec();
+	const completing = reused && closureHeld(written);
+	if (shown && !completing) throw new ClosureReleaseError('changed');
+	count ??= { counted: current.counted as RegisterCount['counted'] };
+	let released = closureReleased(written);
+	const savedName = completing && written?.breakdowns.register_name;
 	const closed = reused
 		? current
 		: await closeSession(storeDB, sessionId, {
@@ -105,20 +153,136 @@ async function closeOnce(
 	const own = reused ? closed.counted : null;
 	const tenders = own ?? count.counted;
 	const kept = own ? keptTenders(own, count.counted) : null;
+	const orders = engineCollection(active?.database, 'orders');
+	const before = await readOrderWaits(active?.database, storeDB);
+	if (completing && written) {
+		const residents = await Promise.all(
+			written.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
+		);
+		const reason = closureWait(written.order_ids, residents, released, before);
+		if (shown && reason !== 'payment') throw new ClosureReleaseError('changed');
+		if (reason && !shown) {
+			const previous = closureIncomplete(written);
+			const closure =
+				previous?.reason === reason
+					? written
+					: await written.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+							...current,
+							breakdowns: { ...current.breakdowns, incomplete: waitingMark(reason, previous) },
+						}));
+			return { closure, kept };
+		}
+	}
 	const cashiers: { id?: number; display_name?: string }[] = await firstValueFrom(
 		observeSiteCredentials(ctx.site).pipe(filter((value) => value !== PENDING_USER_DB_READ))
 	);
 	const actorName = (id: number | null | undefined) =>
 		(id === credentials.id ? credentials : cashiers.find((row) => row.id === id))?.display_name ??
 		'';
-	const accounting = await settleSessionAccounting(ctx.engine, closed);
+	const listing = await fetchSessionRecords(ctx.engine, ctx.http, closed, scope, !!shown);
+	if (shown && !listing) throw new ClosureReleaseError('no_answer');
+	const ledgerRows =
+		shown && listing
+			? await releaseLedgerRows(ctx, closed, scope, written!.order_ids, before, listing)
+			: listing?.ledgerRows;
+	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
+	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
+	const joined = listing?.joined ?? [];
+	const settle = () => settleSessionAccounting(ctx.engine, closed, trashedOrderIds, joined);
+	let settled = await settle();
+	if (listing && missing) {
+		missing = await missingSessionRecords(ctx.engine, listing);
+		if (!missing) settled = await settle();
+	}
 	// The status transition stands; the bridge recovers the unwritten close on this store's next cycle.
 	if ((ctx.engine.active()?.scopeId ?? null) !== scope)
 		throw new Error('The store changed while the close was settling; the closure was not written');
-	// Read after the accounting's wait, so a movement a refresh stored during it is in the closure.
-	const movements = await registerCollections(storeDB)
-		.cash_movements.find({ selector: { session_id: sessionId } })
-		.exec();
+	const after = await readOrderWaits(active?.database, storeDB);
+	const { refundSources, ...records } = withTrashed(settled, listing);
+	// Every rule below matches on one session id, so the joined tills' records become this one's here.
+	const accounting = asOneSession(sessionId, joined, records);
+	const sessionIds = [sessionId, ...joined.map(({ id }) => id)];
+	const bound = accounting.orders
+		.filter((order) => isSessionSale(order, sessionId))
+		.map((order) => order.uuid);
+	const awaiting = [...before.awaiting, ...after.awaiting]
+		.filter((entry) => sessionIds.includes(entry.sessionId!))
+		.map((entry) => entry.orderUuid);
+	const previousIds = shown ? written!.order_ids : [];
+	const candidates = [...new Set([...bound, ...awaiting, ...previousIds])];
+	const residents = new Map(
+		await Promise.all(candidates.map(async (id) => [id, await orders?.findOne(id).exec()] as const))
+	);
+	const awaitingOrderIds = awaiting.filter((id) => residents.get(id));
+	const listed = [...new Set([...bound, ...awaitingOrderIds, ...previousIds])];
+	if (ledgerRows && released.length) {
+		released = released.map((r) => ({
+			...r,
+			// A record uses its payment id as the command id.
+			counted:
+				r.counted ||
+				countedPayment(r, ledgerRows, r.command_id === r.payment_id, accounting.orders),
+		}));
+	}
+	const earlier = released.length;
+	if (shown && ledgerRows) {
+		if (!closureHeld(written!.getLatest()) || credentials.id == null)
+			throw new ClosureReleaseError('changed');
+		for (const waits of [before, after]) {
+			const items = releaseItems(waits, residents, released, ledgerRows, accounting.orders);
+			if (
+				items.length !== shown.length ||
+				items.some((item) => !shown.some((s) => deepEqual(s, item)))
+			)
+				throw new ClosureReleaseError('changed');
+		}
+		const released_at = new Date().toISOString();
+		released = [
+			...released,
+			...shown.map((item) => ({
+				...item,
+				released_at,
+				released_by: credentials.id!,
+				released_by_name: ctx.actor.name,
+			})),
+		];
+	}
+	const reason = closureWait(
+		listed,
+		listed.map((id) => residents.get(id) ?? null),
+		released,
+		before,
+		after
+	);
+	if (shown && reason) throw new ClosureReleaseError('changed');
+	const ids = missing ?? { order_ids: [], refund_ids: [], ledger_row_ids: [] };
+	// Read after the accounting's wait and the store's answer, so a movement either brought is in
+	// the closure.
+	const { cash_movements: cash } = registerCollections(storeDB);
+	for (const movement of listing?.movements ?? []) await adoptMovementRow(cash, movement);
+	const stored = await cash.find({ selector: { session_id: { $in: sessionIds } } }).exec();
+	const unknownCash = stored.some(
+		(row) =>
+			['paid_in', 'paid_out'].includes(row.type) &&
+			row.amount == null &&
+			isLiveMovement(row, stored)
+	);
+	let incomplete: ClosureIncomplete | null = null;
+	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
+	else if (!listing || missing || unknownCash) {
+		const tries = completing ? closureIncomplete(written)!.tries + 1 : 0;
+		// The store withholds the amount from this cashier on every try, so that alone is final at once.
+		const final = (!!listing && !missing) || tries >= COMPLETE_WAITS_MS.length + 1;
+		incomplete = {
+			reason: missing ? 'missing' : 'no_answer',
+			...ids,
+			tries,
+			next_try_at:
+				tries && !final ? new Date(Date.now() + COMPLETE_WAITS_MS[tries - 1]).toISOString() : null,
+			final,
+		};
+	}
+	const { movements } = asOneSession(sessionId, joined, { movements: stored });
 	const closure = await writeClosure({
 		storeDB,
 		userDB,
@@ -126,14 +290,14 @@ async function closeOnce(
 		resolveCashierName: actorName,
 		timezone: ctx.timezone,
 		labels: {
-			register_name: ctx.registerName,
+			register_name: typeof savedName === 'string' && savedName ? savedName : ctx.registerName,
 			closed_by_name: actorName(closed.closed_by),
 			opened_by_name: actorName(closed.opened_by),
 			approved_by_name: actorName(closed.approved_by),
 		},
 		session: closed,
 		// The session as it stands after the wait: a refresh may have moved the server's snapshot.
-		baseline: { session: closed.getLatest(), refundSources: accounting.refundSources },
+		baseline: { session: closed.getLatest(), refundSources },
 		counted: own ? own.cash : count.counted.cash,
 		note: own ? (closed.count_note ?? '') : (count.note ?? closed.count_note ?? ''),
 		denominations: own
@@ -143,13 +307,35 @@ async function closeOnce(
 			Object.entries(tenders).filter(([method]) => method !== 'cash')
 		),
 		movements,
-		orders: accounting.orders,
+		orders: released.length
+			? accounting.orders.map((order) => releasedOrder(order, released, sessionId))
+			: accounting.orders,
+		released,
+		awaitingOrderIds,
 		refundRecords: accounting.refundRecords,
+		incomplete,
 		revise: true,
 	});
+	if (shown)
+		recordRegisterFact({
+			kind: 'closure-released',
+			actor: ctx.actor,
+			sessionId,
+			registerId: closed.register_id,
+			closureId: closure.id,
+			released: released.slice(earlier),
+		});
+	if (incomplete?.final) {
+		const { id: closureId, number } = closure;
+		logger.error('Closure sent with incomplete figures', {
+			code: ERROR_CODES.SYNC_UNEXPECTED,
+			context: { sessionId, closureId, number, reason: incomplete.reason, ...ids },
+		});
+	}
 	// The closure now matches this close: let the outbox send both.
 	if (closed.sync_status === 'failed')
 		await requeueClose(storeDB, sessionId, closed.toMutableJSON());
+	if (completing) return { closure, kept };
 	await recordLiveSession(userDB, siteUuid, closed.register_id, null);
 	recordRegisterFact({
 		kind: 'session-closed',

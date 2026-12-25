@@ -81,6 +81,17 @@ describe('DEFAULT_THERMAL_TEMPLATE Total saved row', () => {
 	});
 });
 
+it('balance left line renders under its row', () => {
+	const data = withTotals({ discount_total: 30, discount_total_incl: 30 });
+	const gift = { label: 'Gift card H3TB', stored_value: true, total_incl: 30, total_excl: 30 };
+	data.discounts = [{ ...gift, balance_after: 0 }];
+	expect(encodeToText(data)).toMatch(
+		/Gift card H3TB\s+-\$30\.00[\s\S]*?Balance left\s+\$0\.00[\s\S]*?TOTAL/
+	);
+	data.discounts = [gift];
+	expect(encodeToText(data)).not.toContain('Balance left');
+});
+
 it('prints a refund as a credit note with correction identity and payment heading', () => {
 	const text = encodeToText({
 		...sampleReceiptData,

@@ -846,7 +846,7 @@ jobs:
             # second client is refused or disturbs it mid-flow. Ends with the
             # screenrecord sentinel. ONE LINE, per the rule above.
             nohup sh -c 'while [ ! -f "$HOME/.maestro/tests/stop-screenrecord" ]; do { date -u +%FT%TZ; timeout 20 adb shell top -b -n 1 -m 8; timeout 20 adb shell dumpsys activity top > /tmp/wcpos-viewtree.txt 2>&1; echo "views total=$(grep -c -E "\{[0-9a-f]+ [VIG][F.][E.]" /tmp/wcpos-viewtree.txt) visible=$(grep -c -E "\{[0-9a-f]+ V[F.][E.]" /tmp/wcpos-viewtree.txt)"; } >> "$HOME/.maestro/tests/android-sampler.log" 2>&1; sleep 30; done' >/dev/null 2>&1 &
-            { maestro test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro; echo $? > ~/.maestro/tests/exit_code; } 2>&1 | tee ~/.maestro/tests/suite.log
+            { maestro test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro; echo $? > ~/.maestro/tests/exit_code; } 2>&1 | tee ~/.maestro/tests/suite.log
             # A newly booted emulator can briefly drop its ADB transport after
             # the APK install (run 33237853311: clearState succeeded, then the
             # deep link failed with "device offline"). Retry only that exact
@@ -869,7 +869,7 @@ jobs:
             # it reports the state log and keeps the original exit code, so the
             # red says "transport never stabilised" instead of a second
             # confusing openLink failure. ONE LINE, per the rule above.
-            if [ "$(cat "$HOME/.maestro/tests/exit_code")" -ne 0 ] && grep -Rqs 'device offline' "$HOME/.maestro/tests"/*/maestro.log; then timeout 15 adb reconnect offline || true; deadline=$(( $(date +%s) + 180 )); stable=0; i=0; while [ "$stable" -lt 3 ] && [ "$i" -lt 36 ] && [ "$(date +%s)" -lt "$deadline" ]; do i=$((i+1)); s=$(timeout 10 adb get-state 2>/dev/null || echo none); echo "$(date -u +%FT%TZ) poll $i state=${s:-none}" >> ~/.maestro/tests/adb-state.log; if [ "${s:-none}" = "device" ]; then stable=$((stable+1)); else stable=0; fi; [ "$stable" -ge 3 ] || sleep 5; done; if [ "$stable" -ge 3 ]; then adb reverse tcp:8081 tcp:8081; { maestro test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro; echo $? > ~/.maestro/tests/exit_code; } 2>&1 | tee -a ~/.maestro/tests/suite.log; else echo "::error::adb transport never stabilised after the offline retry window — see adb-state.log; not re-running the suite"; fi; fi
+            if [ "$(cat "$HOME/.maestro/tests/exit_code")" -ne 0 ] && grep -Rqs 'device offline' "$HOME/.maestro/tests"/*/maestro.log; then timeout 15 adb reconnect offline || true; deadline=$(( $(date +%s) + 180 )); stable=0; i=0; while [ "$stable" -lt 3 ] && [ "$i" -lt 36 ] && [ "$(date +%s)" -lt "$deadline" ]; do i=$((i+1)); s=$(timeout 10 adb get-state 2>/dev/null || echo none); echo "$(date -u +%FT%TZ) poll $i state=${s:-none}" >> ~/.maestro/tests/adb-state.log; if [ "${s:-none}" = "device" ]; then stable=$((stable+1)); else stable=0; fi; [ "$stable" -ge 3 ] || sleep 5; done; if [ "$stable" -ge 3 ]; then adb reverse tcp:8081 tcp:8081; { maestro test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" apps/main/.maestro; echo $? > ~/.maestro/tests/exit_code; } 2>&1 | tee -a ~/.maestro/tests/suite.log; else echo "::error::adb transport never stabilised after the offline retry window — see adb-state.log; not re-running the suite"; fi; fi
             touch ~/.maestro/tests/stop-screenrecord; RECORDER_LOOP_PID=$(cat ~/.maestro/tests/screenrecord-loop.pid); SCREENRECORD_SIGNALLED=0; attempts=0; while kill -0 "$RECORDER_LOOP_PID" 2>/dev/null; do if [ "$SCREENRECORD_SIGNALLED" -eq 0 ]; then SCREENRECORD_PID=$(adb shell pidof screenrecord 2>/dev/null | awk '{ print $1 }'); [ -z "$SCREENRECORD_PID" ] || { adb shell kill -2 "$SCREENRECORD_PID" >/dev/null 2>&1 && SCREENRECORD_SIGNALLED=1 || true; }; fi; attempts=$((attempts + 1)); [ "$attempts" -lt 30 ] || { echo "screenrecord did not finalize within 30 seconds" >&2; exit 1; }; sleep 1; done
             exit "$(cat ~/.maestro/tests/exit_code)"
         env:
@@ -1331,7 +1331,7 @@ jobs:
             log=$(mktemp)
             # PIPESTATUS[0] is with_deadline's own status (pipefail would also
             # surface it, but the retry decision below needs the exact code).
-            with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow" 2>&1 | tee "$log"
+            with_deadline maestro --udid "$MAESTRO_UDID" test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow" 2>&1 | tee "$log"
             rc=${PIPESTATUS[0]}
             if [ "$rc" -eq 0 ]; then
               return 0
@@ -1345,7 +1345,7 @@ jobs:
             fi
             if grep -q "driver not ready in time" "$log"; then
               echo "↻ driver startup flake — retrying ${flow} once"
-              with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
+              with_deadline maestro --udid "$MAESTRO_UDID" test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi
             # Third driver shape (2026-08-30: runs 33327826137, 33327340303,
@@ -1367,7 +1367,7 @@ jobs:
             refusals=$(cat "$latest_maestro_log" "$log" 2>/dev/null | grep -c "xcTestDriverStatusCheck: \[Failed\]" || true)
             if [[ "$flow" == *01-clean-launch-connect* ]] && [ "${refusals:-0}" -ge 10 ]; then
               echo "↻ driver went blind mid-flow (${refusals} status-check refusals) — retrying ${flow} once"
-              with_deadline maestro --udid "$MAESTRO_UDID" test -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
+              with_deadline maestro --udid "$MAESTRO_UDID" test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi
             return 1

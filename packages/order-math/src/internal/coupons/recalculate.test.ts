@@ -10,6 +10,8 @@
  * - Non-sequential (default): each coupon applies to the original POS price
  * - Sequential: each coupon applies to the already-discounted price
  */
+import { parsePosData } from '../lines/pos-data';
+import { roundHalfUp } from '../money/precision';
 import { recalculateCoupons } from './recalculate';
 
 import type { RecalculateInput, RecalculateResult } from './recalculate';
@@ -1400,10 +1402,29 @@ describe('#2593 stacked coupons on a prices-include-tax line', () => {
 	// rounded per line, one rate): an order of these lines, $order->apply_coupon() per
 	// code, then each item's get_total()/get_total_tax() and each coupon line's
 	// get_discount()/get_discount_tax().
+	// #4127: a taxable line stores its net at `percent`, as the app does; a non-taxable line's gross is its net.
+	const storeNet = (line: LineItem, percent: string): LineItem => {
+		const posData = parsePosData(line);
+		if (posData?.tax_status === 'none') return line;
+		const split = (gross: number) => {
+			const net = roundHalfUp(gross / (1 + Number(percent) / 100), 6);
+			return { net, tax: roundHalfUp(gross - net, 6) };
+		};
+		const sub = split(Number(posData?.regular_price) * (line.quantity ?? 1));
+		const tot = split(Number(posData?.price) * (line.quantity ?? 1));
+		return {
+			...line,
+			subtotal: String(sub.net),
+			subtotal_tax: String(roundHalfUp(sub.tax, 2)),
+			total: String(tot.net),
+			total_tax: String(roundHalfUp(tot.tax, 2)),
+			taxes: [{ id: 1, subtotal: String(sub.tax), total: String(tot.tax) }],
+		};
+	};
 	const run = (lines: LineItem[], coupons: string[], percent = '10', sequential = false) =>
 		recalculateCoupons(
 			makeInput({
-				lineItems: lines,
+				lineItems: lines.map((line) => storeNet(line, percent)),
 				couponLines: coupons.map((code) => makeCouponLine(code)),
 				couponConfigs: new Map(
 					coupons.map((code) => {

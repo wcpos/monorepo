@@ -1,6 +1,5 @@
 import { Subject } from 'rxjs';
 
-import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import type {
@@ -19,6 +18,7 @@ import { backoffMs, MAX_SEND_ATTEMPTS } from '@wcpos/utils/outbox-backoff';
 
 import { engineCollection, type EngineCollection } from '../records/engine-collection';
 import { mergeIntoDocument, pruneToSchemaProperties } from '../records/merge-into-document';
+import { closureWait, readOrderWaits, waitingMark } from './closure-wait';
 import { reversalsInFlight } from './reversal-claims';
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import {
@@ -32,7 +32,15 @@ import {
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
-import { SESSION_SET_ASIDE } from './drawer-rules';
+import {
+	closureHeld,
+	closureIncomplete,
+	closureReleased,
+	countRecorded,
+	SESSION_JOINED,
+	SESSION_SET_ASIDE,
+	sessionJoined,
+} from './drawer-rules';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -132,6 +140,8 @@ type Deps = {
 	userDB: UserDatabase;
 	siteUuid: string;
 	orders: Pick<EngineCollection<'orders'>, 'findOne'> | null;
+	readWaits: () => ReturnType<typeof readOrderWaits>;
+	isOwnScope: () => boolean;
 	sessions: RegisterSessionCollection;
 	movements: CashMovementCollection;
 	http: SessionHttp;
@@ -190,6 +200,14 @@ export const synced = {
 const pending = { ...synced, sync_status: 'pending' } as const;
 /** A set-aside session the store served again as open or counting was undone (#3753). */
 export const sessionRestored = new Subject<{ sessionId: string; registerId: string }>();
+/** This till's open lost to a session another till had already opened (#4223). */
+export const sessionAlreadyOpen = new Subject<{
+	joined: boolean;
+	refused: { id: string; opened_at_gmt: string };
+	sessionId: string;
+	registerId: string;
+	countedFloat: string | null;
+}>();
 const due = (row: { sync_status: string; sync_next_at?: number | null }) =>
 	row.sync_status === 'pending' && (!row.sync_next_at || row.sync_next_at <= Date.now());
 /**
@@ -211,7 +229,7 @@ async function acknowledge(
 		const outstanding =
 			local.pending_status && (sentAt === undefined || local.status_at !== sentAt);
 		const incoming = {
-			...server,
+			...pruneToSchemaProperties(doc.collection, server),
 			opened_at_gmt: isoGmt(server.opened_at_gmt ?? local.opened_at_gmt),
 		};
 		if (local.counted_float != null && incoming.counted_float === null)
@@ -226,7 +244,7 @@ async function acknowledge(
 			status_at: local.status_at,
 			approver_token: outstanding ? local.approver_token : null,
 			closure_id: local.closure_id ?? server.closure_id,
-			counted: outstanding || noCount(server.counted) ? local.counted : server.counted,
+			counted: (outstanding || noCount(server.counted) ? local.counted : server.counted) ?? null,
 			counting_by: server.counting_by,
 			counting_started_at_gmt: outstanding
 				? local.counting_started_at_gmt
@@ -239,10 +257,12 @@ async function acknowledge(
 export function drainRegisterSessionQueue({
 	storeDB,
 	engine,
+	scopeId,
 	...input
 }: {
 	storeDB: RegisterStoreDatabase;
 	engine: Pick<RxdbSyncEngine, 'active'>;
+	scopeId: string | null;
 	userDB: UserDatabase;
 	siteUuid: string;
 	http: SessionHttp;
@@ -252,12 +272,19 @@ export function drainRegisterSessionQueue({
 		cash_movements: movements,
 		closures,
 	} = registerCollections(storeDB);
+	const active = engine.active();
 	const deps: Deps = {
 		...input,
 		sessions,
 		movements,
 		closures,
-		orders: engineCollection(engine.active()?.database, 'orders'),
+		orders: engineCollection(active?.database, 'orders'),
+		readWaits: () => readOrderWaits(active?.database, storeDB),
+		isOwnScope: () => {
+			if (scopeId === null || active?.scopeId !== scopeId) return false;
+			const current = engine.active();
+			return current?.scopeId === scopeId && current.database === active.database;
+		},
 	};
 	const running = inFlight.get(deps.sessions);
 	if (running) return running;
@@ -265,7 +292,8 @@ export function drainRegisterSessionQueue({
 	inFlight.set(deps.sessions, promise);
 	return promise;
 }
-async function drain({ sessions, movements, closures, userDB, siteUuid, orders, http }: Deps) {
+async function drain(deps: Deps) {
+	const { sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -345,6 +373,9 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 			}
 			// 4xx is permanent except the two throttle codes, which the server asks us to retry.
 			const retry = !status || status >= 500 || status === 408 || status === 429;
+			const refused = status === 409 && body?.code === 'wcpos_session_already_open';
+			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
+			const reason = errorCode ?? body?.message ?? message ?? String(status);
 			const before = doc.getLatest();
 			const attempts = before.sync_attempts + 1;
 			// A set aside made while this request was in flight wins over its reply (#3753).
@@ -355,7 +386,7 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 					sync_status: retry ? 'pending' : 'failed',
 					sync_attempts: attempts,
 					sync_next_at: retry ? Date.now() + backoffMs(attempts) : null,
-					sync_error: errorCode ?? body?.message ?? message ?? String(status),
+					sync_error: joined ? SESSION_JOINED : reason,
 				};
 			});
 			const code = refusalCode(endpoint, before, { status, errorCode });
@@ -391,7 +422,7 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 				code,
 				attempts,
 			});
-			if (status === 409 && body?.code === 'wcpos_session_already_open' && body.data?.session_id) {
+			if (refused && body.data?.session_id) {
 				const server = (await http.get(`sessions/${body.data.session_id}`))
 					.data as RegisterSessionRow;
 				await adoptSessionRow(sessions, server);
@@ -400,6 +431,16 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 					sessionId: server.id,
 					registerId: server.register_id,
 				});
+				if (server.status !== 'closed') {
+					const { id, opened_at_gmt } = before as RegisterSessionRow;
+					sessionAlreadyOpen.next({
+						joined,
+						refused: { id, opened_at_gmt },
+						sessionId: server.id,
+						registerId: server.register_id,
+						countedFloat: server.counted_float ?? null,
+					});
+				}
 			}
 		}
 	}
@@ -437,7 +478,15 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 		// A close leaves only once its closure exists (#3289): a tab dying between `closeSession`
 		// and `writeClosure` must not leave the store a closed session with no closure. Skipped,
 		// not attempted; the bridge finishes such a close at the next start.
-		if (row.pending_status === 'closed' && !(await closures.findOne(row.id).exec())) continue;
+		if (row.pending_status === 'closed') {
+			const closure = await closures.findOne(row.id).exec();
+			if (!closure) continue;
+			// A joined till's cash arriving after the close would be a late correction, not part of it.
+			const named = await movements
+				.find({ selector: { id: { $in: closure.movement_ids }, sync_status: 'pending' } })
+				.exec();
+			if (named.length) continue;
+		}
 		// Counting closes the movement route. Flush this session's movements on this pass first.
 		if (
 			await movements.findOne({ selector: { session_id: row.id, sync_status: 'pending' } }).exec()
@@ -474,8 +523,11 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 	for (const snapshot of ledger) {
 		const row = snapshot.getLatest();
 		const session = await sessions.findOne(row.session_id).exec();
-		// A refused open means the store will never have this session, so the movement can never send.
-		if (session && !session.server_status && session.sync_status === 'failed') {
+		// Any till may void a joined till's cash, whose session only that till holds.
+		if (!session && !row.voids) continue;
+		// Only a joined refusal leaves the store able to accept this session's movements.
+		const joined = !session || sessionJoined(session);
+		if (!joined && !session.server_status && session.sync_status === 'failed') {
 			await row.incrementalPatch({
 				sync_status: 'failed',
 				sync_attempts: row.sync_attempts + 1,
@@ -484,7 +536,8 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 			});
 			continue;
 		}
-		if (!due(row) || !session?.server_status || session.sync_status === 'failed') continue;
+		if (!due(row) || (!joined && (!session.server_status || session.sync_status === 'failed')))
+			continue;
 		if (row.voids) {
 			const target = await movements.findOne(row.voids).exec();
 			if (target?.sync_status === 'failed') {
@@ -524,19 +577,20 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 				recordRegisterFact({
 					kind: 'movement-accepted',
 					sessionId: row.session_id,
-					registerId: session.register_id,
+					registerId: session?.register_id,
 					movementId: row.id,
 					movementType: row.type,
 					amount: row.amount,
 				});
 			},
 			false,
-			session.register_id
+			session?.register_id
 		);
 	}
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
+		if (closureHeld(row)) continue;
 		if (
 			closureRows.some(
 				(previous) =>
@@ -547,15 +601,33 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 		)
 			continue;
 		const session = await sessions.findOne(row.session_id).exec();
-		const entries = await movements.find({ selector: { session_id: row.session_id } }).exec();
-		const dependencies = await Promise.all(row.order_ids.map((id) => orders?.findOne(id).exec()));
+		const entries = await movements.find({ selector: { id: { $in: row.movement_ids } } }).exec();
+		const dependencies = await Promise.all(
+			row.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
+		);
+		const reason = row.order_ids.length
+			? closureWait(row.order_ids, dependencies, closureReleased(row), await deps.readWaits())
+			: null;
+		if (reason && row.sync_status === 'pending' && countRecorded(session) && deps.isOwnScope()) {
+			await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+				...current,
+				breakdowns: {
+					...current.breakdowns,
+					incomplete: waitingMark(reason, closureIncomplete(row)),
+				},
+			}));
+			continue;
+		}
 		const rowsSynced =
 			session?.sync_status === 'synced' &&
 			session.server_status === 'closed' &&
 			row.movement_ids.every((id) =>
 				entries.some((entry) => entry.id === id && entry.sync_status === 'synced')
 			) &&
-			dependencies.every((order) => order && !hasPendingLocalWork(order));
+			(orders !== null || !row.order_ids.length) &&
+			!reason &&
+			// Recheck the store after both lookups in case it switched.
+			dependencies.every((order) => order || deps.isOwnScope());
 		const failedMovement = entries.find(
 			(entry) => row.movement_ids.includes(entry.id) && entry.sync_status === 'failed'
 		);

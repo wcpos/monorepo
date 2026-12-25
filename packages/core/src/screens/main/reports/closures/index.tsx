@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 
-import { useDocField } from '@wcpos/query';
 import { useIsPhone } from '@wcpos/components/lib/device';
 import { Button } from '@wcpos/components/button';
 import { ListRow } from '@wcpos/components/list-row';
@@ -10,12 +9,14 @@ import { cn } from '@wcpos/components/lib/utils';
 import { useGround } from '@wcpos/components/lib/ground';
 
 import { useStoreSession } from '../../../../contexts/app-state';
+import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { useT } from '../../../../contexts/translations';
 import {
 	useRegisterBinding,
 	useRegisterDirectory,
 } from '../../../../services/register/use-register-binding';
 import { useRegisterNames } from '../../../../services/register/use-register-names';
+import { CoveredPage } from '../covered-page';
 import { exportCsv } from './export-csv';
 import { saveOrShareCsv } from './save-or-share-csv';
 import { ClosurePanel } from './closure-panel';
@@ -71,11 +72,11 @@ export function Closures({
 			(row.server_closure_id ?? row.id) === selectedId &&
 			!unavailableIds.has(row.server_closure_id ?? row.id)
 	);
-	const { store, wpCredentials } = useStoreSession();
+	const { store } = useStoreSession();
 	// The blind contract: capabilities still loading read as blind, so the strip never flashes
 	// figures before the capability arrives (CodeRabbit, #3048).
-	const capabilities = useDocField(wpCredentials, (value) => value.capabilities);
-	const blind = !capabilities?.includes('view_woocommerce_pos_reports');
+	const { caps } = useUserCapabilities();
+	const blind = !caps.canViewExpectedCash;
 	const sessionKey = `${scope.storeId}:${scope.registerId}`;
 	const [resolved, setResolved] = React.useState({
 		key: sessionKey,
@@ -116,112 +117,104 @@ export function Closures({
 	const header = renderScopeRow?.({
 		actions: <ClosuresExportButton onPress={exportRows} disabled={filter === 'open'} />,
 	});
-	if (row && phone)
-		return (
-			<>
-				{header}
-				{!!error && <Text testID="closures-export-error">{error}</Text>}
-				<ClosurePanel
-					key={row.id}
-					row={row}
-					onRecountSaved={() => void refreshRow(row)}
-					onClose={close}
-				/>
-			</>
-		);
+	const covered = !!row && phone;
+	const panel = row && (
+		<ClosurePanel
+			key={row.id}
+			row={row}
+			onRecountSaved={() => void refreshRow(row)}
+			onClose={close}
+		/>
+	);
 	return (
 		<View testID="reports-closures" className="min-h-0 flex-1">
 			{header}
-			<ScrollView className="flex-1" contentContainerClassName={cn(ground.gap, ground.p)}>
-				{!!error && <Text testID="closures-export-error">{error}</Text>}
-				<ClosureList
-					rows={rows}
-					storeId={scope.storeId}
-					sessions={sessions}
-					blind={blind}
-					scopeFrom={scope.from}
-					scopeTo={scope.to}
-					partial={hasMore}
-					unknown={status === 'unavailable'}
-					filter={filter}
-					onFilterChange={setFilter}
-					scopeDay={scope.from === scope.to ? scope.from : undefined}
-					showEmpty={status === 'ready'}
-					unavailableIds={unavailableIds}
-					onSelect={(row) => setSelected(row.id)}
-					sessionRows={
-						!scope.registerId ? (
-							<SessionCards
-								key={scope.storeId}
-								listFailed={status === 'error'}
-								retryKey={cardsAttempt}
-								registers={directory.registers}
-								storeId={scope.storeId}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-								localRegisterId={scope.storeId === store.id ? binding.registerId : undefined}
-							/>
-						) : scope.storeId === store.id && scope.registerId === binding.registerId ? (
-							<SessionCard
-								key={cardsAttempt}
-								listFailed={status === 'error'}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-							/>
-						) : register ? (
-							<RemoteSessionCard
-								key={`${sessionKey}:${cardsAttempt}`}
-								listFailed={status === 'error'}
-								register={register}
-								storeId={scope.storeId}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-							/>
-						) : null
-					}
+			{covered && !!error && <Text testID="closures-export-error">{error}</Text>}
+			<CoveredPage cover={covered ? panel : undefined}>
+				<ScrollView className="flex-1" contentContainerClassName={cn(ground.gap, ground.p)}>
+					{!covered && !!error && <Text testID="closures-export-error">{error}</Text>}
+					<ClosureList
+						rows={rows}
+						storeId={scope.storeId}
+						sessions={sessions}
+						blind={blind}
+						scopeFrom={scope.from}
+						scopeTo={scope.to}
+						partial={hasMore}
+						unknown={status === 'unavailable'}
+						filter={filter}
+						onFilterChange={setFilter}
+						scopeDay={scope.from === scope.to ? scope.from : undefined}
+						showEmpty={status === 'ready'}
+						unavailableIds={unavailableIds}
+						onSelect={(row) => setSelected(row.id)}
+						sessionRows={
+							!scope.registerId ? (
+								<SessionCards
+									key={scope.storeId}
+									listFailed={status === 'error'}
+									retryKey={cardsAttempt}
+									registers={directory.registers}
+									storeId={scope.storeId}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+									localRegisterId={scope.storeId === store.id ? binding.registerId : undefined}
+								/>
+							) : scope.storeId === store.id && scope.registerId === binding.registerId ? (
+								<SessionCard
+									key={cardsAttempt}
+									listFailed={status === 'error'}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+								/>
+							) : register ? (
+								<RemoteSessionCard
+									key={`${sessionKey}:${cardsAttempt}`}
+									listFailed={status === 'error'}
+									register={register}
+									storeId={scope.storeId}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+								/>
+							) : null
+						}
 
-					status={
-						status !== 'ready' && (
-							<ListRow size="sm">
-								<Text testID={`closures-${status}`} className="text-muted-foreground">
-									{status === 'unavailable'
-										? t('reports.unavailable_offline')
-										: status === 'denied'
-											? t('reports.no_access')
-											: status === 'error'
-												? t('reports.load_failed')
-												: t('common.loading')}
-								</Text>
-							</ListRow>
-						)
-					}
-					footer={
-						(status === 'error' || hasMore) && (
-							<View className="p-4">
-								<Button
-									testID={status === 'error' ? 'closures-retry' : 'closures-load-more'}
-									variant="outline"
-									className="w-full"
-									onPress={() => {
-										if (status === 'error') retryCards();
-										return loadMore();
-									}}
-								>
-									{status === 'error' ? t('common.retry') : t('reports.load_more')}
-								</Button>
-							</View>
-						)
-					}
-				/>
-			</ScrollView>
-			{row && (
-				<ClosurePanel
-					key={row.id}
-					row={row}
-					onRecountSaved={() => void refreshRow(row)}
-					onClose={close}
-				/>
-			)}
+						status={
+							status !== 'ready' && (
+								<ListRow size="sm">
+									<Text testID={`closures-${status}`} className="text-muted-foreground">
+										{status === 'unavailable'
+											? t('reports.unavailable_offline')
+											: status === 'denied'
+												? t('reports.no_access')
+												: status === 'error'
+													? t('reports.load_failed')
+													: t('common.loading')}
+									</Text>
+								</ListRow>
+							)
+						}
+						footer={
+							(status === 'error' || hasMore) && (
+								<View className="p-4">
+									<Button
+										testID={status === 'error' ? 'closures-retry' : 'closures-load-more'}
+										variant="outline"
+										className="w-full"
+										onPress={() => {
+											if (status === 'error') retryCards();
+											return loadMore();
+										}}
+									>
+										{status === 'error' ? t('common.retry') : t('reports.load_more')}
+									</Button>
+								</View>
+							)
+						}
+					/>
+				</ScrollView>
+			</CoveredPage>
+			{row && !phone && panel}
 		</View>
 	);
 }

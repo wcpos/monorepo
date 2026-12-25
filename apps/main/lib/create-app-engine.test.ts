@@ -22,7 +22,7 @@ const BASE_OPTIONS = {
 		cashierId: 'cashier-1',
 	},
 	multiInstance: false,
-	useRestRouteParam: false,
+	transport: { use_rest_route_param: false },
 } satisfies CreateAppSyncEngineOptions;
 
 const OTHER_SITE_OPTIONS = {
@@ -196,13 +196,11 @@ function loadCreateAppEngine(
 		getMetricsEpoch: jest.fn(() => 0),
 	}));
 
-	const {
-		createAppSyncEngine,
-		switchAppEngineScope,
-		createSessionFetcherOptions,
-		inventoryLegacyScopeDatabases,
-		runLegacyInventory,
-	} = jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { createAppSyncEngine, switchAppEngineScope, createSessionFetcherOptions } =
+		jest.requireActual<typeof import('./create-app-engine')>('./create-app-engine');
+	const { inventoryLegacyScopeDatabases, runLegacyInventory } = jest.requireActual<
+		typeof import('./legacy-scope-inventory')
+	>('./legacy-scope-inventory');
 	const { setAppOnlineStatus } =
 		jest.requireActual<typeof import('./connectivity')>('./connectivity');
 	return {
@@ -360,7 +358,7 @@ describe('createAppSyncEngine scope cache', () => {
 		createAppSyncEngine({
 			...BASE_OPTIONS,
 			wpApiUrl: 'https://store.example.test/?rest_route=/',
-			useRestRouteParam: true,
+			transport: { use_rest_route_param: true },
 		});
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 
@@ -438,6 +436,37 @@ describe('createAppSyncEngine scope cache', () => {
 			1234
 		);
 		now.mockRestore();
+		fetch.mockRestore();
+	});
+
+	it('reports permissions stamps and refused responses as permissions signals', async () => {
+		const fetch = jest
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(
+				new Response('[]', {
+					status: 200,
+					headers: {
+						'content-type': 'application/json',
+						'X-WCPOS-Permissions': '0123456789abcdef',
+					},
+				})
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 403 }));
+		const { createAppSyncEngine, createRxdbSyncEngine } = loadCreateAppEngine();
+		const { permissionsSignal$ } = jest.requireActual<
+			typeof import('@wcpos/core/services/permissions-refresh/signal')
+		>('@wcpos/core/services/permissions-refresh/signal');
+		const receivedSignal = jest.fn();
+		const subscription = permissionsSignal$.subscribe(receivedSignal);
+		createAppSyncEngine(BASE_OPTIONS);
+		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
+
+		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
+		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
+
+		expect(receivedSignal).toHaveBeenCalledWith({ kind: 'stamp', stamp: '0123456789abcdef' });
+		expect(receivedSignal).toHaveBeenCalledWith({ kind: 'refused' });
+		subscription.unsubscribe();
 		fetch.mockRestore();
 	});
 
@@ -1676,7 +1705,7 @@ describe('createAppSyncEngine scope cache', () => {
 			...BASE_OPTIONS,
 			credentials: latestCredentials,
 			refreshAuth: latestRefreshAuth,
-			useJwtAsParam: true,
+			transport: { ...BASE_OPTIONS.transport, use_jwt_as_param: true },
 		});
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
@@ -1702,7 +1731,7 @@ describe('createAppSyncEngine scope cache', () => {
 		const { createAppSyncEngine, createRxdbSyncEngine } = loadCreateAppEngine();
 		createAppSyncEngine(BASE_OPTIONS);
 
-		createAppSyncEngine({ ...BASE_OPTIONS, useRestRouteParam: true });
+		createAppSyncEngine({ ...BASE_OPTIONS, transport: { use_rest_route_param: true } });
 		const fetcher = createRxdbSyncEngine.mock.calls[0]?.[0].fetcher;
 		await fetcher?.('https://store.example.test/wp-json/wcpos/v2/products');
 

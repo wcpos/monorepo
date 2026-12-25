@@ -355,7 +355,26 @@ export const wcposRules = {
 	},
 };
 
-const wcposPlugin = { rules: wcposRules };
+/**
+ * A rule that reports each `{ selector, message }` entry as `no-restricted-syntax` would, under
+ * its own name. Named rules merge in flat config where `no-restricted-syntax` blocks replace one
+ * another, so a block that enables one never restates the rest. The one option replaces the
+ * message, for a package whose remedy differs (packages/query's server delete).
+ */
+function selectorRule(entries) {
+	return {
+		meta: { type: 'problem', schema: [{ type: 'string' }] },
+		create(context) {
+			const [message] = context.options;
+			return Object.fromEntries(
+				entries.map((entry) => [
+					entry.selector,
+					(node) => context.report({ node, message: message ?? entry.message }),
+				])
+			);
+		},
+	};
+}
 
 /**
  * tsconfig list for eslint-import-resolver-typescript, anchored to THIS file
@@ -381,7 +400,7 @@ const appCodeFiles = cwd.endsWith('/packages/core')
 		? ['**/*.{js,jsx,ts,tsx}']
 		: ['**/packages/core/src/**/*.{ts,tsx}', '**/apps/main/**/*.{js,jsx,ts,tsx}'];
 
-// Shared by the broad ratchet and the ownership blocks that replace its rule.
+// The `wcpos/tinted-alert` rule, on in every workspace but the design system.
 export const tintedAlertSelector = {
 	selector:
 		// Highlighted register rows (border-b + green) are not alerts.
@@ -401,10 +420,8 @@ export const tintedAlertSelector = {
  *
  * Layout is deliberately NOT restricted: no component models its own margin.
  *
- * Exported because `no-restricted-syntax` blocks OVERRIDE rather than merge in
- * flat config: a package config that adds its own `no-restricted-syntax` for a
- * subtree (packages/core's #1093 guard on `src/screens/**`) must spread these in
- * beside its own selector, or this rule silently stops applying there.
+ * The `wcpos/design-system-ownership` rule; its tinted-alert entry is reported by
+ * `wcpos/tinted-alert`, which is on wherever this is.
  */
 export const designSystemOwnershipSelectors = [
 	{
@@ -485,6 +502,50 @@ export const gateScreenFiles = [
  * apps/main `eslint.config`), as packages/components does for its own block.
  */
 export const designSystemOwnershipFiles = ['**/packages/core/**/*.tsx', '**/apps/main/**/*.tsx'];
+
+const wcposPlugin = {
+	rules: {
+		...wcposRules,
+		'tinted-alert': selectorRule([tintedAlertSelector]),
+		'design-system-ownership': selectorRule(
+			designSystemOwnershipSelectors.filter((entry) => entry !== tintedAlertSelector)
+		),
+		'gate-screen': selectorRule([gateScreenSelector]),
+		// #1093: `engine.write({ operation: 'delete' })` is a durable SERVER delete, so UI code goes
+		// through requestServerDelete(). Enabled by packages/core (src/screens) and packages/query.
+		'server-delete': selectorRule([
+			{
+				selector: "Property[key.name='operation'] > Literal[value='delete']",
+				message:
+					"operation:'delete' is a SERVER delete (#1093). Deliberate destructive actions use requestServerDelete(); local cache eviction uses useCollectionReset()/scope.resetCollection().",
+			},
+		]),
+		// E2E tests run against localized stores; selectors must be stable testIDs, not UI copy.
+		'e2e-testid': selectorRule([
+			{
+				selector: "CallExpression[callee.property.name='getByText']",
+				message: 'E2E tests must use getByTestId(), not localized visible text.',
+			},
+			{
+				selector: "CallExpression[callee.property.name='getByPlaceholder']",
+				message: 'E2E tests must use getByTestId(), not localized placeholders.',
+			},
+			{
+				selector: "CallExpression[callee.property.name='getByLabel']",
+				message: 'E2E tests must use getByTestId(), not localized labels.',
+			},
+			{
+				selector:
+					"CallExpression[callee.property.name='getByRole'] ObjectExpression Property[key.name='name']",
+				message: 'E2E tests must use getByTestId(), not localized role names.',
+			},
+			{
+				selector: "CallExpression[callee.property.name='locator'] Literal[value=/^text=/]",
+				message: 'E2E tests must use getByTestId(), not text locators.',
+			},
+		]),
+	},
+};
 
 export const config = [
 	{
@@ -638,30 +699,23 @@ export const config = [
 		},
 	},
 
-	// Every workspace inherits this; narrower ownership blocks restate the selector.
+	// Every workspace inherits this; the blocks below add their own named rules beside it.
 	{
 		files: ['**/*.{js,jsx,ts,tsx}'],
-		rules: { 'no-restricted-syntax': ['error', tintedAlertSelector] },
+		plugins: { wcpos: wcposPlugin },
+		rules: { 'wcpos/tinted-alert': 'error' },
 	},
 	// The design-system ownership rule (see `designSystemOwnershipSelectors`).
-	// NOTE: `no-restricted-syntax` blocks OVERRIDE rather than merge in flat config.
-	// This block and the e2e block below must never share a `files` glob, or one
-	// set of selectors silently disappears.
 	{
 		files: designSystemOwnershipFiles,
 		ignores: ['**/*.test.tsx'],
-		rules: {
-			'no-restricted-syntax': ['error', ...designSystemOwnershipSelectors],
-		},
+		rules: { 'wcpos/design-system-ownership': 'error' },
 	},
-	// The gate-screen guard, under screens/ and app/ only. It restates the ownership selectors
-	// because this block REPLACES the one above for these files (flat config does not merge).
+	// The gate-screen guard, under screens/ and app/ only.
 	{
 		files: gateScreenFiles,
 		ignores: ['**/*.test.tsx'],
-		rules: {
-			'no-restricted-syntax': ['error', ...designSystemOwnershipSelectors, gateScreenSelector],
-		},
+		rules: { 'wcpos/gate-screen': 'error' },
 	},
 
 	{
@@ -680,7 +734,7 @@ export const config = [
 	{
 		files: ['**/packages/components/**/*.{js,jsx,ts,tsx}'],
 		rules: {
-			'no-restricted-syntax': 'off',
+			'wcpos/tinted-alert': 'off',
 			'no-restricted-imports': [
 				'error',
 				{
@@ -710,32 +764,9 @@ export const config = [
 	{
 		files: ['**/e2e/**/*.{ts,tsx,js,jsx}'],
 		rules: {
-			'no-restricted-syntax': [
-				'error',
-				tintedAlertSelector,
-				{
-					selector: "CallExpression[callee.property.name='getByText']",
-					message: 'E2E tests must use getByTestId(), not localized visible text.',
-				},
-				{
-					selector: "CallExpression[callee.property.name='getByPlaceholder']",
-					message: 'E2E tests must use getByTestId(), not localized placeholders.',
-				},
-				{
-					selector: "CallExpression[callee.property.name='getByLabel']",
-					message: 'E2E tests must use getByTestId(), not localized labels.',
-				},
-				{
-					selector:
-						"CallExpression[callee.property.name='getByRole'] ObjectExpression Property[key.name='name']",
-					message: 'E2E tests must use getByTestId(), not localized role names.',
-				},
-
-				{
-					selector: "CallExpression[callee.property.name='locator'] Literal[value=/^text=/]",
-					message: 'E2E tests must use getByTestId(), not text locators.',
-				},
-			],
+			'wcpos/e2e-testid': 'error',
+			// E2E harness views (packages/core/e2e/*.tsx) are not held to the ownership rule.
+			'wcpos/design-system-ownership': 'off',
 		},
 	},
 	// TRIAL (2026-08-29, owner: "try including that for a while"). Catches

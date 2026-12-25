@@ -5,11 +5,55 @@ import {
 	calculateLineItemRefund,
 	calculateRefundTotal,
 	computeMaxRefundable,
+	computeRefundAmount,
+	computeRemainingFeeTotal,
 	computeRemainingRefundQuantity,
 	formatRefundUnitPrice,
 } from './calculate-refund';
 
 describe('calculateLineItemRefund', () => {
+	it('refunds tax in proportion on a fractional line', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.09',
+			taxes: [{ id: 1, total: '0.86' }],
+			refundQty: 0.5,
+		});
+		expect(result.refund_total).toBe('1.36');
+		expect(result.refund_tax).toEqual([{ id: 1, refund_total: '0.29' }]);
+	});
+
+	it('refunds one unit with tax on a fractional line', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.09',
+			taxes: [{ id: 1, total: '0.86' }],
+			refundQty: 1,
+		});
+		expect(result.refund_total).toBe('2.73');
+		expect(result.refund_tax).toEqual([{ id: 1, refund_total: '0.57' }]);
+	});
+
+	it('refunds one unit of a fractional line in proportion', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.95',
+			taxes: [],
+			refundQty: 1,
+		});
+		expect(result.refund_total).toBe('3.30');
+	});
+
+	it('refunds a fractional quantity in proportion', () => {
+		const result = calculateLineItemRefund({
+			quantity: 1.5,
+			total: '4.95',
+			taxes: [],
+			refundQty: 0.5,
+		});
+		expect(result.refund_total).toBe('1.65');
+	});
+
 	it('a returned line (quantity −1) refunds nothing: its money went back inside the sale', () => {
 		expect(
 			calculateLineItemRefund({
@@ -109,6 +153,302 @@ describe('calculateLineItemRefund', () => {
 
 		expect(result.refund_total).toBe('10.00');
 		expect(result.refund_tax).toEqual([]);
+	});
+});
+
+describe('calculateLineItemRefund: the last units of a line', () => {
+	type Line = { quantity: number; total: string; taxes: { id: number; total: string }[] };
+	const negate = (value: string) => (-Number(value)).toFixed(2);
+	// Refunds the line `steps` at a time, each recorded as WooCommerce stores a refund line: a new
+	// id naming the sold line, negative quantity, total and taxes.
+	function refundInSteps(line: Line, steps: number[]) {
+		const refunds: { total: string; line_items: object[] }[] = [];
+		return steps.map((refundQty, step) => {
+			const remainingQuantity = computeRemainingRefundQuantity({
+				lineItemId: 81,
+				quantity: line.quantity,
+				refunds,
+			});
+			const refund = calculateLineItemRefund({
+				...line,
+				refundQty,
+				id: 81,
+				remainingQuantity,
+				refunds,
+			});
+			const amount = refundCalc.calculateRefundTotal({
+				lineItemRefunds: [refund],
+				customAmount: '',
+			});
+			const orderTotal = (
+				Number(line.total) + line.taxes.reduce((s, t) => s + Number(t.total), 0)
+			).toFixed(2);
+			const refundable = computeMaxRefundable(orderTotal, refunds);
+			refunds.push({
+				total: negate(amount),
+				line_items: [
+					{
+						id: 500 + step,
+						quantity: -refundQty,
+						total: negate(refund.refund_total),
+						taxes: refund.refund_tax.map((tax) => ({
+							id: tax.id,
+							total: negate(tax.refund_total),
+						})),
+						meta_data: [{ key: '_refunded_item_id', value: '81' }],
+					},
+				],
+			});
+			return { refund, amount, refundable };
+		});
+	}
+	const sum = (values: string[]) => values.reduce((s, v) => s + Number(v), 0).toFixed(2);
+
+	it('three single-unit refunds of 10.03 return the whole line and its tax, not 10.02', () => {
+		const runs = refundInSteps(
+			{ quantity: 3, total: '10.03', taxes: [{ id: 1, total: '1.00' }] },
+			[1, 1, 1]
+		);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['3.34', '3.34', '3.35']);
+		expect(runs.map((r) => r.refund.refund_tax[0].refund_total)).toEqual(['0.33', '0.33', '0.34']);
+		expect(sum(runs.map((r) => r.amount))).toBe('11.03');
+		// Nothing is left refundable once the units are exhausted.
+		expect(Number(runs[2].refundable) - Number(runs[2].amount)).toBeCloseTo(0, 5);
+	});
+
+	it('the last unit of 10.01 over three asks what is left (3.33), never above the refundable', () => {
+		const runs = refundInSteps(
+			{ quantity: 3, total: '10.01', taxes: [{ id: 1, total: '0.02' }] },
+			[1, 1, 1]
+		);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['3.34', '3.34', '3.33']);
+		expect(runs.map((r) => r.refund.refund_tax[0].refund_total)).toEqual(['0.01', '0.01', '0.00']);
+		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
+		expect(sum(runs.map((r) => r.amount))).toBe('10.03');
+	});
+
+	it('a decimal quantity refunded in parts returns the whole line on its last part', () => {
+		const runs = refundInSteps({ quantity: 1.5, total: '10.03', taxes: [] }, [0.5, 0.5, 0.5]);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['3.34', '3.34', '3.35']);
+	});
+
+	it('several units at once, first or last, keep their amounts where they already added up', () => {
+		const line = { quantity: 3, total: '10.03', taxes: [{ id: 1, total: '1.00' }] };
+		expect(refundInSteps(line, [3]).map((r) => r.refund.refund_total)).toEqual(['10.03']);
+		expect(refundInSteps(line, [1, 2]).map((r) => r.refund.refund_total)).toEqual(['3.34', '6.69']);
+		expect(refundInSteps(line, [2, 1]).map((r) => r.refund.refund_total)).toEqual(['6.69', '3.34']);
+	});
+
+	it('the last unit keeps its share when earlier refunds of the line differ by more than rounding', () => {
+		const line = { quantity: 2, total: '20.00', taxes: [{ id: 1, total: '2.00' }], refundQty: 1 };
+		const earlier = (row: object) => [
+			{
+				line_items: [
+					{ id: 500, quantity: -1, meta_data: [{ key: '_refunded_item_id', value: '81' }], ...row },
+				],
+			},
+		];
+		// A quantity returned with no money on the line, and a line refunded for less in the admin.
+		for (const row of [
+			{},
+			{ total: '0.00', taxes: [] },
+			{ total: '-5.00', taxes: [{ id: 1, total: '-0.50' }] },
+		]) {
+			expect(
+				calculateLineItemRefund({ ...line, id: 81, remainingQuantity: 1, refunds: earlier(row) })
+			).toEqual({ refund_total: '10.00', refund_tax: [{ id: 1, refund_total: '1.00' }] });
+		}
+	});
+
+	it('a cent-sized line keeps its share after a unit returned with no money', () => {
+		const line = { quantity: 2, total: '0.02', taxes: [{ id: 1, total: '0.02' }], refundQty: 1 };
+		for (const row of [{}, { total: '0.00', taxes: [{ id: 1, total: '0.00' }] }]) {
+			const refunds = [
+				{
+					line_items: [
+						{
+							id: 500,
+							quantity: -1,
+							meta_data: [{ key: '_refunded_item_id', value: '81' }],
+							...row,
+						},
+					],
+				},
+			];
+			expect(calculateLineItemRefund({ ...line, id: 81, remainingQuantity: 1, refunds })).toEqual({
+				refund_total: '0.01',
+				refund_tax: [{ id: 1, refund_total: '0.01' }],
+			});
+		}
+	});
+
+	it('one earlier amount off its share keeps the share for the whole line, total and tax', () => {
+		const line = { quantity: 3, total: '10.03', taxes: [{ id: 1, total: '1.00' }], refundQty: 1 };
+		const unit = (id: number, total: string, tax: string) => ({
+			line_items: [
+				{
+					id,
+					quantity: -1,
+					total,
+					taxes: [{ id: 1, total: tax }],
+					meta_data: [{ key: '_refunded_item_id', value: '81' }],
+				},
+			],
+		});
+		// The total matches its share but the tax does not, and the other way round.
+		for (const [total, tax] of [
+			['-3.34', '0.00'],
+			['-3.00', '-0.33'],
+		]) {
+			const refunds = [unit(500, total, tax), unit(501, total, tax)];
+			expect(calculateLineItemRefund({ ...line, id: 81, remainingQuantity: 1, refunds })).toEqual({
+				refund_total: '3.34',
+				refund_tax: [{ id: 1, refund_total: '0.33' }],
+			});
+		}
+	});
+
+	it('earlier refunds with no recorded total keep the share, even where the share is zero', () => {
+		const line = { quantity: 3, total: '0.01', taxes: [], refundQty: 1 };
+		const unit = (id: number) => ({
+			line_items: [{ id, quantity: -1, meta_data: [{ key: '_refunded_item_id', value: '81' }] }],
+		});
+		expect(
+			calculateLineItemRefund({
+				...line,
+				id: 81,
+				remainingQuantity: 1,
+				refunds: [unit(500), unit(501)],
+			}).refund_total
+		).toBe('0.00');
+	});
+
+	it('a line its earlier rounded-up shares already cover refunds nothing more, never a negative', () => {
+		const runs = refundInSteps(
+			{ quantity: 4, total: '0.02', taxes: [{ id: 1, total: '0.02' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.01', '0.01', '0.01', '0.00']);
+		expect(runs.map((r) => r.refund.refund_tax[0].refund_total)).toEqual([
+			'0.01',
+			'0.01',
+			'0.01',
+			'0.00',
+		]);
+	});
+
+	it('a part already over-refunded comes off the line’s other parts, so the last unit can go', () => {
+		// The tax over-refunded by the earlier units' rounding: 10.03 + 0.02 over four units.
+		let runs = refundInSteps(
+			{ quantity: 4, total: '10.03', taxes: [{ id: 1, total: '0.02' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs[3].refund).toEqual({
+			refund_total: '2.49',
+			refund_tax: [{ id: 1, refund_total: '0.00' }],
+		});
+		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
+		expect(sum(runs.map((r) => r.amount))).toBe('10.05');
+		// The total over-refunded instead: 0.02 + 10.03 over four units.
+		runs = refundInSteps(
+			{ quantity: 4, total: '0.02', taxes: [{ id: 1, total: '10.03' }] },
+			[1, 1, 1, 1]
+		);
+		expect(runs[3].refund).toEqual({
+			refund_total: '0.00',
+			refund_tax: [{ id: 1, refund_total: '2.49' }],
+		});
+		runs.forEach((r) => expect(Number(r.amount)).toBeLessThanOrEqual(r.refundable));
+	});
+
+	describe('calculateLineItemRefunds: the remainders only while the refund fits', () => {
+		// Two earlier unit refunds of a 3-unit line, as the store holds them.
+		const unit = (id: number, total: string, tax?: string) => ({
+			total: (Number(total) + Number(tax ?? 0)).toFixed(2),
+			line_items: [
+				{
+					id,
+					quantity: -1,
+					total,
+					taxes: tax === undefined ? [] : [{ id: 1, total: tax }],
+					meta_data: [{ key: '_refunded_item_id', value: '81' }],
+				},
+			],
+		});
+		const last = (
+			sold: { orderTotal: string; taxes: { id: number; total: string }[] },
+			refunds: { total: string; line_items: object[] }[],
+			customAmount = '',
+			roundingFee?: string
+		) =>
+			refundCalc.calculateLineItemRefunds(
+				[
+					{
+						quantity: 3,
+						total: '10.03',
+						taxes: sold.taxes,
+						refundQty: 1,
+						id: 81,
+						remainingQuantity: 1,
+						refunds,
+					},
+				],
+				{
+					lineItems: [{ refund_qty: 1, remaining_quantity: 1 }],
+					customAmount,
+					maxRefundable: computeMaxRefundable(sold.orderTotal, refunds),
+					roundingFee,
+					dp: 2,
+				}
+			);
+		const untaxed = { orderTotal: '10.03', taxes: [] };
+
+		it('a custom amount that already returned the cent leaves the share, which fits', () => {
+			expect(last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34')]).amount).toBe('3.35');
+			const byAmount = { total: '-0.01', line_items: [] };
+			const refund = last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34'), byAmount]);
+			expect(refund.lineItemRefunds[0].refund_total).toBe('3.34');
+			expect(refund.amount).toBe('3.34');
+		});
+
+		it('a custom amount typed beside the last unit is counted: the share, which fits', () => {
+			const refund = last(untaxed, [unit(500, '-3.34'), unit(501, '-3.34')], '0.01');
+			expect(refund.lineItemRefunds[0].refund_total).toBe('3.34');
+			expect(refund.amount).toBe('3.35');
+		});
+
+		it('a rounded-down sale returns the remainders with the rounding fee, which fit', () => {
+			// 10.03 + 1.00 tax, rounded down by 0.02 to 11.01; two units of 3.34 + 0.33 refunded.
+			const taxed = { orderTotal: '11.01', taxes: [{ id: 1, total: '1.00' }] };
+			const refund = last(
+				taxed,
+				[unit(500, '-3.34', '-0.33'), unit(501, '-3.34', '-0.33')],
+				'',
+				'-0.02'
+			);
+			expect(refund.lineItemRefunds[0]).toEqual({
+				refund_total: '3.35',
+				refund_tax: [{ id: 1, refund_total: '0.34' }],
+			});
+			expect(refund.rounding).toBe('-0.02');
+			expect(refund.amount).toBe('3.67');
+		});
+	});
+
+	it('a line sold for a negative total keeps its share on the last unit, as before', () => {
+		const runs = refundInSteps({ quantity: 3, total: '-10.03', taxes: [] }, [1, 1, 1]);
+		const share = calculateLineItemRefund({
+			quantity: 3,
+			total: '-10.03',
+			taxes: [],
+			refundQty: 1,
+		});
+		expect(runs[2].refund).toEqual(share);
+	});
+
+	it('a cent-sized line refunded unit by unit returns its cent on the last unit', () => {
+		const runs = refundInSteps({ quantity: 3, total: '0.01', taxes: [] }, [1, 1, 1]);
+		expect(runs.map((r) => r.refund.refund_total)).toEqual(['0.00', '0.00', '0.01']);
 	});
 });
 
@@ -364,6 +704,46 @@ describe('formatRefundUnitPrice', () => {
 });
 
 describe('computeRemainingRefundQuantity', () => {
+	it('rounds away float drift: 0.3 after 0.1 and 0.1 leaves 0.1', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 82,
+				quantity: 0.3,
+				refunds: [0.1, 0.1].map((quantity) => ({ line_items: [{ id: 82, quantity }] })),
+			})
+		).toBe(0.1);
+	});
+
+	it('rounds away float drift: 0.7 after 0.1 and 0.2 leaves 0.4', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 82,
+				quantity: 0.7,
+				refunds: [0.1, 0.2].map((quantity) => ({ line_items: [{ id: 82, quantity }] })),
+			})
+		).toBe(0.4);
+	});
+
+	it('rounds away float drift: 1.2 after three 0.3 refunds leaves 0.3', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 83,
+				quantity: 1.2,
+				refunds: [0.3, 0.3, 0.3].map((quantity) => ({ line_items: [{ id: 83, quantity }] })),
+			})
+		).toBe(0.3);
+	});
+
+	it('leaves whole quantities unchanged: 3 after 1 leaves 2', () => {
+		expect(
+			computeRemainingRefundQuantity({
+				lineItemId: 83,
+				quantity: 3,
+				refunds: [{ line_items: [{ id: 83, quantity: 1 }] }],
+			})
+		).toBe(2);
+	});
+
 	it('subtracts previously refunded quantities for the same line item', () => {
 		expect(
 			computeRemainingRefundQuantity({
@@ -416,5 +796,114 @@ describe('computeRemainingRefundQuantity', () => {
 				refunds: [{ line_items: [{ id: 999, item_id: 123, quantity: 1 }] }],
 			})
 		).toBe(1);
+	});
+});
+
+describe('computeRefundAmount', () => {
+	const item = (total: string, refundQty = 1, remaining = 1) => ({
+		line: { refund_qty: refundQty, remaining_quantity: remaining },
+		refund: { refund_total: refundQty ? total : '0.00', refund_tax: [] },
+	});
+	const amount = (
+		items: ReturnType<typeof item>[],
+		maxRefundable: number,
+		roundingFee?: string,
+		customAmount = ''
+	) =>
+		computeRefundAmount({
+			lineItems: items.map((i) => i.line),
+			lineItemRefunds: items.map((i) => i.refund),
+			customAmount,
+			maxRefundable,
+			roundingFee,
+			dp: 2,
+		}).amount;
+	// The rounding fee line's own refund_total, so the refund's lines add up to its amount.
+	const rounding = (
+		items: ReturnType<typeof item>[],
+		maxRefundable: number,
+		roundingFee?: string
+	) =>
+		computeRefundAmount({
+			lineItems: items.map((i) => i.line),
+			lineItemRefunds: items.map((i) => i.refund),
+			customAmount: '',
+			maxRefundable,
+			roundingFee,
+			dp: 2,
+		}).rounding;
+
+	it('a full refund of a rounded-up cash sale returns the rounding with the goods', () => {
+		expect(amount([item('10.03')], 10.05, '0.02')).toBe('10.05');
+		expect(rounding([item('10.03')], 10.05, '0.02')).toBe('0.02');
+		// After a 0.01 refund by amount, only the rounding still unrefunded.
+		expect(rounding([item('10.03')], 10.04, '0.02')).toBe('0.01');
+	});
+
+	it('a full refund of a rounded-down cash sale returns what was taken', () => {
+		expect(amount([item('10.02')], 10, '-0.02')).toBe('10.00');
+		expect(rounding([item('10.02')], 10, '-0.02')).toBe('-0.02');
+	});
+
+	it('a partial refund stays the goods amount', () => {
+		expect(amount([item('5.01'), item('5.02', 0)], 10.05, '0.02')).toBe('5.01');
+		expect(rounding([item('5.01'), item('5.02', 0)], 10.05, '0.02')).toBeNull();
+	});
+
+	it('the last line of a partly refunded rounded sale carries the rounding', () => {
+		expect(amount([item('5.01', 0, 0), item('5.02')], 5.04, '0.02')).toBe('5.04');
+		expect(rounding([item('5.01', 0, 0), item('5.02')], 5.04, '0.02')).toBe('0.02');
+		expect(amount([item('5.01', 0, 0), item('5.01')], 4.99, '-0.02')).toBe('4.99');
+		expect(rounding([item('5.01', 0, 0), item('5.01')], 4.99, '-0.02')).toBe('-0.02');
+	});
+
+	it('an order without a rounding fee refunds the goods, as before', () => {
+		expect(amount([item('10.03')], 10.05)).toBe('10.03');
+		expect(amount([item('10.03')], 10.05, '0.00')).toBe('10.03');
+	});
+
+	it('a gap the rounding fee does not explain is left as before', () => {
+		// An earlier custom-amount refund, or a rounding already returned.
+		expect(amount([item('10.03')], 5.05, '0.02')).toBe('10.03');
+		expect(amount([item('10.03')], 10.03, '0.02')).toBe('10.03');
+		expect(amount([item('10.03')], 10.1, '0.02')).toBe('10.03');
+		expect(amount([item('10.02')], 10.04, '-0.02')).toBe('10.02');
+		expect(rounding([item('10.03')], 10.03, '0.02')).toBeNull();
+		expect(rounding([item('10.03')], 10.05)).toBeNull();
+	});
+
+	it('nothing selected refunds nothing, and a custom amount adds on top', () => {
+		expect(amount([item('10.03', 0)], 10.05, '0.02')).toBe('0.00');
+		expect(amount([item('10.03', 0)], 10.05, '0.02', '1.00')).toBe('1.00');
+	});
+
+	it('a custom amount typed beside every item is the cashier’s amount, as before', () => {
+		expect(amount([item('10.03')], 10.05, '0.02', '0.01')).toBe('10.04');
+		expect(amount([item('10.03')], 10.05, '0.02', '1.00')).toBe('11.03');
+	});
+});
+
+describe('computeRemainingFeeTotal', () => {
+	const returned = (total: string, feeId = 90) => ({
+		fee_lines: [{ id: 5, total, meta_data: [{ key: '_refunded_item_id', value: String(feeId) }] }],
+	});
+
+	it('a fee no refund names is all still refundable', () => {
+		expect(computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [] })).toBe('0.02');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('-0.02', 91)] })
+		).toBe('-0.02');
+	});
+
+	it('a fee an earlier refund returned has nothing left, in either direction', () => {
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '-0.02', refunds: [returned('0.02')] })
+		).toBe('0.00');
+		expect(
+			computeRemainingFeeTotal({ feeId: 90, total: '0.02', refunds: [returned('-0.01')] })
+		).toBe('0.01');
 	});
 });

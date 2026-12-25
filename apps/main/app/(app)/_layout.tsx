@@ -10,6 +10,7 @@ import { useT } from '@wcpos/core/contexts/translations';
 import { registerEngineScopeSwitcher } from '@wcpos/core/contexts/app-state/engine-scope-port';
 import { useLocale } from '@wcpos/core/hooks/use-locale';
 import { useSiteInfo } from '@wcpos/core/hooks/use-site-info';
+import { useSiteTransport } from '@wcpos/core/hooks/use-site-transport';
 import { useUpdateRequired } from '@wcpos/core/hooks/use-update-required';
 import { useUserValidation } from '@wcpos/core/hooks/use-user-validation';
 import { OnlineStatusLogger } from '@wcpos/core/screens/main/components/online-status/online-status-logger';
@@ -19,12 +20,17 @@ import { MoneyOwnerHintBridge } from '@wcpos/core/screens/main/components/money-
 import { UnsentChangesBridge } from '@wcpos/core/screens/main/components/unsent-changes-bridge';
 import { VariationParentBridge } from '@wcpos/core/screens/main/components/variation-parent-bridge';
 import { RegisterSessionBridge } from '@wcpos/core/services/register-session/bridge';
+import { PermissionsRefreshBridge } from '@wcpos/core/services/permissions-refresh/bridge';
+import { CapabilityResetBridge } from '@wcpos/core/services/permissions-refresh/capability-reset-bridge';
+import { TillLockBridge } from '@wcpos/core/services/till-lock/till-lock-bridge';
 import { ReceiptEmailQueueBridge } from '@wcpos/core/screens/main/receipt/email-queue/bridge';
 import { ExtraDataProvider } from '@wcpos/core/screens/main/contexts/extra-data';
 import { UISettingsProvider } from '@wcpos/core/screens/main/contexts/ui-settings';
+import { WithheldFieldsProvider } from '@wcpos/core/screens/main/contexts/withheld-fields-provider';
 import { SaleCompletionBridge } from '@wcpos/core/screens/main/pos/checkout/completion-journal-bridge';
 import { NewCustomerLinkBridge } from '@wcpos/core/screens/main/pos/cart/new-customer-link-bridge';
 import { TaxLocationLockedBridge } from '@wcpos/core/screens/main/orders/tax-location-locked-bridge';
+import { PermissionRefusedBridge } from '@wcpos/core/screens/main/orders/permission-refused-bridge';
 import { TerminalPaymentsBridge } from '@wcpos/core/screens/main/pos/checkout/payments/server/terminal-payments-bridge';
 import { ScanHubProvider } from '@wcpos/core/screens/main/hooks/barcodes/scan-hub-context';
 import { useStoreCalculatedCouponTypes } from '@wcpos/core/screens/main/hooks/use-coupon-types';
@@ -48,10 +54,10 @@ import { setStoreCalculatedCouponTypes } from '../../lib/store-calculated-coupon
 import {
 	createAppSyncEngine,
 	createSessionFetcherOptions,
-	runLegacyInventory,
 	switchAppEngineScope,
 } from '../../lib/create-app-engine';
 import { recordScopeOpened, type ScopeHistoryDatabase } from '../../lib/legacy-scope-history';
+import { runLegacyInventory } from '../../lib/legacy-scope-inventory';
 import {
 	registryScopeIdentities,
 	type ScopeRegistryDatabase,
@@ -138,14 +144,7 @@ function AppStack() {
 	const wcposApiUrl = useDocField(site, (value) => value.wcpos_api_url) as string;
 	const storeID = useDocField(store, (value) => value.id) as number;
 	const cashierID = useDocField(wpCredentials, (value) => value.id) as number;
-	const useJwtAsParam = useDocField(site, (value) => value.use_jwt_as_param) as boolean;
-	const useRestRouteParamField = useDocField(
-		site,
-		(value) => value.use_rest_route_param
-	) as boolean;
-	const useCacheBuster = useDocField(site, (value) => value.use_cache_buster) as boolean;
-	const useProtocolHeaders = useDocField(site, (value) => value.use_protocol_headers) as boolean;
-	const useInstanceHeader = useDocField(site, (value) => value.use_instance_header) as boolean;
+	const transport = useSiteTransport(site);
 	const wcposVersion = useDocField(site, (value) => value.wcpos_version) as string;
 
 	// The credentials DOCUMENT is a stable identity; the engine reads the JWT
@@ -181,32 +180,14 @@ function AppStack() {
 						wcpos_api_url: wcposApiUrl,
 						wp_api_url: wpApiUrl,
 						wcpos_version: wcposVersion,
-						use_jwt_as_param: useJwtAsParam,
-						use_rest_route_param: useRestRouteParamField,
-						use_cache_buster: useCacheBuster,
-						use_protocol_headers: useProtocolHeaders,
-						use_instance_header: useInstanceHeader,
+						...transport,
 					},
 					credentialsTokenOwner(wpCredentials),
 					t('auth.session_renewed_automatically')
 				),
 				scope: { site: wpApiUrl, storeId: storeID, cashierId: cashierID },
 			}),
-		[
-			site,
-			wpApiUrl,
-			wcposApiUrl,
-			storeID,
-			cashierID,
-			useJwtAsParam,
-			useRestRouteParamField,
-			useCacheBuster,
-			wcposVersion,
-			useProtocolHeaders,
-			useInstanceHeader,
-			wpCredentials,
-			t,
-		]
+		[site, wpApiUrl, wcposApiUrl, storeID, cashierID, transport, wcposVersion, wpCredentials, t]
 	);
 
 	React.useEffect(() => {
@@ -246,6 +227,13 @@ function AppStack() {
 			    whether or not the receipt modal is still open. */}
 				<ReceiptEmailQueueBridge />
 				<RegisterSessionBridge />
+				<PermissionsRefreshBridge />
+				<CapabilityResetBridge
+					key={`${wpApiUrl}:${storeID}:${cashierID}`}
+					storeId={storeID}
+					cashierId={cashierID}
+				/>
+				<TillLockBridge />
 				{/* Terminal payment legs poll from here, not from the checkout screen, so
 				    a tab chip can say "Waiting for terminal" while another order is on
 				    screen and a finished leg reaches its receipt unattended (#154). */}
@@ -259,6 +247,8 @@ function AppStack() {
 				{/* A queued address change can reach the store after a refund. Drop the refused
 				    write and take the store's order even if the cashier has left the cart. */}
 				<TaxLocationLockedBridge />
+				{/* A 200 order push can carry the store's refused list (roadmap#627 B). */}
+				<PermissionRefusedBridge />
 				{/* A variable product's price range is recomputed from its children on
 				    every read, so an acknowledged variation write leaves the parent's row
 				    stale with nothing to pull it (#1495). Here, not on the Products
@@ -271,47 +261,50 @@ function AppStack() {
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
 				<UISettingsProvider>
-					<CompatGate site={site}>
-						<UpdateRequiredGate site={wpApiUrl}>
-							<ScanHubProvider>
-								<View
-									className="bg-background flex-1"
-									onStartShouldSetResponderCapture={captureUserActivity}
-								>
-									<Stack
-										screenOptions={{
-											headerShown: false,
-											contentStyle: { backgroundColor: screenBackgroundColor },
-										}}
+					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
+					<WithheldFieldsProvider>
+						<CompatGate site={site}>
+							<UpdateRequiredGate site={wpApiUrl}>
+								<ScanHubProvider>
+									<View
+										className="bg-background flex-1"
+										onStartShouldSetResponderCapture={captureUserActivity}
 									>
-										<Stack.Screen name="(drawer)" />
-										<Stack.Screen
-											name="(modals)/tax-rates"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
+										<Stack
+											screenOptions={{
+												headerShown: false,
+												contentStyle: { backgroundColor: screenBackgroundColor },
 											}}
-										/>
-										<Stack.Screen
-											name="(modals)/filter-bar"
-											options={{
-												presentation: 'containedTransparentModal',
-												animation: 'fade',
-												contentStyle: { backgroundColor: 'transparent' },
-											}}
-										/>
-									</Stack>
-									{/**
-									 * We need to have a PortalHost inside the UISettingsProvider
-									 */}
-									<ErrorBoundary>
-										<PortalHost />
-									</ErrorBoundary>
-								</View>
-							</ScanHubProvider>
-						</UpdateRequiredGate>
-					</CompatGate>
+										>
+											<Stack.Screen name="(drawer)" />
+											<Stack.Screen
+												name="(modals)/tax-rates"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+											<Stack.Screen
+												name="(modals)/filter-bar"
+												options={{
+													presentation: 'containedTransparentModal',
+													animation: 'fade',
+													contentStyle: { backgroundColor: 'transparent' },
+												}}
+											/>
+										</Stack>
+										{/**
+										 * We need to have a PortalHost inside the UISettingsProvider
+										 */}
+										<ErrorBoundary>
+											<PortalHost />
+										</ErrorBoundary>
+									</View>
+								</ScanHubProvider>
+							</UpdateRequiredGate>
+						</CompatGate>
+					</WithheldFieldsProvider>
 				</UISettingsProvider>
 			</ExtraDataProvider>
 		</QueryProvider>

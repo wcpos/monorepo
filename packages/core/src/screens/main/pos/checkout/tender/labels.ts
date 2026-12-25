@@ -39,6 +39,8 @@ export function disabledReasonText(
 ): string {
 	if (typeof reason === 'object') return t('pos_checkout.reader_in_use', { title, ...reason });
 	switch (reason) {
+		case 'stored_value_offline':
+			return t('pos_checkout.stored_value_offline', {});
 		case 'unsupported_mode':
 		case 'no_driver':
 		case 'unsupported_fields':
@@ -75,6 +77,10 @@ export function failureReasonLabel(reason: string | null, t: (key: string) => st
 		amount_mismatch: t('pos_checkout.reason_amount_mismatch'),
 		// The leg's own reason for a 4xx that carried no code (a proxy answering for the store).
 		refused: t('pos_checkout.reason_refused'),
+		// Contract 1.4 (#3992): the server refuses reader-scoped values before the reader is asked.
+		wcpos_invalid_field_values: t('pos_checkout.reason_invalid_field_values'),
+		wcpos_field_values_conflict: t('pos_checkout.reason_field_values_conflict'),
+		wcpos_reader_conflict: t('pos_checkout.reason_reader_conflict'),
 	};
 	return (reason ? labels[reason] : undefined) ?? reason ?? '';
 }

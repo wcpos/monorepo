@@ -96,10 +96,12 @@ function TaxIdTypeSelect({
 	value,
 	onChange,
 	'aria-labelledby': labelledBy,
+	'aria-invalid': invalid,
 }: {
 	value?: string;
 	onChange?: (value: string | undefined) => void;
 	'aria-labelledby'?: string;
+	'aria-invalid'?: boolean;
 }) {
 	const t = useT();
 	const { suggested, rest, labels } = React.useContext(TaxIdTypeOptionsContext);
@@ -109,7 +111,7 @@ function TaxIdTypeSelect({
 	);
 	return (
 		<Select value={selected} onValueChange={(option) => onChange?.(option?.value)}>
-			<SelectTrigger aria-labelledby={labelledBy}>
+			<SelectTrigger aria-labelledby={labelledBy} aria-invalid={invalid}>
 				<SelectValue placeholder={t('tax_id.type_label')} />
 			</SelectTrigger>
 			<SelectContent matchWidth>

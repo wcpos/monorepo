@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { decode } from 'html-entities';
 import { ObservableResource, useObservableSuspense } from 'observable-hooks';
 import { distinctUntilChanged, map, tap } from 'rxjs/operators';
 
@@ -188,7 +189,7 @@ function StoreSelectReader({
 								>
 									<RadioGroupOption
 										value={store.localID ?? ''}
-										label={store.name ?? t('common.default')}
+										label={store.name ? decode(store.name) : t('common.default')}
 										className="items-center"
 										labelClassName="text-base"
 										right={

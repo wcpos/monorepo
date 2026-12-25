@@ -84,14 +84,21 @@ const SUMMARY_KEY_PREFIX = 'health.logs.error_summary.';
 const ACTION_KEY_PREFIX = 'health.logs.error_action.';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** `SYNC101` → `health.logs.error_summary.SYNC101`. */
-export function summaryKey(code) {
-	return `${SUMMARY_KEY_PREFIX}${code}`;
+/**
+ * The app's English is served by key from the pinned translations CDN bundle,
+ * so a re-worded summary under its old key keeps showing the old sentence. An
+ * entry's `copyRevision` (2, 3, …) moves its summary and action to new keys.
+ */
+const revised = (code, copyRevision) => (copyRevision ? `${code}_v${copyRevision}` : code);
+
+/** `SYNC101` → `health.logs.error_summary.SYNC101` (`…SYNC101_v2` at revision 2). */
+export function summaryKey(code, copyRevision) {
+	return `${SUMMARY_KEY_PREFIX}${revised(code, copyRevision)}`;
 }
 
-/** `SYNC101` → `health.logs.error_action.SYNC101`. */
-export function actionKey(code) {
-	return `${ACTION_KEY_PREFIX}${code}`;
+/** `SYNC101` → `health.logs.error_action.SYNC101` (`…SYNC101_v2` at revision 2). */
+export function actionKey(code, copyRevision) {
+	return `${ACTION_KEY_PREFIX}${revised(code, copyRevision)}`;
 }
 
 function validateRegistry(registry) {
@@ -146,6 +153,12 @@ function validateRegistry(registry) {
 					);
 				}
 			}
+		}
+		if (
+			entry.copyRevision !== undefined &&
+			!(Number.isInteger(entry.copyRevision) && entry.copyRevision >= 2)
+		) {
+			throw new Error(`Entry ${entry.code} copyRevision must be an integer of 2 or more`);
 		}
 		if (codes.has(entry.code)) throw new Error(`Duplicate code: ${entry.code}`);
 		if (symbols.has(entry.symbol)) throw new Error(`Duplicate symbol: ${entry.symbol}`);
@@ -227,9 +240,10 @@ ${symbols}
 function renderSummaries(registry) {
 	const cases = registry
 		.map((entry) =>
-			[`\t\tcase ${quote(entry.code)}:`, `\t\t\treturn t(${quote(summaryKey(entry.code))});`].join(
-				'\n'
-			)
+			[
+				`\t\tcase ${quote(entry.code)}:`,
+				`\t\t\treturn t(${quote(summaryKey(entry.code, entry.copyRevision))});`,
+			].join('\n')
 		)
 		.join('\n');
 	return `${BANNER}
@@ -267,7 +281,10 @@ ${cases}
 function renderActions(registry) {
 	const cases = registry
 		.map((entry) =>
-			[`		case ${quote(entry.code)}:`, `			return t(${quote(actionKey(entry.code))});`].join('\n')
+			[
+				`		case ${quote(entry.code)}:`,
+				`			return t(${quote(actionKey(entry.code, entry.copyRevision))});`,
+			].join('\n')
 		)
 		.join('\n');
 	return `${BANNER}
@@ -307,8 +324,14 @@ export function renderLocale(registry, source) {
 		const at = anchor === -1 ? untouched.length : anchor;
 		return Object.fromEntries([...untouched.slice(0, at), ...block, ...untouched.slice(at)]);
 	};
-	const summaries = registry.map((entry) => [summaryKey(entry.code), entry.summary]);
-	const actions = registry.map((entry) => [actionKey(entry.code), entry.actionHint]);
+	const summaries = registry.map((entry) => [
+		summaryKey(entry.code, entry.copyRevision),
+		entry.summary,
+	]);
+	const actions = registry.map((entry) => [
+		actionKey(entry.code, entry.copyRevision),
+		entry.actionHint,
+	]);
 	const merged = mergeBlock(
 		mergeBlock(source, SUMMARY_KEY_PREFIX, summaries),
 		ACTION_KEY_PREFIX,

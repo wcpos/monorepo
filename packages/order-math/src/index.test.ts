@@ -21,6 +21,8 @@ test('public value surface is exactly the spec', () => {
 		'fromMinor',
 		'getNetPaymentTotal',
 		'hasLiveSettlementLeg',
+		// Added 2026-12-09 (architecture cleanup S5): the order's "refundable?" question, asked once.
+		'hasRefundableBalance',
 		'hasRefundableMoney',
 		'hasSaleProvenance',
 		'hasSaleTime',
@@ -58,6 +60,8 @@ test('public value surface is exactly the spec', () => {
 		// the awaiting stamp is derived from them, as the plugin's Attempt_Log::awaiting() does.
 		'readGatewayAttempts',
 		'readLedger',
+		// Added 2026-12-23: the offline coupon claim's ledger read (taken, revoked or none).
+		'readOfflineManualLeg',
 		// Added 2026-12-05: one read of an order's payments — view, rows and the legs that took money.
 		'readOrderPayments',
 		// Added 2026-11-08 (split V1 slice 1): per-payment item provenance, read back for the receipt's "n of m paid" mark.
@@ -67,6 +71,8 @@ test('public value surface is exactly the spec', () => {
 		// rows and the deduction were computed differently and could disagree on
 		// screen. One exported function is the smallest fix; see net-payment.test.ts.
 		'refundValue',
+		// #4127: a line's new quantity keeps its stored net (cart merge, split), as WooCommerce does.
+		'requantifyLineItem',
 		// #3093: retaxing encodes line ownership: settlement owns percent fees and shipping.
 		'retaxCartLines',
 		// #3092: re-tax stored money without rebuilding a discounted line's price basis.

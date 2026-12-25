@@ -19,7 +19,10 @@ import {
 	closeRegister,
 	type RegisterCount,
 } from '../../src/register-session/close';
-import { observeSessionAccounting } from '../../src/register-session/reads';
+import {
+	observeSessionAccounting,
+	settleSessionAccounting,
+} from '../../src/register-session/reads';
 import { remintRegister } from '../../src/register-session/register-document';
 import * as sessionStore from '../../src/register-session/session-store';
 
@@ -89,7 +92,18 @@ addRxPlugin(RxDBLocalDocumentsPlugin);
 let storeDB: StoreDatabase;
 let userDB: UserDatabase;
 let ctx: CloseContext;
-const engine = { active: () => ({ scopeId: 'test-scope' }) };
+const engine = {
+	active: () => ({
+		scopeId: 'test-scope',
+		database: {
+			collections: {
+				recordMutations: { find: () => ({ exec: async () => [] }) },
+				schedulerTaskStates: { find: () => ({ exec: async () => [] }) },
+				orders: { findOne: () => ({ exec: async () => null }) },
+			},
+		},
+	}),
+};
 const session = {
 	id: 'session',
 	register_id: 'register',
@@ -182,6 +196,7 @@ beforeEach(async () => {
 	storeDB = await createRxDatabase({
 		name: `closeaccounting${Math.random().toString(36).slice(2)}`,
 		storage: getRxStorageMemory(),
+		localDocuments: true,
 		multiInstance: false,
 	});
 	userDB = await createRxDatabase({
@@ -201,7 +216,8 @@ beforeEach(async () => {
 		userDB,
 		siteUuid: 'site',
 		actor: { id: '7', name: 'Pat' },
-		engine: engine as CloseContext['engine'],
+		engine: engine as unknown as CloseContext['engine'],
+		http: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn() },
 		site: {
 			populate$: () =>
 				new BehaviorSubject([
@@ -238,6 +254,7 @@ describe('the accounting read', () => {
 		expect(mockDeclareRequirements).toHaveBeenCalledWith(engine, [
 			{
 				id: 'register-session:refund-parents',
+				ownTasksOnly: true,
 				kind: 'targeted-records',
 				collection: 'orders',
 				remoteIds: ['1'],
@@ -286,6 +303,35 @@ describe('the accounting read', () => {
 				selector: { $or: [{ session_id: 'session' }, { id: { $in: [20] } }] },
 			})
 		);
+	});
+
+	it('queries refunds by ids referenced on a joined session’s ledger rows', async () => {
+		mockOrders.next([parentHit('A', true, '2026-09-11T10:00:00')]);
+		await settleSessionAccounting(
+			ctx.engine,
+			session as never,
+			[],
+			[{ id: 'A', opened_at_gmt: '2026-09-11T08:00:00.000Z' }]
+		);
+		expect(mockQueryCalls).toHaveBeenCalledWith(
+			expect.objectContaining({
+				collection: 'refunds',
+				selector: { $or: [{ session_id: { $in: ['session', 'A'] } }, { id: { $in: [20] } }] },
+			})
+		);
+	});
+
+	it('N12: reads the old parent of a refund made in a joined session', async () => {
+		mockRefunds.next([refundHit('20', 'A')]);
+		mockOrders.next([parentHit()]);
+		const accounting = await settleSessionAccounting(
+			ctx.engine,
+			session as never,
+			[],
+			[{ id: 'A', opened_at_gmt: '2026-09-11T08:00:00.000Z' }]
+		);
+		expect(accounting.orders).toEqual([parentHit().record]);
+		expect(accounting.refundRecords).toEqual([refundHit('20', 'A').record.payload]);
 	});
 });
 

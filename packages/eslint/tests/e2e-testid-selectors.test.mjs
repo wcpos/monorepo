@@ -17,7 +17,7 @@ async function lintE2E(code) {
 		filePath: 'apps/main/e2e/example.spec.ts',
 	});
 	return result.messages
-		.filter(({ ruleId }) => ruleId === 'no-restricted-syntax')
+		.filter(({ ruleId }) => ruleId === 'wcpos/e2e-testid')
 		.map(({ message, ruleId }) => ({ message, ruleId }));
 }
 
@@ -33,7 +33,7 @@ test('rejects localized Playwright selectors in e2e tests', async () => {
 	`);
 
 	assert.equal(messages.length, 5);
-	assert(messages.every(({ ruleId }) => ruleId === 'no-restricted-syntax'));
+	assert(messages.every(({ ruleId }) => ruleId === 'wcpos/e2e-testid'));
 });
 
 test('allows testID selectors in e2e tests', async () => {
@@ -65,7 +65,7 @@ test('repo e2e tests do not use localized selectors', async () => {
 	const results = await eslint.lintFiles(listE2EFiles(e2eDir));
 	const violations = results.flatMap((result) =>
 		result.messages
-			.filter(({ ruleId }) => ruleId === 'no-restricted-syntax')
+			.filter(({ ruleId }) => ruleId === 'wcpos/e2e-testid')
 			.map(({ line, column, message }) => `${result.filePath}:${line}:${column} ${message}`)
 	);
 

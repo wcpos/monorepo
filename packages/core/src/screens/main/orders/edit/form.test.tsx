@@ -16,6 +16,10 @@ import { type EngineRecord, WriteOutcomeTimeoutError } from '@wcpos/query';
 import { EditOrderForm } from './form';
 
 // Paid on has its own integration suite; keep this form harness focused on its existing rows.
+// The store session's register binding, read at write time.
+jest.mock('../../../../services/register/use-register-binding', () => ({
+	useBoundRegisterReader: () => () => null,
+}));
 jest.mock('./paid-on', () => ({ PaidOn: () => null }));
 
 const testLogger = getLogger(['test']);
@@ -58,6 +62,7 @@ let selectCustomer: (value: string) => void = () => undefined;
 // The Cashier and Store rows: the picks, who may change them, what the server offers, the stores.
 let mockPicks: Record<string, string> = {};
 let mockCanReassign = false;
+let mockCanEditStatus = true;
 let mockFeatures: string[] = [];
 let mockStores: { id: number; name: string }[] = [];
 const mockCashierCombobox = jest.fn();
@@ -197,7 +202,10 @@ jest.mock('../../hooks/use-cashier-label', () => ({
 	useCashierLabel: (id: string) => ({ label: id ? `Cashier ${id}` : '' }),
 }));
 jest.mock('../../hooks/use-user-capabilities', () => ({
-	useUserCapabilities: () => ({ known: true, caps: { canReassignSales: mockCanReassign } }),
+	useUserCapabilities: () => ({
+		known: true,
+		caps: { canReassignSales: mockCanReassign, canEditOrderStatus: mockCanEditStatus },
+	}),
 }));
 jest.mock('../../hooks/use-server-feature', () => ({
 	useServerFeature: (name: string) => mockFeatures.includes(name),
@@ -335,6 +343,7 @@ beforeEach(() => {
 	modalActions.clear();
 	mockPicks = {};
 	mockCanReassign = false;
+	mockCanEditStatus = true;
 	mockFeatures = [];
 	mockStores = [];
 	customerResources.clear();
@@ -705,6 +714,15 @@ describe('EditOrderForm Update status', () => {
 		render(<EditOrderForm order={order} />);
 		const [picker] = mockFormSelect.mock.calls.find(([props]) => props.name === 'status')!;
 		expect(picker).toEqual(expect.objectContaining({ name: 'status', allowed, disabled }));
+	});
+
+	it('without edit_woocommerce_pos_order_status the status select is disabled and Update status is gone', () => {
+		mockCanEditStatus = false;
+		orderPayload.status = 'pos-open';
+		render(<EditOrderForm order={order} />);
+		const [picker] = mockFormSelect.mock.calls.find(([props]) => props.name === 'status')!;
+		expect(picker.disabled).toBe(true);
+		expect(modalActions.has('order-edit-update-status')).toBe(false);
 	});
 
 	it('offers Cancelled after the captured row is fully refunded', () => {

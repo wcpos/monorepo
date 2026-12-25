@@ -162,10 +162,16 @@ it('derive() reads the three-row ledger as the uncorrected sale (test 4)', () =>
 	expect(view.payment_method).toBe('pos_cash');
 	expect(view.payment_method_title).toBe('Cash');
 	const base = ['completed', 'processing', 'cancelled', 'refunded'];
-	const before = allowedOrderStatuses(base, 'completed', { total: '10.00', rows: [original] });
-	expect(allowedOrderStatuses(base, 'completed', { total: '10.00', rows: corrected })).toEqual(
-		before
-	);
+	const before = allowedOrderStatuses(base, 'completed', {
+		total: '10.00',
+		meta_data: withLedger([], [original]),
+	});
+	expect(
+		allowedOrderStatuses(base, 'completed', {
+			total: '10.00',
+			meta_data: withLedger([], corrected),
+		})
+	).toEqual(before);
 });
 
 it('B1: derive() drops the change of a cash leg corrected to card', () => {

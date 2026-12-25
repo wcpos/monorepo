@@ -1,7 +1,7 @@
 import { AppInfo } from '@wcpos/utils/app-info';
 import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
-import { buildRequestPreamble } from '@wcpos/utils/request-preamble';
+import { buildRequestPreamble, type SiteTransport } from '@wcpos/utils/request-preamble';
 import { deriveSyntheticPathBase, deriveSyntheticPathRoot } from '@wcpos/utils/rest-transport';
 
 import { pauseQueue, resumeQueue } from './request-queue';
@@ -66,13 +66,10 @@ interface RefreshHttpClient {
 }
 
 export interface RefreshAccessTokenConfig {
-	site: {
+	/** The whole transport profile; the refresh is a POST, so the cache buster never applies. */
+	site: SiteTransport & {
 		wcpos_api_url?: string;
 		wp_api_url?: string;
-		use_jwt_as_param?: boolean;
-		use_rest_route_param?: boolean;
-		use_cache_buster?: boolean;
-		use_protocol_headers?: boolean;
 		wcpos_version?: string;
 		url?: string;
 	};

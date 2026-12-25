@@ -1,3 +1,7 @@
+import * as React from 'react';
+
+import { BehaviorSubject } from 'rxjs';
+
 import type { SiteDocument, UserDatabase, WPCredentialsDocument } from '@wcpos/database';
 import { sanitizeWPCredentialsData } from '@wcpos/database/collections/wp-credentials';
 import {
@@ -118,7 +122,7 @@ export async function upsertEmbeddedCredentials(
 		patch.uuid,
 		(current) => {
 			const next = { ...current, ...patch };
-			// Absent capabilities = unknown = fail open; drop stale ones (use-user-validation rule).
+			// Absent capabilities = unknown = every gate denied; drop stale ones.
 			if (!('capabilities' in patch)) delete (next as { capabilities?: string[] }).capabilities;
 			return next;
 		},
@@ -183,11 +187,44 @@ export function credentialsTokenOwner(
 
 const appLogger = getLogger(['wcpos', 'app', 'validation']);
 
+const confirmed = new BehaviorSubject(new Map<string, boolean>());
+const subscribe = (notify: () => void) => {
+	const subscription = confirmed.subscribe(notify);
+	return () => subscription.unsubscribe();
+};
+
+export function useCapabilitiesConfirmed(
+	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument,
+	registry: boolean
+): boolean {
+	const read = () => !!credentials.uuid && confirmed.value.get(credentials.uuid) === registry;
+	return React.useSyncExternalStore(subscribe, read, read);
+}
+
+export async function clearCashierCapabilities(
+	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument
+): Promise<boolean> {
+	const wpUser = credentials as WPCredentialsDocument;
+	if (wpUser.uuid && confirmed.value.delete(wpUser.uuid)) confirmed.next(confirmed.value);
+	if (wpUser.getLatest().capabilities === undefined) return false;
+	// Never patch undefined: RxDB rejects it (422); incrementalModify removes the key.
+	await wpUser.getLatest().incrementalModify((docData) => {
+		delete (docData as { capabilities?: string[] }).capabilities;
+		return docData;
+	});
+	appLogger.debug('Cleared stale capabilities', { context: { userId: wpUser.id } });
+	return true;
+}
+
 export async function recordCashierProfile(
 	userDB: UserDatabase,
 	credentials: ReadonlyWpCredentialsRecord | WPCredentialsDocument,
 	data: any,
-	{ userUuid, siteUuid }: { userUuid: string | undefined; siteUuid: string | undefined }
+	{
+		userUuid,
+		siteUuid,
+		registry,
+	}: { userUuid: string | undefined; siteUuid: string | undefined; registry: boolean }
 ): Promise<void> {
 	const wpUser = credentials as WPCredentialsDocument;
 	const userId = wpUser.id;
@@ -221,16 +258,8 @@ export async function recordCashierProfile(
 			updateData.roles = [data.role];
 		}
 
-		// Server omits `capabilities` on plugin versions without the capability
-		// payload (absence = unknown = fail open). Never patch the key to
-		// `undefined` — RxDB schema validation rejects undefined values (422),
-		// which failed the whole login validation and left the user stuck on
-		// "Re-authenticate" with no stores. Stale stored caps are cleared via
-		// an incrementalModify below instead, which can actually remove a key.
-		let clearCapabilities = false;
-		if (data.capabilities === undefined) {
-			clearCapabilities = true;
-		} else if (Array.isArray(data.capabilities)) {
+		// The store sends capabilities from plugin 1.10.0 on.
+		if (Array.isArray(data.capabilities)) {
 			updateData.capabilities = [
 				...new Set(
 					data.capabilities.filter(
@@ -244,6 +273,8 @@ export async function recordCashierProfile(
 		// Update user data if we have fields to update
 		if (Object.keys(updateData).length > 0) {
 			await wpUser.incrementalPatch(updateData);
+			if (Array.isArray(data.capabilities) && wpUser.uuid)
+				confirmed.next(confirmed.value.set(wpUser.uuid, registry));
 			appLogger.debug('User data updated successfully', {
 				context: {
 					userId,
@@ -252,17 +283,9 @@ export async function recordCashierProfile(
 			});
 		}
 
-		if (
-			clearCapabilities &&
-			(wpUser.getLatest() as unknown as { capabilities?: string[] }).capabilities !== undefined
-		) {
-			await wpUser.getLatest().incrementalModify((docData) => {
-				delete (docData as { capabilities?: string[] }).capabilities;
-				return docData;
-			});
-			appLogger.debug('Cleared stale capabilities (server omitted the field)', {
-				context: { userId },
-			});
+		// On pre-registry (2.0.x) stores, as on main, only an absent list clears it: an unknown list grants there.
+		if (data.capabilities === undefined || (registry && !Array.isArray(data.capabilities))) {
+			await clearCashierCapabilities(wpUser);
 		}
 
 		// Merge stores if present in response

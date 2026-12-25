@@ -9,6 +9,38 @@ import { pushRecordMutation } from './recordPushAdapter';
 import type { RecordMutation } from './recordMutation';
 
 type WireFixture = (typeof validFixtures)[number];
+
+/**
+ * The valid envelopes this client sends. The fixtures are Free's canonical copy, so they
+ * also hold envelopes only other clients send: `order-delete-force` carries `force`,
+ * which recordPushAdapter never emits.
+ */
+const CLIENT_EMITTED = [
+	'product-create',
+	'product-delete',
+	'order-update',
+	'customer-delete',
+	'category-create',
+	'category-delete',
+	'brand-update',
+	'variation-create-with-parent',
+	'variation-update',
+	'variation-delete',
+	'variation-stale-409',
+	'variation-parent-precondition-428',
+	'variation-parent-mismatch-409',
+	'coupon-create',
+	'coupon-update',
+	'coupon-delete',
+	'coupon-stale-409',
+	'coupon-missing-428',
+];
+const clientEmittedFixtures = CLIENT_EMITTED.map((name) => {
+	const fixture = validFixtures.find((candidate) => candidate.name === name);
+	if (!fixture) throw new Error(`CLIENT_EMITTED names "${name}", which is not a valid envelope`);
+	return fixture;
+});
+
 const response = (status: number, body: unknown): Response =>
 	({ status, ok: status >= 200 && status < 300, json: async () => body }) as Response;
 
@@ -34,7 +66,14 @@ describe('version 1 write-contract golden fixtures', () => {
 		for (const fixture of responseFixtures) expect(validate(fixture.body), fixture.name).toBe(true);
 	});
 
-	it.each(validFixtures)(
+	it('names only fixtures that exist, and every valid envelope but order-delete-force', () => {
+		expect(clientEmittedFixtures.map(({ name }) => name)).toEqual(CLIENT_EMITTED);
+		expect(
+			validFixtures.map(({ name }) => name).filter((name) => !CLIENT_EMITTED.includes(name))
+		).toEqual(['order-delete-force']);
+	});
+
+	it.each(clientEmittedFixtures)(
 		'recordPushAdapter emits the exact $name body and header mirrors',
 		async (fixture) => {
 			const mutation = mutationFrom(fixture);

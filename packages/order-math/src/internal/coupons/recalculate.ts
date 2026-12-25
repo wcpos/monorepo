@@ -15,6 +15,7 @@ import {
 import { calculateTaxes } from '../money/calculate-taxes';
 import { getRoundingPrecision, roundHalfUp } from '../money/precision';
 import { sumStoredLineTax } from '../money/sum-taxes';
+import { anchoredUnitNet } from '../lines/anchor-net';
 import { getLineItemTaxStatus, parsePosData } from '../lines/pos-data';
 import { normalizeTaxClass } from '../tax-class';
 
@@ -45,6 +46,8 @@ export interface RecalculateInput {
 	taxRoundAtSubtotal?: boolean;
 	/** Price decimal places (default 2) */
 	dp?: number;
+	/** The store calculates taxes (default true); with taxes off no line anchors (#4127). */
+	calcTaxes?: boolean;
 }
 
 export interface RecalculateResult {
@@ -195,6 +198,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		productCategories,
 		taxRoundAtSubtotal = false,
 		dp = 2,
+		calcTaxes = true,
 	} = input;
 
 	const statusOf = (item: LineItem): TaxStatus =>
@@ -219,11 +223,21 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		(cl): cl is CouponLine & { code: string } => cl.code != null
 	);
 
-	// Step 1: Reset — set total to POS price (mirrors server's filtered subtotal).
-	// On the server, WC's recalculate_coupons() does $item->set_total($item->get_subtotal()),
-	// but WCPOS filters get_subtotal() to return the POS price during recalculation.
-	// The raw subtotal holds regular_price * qty; we need pos_data.price * qty instead.
-	const resetItems = lineItems.map((item) => {
+	// Step 1: Reset — set total to POS price × qty, unless the line keeps a stored net that
+	// neither its POS price nor its regular price gives (#4127: anchor, see anchoredUnitNet); that line takes the
+	// standard reset, matching WC's recalculate_coupons() $item->set_total($item->get_subtotal()).
+	const standardReset = (item: LineItem): LineItem => ({
+		...item,
+		total: item.subtotal,
+		total_tax: item.subtotal_tax,
+		taxes: (item.taxes || []).map((tax) => ({
+			...tax,
+			total: tax.subtotal ?? tax.total,
+		})),
+	});
+	// Indices of the lines that took the anchored reset; step 2 bases their coupon on the stored money.
+	const anchoredLines = new Set<number>();
+	const resetItems = lineItems.map((item, index) => {
 		const posData = parsePosData(item);
 
 		const parsedPosPrice = posData?.price != null ? parseFloat(String(posData.price)) : NaN;
@@ -262,6 +276,35 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 
 			const taxTotal = taxResult.total;
 			const exTaxTotal = pricesIncludeTax ? posTotal - taxTotal : posTotal;
+			// A legacy/server-shape line stores the regular price's net as its subtotal (pos_data only).
+			const netsFromPrices = [exTaxTotal];
+			const regularPrice =
+				posData?.regular_price != null ? parseFloat(String(posData.regular_price)) : NaN;
+			if (Number.isFinite(regularPrice) && regularPrice !== parsedPosPrice) {
+				const regularTotal = regularPrice * qty;
+				const regularTax = calculateTaxes({
+					amount: regularTotal,
+					rates: itemRates,
+					amountIncludesTax: pricesIncludeTax,
+					dp,
+				});
+				netsFromPrices.push(pricesIncludeTax ? regularTotal - regularTax.total : regularTotal);
+			}
+			if (
+				anchoredUnitNet({
+					pricesIncludeTax,
+					calcTaxes,
+					subtotal: item.subtotal,
+					quantity: qty,
+					netsFromPrices,
+					dp,
+				}) !== undefined
+			) {
+				// total = subtotal, as the server's set_total(get_subtotal()) (no subtotal filter in
+				// woocommerce-pos a490fbc5): a legacy-shape line's POS discount is reset here, as there.
+				anchoredLines.add(index);
+				return standardReset(item);
+			}
 
 			// Per-rate taxes from calculateTaxes (already decomposed correctly)
 			const taxes = taxResult.taxes.map((tax) => {
@@ -282,15 +325,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		}
 
 		// No POS data — standard reset (total = subtotal)
-		return {
-			...item,
-			total: item.subtotal,
-			total_tax: item.subtotal_tax,
-			taxes: (item.taxes || []).map((tax) => ({
-				...tax,
-				total: tax.subtotal ?? tax.total,
-			})),
-		};
+		return standardReset(item);
 	});
 
 	// If no active coupons, return reset items
@@ -317,10 +352,11 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 				const qty = item.quantity ?? 1;
 				const posData = parsePosData(item);
 
-				// Use tax-inclusive POS price as the coupon base (matches WC)
+				// Use tax-inclusive POS price as the coupon base (matches WC); an anchored line
+				// (#4127) keeps its stored money, which is what the server bases the coupon on.
 				let basePrice: number;
 				const posPriceParsed = posData?.price != null ? parseFloat(String(posData.price)) : NaN;
-				if (Number.isFinite(posPriceParsed)) {
+				if (!anchoredLines.has(lineIndex) && Number.isFinite(posPriceParsed)) {
 					basePrice = posPriceParsed * qty;
 				} else {
 					const subtotal = parseFloat(item.subtotal || '0');

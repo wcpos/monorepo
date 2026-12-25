@@ -166,9 +166,10 @@ export function splitCommands(deps: SplitDeps) {
 		on: () => setSplitOn(uuid, true),
 		/** The picks changed (the pane or the bill): they replace an active plan and are the entry again. */
 		picksChanged(picked: Record<TenderLineId, number>, balanceMinor: number) {
-			if (state.plan && Object.keys(picked).length > 0)
+			const picking = Object.keys(picked).length > 0;
+			if (state.plan && picking)
 				dispatch({ type: 'clear-plan', balanceMinor, keepSplit: true, keepPicks: true });
-			dispatch({ type: 'picks-changed' });
+			dispatch({ type: 'picks-changed', picking });
 		},
 		setPlan(plan: TenderPlan, balanceMinor: number) {
 			dispatch({ type: 'set-plan', plan, balanceMinor });
@@ -264,15 +265,19 @@ export function splitCommands(deps: SplitDeps) {
 		 * A voided payment's units are unpaid again. An untouched entry follows the balance and the
 		 * surviving legs (Greptile on #3405); an amount the cashier typed stays theirs (CodeRabbit).
 		 */
-		async legVoided(paymentId: string) {
+		async legVoided(paymentId: string, replans = () => !state.entryDirty) {
 			const { [paymentId]: _dropped, ...kept } =
 				getCheckoutModeSnapshot().allocations.get(uuid) ?? {};
 			setAllocations(uuid, kept);
-			const latest = readLedger(order.getLatest().payload.meta_data).map((candidate) =>
-				candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
-			);
-			await stamp(latest);
-			if (!state.entryDirty) replan(latest, balanceOf(latest));
+			const ledger = () =>
+				readLedger(order.getLatest().payload.meta_data).map((candidate) =>
+					candidate.id === paymentId ? { ...candidate, status: 'voided' as const } : candidate
+				);
+			await stamp(ledger());
+			// Read again: a payment can land while the stamp is written (Codex on #4166).
+			const latest = ledger();
+			// Asked after the stamp: an outside landing's entry may be touched meanwhile (CodeRabbit).
+			if (replans()) replan(latest, balanceOf(latest));
 		},
 	};
 }

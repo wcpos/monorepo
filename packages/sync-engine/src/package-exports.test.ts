@@ -27,6 +27,8 @@ describe('package exports', () => {
 				'sanitizeOutboundOrderPayload',
 				// Register accounting shares the engine's definition of pending local work.
 				'hasPendingLocalWork',
+				// Register closures wait for the store's copy of a discarded edit.
+				'ordersAwaitingRepull',
 				// The one protected-order-meta rule (identity re-stamps, the one-way money-owner
 				// hint, Woo ids kept): pull adoption, acknowledgement adoption and core's
 				// mutation boundary must agree, so core imports the engine's merge (#2688).

@@ -30,6 +30,8 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { collectionLabel } from './collection-label';
+import { moneyTotal } from './record-handle';
+import { useCurrencyFormat } from '../hooks/use-currency-format';
 import { useT } from '../../../contexts/translations';
 import { classifyResolutionError } from './resolution-error';
 import { useNowMs, useRelativeTime } from './use-relative-time';
@@ -59,6 +61,7 @@ const logger = getLogger(['wcpos', 'health', 'deadLetters']);
  */
 export function RejectedMutationsPanel() {
 	const t = useT();
+	const { format } = useCurrencyFormat();
 	const runtime = useQueryRuntime();
 	const { rows, readError } = useRejectedMutations();
 	const nowMs = useNowMs(30_000);
@@ -170,7 +173,7 @@ export function RejectedMutationsPanel() {
 					>
 						<View className="min-w-0 flex-1">
 							<HStack className="items-center gap-2">
-								<Text className="font-medium">{describeRecord(row, t)}</Text>
+								<Text className="font-medium">{describeRecord(row, t, format)}</Text>
 								{/* A rejected DELETE must never look like a rejected edit: requeuing
 								    it destroys the record on the server (#1093 audit, Q2). */}
 								{row.operation === 'delete' ? (
@@ -272,7 +275,7 @@ export function RejectedMutationsPanel() {
 						<AlertDialogDescription>
 							{requeueingDelete
 								? t('health.database.rejected.requeue_delete_body', {
-										record: describeRecord(requeueingDelete, t),
+										record: describeRecord(requeueingDelete, t, format),
 									})
 								: null}
 						</AlertDialogDescription>
@@ -320,11 +323,11 @@ export function RejectedMutationsPanel() {
 						<AlertDialogDescription>
 							{discarding?.destroysRecord
 								? t('health.database.rejected.discard_destroy_body', {
-										record: describeRecord(discarding, t),
+										record: describeRecord(discarding, t, format),
 									})
 								: discarding?.mayDestroyRecord
 									? t('health.database.rejected.discard_maybe_body', {
-											record: describeRecord(discarding, t),
+											record: describeRecord(discarding, t, format),
 										})
 									: t('health.database.rejected.discard_body')}
 						</AlertDialogDescription>
@@ -352,10 +355,19 @@ export function RejectedMutationsPanel() {
 
 type Translate = ReturnType<typeof useT>;
 
-/** "Orders · #1042 · 25.00" — never a bare uuid when anything better exists. */
-function describeRecord(row: RejectedMutation, t: Translate): string {
+/** "Orders · #1042 · $25.00" — never a bare uuid when anything better exists. */
+function describeRecord(
+	row: RejectedMutation,
+	t: Translate,
+	format: (n: number) => string
+): string {
 	const collection = collectionLabel(row.collectionName, t);
-	return row.label ? `${collection} · ${row.label}` : `${collection} · ${row.recordId.slice(0, 8)}`;
+	// Stored totals keep six decimals ("9.000000"); show money as the order list does.
+	const total = row.total !== null ? moneyTotal(format)(row.total) : null;
+	const handle = [row.label, total].filter((part) => part !== null).join(' · ');
+	return handle !== ''
+		? `${collection} · ${handle}`
+		: `${collection} · ${row.recordId.slice(0, 8)}`;
 }
 
 /** The server's verdict, as literally as it gave it. */

@@ -149,7 +149,7 @@ it('freezes the count figures and breakdowns; retries reuse one number and one p
 		period_refunds_total: '10.0000',
 		perpetual_sales_total: '80.0000',
 		perpetual_refunds_total: '10.0000',
-		unsynced_count: 6,
+		unsynced_count: 5,
 		// A reversal carries amount '0', so the unsynced total no longer counts the voided
 		// paid-in twice (its own 7 plus the reversal's 7); the voided row still counts once.
 		unsynced_total: '102.0000',
@@ -214,6 +214,7 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 			{
 				uuid: 'split-sale',
 				payload: {
+					status: 'completed',
 					meta_data: [
 						{ key: '_wcpos_session', value: sessionA.id },
 						{
@@ -246,9 +247,10 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 		const closureB = await writeClosure({ ...input, session: sessionB, orders, movements: [] });
 		for (const closure of [closureA, closureB]) {
 			expect(closure.period_sales_total).toBe('60.0000');
-			expect(closure.breakdowns.transaction_count).toBe(1);
 			expect(closure.breakdowns.payment_methods).toMatchObject({ cash: { sales: '60.0000' } });
 		}
+		expect(closureA.breakdowns.transaction_count).toBe(attribution === 'latest completion' ? 1 : 0);
+		expect(closureB.breakdowns.transaction_count).toBe(1);
 		expect(closureA.breakdowns.tax_rates).toEqual({});
 		expect(closureA.breakdowns.discounts).toEqual({ count: 0, amount: '0.0000' });
 		expect(closureA.breakdowns.items_sold).toBe('0');
@@ -259,6 +261,711 @@ it.each(['latest completion', 'latest captured timestamp', 'last untimestamped c
 		expect(closureB.breakdowns.items_sold).toBe('2');
 	}
 );
+
+describe('sale facts start at completion (#4258)', () => {
+	const goods = {
+		total: '1.09',
+		line_items: [{ quantity: 2, total: '1.00', taxes: [{ id: 1, total: '0.09' }] }],
+		tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 9, tax_total: '0.09' }],
+		coupon_lines: [{ code: 'SAVE' }],
+		discount_total: '0.10',
+		discount_tax: '0.01',
+	};
+	const cash = (session_id: string | null, amount: string) => ({
+		id: `cash-${session_id}`,
+		session_id,
+		kind: 'cash',
+		method_id: 'cash',
+		status: 'captured',
+		amount,
+		refunded_amount: '0',
+	});
+	const payments = (...rows: ReturnType<typeof cash>[]) => ({
+		key: '_wcpos_payments',
+		value: { schema: 1, payments: rows },
+	});
+	const partial = (session: string) => ({
+		uuid: 'split',
+		payload: { ...goods, status: 'pos-partial', meta_data: [payments(cash(session, '0.50'))] },
+	});
+	const completedSplit = (first: string, second: string) => ({
+		uuid: 'split',
+		payload: {
+			...goods,
+			status: 'completed',
+			meta_data: [
+				payments(cash(first, '0.50'), cash(second, '0.59')),
+				{ key: '_wcpos_completions', value: [{ session: second }] },
+			],
+		},
+	});
+	const noSale = {
+		tax_rates: {},
+		items_sold: '0',
+		discounts: { count: 0, amount: '0.0000' },
+		transaction_count: 0,
+	};
+	const sold = {
+		tax_rates: {
+			'1': { rate: 9, name: 'VAT 9%', net: '1.0000', tax: '0.0900', gross: '1.0900' },
+		},
+		items_sold: '2',
+		discounts: { count: 1, amount: '0.1100' },
+		transaction_count: 1,
+	};
+	function expectFigures(
+		row: Awaited<ReturnType<typeof writeClosure>>,
+		amount: string,
+		facts: typeof noSale,
+		countedSalesLength = facts.transaction_count
+	) {
+		expect(row.period_sales_total).toBe(amount);
+		expect(row.breakdowns.payment_methods).toEqual(
+			amount === '0.0000'
+				? {}
+				: { cash: { method: 'cash', name: '', sales: amount, refunds: '0.0000' } }
+		);
+		expect(row.breakdowns.tax_rates).toEqual(facts.tax_rates);
+		expect(row.breakdowns.items_sold).toBe(facts.items_sold);
+		expect(row.breakdowns.discounts).toEqual(facts.discounts);
+		expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
+		expect(row.breakdowns.counted_sales).toHaveLength(countedSalesLength);
+	}
+
+	it('S1: a part-paid order contributes only the captured cash', async () => {
+		const input = await seed();
+		const row = await writeClosure({
+			...input,
+			movements: [],
+			orders: [partial(input.session.id)],
+		});
+		expectFigures(row, '0.5000', noSale);
+		expect(row.breakdowns.counted_sales).toEqual([]);
+		expect(row.breakdowns.average_sale).toBe('0.0000');
+		expect(row.till_expected.cash).toBe('100.5000');
+	});
+
+	it('S2: each session gets its payment and only the second gets the sale', async () => {
+		const first = await seed();
+		const second = await seed();
+		const orders = [completedSplit(first.session.id, second.session.id)];
+		const row1 = await writeClosure({ ...first, movements: [], orders });
+		const row2 = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(row1, '0.5000', noSale);
+		expectFigures(row2, '0.5900', sold);
+	});
+
+	it.each(['synced', 'pending'] as const)(
+		'S3: later completion leaves the first %s closure with only its payment',
+		async (status) => {
+			const first = await seed();
+			const row = await writeClosure({
+				...first,
+				movements: [],
+				orders: [partial(first.session.id)],
+			});
+			expectFigures(row, '0.5000', noSale);
+			if (status === 'synced') await row.incrementalPatch({ sync_status: 'synced' });
+			const before = row.getLatest().toJSON();
+			const second = await seed();
+			const revised = await writeClosure({
+				...first,
+				movements: [],
+				orders: [completedSplit(first.session.id, second.session.id)],
+				revise: true,
+				note: 'Revised count',
+			});
+			if (status === 'synced') expect(revised.toJSON()).toEqual(before);
+			else expect(revised.breakdowns.variance_note).toBe('Revised count');
+			expectFigures(revised, '0.5000', noSale);
+		}
+	);
+
+	it.each([
+		{ name: 'S4: completed offline', fields: { status: 'completed' } },
+		{
+			name: 'S5: paid then refunded',
+			fields: { status: 'refunded', date_paid_gmt: '2026-10-28T14:00:00' },
+		},
+		{
+			name: 'S6: paid then trashed',
+			fields: { status: 'trash', date_paid_gmt: '2026-10-28T14:00:00' },
+		},
+	])('$name without history counts in the last payment session', async ({ fields }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '1.09'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, ...fields, meta_data } }];
+		expectFigures(await writeClosure({ ...input, orders }), '1.0900', sold);
+	});
+
+	it.each([
+		{ name: 'trash', fields: { status: 'trash' } },
+		{ name: 'blank', fields: { status: '' } },
+		{ name: 'missing', fields: {} },
+	])('S7: $name status without history or paid date gives only the payment', async ({ fields }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const orders = [{ uuid: 'unpaid', payload: { ...goods, ...fields, meta_data } }];
+		expectFigures(await writeClosure({ ...input, orders }), '0.5000', noSale);
+	});
+
+	it('S8: a zero-price completion counts its items and sale without a payment', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const payload = {
+			total: '0',
+			line_items: [{ quantity: 2, total: '0' }],
+			meta_data: [
+				{ key: '_wcpos_session', value: session },
+				{ key: '_wcpos_completions', value: [{ session }] },
+			],
+		};
+		const row = await writeClosure({ ...input, orders: [{ uuid: 'free', payload }] });
+		expectFigures(row, '0.0000', { ...noSale, items_sold: '2', transaction_count: 1 });
+	});
+
+	it('S9: two completions here count twice but contribute sale facts once', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const meta_data = [
+			payments(cash(session, '1.09')),
+			{ key: '_wcpos_completions', value: [{ session }, { session }] },
+		];
+		const orders = [{ uuid: 'reopened', payload: { ...goods, status: 'completed', meta_data } }];
+		const row = await writeClosure({ ...input, orders });
+		expectFigures(row, '1.0900', { ...sold, transaction_count: 2 }, 1);
+		expect(row.breakdowns.counted_sales).toEqual([{ order_uuid: 'reopened', count: 2 }]);
+	});
+
+	const reopened_at_gmt = '2026-09-16T14:10:00';
+	const counted = {
+		...sold,
+		tax_rates: {
+			'1': { rate: 1, name: 'VAT', net: '1.0000', tax: '0.0900', gross: '1.0900' },
+		},
+	};
+	const addedItem = {
+		...goods,
+		total: '2.18',
+		line_items: [{ quantity: 2, total: '1.98', taxes: [{ id: 1, total: '0.20' }] }],
+		tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.20' }],
+	};
+	const addedRate = { rate: 1, name: 'VAT', net: '1.9800', tax: '0.2000', gross: '2.1800' };
+
+	it.each([
+		{
+			name: 'one item sold, then reopened and a second item added and synced',
+			last: { total: '1.09', reopened_at_gmt },
+			payload: addedItem,
+			dirty: false,
+			facts: { ...counted, items_sold: '2', tax_rates: { '1': addedRate } },
+		},
+		{
+			name: 'reopened and edited locally before the store receives the change',
+			last: { total: '1.09', reopened_at_gmt: null },
+			payload: { ...goods, status: 'on-hold' },
+			dirty: true,
+			facts: counted,
+		},
+		{
+			name: 'standing completion differs by one unit at four places',
+			last: { total: '1.0901' },
+			payload: goods,
+			dirty: false,
+			facts: counted,
+		},
+		{
+			name: 'older plugin without completion history',
+			last: null,
+			payload: goods,
+			dirty: false,
+			facts: null,
+		},
+		{
+			name: 'unchanged since completion',
+			last: { total: '1.0900' },
+			payload: goods,
+			dirty: false,
+			facts: null,
+		},
+		{
+			name: 'reopened with the same total and zero tax',
+			last: { total: '1.00', reopened_at_gmt },
+			payload: {
+				...goods,
+				total: '1.00',
+				line_items: [{ quantity: 2, total: '1.00' }],
+				tax_lines: [],
+			},
+			dirty: false,
+			facts: { ...counted, tax_rates: {} },
+		},
+	])('counted facts for a sale $name', async ({ last, payload, dirty, facts }) => {
+		const input = await seed();
+		const session = input.session.id;
+		const meta_data = [
+			payments(cash(session, last?.total ?? payload.total)),
+			...(last ? [{ key: '_wcpos_completions', value: [{ session, ...last }] }] : []),
+		];
+		const orders = [
+			{ uuid: 'sale', local: { dirty }, payload: { status: 'completed', ...payload, meta_data } },
+		];
+		const { breakdowns } = await writeClosure({ ...input, orders });
+		expect(breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'sale', count: 1, ...(facts && { counted_facts: facts }) },
+		]);
+		if (facts) {
+			expect(breakdowns.items_sold).toBe(facts.items_sold);
+			expect(breakdowns.discounts).toEqual(facts.discounts);
+		}
+		if (payload === addedItem) {
+			expect(breakdowns.tax_rates).toEqual({
+				'1': { ...addedRate, rate: 10, name: 'VAT 10%' },
+			});
+		}
+	});
+
+	it('counts only the changed sale’s own facts even when it completed twice here', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const first = { session, total: '1.09', reopened_at_gmt };
+		const last = { session, total: '1.09', reopened_at_gmt: '2026-09-16T14:30:00' };
+		const orders = [
+			{
+				uuid: 'changed',
+				payload: {
+					...goods,
+					meta_data: [
+						payments(cash(session, '1.09')),
+						{ key: '_wcpos_completions', value: [first, last] },
+					],
+				},
+			},
+			{
+				uuid: 'unchanged',
+				payload: {
+					...addedItem,
+					meta_data: [
+						payments(cash(session, '2.18')),
+						{ key: '_wcpos_completions', value: [first, { session, total: '2.18' }] },
+					],
+				},
+			},
+		];
+		const { breakdowns } = await writeClosure({ ...input, orders });
+		expect(breakdowns.transaction_count).toBe(4);
+		expect(breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'changed', count: 2, counted_facts: counted },
+			{ order_uuid: 'unchanged', count: 2 },
+		]);
+	});
+
+	it('counts a paid sale without history once and keeps only the count of a sale completed again elsewhere', async () => {
+		const first = await seed();
+		const payload = { ...goods, status: 'completed' };
+		const meta_data = [payments(cash(first.session.id, '1.09'))];
+		const orders = [{ uuid: 'paid', payload: { ...payload, meta_data } }];
+		const paid = await writeClosure({ ...first, orders });
+		expect(paid.breakdowns.transaction_count).toBe(1);
+		expect(paid.breakdowns.counted_sales).toEqual([{ order_uuid: 'paid', count: 1 }]);
+
+		const second = await seed();
+		const session = second.session.id;
+		const history = { key: '_wcpos_completions', value: [{ session }, { session: 'other' }] };
+		const moved = await writeClosure({
+			...second,
+			orders: [
+				{
+					uuid: 'moved',
+					payload: { ...payload, meta_data: [payments(cash(session, '1.09')), history] },
+				},
+			],
+		});
+		expect(moved.breakdowns.transaction_count).toBe(1);
+		expect(moved.breakdowns.items_sold).toBe('0');
+		expect(moved.breakdowns.counted_sales).toEqual([]);
+	});
+
+	it('a sale completed again here without a payment adds only its facts', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const payload = {
+			status: 'completed',
+			total: '1.09',
+			line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+			tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+			payment_method: 'cash',
+		};
+		const first = { session: 'other', reopened_at_gmt: '2026-09-16T14:10:00' };
+		const last = { session, reopened_at_gmt: null, at_gmt: '2026-09-16T14:30:00' };
+		const row = await writeClosure({
+			...input,
+			movements: [],
+			orders: [
+				{
+					uuid: 'again',
+					local: { dirty: true },
+					payload: {
+						...payload,
+						payment_method_title: 'Other title',
+						meta_data: [
+							payments(cash('other', '1.09')),
+							{ key: '_wcpos_session', value: 'other' },
+							{ key: '_wcpos_completions', value: [first, last] },
+							{ key: '_wcpos_sale_counter', value: '3' },
+							{ key: '_pos_user', value: '9' },
+						],
+					},
+				},
+				{
+					uuid: 'here',
+					payload: {
+						...payload,
+						payment_method_title: 'Cash',
+						meta_data: [
+							payments(cash(session, '1.09')),
+							{ key: '_wcpos_session', value: session },
+							{ key: '_wcpos_completions', value: [last] },
+							{ key: '_wcpos_sale_counter', value: '8' },
+							{ key: '_pos_user', value: '7' },
+						],
+					},
+				},
+			],
+		});
+		expect(row.breakdowns.payment_methods).toEqual({
+			cash: { method: 'cash', name: 'Cash', sales: '1.0900', refunds: '0.0000' },
+		});
+		expect(row.first_sale_counter).toBe(8);
+		expect(row.last_sale_counter).toBe(8);
+		expect(row.breakdowns.cashiers).toEqual([expect.objectContaining({ id: 7 })]);
+		expect(row.order_ids).toEqual(['again', 'here']);
+		expect(row.unsynced_count).toBe(1);
+		expect(row.unsynced_total).toBe('0.0000');
+		expect(row.breakdowns.transaction_count).toBe(2);
+		expect(row.breakdowns.counted_sales).toEqual([
+			{
+				order_uuid: 'again',
+				count: 1,
+				counted_facts: {
+					transaction_count: 1,
+					items_sold: '1',
+					discounts: { count: 0, amount: '0.0000' },
+					tax_rates: {
+						'1': { rate: 1, name: 'VAT', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+					},
+				},
+			},
+			{ order_uuid: 'here', count: 1 },
+		]);
+		expect(row.breakdowns.items_sold).toBe('2');
+		expect(row.breakdowns.tax_rates).toEqual({
+			'1': { rate: 10, name: 'VAT 10%', net: '1.9800', tax: '0.2000', gross: '2.1800' },
+		});
+	});
+
+	const item = { quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] };
+	const vat = { rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' };
+	const oneItem = { status: 'completed', line_items: [item], tax_lines: [vat] };
+	const rate = { rate: 1, name: 'VAT', net: '0.9900', tax: '0.1000', gross: '1.0900' };
+	const oneSale = {
+		transaction_count: 1,
+		items_sold: '1',
+		discounts: { count: 0, amount: '0.0000' },
+		tax_rates: { '1': { ...rate, rate: 10, name: 'VAT 10%' } },
+	};
+
+	it.each([
+		{
+			name: 'F2: a sale finished by a completion without a session stays in the session that completed it',
+			reopened: true,
+		},
+		{ name: 'an ordinary sale is unchanged', reopened: false },
+	])('$name', async ({ reopened }) => {
+		const input = await seed();
+		const session = input.session.id;
+		const first = { session, total: '1.09', reopened_at_gmt: reopened ? reopened_at_gmt : null };
+		const last = { session: null, total: '2.09', reopened_at_gmt: null };
+		const paid = cash(session, '1.09');
+		const payload = {
+			...oneItem,
+			total: reopened ? '2.09' : '1.09',
+			fee_lines: reopened ? [{ name: 'Fee', total: '1.00' }] : [],
+			meta_data: [
+				reopened ? payments(paid, cash(null, '1.00')) : payments(paid),
+				{ key: '_wcpos_completions', value: reopened ? [first, last] : [first] },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const row = await writeClosure({ ...input, movements: [], orders });
+		expectFigures(row, '1.0900', oneSale);
+		expect(row.till_expected.cash).toBe('101.0900');
+		const counted_facts = { ...oneSale, tax_rates: { '1': rate } };
+		expect(row.breakdowns.counted_sales).toStrictEqual([
+			{ order_uuid: 'sale', count: 1, ...(reopened && { counted_facts }) },
+		]);
+	});
+
+	it('F2: counted facts carry what the sale holds after the completion without a session', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const history = [
+			{ session, total: '1.09' },
+			{ session: null, total: '2.18', reopened_at_gmt: null },
+		];
+		const payload = {
+			status: 'completed',
+			total: '2.18',
+			line_items: [item, item],
+			tax_lines: [{ ...vat, tax_total: '0.20' }],
+			meta_data: [
+				payments(cash(session, '1.09'), cash(null, '1.09')),
+				{ key: '_wcpos_completions', value: history },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const row = await writeClosure({ ...input, movements: [], orders });
+		expect(row.breakdowns.counted_sales).toStrictEqual([
+			{
+				order_uuid: 'sale',
+				count: 1,
+				counted_facts: { ...oneSale, items_sold: '2', tax_rates: { '1': addedRate } },
+			},
+		]);
+	});
+
+	it('F2: a later completion naming a session takes the sale', async () => {
+		const first = await seed();
+		const second = await seed();
+		const b = first.session.id;
+		const c = second.session.id;
+		const history = [
+			{ session: b, total: '1.09', reopened_at_gmt },
+			{ session: null, total: '2.09', reopened_at_gmt },
+			{ session: c, total: '3.09', reopened_at_gmt: null },
+		];
+		const payload = {
+			...oneItem,
+			total: '3.09',
+			fee_lines: [{ name: 'Fee', total: '2.00' }],
+			meta_data: [
+				payments(cash(b, '1.09'), cash(null, '1.00'), cash(c, '1.00')),
+				{ key: '_wcpos_completions', value: history },
+			],
+		};
+		const orders = [{ uuid: 'sale', payload }];
+		const rowB = await writeClosure({ ...first, movements: [], orders });
+		const rowC = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(rowB, '1.0900', { ...noSale, transaction_count: 1 }, 0);
+		expect(rowB.breakdowns.counted_sales).toStrictEqual([]);
+		expectFigures(rowC, '1.0000', oneSale);
+		expect(rowC.breakdowns.counted_sales).toStrictEqual([{ order_uuid: 'sale', count: 1 }]);
+	});
+
+	it.each([
+		{ id: 'R1', status: 'on-hold', facts: noSale },
+		{ id: 'R2', status: 'awaiting-pickup', facts: noSale },
+		{ id: 'R3', status: 'checkout-draft', facts: noSale },
+		{ id: 'R4', status: 'pending', facts: noSale },
+		{ id: 'R4', status: 'failed', facts: noSale },
+		{ id: 'R4', status: 'cancelled', facts: noSale },
+		{ id: 'R8', status: 'processing', facts: sold },
+		{ id: 'R9', status: 'on-hold', date_paid_gmt: '2026-10-28T14:00:00', facts: sold },
+	])('$id: part-paid $status without history', async ({ status, date_paid_gmt, facts }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status, date_paid_gmt, meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', facts);
+	});
+
+	it.each([
+		{ id: 'R5', status: 'on-hold', facts: sold },
+		{ id: 'R6', status: 'awaiting-pickup', facts: sold },
+		{ id: 'R7', status: 'refunded', facts: sold },
+		{ id: 'R7', status: 'cancelled', facts: sold },
+		{ id: 'R7', status: 'trash', facts: sold },
+		{ id: 'R10', status: 'pos-open', facts: noSale },
+		{ id: 'R10', status: 'pos-partial', facts: noSale },
+		{ id: 'R10', status: 'pending', facts: noSale },
+		{ id: 'R10', status: 'failed', facts: noSale },
+	])('$id: fully paid $status without history', async ({ status, facts }) => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '1.09'))];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status, meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '1.0900', facts);
+	});
+
+	it('R11: only the last payment’s session counts the sale and gets tax, items and discounts', async () => {
+		const first = await seed();
+		const second = await seed();
+		const early = { ...cash(first.session.id, '0.50'), created_at_gmt: '2026-10-28T14:00:00' };
+		const late = { ...cash(second.session.id, '0.59'), created_at_gmt: '2026-10-28T15:00:00' };
+		const meta_data = [payments(early, late)];
+		const orders = [{ uuid: 'split', payload: { ...goods, status: 'completed', meta_data } }];
+		const row1 = await writeClosure({ ...first, movements: [], orders });
+		const row2 = await writeClosure({ ...second, movements: [], orders });
+		expectFigures(row1, '0.5000', noSale);
+		expectFigures(row2, '0.5900', sold);
+	});
+
+	it('R12: a payment does not complete an on-hold order with no total', async () => {
+		const input = await seed();
+		const meta_data = [payments(cash(input.session.id, '0.50'))];
+		const payload = { ...goods, total: undefined, status: 'on-hold', meta_data };
+		const orders = [{ uuid: 'sale', payload }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', noSale);
+	});
+
+	it('R13: a failed payment for the balance does not complete an on-hold order', async () => {
+		const input = await seed();
+		const session = input.session.id;
+		const failed = { ...cash(session, '0.59'), id: 'failed-cash', status: 'failed' };
+		const meta_data = [payments(cash(session, '0.50'), failed)];
+		const orders = [{ uuid: 'sale', payload: { ...goods, status: 'on-hold', meta_data } }];
+		expectFigures(await writeClosure({ ...input, movements: [], orders }), '0.5000', noSale);
+	});
+
+	describe('an order without completion history is one sale (#4271, #4262)', () => {
+		const item = {
+			status: 'completed',
+			total: '1.09',
+			line_items: [{ quantity: 1, total: '0.99', taxes: [{ id: 1, total: '0.10' }] }],
+			tax_lines: [{ rate_id: 1, label: 'VAT', rate_percent: 10, tax_total: '0.10' }],
+		};
+		const sale = {
+			...noSale,
+			tax_rates: {
+				'1': { rate: 10, name: 'VAT 10%', net: '0.9900', tax: '0.1000', gross: '1.0900' },
+			},
+			items_sold: '1',
+			transaction_count: 1,
+		};
+		const time = '2026-10-28T14:00:00';
+		const later = '2026-10-28T15:00:00';
+
+		it.each([
+			{ test: 'T1: split payment', at: later, reverse: false },
+			{ test: 'T5: equal times', at: time, reverse: false },
+			{ test: 'T5: equal times', at: time, reverse: true },
+			{ test: 'T5: same instant with and without Z', at: `${time}Z`, reverse: false },
+			{ test: 'T5: same instant with and without Z', at: `${time}Z`, reverse: true },
+			{ test: 'T6: missing time', at: undefined, reverse: false },
+			{ test: 'T6: missing time', at: undefined, reverse: true },
+		])('$test, reversed ledger = $reverse', async ({ at, reverse }) => {
+			const first = await seed();
+			const second = await seed();
+			const a = { ...cash(first.session.id, '0.30'), created_at_gmt: time };
+			const b = { ...cash(second.session.id, '0.30'), ...(at && { created_at_gmt: at }) };
+			const meta_data = [reverse ? payments(b, a) : payments(a, b)];
+			const orders = [{ uuid: 'split', payload: { ...item, meta_data } }];
+			const row1 = await writeClosure({ ...first, movements: [], orders });
+			const row2 = await writeClosure({ ...second, movements: [], orders });
+			expect(row1.till_expected.cash).toBe('100.3000');
+			expect(row2.till_expected.cash).toBe('100.3000');
+			expectFigures(row1, '0.3000', reverse ? sale : noSale);
+			expectFigures(row2, '0.3000', reverse ? noSale : sale);
+		});
+
+		it.each([
+			{ test: 'T2: later correction', sameSession: false, voided: false, history: false },
+			{ test: 'T3: same-session correction', sameSession: true, voided: false, history: false },
+			{ test: 'T4: only corrections captured', sameSession: false, voided: true, history: false },
+			{ test: 'T7: completion in session 1', sameSession: false, voided: false, history: true },
+		])('$test', async ({ sameSession, voided, history }) => {
+			const first = await seed();
+			const second = await seed();
+			const amount = history ? '0.79' : '1.09';
+			const original = {
+				...cash(first.session.id, amount),
+				status: voided ? 'voided' : 'captured',
+				created_at_gmt: time,
+			};
+			const correction = {
+				...cash(sameSession ? first.session.id : second.session.id, amount),
+				entry: 'tender_correction',
+				created_at_gmt: '2026-10-28T16:00:00',
+			};
+			const reversal = {
+				...correction,
+				id: 'reversal',
+				reverses: original.id,
+				amount: `-${amount}`,
+			};
+			const card = {
+				...correction,
+				id: 'card',
+				kind: 'card',
+				method_id: 'card',
+				corrects: original.id,
+			};
+			const balance = { ...cash(second.session.id, '0.30'), created_at_gmt: later };
+			const meta_data = history
+				? [
+						payments(original, balance, reversal, card),
+						{ key: '_wcpos_completions', value: [{ session: first.session.id }] },
+					]
+				: [payments(original, reversal, card)];
+			const orders = [{ uuid: 'corrected', payload: { ...item, meta_data } }];
+			const row1 = await writeClosure({ ...first, movements: [], orders });
+			const row2 = await writeClosure({ ...second, movements: [], orders });
+			if (sameSession) {
+				expect(row1.period_sales_total).toBe('1.0900');
+				expect(row1.till_expected).toEqual({ cash: '100.0000', card: '1.0900' });
+			} else if (!history) {
+				expect(row1.period_sales_total).toBe(voided ? '0.0000' : '1.0900');
+				expect(row1.till_expected.cash).toBe(voided ? '100.0000' : '101.0900');
+				expect(row2.period_sales_total).toBe('0.0000');
+				expect(row2.till_expected).toEqual({ cash: '98.9100', card: '1.0900' });
+			}
+			for (const [row, facts] of [
+				[row1, voided ? noSale : sale],
+				[row2, noSale],
+			] as const) {
+				expect(row.breakdowns.tax_rates).toEqual(facts.tax_rates);
+				expect(row.breakdowns.items_sold).toBe(facts.items_sold);
+				expect(row.breakdowns.discounts).toEqual(facts.discounts);
+				expect(row.breakdowns.transaction_count).toBe(facts.transaction_count);
+			}
+		});
+	});
+});
+
+it('U1: a close with nothing unsent stores an unsynced count of 0', async () => {
+	let session = await openSession(db, {
+		registerId: 'register',
+		expectedFloat: '100',
+		countedFloat: '100',
+		openedBy: 7,
+		businessDay: { year: 2026, month: 9, day: 16 },
+	});
+	const paidIn = await recordMovement(db, {
+		sessionId: session.id,
+		type: 'paid_in',
+		amount: '5',
+		reason: '',
+		actor: 7,
+	});
+	await paidIn.incrementalPatch({ sync_status: 'synced' });
+	session = await closeSession(db, session.id, { counted: { cash: '105' }, closedBy: 7 });
+	expect(session.sync_status).toBe('pending');
+	const row = await writeClosure({
+		storeDB: db,
+		userDB,
+		siteUuid: 'site',
+		session,
+		counted: '105',
+		otherTenders: {},
+		movements: await db.cash_movements.find().exec(),
+		orders: [
+			{
+				uuid: 'order',
+				local: { dirty: false },
+				payload: { meta_data: [{ key: '_wcpos_session', value: session.id }] },
+			},
+		],
+	});
+	expect(row.toJSON()).toMatchObject({ unsynced_count: 0, unsynced_total: '0.0000' });
+});
 
 // Revert the closure's failed-movement filter (#3271): a refused paid-out drops off the record.
 it('records a refused movement as unsynced cash; a synced one beside it adds nothing', async () => {
@@ -297,8 +1004,8 @@ it('records a refused movement as unsynced cash; a synced one beside it adds not
 		movements: await db.cash_movements.find().exec(),
 		orders: [],
 	});
-	// The refused movement plus the pending session itself; the synced paid-in counts in neither.
-	expect(row.toJSON()).toMatchObject({ unsynced_count: 2, unsynced_total: '20.0000' });
+	// Only the refused movement counts.
+	expect(row.toJSON()).toMatchObject({ unsynced_count: 1, unsynced_total: '20.0000' });
 });
 
 it('resumes after the insert or perpetual write was interrupted without minting or adding twice', async () => {
@@ -328,6 +1035,7 @@ it('attributes cross-session split refunds once without importing the parent sal
 		{
 			uuid: 'old-parent',
 			payload: {
+				status: 'completed',
 				meta_data: [
 					{
 						key: '_wcpos_payments',
@@ -392,6 +1100,7 @@ it('counts distinct legacy refund identities across tenders', async () => {
 		{
 			uuid: 'sale',
 			payload: {
+				status: 'completed',
 				meta_data: [
 					{
 						key: '_wcpos_payments',
@@ -522,6 +1231,7 @@ it('stores closure counters, tender/tax labels and integer denomination amounts'
 		{
 			uuid: 'second',
 			payload: {
+				status: 'completed',
 				payment_method: 'card',
 				payment_method_title: 'Card',
 				line_items: [{ quantity: 3 }],
@@ -765,6 +1475,7 @@ it.each([
 				{
 					uuid: 'sale',
 					payload: {
+						status: 'completed',
 						meta_data: [
 							{ key: '_wcpos_session', value: saleSession },
 							{
@@ -877,8 +1588,8 @@ describe('a refused close retried with revise (#2016, #3304)', () => {
 			perpetual_sales_total: '105.0000',
 			perpetual_refunds_total: '10.0000',
 			order_ids: ['order', 'late-sale'],
-			// The held session is no more synced than the pending one the first close counted.
-			unsynced_count: 6,
+			// The late sale adds no unsent work, leaving one order and four movements.
+			unsynced_count: 5,
 			sync_status: 'pending',
 		});
 		expect(await db.closures.count().exec()).toBe(1);

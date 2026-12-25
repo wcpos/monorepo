@@ -20,6 +20,10 @@ export async function sweepDeadRounding(
 	dp: number,
 	write: (changes: { fee_lines: object[]; total: string }) => Promise<unknown>
 ): Promise<void> {
+	const refOf = (fee: object) =>
+		(parsePosData(fee)?.rounding as { payment_ref?: unknown } | undefined)?.payment_ref;
+	// A fee written while the journal is read is a press's in flight: only one already here is judged.
+	const judged = new Set((order.getLatest?.().payload ?? order.payload).fee_lines?.map(refOf));
 	const kept = new Set(await readJournaledRecordIds(storeDB, order.uuid));
 	const latest = order.getLatest?.().payload ?? order.payload;
 	for (const { id, status } of readLedger(latest.meta_data ?? []))
@@ -27,8 +31,9 @@ export async function sweepDeadRounding(
 	let dropped = false;
 	let droppedMinor = 0;
 	const fee_lines = (latest.fee_lines ?? []).flatMap((fee) => {
-		const ref = (parsePosData(fee)?.rounding as { payment_ref?: unknown } | undefined)?.payment_ref;
+		const ref = refOf(fee);
 		if (fee.name == null || typeof ref !== 'string' || ref === '' || kept.has(ref)) return [fee];
+		if (!judged.has(ref)) return [fee];
 		dropped = true;
 		droppedMinor += toMinor(fee.total, dp) + toMinor(fee.total_tax, dp);
 		return fee.id ? [{ ...fee, name: null }] : [];
