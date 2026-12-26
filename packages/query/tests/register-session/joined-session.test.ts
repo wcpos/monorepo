@@ -27,6 +27,7 @@ import { readSessionSales } from '../../src/register-session/reads';
 import { refreshSessions } from '../../src/register-session/refresh';
 import { remintRegister } from '../../src/register-session/register-document';
 import { fetchSessionRecords } from '../../src/register-session/session-records';
+import { backToSelling, retryMovement } from '../../src/register-session/session-store';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
 import {
 	createEngineDatabase,
@@ -1032,5 +1033,192 @@ describe('a join first learned by the close', () => {
 				expect(till.getLatest().sync_error).toBe(alreadyOpen);
 			}
 		);
+	});
+
+	describe('whose closure proves the join', () => {
+		const paidIn = (id: string, session_id: string, sync_status: 'pending' | 'failed') => {
+			const { actor, ...movement } = answered({ id, session_id });
+			const sync_error = sync_status === 'failed' ? alreadyOpen : null;
+			return storeDB.cash_movements.insert({
+				...movement,
+				created_by: actor,
+				sync_status,
+				sync_attempts: 0,
+				sync_error,
+			});
+		};
+		const session = async (id: string) =>
+			(await storeDB.register_sessions.findOne(id).exec())!.toJSON();
+		const cash = async (id: string) => (await storeDB.cash_movements.findOne(id).exec())!.toJSON();
+
+		describe('X, closed offline here and refused twice by the store, never joined', () => {
+			const close = async () => {
+				const ctx: CloseContext = {
+					storeDB,
+					userDB,
+					engine,
+					http,
+					siteUuid: 'site',
+					actor: { id: '7', name: 'Pat' },
+					site: { get$: () => of([]) } as unknown as CloseContext['site'],
+					credentials: { id: 7, display_name: 'Pat' },
+					timezone: 'device',
+					registerName: 'Front',
+				};
+				await closeRegister(ctx, 'X', { counted: { cash: '110' } });
+				return (await storeDB.closures.findOne('X').exec())!.toMutableJSON();
+			};
+			const refresh = () => refreshSessions({ registerId: 'register', http, storeDB });
+			const refusals = ['sessions X', 'sessions X'];
+			/** The other tills' session on the register. */
+			let holder: { id: string; status: string };
+			let first: ClosureRow;
+
+			beforeEach(async () => {
+				await storeDB.register_sessions.insert({
+					...b,
+					id: 'X',
+					status: 'open',
+					server_status: null,
+					sync_status: 'pending',
+				});
+				await paidIn('in', 'X', 'pending');
+				http.get.mockRejectedValue(new Error('offline'));
+				first = await close();
+				expect(first).toMatchObject({ sync_status: 'pending', movement_ids: ['in'] });
+
+				holder = { id: 'D', status: 'open' };
+				let status = 'open';
+				const wire = () => ({ ...a, ...holder, register_id: 'register' });
+				http.get.mockImplementation(async (url: string) => ({
+					data: url === 'sessions' ? [wire()] : { ...wire(), joined_sessions: [], movements: [] },
+				}));
+				posts.length = 0;
+				http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+					posts.push(`${url} ${body.id ?? body.status}`);
+					if (url === 'sessions' && holder.status !== 'closed') {
+						const data = { code: alreadyOpen, data: { session_id: holder.id, joined: false } };
+						throw { response: { status: 409, data } };
+					}
+					if (url === 'movements') return { data: answered({ session_id: 'X' }) };
+					if (url === 'closures') return { data: body };
+					if (url.endsWith('/status')) status = body.status as string;
+					return { data: { ...wire(), id: 'X', status } };
+				});
+
+				await drain();
+				await refresh();
+				holder.status = 'closed';
+				await refresh();
+				await backToSelling(storeDB, 'X');
+				holder = { id: 'E', status: 'open' };
+				await drain();
+				await refresh();
+			});
+
+			it('D1: keeps its cash, which only its own closure names', async () => {
+				await drain();
+				expect(posts).toEqual(refusals);
+				const refused = { sync_status: 'failed', sync_error: alreadyOpen };
+				expect(await session('X')).toMatchObject(refused);
+				expect(await cash('in')).toMatchObject(refused);
+			});
+
+			it('D2: reaches the store once the register is free and its close is retried', async () => {
+				holder.status = 'closed';
+				await refresh();
+				await retryMovement(storeDB, 'in');
+				await close();
+				for (let pass = 0; pass < 3; pass++) await drain();
+				expect(posts).toEqual([
+					...refusals,
+					'sessions X',
+					'movements in',
+					'sessions/X/status counting',
+					'sessions/X/status closed',
+					'closures X',
+				]);
+				expect((await session('X')).sync_status).toBe('synced');
+				expect((await cash('in')).sync_status).toBe('synced');
+				const closure = (await storeDB.closures.findOne('X').exec())!.toJSON();
+				expect(closure.sync_status).toBe('synced');
+				expect(first.till_expected).toEqual({ cash: '110.0000' });
+				expect(closure.till_expected).toEqual(first.till_expected);
+				expect(closure.counted).toEqual(first.counted);
+			});
+		});
+
+		const refusedSession = (id: string) =>
+			storeDB.register_sessions.insert({
+				...b,
+				id,
+				status: 'open',
+				server_status: null,
+				sync_status: 'failed',
+				sync_error: alreadyOpen,
+			});
+		const pendingClosure = (id: string, number: number, movement_ids: string[]) =>
+			storeDB.closures.insert({
+				id,
+				session_id: id,
+				register_id: 'register',
+				number,
+				opened_at: b.opened_at_gmt,
+				closed_at: '2026-10-28T18:00:00.000Z',
+				till_expected: { cash: '110.0000' },
+				expected: { cash: '110.0000' },
+				counted: { cash: '110' },
+				variance: { cash: '0.0000' },
+				period_sales_total: '0.0000',
+				period_refunds_total: '0.0000',
+				perpetual_sales_total: '0.0000',
+				perpetual_refunds_total: '0.0000',
+				unsynced_count: 0,
+				unsynced_total: '0.0000',
+				software_version: 'test',
+				breakdowns: {},
+				order_ids: [],
+				movement_ids,
+				sync_status: 'pending',
+				sync_attempts: 0,
+				print_count: 0,
+			});
+		const answerCash = () => {
+			posts.length = 0;
+			http.post.mockImplementation(async (url: string, body: Record<string, string>) => {
+				posts.push(`${url} ${body.id}`);
+				return { data: answered({ id: body.id, session_id: body.session_id }) };
+			});
+		};
+
+		it('D3: sends the cash of two joined sessions, each named by its own closure', async () => {
+			for (const id of ['A', 'C']) {
+				await refusedSession(id);
+				await paidIn(`in-${id}`, id, 'failed');
+			}
+			for (const id of ['B', 'F']) await storeDB.register_sessions.insert({ ...b, id });
+			await pendingClosure('B', 1, ['in-A']);
+			await pendingClosure('F', 2, ['in-C']);
+			answerCash();
+			await drain();
+			expect([...posts].sort()).toEqual(['movements in-A', 'movements in-C']);
+			for (const id of ['A', 'C']) {
+				expect((await session(id)).sync_error).toBe(SESSION_JOINED);
+				expect((await cash(`in-${id}`)).sync_status).toBe('synced');
+			}
+		});
+
+		it('D4: sends the cash its own closure and the joined session’s both name', async () => {
+			await refusedSession('X');
+			await paidIn('in', 'X', 'failed');
+			await storeDB.register_sessions.insert(b);
+			await pendingClosure('X', 1, ['in']);
+			await pendingClosure('B', 2, ['in']);
+			answerCash();
+			await drain();
+			expect(posts).toEqual(['movements in']);
+			expect((await session('X')).sync_error).toBe(SESSION_JOINED);
+			expect((await cash('in')).sync_status).toBe('synced');
+		});
 	});
 });
