@@ -1,6 +1,8 @@
 import { readOrderPayments } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
+import { pushRecord } from '@wcpos/query/mutations';
 import { RegisterSessionRequiredError, requireOpenSession } from '@wcpos/query/register-session';
+import { hasPendingLocalWork } from '@wcpos/sync-engine';
 
 import {
 	type ActionEventInput,
@@ -55,6 +57,43 @@ export interface StampedSale extends TenderCommitPayload {
 	orderId: number | null;
 }
 
+/**
+ * How long an online press waits for the store's copy of its order (the read, and the push of
+ * unsent changes it needs): one targeted read on a slow store. Past it the press goes on with the
+ * copy it has, as before this read existed, and the store's own balance guard refuses an amount
+ * planned on a stale copy.
+ */
+export const PRESS_REFRESH_TIMEOUT_MS = 3_000;
+
+/**
+ * An online press reads its order from the store before the slot reads the balance, so a payment
+ * voided or recorded elsewhere meets the stale-balance refusal before money moves. A pull never
+ * applies over unsent changes: those go now, the push the money command's pre-flight would make.
+ * A timeout or failure leaves the press exactly as it was without this read.
+ */
+async function refreshBeforePress(ctx: SaleCommitContext, record: EngineRecord<'orders'>) {
+	const id = record.getLatest().payload.id;
+	if (!(Number.isInteger(id) && Number(id) > 0)) return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let expired = false;
+	try {
+		const timedOut = new Promise<void>((resolve) => {
+			timer = setTimeout(() => resolve(void (expired = true)), PRESS_REFRESH_TIMEOUT_MS);
+		});
+		const refresh = async () => {
+			await ctx.runtime.engine.orderRevision.readopt(Number(id));
+			// A read answered after the press moved on starts no push under it.
+			if (!expired && hasPendingLocalWork(record.getLatest()))
+				await pushRecord(ctx.runtime, record);
+		};
+		await Promise.race([refresh(), timedOut]);
+	} catch {
+		// The money command's own pre-flight pushes and reads again, and reports a failure.
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function pressLane(reachable: boolean, serverId: number | null | undefined): PressLane {
 	if (!(Number.isInteger(serverId) && Number(serverId) > 0)) return 'not-on-store';
 	return reachable ? 'online' : 'settles-later';
@@ -89,6 +128,8 @@ export function commitSale<R>(
 ): Promise<ActionRefusal | R> {
 	const run = async (queue: OrderMutationContext): Promise<ActionRefusal | R> => {
 		const record = (queue.order ?? order) as EngineRecord<'orders'>; // the record that receives the write
+		// Offline presses never wait; retained captures move no new money.
+		if (reachable && amounts.kind !== 'retained-captures') await refreshBeforePress(ctx, record);
 		const storeCredit = await readStoreCreditFacts(ctx, record, reachable);
 		const latest = record.getLatest().payload;
 		const retained = amounts.kind === 'retained-captures';

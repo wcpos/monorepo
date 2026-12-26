@@ -23,6 +23,7 @@ import type { MetaDataEntry, PaymentMethodDescriptor, PaymentRow } from '@wcpos/
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
 import {
 	awaitAdoption,
+	pendingCompletions,
 	readAwaitingAnswer,
 	recordCompletionAttempt,
 	recordPaymentAttention,
@@ -68,14 +69,15 @@ import * as storedPay from '../payments/stored-value/use-stored-value-pay';
 import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { type TenderFlow, useTenderFlow } from './use-tender-flow';
+import { isPaidSale } from '../../../orders/paid-sale';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
 import { createTestT } from '../../../../../../jest/translate';
 
+import type { TenderKey, TenderPlan } from './tender-state';
 import type {
 	TerminalLegState,
 	TerminalPaymentsService,
 } from '../../../../../services/terminal-payments';
-import type { TenderKey } from './tender-state';
 
 /** Meta a mirror wrote, read as the till reads it: the awaiting stamp it leaves (null: none). */
 const stamped = (expected: unknown) => ({
@@ -234,8 +236,15 @@ let mockUseRealCompletion = false;
 const mockSetCurrentOrderID = jest.fn();
 const mockRequire = jest.fn();
 const mockAdjustStock = jest.fn();
+// A press's refresh (commit-sale.ts): the store's copy is already the resident's unless a test lands one.
+const mockReadopt = jest.fn(async (_id: number) => false);
 const mockRuntime = {
-	engine: { require: mockRequire, db$: () => () => {}, events: () => () => {} },
+	engine: {
+		require: mockRequire,
+		db$: () => () => {},
+		events: () => () => {},
+		orderRevision: { readopt: (id: number) => mockReadopt(id) },
+	},
 };
 let mockAutoShowReceipt = true;
 let mockAutoPrintReceipt = false;
@@ -496,6 +505,11 @@ const order = {
 	getLatest: () => ({ payload: mockPayload }),
 } as EngineRecord<'orders'>;
 const recorded = { kind: 'recorded', via: 'online', row: payment() } as const;
+/** The fee writes made, each resolved (a sweep's write is a function of the order) on `mockPayload`. */
+const feeWrites = (): Record<string, unknown>[] =>
+	mockLocalPatch.mock.calls
+		.map(([arg]) => (typeof arg?.changes === 'function' ? arg.changes(mockPayload) : arg?.data))
+		.filter((data) => data && 'fee_lines' in data);
 
 function payment(overrides: Partial<PaymentRow> = {}): PaymentRow {
 	return {
@@ -3169,6 +3183,206 @@ describe('useTenderFlow', () => {
 			expect(result.current.state.entryMinor).toBe(1800);
 		});
 
+		// Observed live: a leg voided outside the till left the open checkout's plan stale, and a Take
+		// went in against it. The press's refresh lands the void inside the slot, while busy.
+		const pressOverRefreshedVoid = async (typed?: number, plan?: TenderPlan) => {
+			mockPayload = { id: 42, total: '18.00', meta_data: withLedger([], [leg]) };
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			if (plan) {
+				act(() =>
+					hook.result.current.commands.dispatch({ type: 'set-plan', plan, balanceMinor: 900 })
+				);
+				expect(hook.result.current.state.entryMinor).toBe(450);
+			}
+			if (typed !== undefined)
+				act(() => hook.result.current.commands.dispatch({ type: 'set-entry', minor: typed }));
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [{ ...leg, status: 'voided' }]) };
+				hook.rerender();
+			});
+			expect(hook.result.current.busy).toBe(true);
+			await act(async () => {
+				release();
+				await taking;
+			});
+			expect(mockReadopt).toHaveBeenCalledWith(42);
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(mockActionLog).toHaveBeenCalledWith(
+				'warn',
+				'pos_checkout.order_changed_retry',
+				expect.objectContaining({
+					showToast: true,
+					context: expect.objectContaining({ balanceMinor: 900, latestBalanceMinor: 1800 }),
+				})
+			);
+			expect(hook.result.current.busy).toBe(false);
+			return hook.result;
+		};
+
+		it('a void the press refresh lands is refused as a changed order, then re-plans the entry', async () => {
+			const result = await pressOverRefreshedVoid();
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(1800);
+		});
+
+		it('a void the press refresh lands leaves an amount the cashier typed alone', async () => {
+			const result = await pressOverRefreshedVoid(500);
+			expect(result.current.balanceMinor).toBe(1800);
+			expect(result.current.state.entryMinor).toBe(500);
+		});
+
+		// CodeRabbit 6492005665 on #4313: under a plan `balance-changed` leaves the entry alone, so
+		// only the re-plan once the press ends moves it.
+		it('a void the press refresh lands re-plans an active split once the press ends', async () => {
+			const plan = { kind: 'even' as const, ways: 2, from: 1 };
+			const result = await pressOverRefreshedVoid(undefined, plan);
+			expect(result.current.state.entryMinor).toBe(900);
+			expect(result.current.state.plan).toEqual(plan);
+		});
+
+		// CodeRabbit 6492005665 / 6492269751 on #4313: a void (leg `a`, with its 0.02 rounding fee)
+		// and an equal replacement seen while the press runs leave its balance as planned. The
+		// press records the 9.02 that is left; `answer` says how its record ends.
+		const sweptFees = feeWrites;
+		const pressOverVoidAndReplacement = async (answer: () => object) => {
+			const fee = {
+				id: 7,
+				name: 'Rounding',
+				total: '0.02',
+				total_tax: '0.00',
+				meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
+			};
+			mockPayload = {
+				id: 42,
+				status: 'pos-open',
+				total: '18.02',
+				meta_data: withLedger([], [leg]),
+				...({ fee_lines: [fee] } as Partial<typeof mockPayload>),
+			};
+			mockRecordManualPayment.mockImplementationOnce(async () => answer());
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			expect(hook.result.current.state.entryMinor).toBe(902);
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided, replacement]) };
+				hook.rerender();
+			});
+			expect(hook.result.current.busy).toBe(true);
+			await act(async () => {
+				release();
+				await taking;
+			});
+			await act(async () => hook.rerender());
+			expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+			expect(hook.result.current.busy).toBe(false);
+		};
+		const replacement = payment({ id: 'c', amount: '9.00', tendered: null });
+		const voided = { ...leg, status: 'voided' as const };
+		const last = payment({ id: 'd', amount: '9.02', tendered: null });
+
+		it('an outside void seen while a press settles the sale leaves the paid total alone', async () => {
+			await pressOverVoidAndReplacement(() => {
+				mockPayload = {
+					...mockPayload,
+					status: 'completed',
+					meta_data: withLedger([], [voided, replacement, last]),
+				};
+				return { ...recorded, row: last };
+			});
+			expect(isPaidSale(mockPayload)).toBe(true);
+			expect(sweptFees()).toEqual([]);
+		});
+
+		// The store took the payment but this till's copy did not save: the sale's completion is
+		// the bridge's, and the resident still reads unpaid.
+		it('an outside void seen while a press the store accepted awaits the bridge leaves the total alone', async () => {
+			jest.mocked(awaitAdoption).mockClear();
+			const pending = jest.mocked(pendingCompletions);
+			pending.mockImplementation(async () =>
+				jest.mocked(awaitAdoption).mock.calls.some(([, uuid]) => uuid === order.uuid)
+					? { [order.uuid]: { source: 'manual', at: '', awaitingAdoption: true } }
+					: {}
+			);
+			mockUseRealCompletion = true;
+			try {
+				await pressOverVoidAndReplacement(() => ({
+					...recorded,
+					row: last,
+					order: { status: 'completed', balance: '0.00' },
+					notMirrored: { cause: new Error('mirror failed') },
+				}));
+			} finally {
+				mockUseRealCompletion = false;
+				pending.mockImplementation(async () => ({}));
+			}
+			expect(awaitAdoption).toHaveBeenCalledWith(undefined, order.uuid);
+			expect(isPaidSale(mockPayload)).toBe(false);
+			expect(sweptFees()).toEqual([]);
+		});
+
+		// Refused at its entry check, nothing taken: the sale is still open and the void's fee comes off.
+		it('an outside void seen while a press is refused takes its rounding fee off once the press ends', async () => {
+			mockPayload = {
+				id: 42,
+				total: '18.02',
+				meta_data: withLedger([], [leg]),
+				...({
+					fee_lines: [
+						{
+							id: 7,
+							name: 'Rounding',
+							total: '0.02',
+							total_tax: '0.00',
+							meta_data: [
+								{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } },
+							],
+						},
+					],
+				} as Partial<typeof mockPayload>),
+			};
+			let release!: () => void;
+			mockReadopt.mockImplementationOnce(
+				() => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+			);
+			const hook = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => hook.result.current.commands.pickMethod('pos_cash'));
+			let taking!: Promise<void>;
+			await act(async () => {
+				taking = hook.result.current.commands.takeTender();
+				await Promise.resolve();
+			});
+			await act(async () => {
+				mockPayload = { ...mockPayload, meta_data: withLedger([], [voided]) };
+				hook.rerender();
+			});
+			await act(async () => {
+				release();
+				await taking;
+			});
+			await act(async () => hook.rerender());
+			expect(mockRecordManualPayment).not.toHaveBeenCalled();
+			expect(sweptFees().map(({ total }) => total)).toEqual(['18.00']);
+		});
+
 		// Greptile on #4166: an amount the cashier typed is theirs, whatever lands meanwhile.
 		it('a record landed elsewhere leaves an amount the cashier typed alone', async () => {
 			mockPayload = { id: 42, total: '18.00', meta_data: [] };
@@ -3330,10 +3544,7 @@ describe('useTenderFlow', () => {
 				release();
 				await commit;
 			});
-			const sweeps = mockLocalPatch.mock.calls.filter(
-				([arg]) => arg?.data && 'fee_lines' in arg.data
-			);
-			expect(sweeps.map(([arg]) => arg.data)).toEqual([
+			expect(feeWrites()).toEqual([
 				{ fee_lines: [{ ...fee(7, 'a'), name: null }, fee(0, 'b')], total: '18.02' },
 			]);
 		});
@@ -5752,6 +5963,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	observeStoredValueSales: () => mockSales$,
 	readStoredValueSales: async () => mockSales$.value,
 	readAwaitingAnswer: jest.fn(async () => []),
+	pendingCompletions: jest.fn(async () => ({})),
 	readJournaledRecordIds: jest.fn(async () => new Set()),
 	recordPaymentAttention: jest.fn(async () => {}),
 }));
@@ -7916,6 +8128,46 @@ describe('cash rounding (#66, #84)', () => {
 		expect(mockPayload).toMatchObject({ total: '10.03' });
 	});
 
+	// CodeRabbit 6492269751 on #4313: a record re-sent by Try again that completes the sale paid the
+	// total with an old fee in it (here leg `a`'s, voided while the record went unanswered).
+	it('a Try again whose re-sent record completes the sale leaves the paid total alone', async () => {
+		const dead = {
+			id: 7,
+			name: 'Rounding',
+			total: '0.02',
+			total_tax: '0.00',
+			meta_data: [{ key: '_woocommerce_pos_data', value: { rounding: { payment_ref: 'a' } } }],
+		};
+		const voided = payment({ id: 'a', amount: '9.00', tendered: null, status: 'voided' });
+		const kept = payment({ id: 'c', amount: '9.00', tendered: null });
+		const last = payment({ id: 'd', amount: '9.02', tendered: null });
+		mockPayload = {
+			...sale('18.02'),
+			status: 'pos-open',
+			meta_data: withLedger([], [voided, kept]),
+			...({ fee_lines: [dead] } as Partial<typeof mockPayload>),
+		};
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => mockGate$.next(true));
+		mockResend.mockImplementationOnce(async () => {
+			mockPayload = {
+				...mockPayload,
+				status: 'completed',
+				meta_data: withLedger([], [voided, kept, last]),
+			};
+			return [
+				{
+					kind: 'record',
+					data: { payment: last, order: { status: 'completed', balance: '0.00' } },
+				},
+			];
+		});
+		await act(async () => result.current.commands.retryCommand());
+		expect(mockCompleteOrderFlow).toHaveBeenCalled();
+		expect(mockPayload).toMatchObject({ total: '18.02', fee_lines: [dead] });
+		expect(patches()).toEqual([]);
+	});
+
 	// Greptile on #4159: the next payment is planned over the total the sweep left, not the rounded one.
 	it('a void Try again recovers re-plans the entry over 10.03 once its fee is off, so a card is not blocked', async () => {
 		mockPayload = sale('10.03');
@@ -7967,16 +8219,23 @@ describe('cash rounding (#66, #84)', () => {
 	it('a synced fee comes back off as a tombstone that no longer counts in the total', async () => {
 		mockPayload = sale('10.03');
 		// The provenance push came back with the fee's server id.
-		mockLocalPatch.mockImplementation(async ({ data }: Patch) => {
-			appliedPatches.push(data);
-			const fees = data.fee_lines as { id?: number }[] | undefined;
-			mockPayload = {
-				...mockPayload,
-				...data,
-				...(fees ? { fee_lines: fees.map((fee) => ({ id: 7, ...fee })) } : {}),
-			};
-			return order;
-		});
+		mockLocalPatch.mockImplementation(
+			async ({
+				data: given,
+				changes,
+			}: Patch & { changes?: (c: unknown) => Record<string, unknown> }) => {
+				// A function of the order is resolved on the order as it is at the write.
+				const data = changes ? changes(mockPayload) : given;
+				appliedPatches.push(data);
+				const fees = data.fee_lines as { id?: number }[] | undefined;
+				mockPayload = {
+					...mockPayload,
+					...data,
+					...(fees ? { fee_lines: fees.map((fee) => ({ id: 7, ...fee })) } : {}),
+				};
+				return order;
+			}
+		);
 		mockRecordManualPayment.mockResolvedValueOnce({
 			kind: 'failed',
 			reason: 'provenance_save_failed',
@@ -8201,6 +8460,84 @@ describe('offline manual tenders', () => {
 		expect(resolveCompletionAttempt).not.toHaveBeenCalled();
 		expect(mockError).not.toHaveBeenCalled();
 	});
+
+	// Greptile 5043631848, CodeRabbit 5043764016 on #4313: the store definitively refuses an offline
+	// sale's record on Try again (its row stored as failed, or nothing stored) and the order is open
+	// again. Its sale's attempt ends, so its rounding fee comes off.
+	it.each([
+		['returned (its row stored failed)', 400, 'wcpos_amount_exceeds_balance', true],
+		['thrown (nothing stored)', 403, 'wcpos_payment_method_disabled', false],
+	])(
+		'a Try again whose offline completing record is refused, %s, takes its rounding fee off',
+		async (_form, status, code, stored) => {
+			const held = new Set<string>();
+			jest.mocked(awaitAdoption).mockImplementation(async (_db, uuid) => void held.add(uuid));
+			jest
+				.mocked(resolveCompletionAttempt)
+				.mockImplementation(async (_db, uuid) => void held.delete(uuid));
+			jest
+				.mocked(pendingCompletions)
+				.mockImplementation(async () =>
+					held.has(order.uuid)
+						? { [order.uuid]: { source: 'manual', at: '', awaitingAdoption: true } }
+						: {}
+				);
+			const rounding = { increment: '0.05', mode: 'nearest' as const };
+			mockMethods = [{ ...cash, defaults: { ...cash.defaults, rounding } }];
+			mockPayload = {
+				id: 42,
+				total: '10.03',
+				meta_data: [],
+				line_items: [{ name: 'Item', quantity: 1, total: '10.03', total_tax: '0.00' }],
+			};
+			// The ledger writer resolves a function of the order on the order as it is at the write.
+			mockLocalPatch.mockImplementation(async ({ document, data, changes }) => {
+				mockPayload = { ...mockPayload, ...(changes ? changes(mockPayload) : data) };
+				return { document };
+			});
+			mockUseRealManual = true;
+			mockUseRealCompletion = true;
+			try {
+				const view = renderHook(() => useTenderFlow(order, hostAtWidth()));
+				act(() => view.result.current.commands.pickMethod('pos_cash'));
+				await act(async () => view.result.current.commands.takeTender());
+				expect(mockPayload).toMatchObject({ total: '10.05', status: 'completed' });
+				expect(held.has(order.uuid)).toBe(true);
+
+				const row = readLedger(mockPayload.meta_data)[0];
+				mockOnlineStatus = 'online-website-available';
+				act(() => mockGate$.next(true));
+				mockRefusedCommand.mockReturnValueOnce({
+					kind: 'record',
+					target: null,
+					body: { payment: row },
+				});
+				const failed: PaymentRow = {
+					...row,
+					status: 'failed',
+					failure_reason: 'amount_exceeds_balance',
+				};
+				const open = { status: 'pos-open', total: '10.05', paid: '0.00', balance: '10.05' };
+				mockResend.mockImplementationOnce(async () => {
+					// The re-send's poster mirrors the store's copy and refreshes the order: open again.
+					const ledger = stored ? withLedger([], [failed]) : [];
+					mockPayload = { ...mockPayload, status: 'pos-open', meta_data: ledger };
+					throw Object.assign(new Error('refused'), {
+						response: {
+							status,
+							data: { code, data: stored ? { payment: failed, order: open } : {} },
+						},
+					});
+				});
+				await act(async () => view.result.current.commands.retryCommand());
+				view.unmount();
+			} finally {
+				jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
+			}
+			expect(held.has(order.uuid)).toBe(false);
+			expect(mockPayload).toMatchObject({ total: '10.03' });
+		}
+	);
 
 	it('a deferred record does not gate the tender; second leg mints a new row', async () => {
 		mockUseRealManual = true;

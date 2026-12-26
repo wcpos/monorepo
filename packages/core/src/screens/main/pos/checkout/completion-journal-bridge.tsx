@@ -3,7 +3,7 @@ import * as React from 'react';
 import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
-import type { PaymentRow } from '@wcpos/order-math';
+import { isCompletingStatus, type PaymentRow } from '@wcpos/order-math';
 import {
 	moneyCommandRecovery,
 	observeResidentOrders,
@@ -41,6 +41,7 @@ import {
 import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { answerOf, answerReadsPaid, landAnswer } from '../commands/land-answer';
+import { useOrderLedgerWrite } from '../commands/use-order-ledger-write';
 import { enqueueOrderMutation } from '../hooks/order-mutation-queue';
 import { usePaymentMethods } from '../../hooks/use-payment-methods';
 import { useRestHttpClient } from '../../hooks/use-rest-http-client';
@@ -51,6 +52,7 @@ import {
 import { useSaleContext } from './hooks/use-sale-context';
 import { raisePaymentRefusal } from './payments/payment-refusal-attention';
 import { sayPaymentRecorded, sayPaymentVoided } from './payments/payment-rows';
+import { saleStillOpen, sweepDeadRounding } from './payments/rounding-sweep';
 import { completeSale, isSaleComplete, refreshOrderRecord } from './sale-completion';
 
 const logger = getLogger(['wcpos', 'pos', 'checkout']);
@@ -92,11 +94,14 @@ export function SaleCompletionBridge(): null {
 	const methodsRef = React.useRef(methods);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const onlineRef = React.useRef(online);
+	const { writeLedgerChanges } = useOrderLedgerWrite();
+	const writeRef = React.useRef(writeLedgerChanges);
 	React.useLayoutEffect(() => {
 		httpRef.current = http;
 		tRef.current = t;
 		methodsRef.current = methods;
-	}, [http, t, methods]);
+		writeRef.current = writeLedgerChanges;
+	}, [http, t, methods, writeLedgerChanges]);
 	const version = React.useSyncExternalStore(
 		subscribeTerminalPaymentsServiceStart,
 		getTerminalPaymentsServiceStartVersion,
@@ -264,6 +269,18 @@ export function SaleCompletionBridge(): null {
 			});
 			await resolveCompletionAttempt(storeDB, uuid);
 		};
+		/** A record refused on an order the store keeps open drops the rounding no live row holds (#4313). */
+		const sweepRefused = async (uuid: string, summary: { status: string } | null) => {
+			const order = !summary || isCompletingStatus(summary.status) ? null : await findOrder(uuid);
+			if (!order) return;
+			await enqueueOrderMutation(uuid, async () => {
+				if (!(await saleStillOpen(storeDB, order))) return;
+				// A stopped session writes nothing: the next one judges its own order (CodeRabbit).
+				await sweepDeadRounding(storeDB, order, current.ctx.dp, async (resolve) =>
+					current.stopped ? undefined : writeRef.current(order, resolve)
+				);
+			});
+		};
 		/**
 		 * A record or void the re-send landed writes the row the press writes for it; no toast, as no
 		 * cashier asked. An offline record wrote its row (`payment.recorded-offline`) at the till.
@@ -294,7 +311,10 @@ export function SaleCompletionBridge(): null {
 			try {
 				const recovered = await current.recovery.recover();
 				for (const { orderUuid, refused, answers } of recovered) {
-					if (refused) await raiseRefusal(orderUuid, refused).catch(() => undefined);
+					if (refused) {
+						await raiseRefusal(orderUuid, refused).catch(() => undefined);
+						await sweepRefused(orderUuid, refused.summary).catch(() => undefined);
+					}
 					await sayRecoveredRows(orderUuid, answers).catch(() => undefined);
 				}
 				return new Map(

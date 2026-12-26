@@ -108,10 +108,10 @@ import {
 } from '../money-outcome';
 import { useRecordManualPayment, useVoidPayments } from '../payments';
 import { roundingFee } from '../payments/rounding-fee';
-import { sweepDeadRounding } from '../payments/rounding-sweep';
+import { saleStillOpen, sweepDeadRounding } from '../payments/rounding-sweep';
 import { raisePaymentRefusal } from '../payments/payment-refusal-attention';
 import { sayPaymentRecorded, sayPaymentVoided } from '../payments/payment-rows';
-import { judgeRecordRefusal } from '../payments/record-manual-payment';
+import { judgeRecordRefusal, RecordManualPaymentError } from '../payments/record-manual-payment';
 import { useGatewayPayment } from '../payments/use-gateway-payment';
 import {
 	declaredValues,
@@ -326,7 +326,7 @@ export function useTenderFlow(
 	const titleOf = React.useCallback((id: string) => byId.get(id)?.title ?? id, [byId]);
 	const online = useOnlineStatus().status === 'online-website-available';
 	const { blockIfDegraded } = useStorageMoneyPathGuard();
-	const { recordLedger, writeLedgerChanges } = useOrderLedgerWrite();
+	const { writeLedgerChanges } = useOrderLedgerWrite();
 	const cartConfig = useCartConfig();
 	// A save queued offline is an order the server does not have yet (or has stale): even
 	// once connectivity is back and before the ack lands, tender must behave as offline —
@@ -742,13 +742,15 @@ export function useTenderFlow(
 	/**
 	 * The ledger can change under an open tender: the session's recovery lands a void or a record
 	 * this tender did not send, or another till does. Its split follows, as after its own (no
-	 * toast: the cashier asked for nothing). The tender's own commands follow themselves, so a
-	 * change made while one runs is not this; a terminal leg's capture is its service's. An amount,
-	 * share or pick the cashier entered is theirs: an outside landing re-plans only if the entry is
-	 * untouched at the moment of the re-plan, after every await (Codex, CodeRabbit on #4166): still
-	 * mounted, and under the plan its split commands were made with.
+	 * toast: the cashier asked for nothing). The tender's own commands follow themselves (marked in
+	 * `landedHere`); a change landing while one runs is judged once it ends; a terminal leg's
+	 * capture is its service's. An amount, share or pick the cashier entered is theirs: an outside
+	 * landing re-plans only if the entry is untouched at the moment of the re-plan, after every
+	 * await (Codex, CodeRabbit on #4166): still mounted, and under the plan its split commands were
+	 * made with.
 	 */
 	const seenLive = React.useRef(liveRows);
+	const seenWhileBusy = React.useRef(false);
 	const entryNow = React.useRef({ state, picked, mounted: true });
 	React.useLayoutEffect(() => {
 		entryNow.current = { state, picked, mounted: true };
@@ -767,8 +769,11 @@ export function useTenderFlow(
 	}, []);
 	React.useEffect(() => {
 		const before = seenLive.current;
+		if (busyNow()) return void (seenWhileBusy.current ||= before !== liveRows);
+		const deferred = seenWhileBusy.current;
+		seenWhileBusy.current = false;
+		if (before === liveRows) return;
 		seenLive.current = liveRows;
-		if (before === liveRows || busyNow()) return;
 		const elsewhere = (change: string, { id }: PaymentRow) =>
 			!landedHere.current.has(`${change} ${id}`);
 		const voided = before.filter(
@@ -789,10 +794,12 @@ export function useTenderFlow(
 		void (async () => {
 			// Re-planned over the total without the voided legs' rounding, as the tender's own void is.
 			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
+			// A void seen while a press ran waits for that press to leave the sale open (#4313).
 			if (voided.length > 0)
-				await enqueueOrderMutation(order.uuid, () =>
-					sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes))
-				).catch(() => undefined);
+				await enqueueOrderMutation(order.uuid, async () => {
+					if (deferred && !(await saleStillOpen(storeDB, order))) return;
+					await sweepDeadRounding(storeDB, order, dp, (edit) => writeLedgerChanges(order, edit));
+				}).catch(() => undefined);
 			if (!untouched) return;
 			for (const { id } of voided) await splitting.legVoided(id, replans);
 			if (!replans()) return;
@@ -803,7 +810,18 @@ export function useTenderFlow(
 				if (row && isLivePaymentStatus(row.status)) splitting.legRecorded(row);
 			}
 		})();
-	}, [liveRows, rows, busyNow, storeDB, order, dp, recordLedger, splitting, untouchedEntry]);
+	}, [
+		liveRows,
+		rows,
+		busy,
+		busyNow,
+		storeDB,
+		order,
+		dp,
+		writeLedgerChanges,
+		splitting,
+		untouchedEntry,
+	]);
 
 	/** Every answer lands through one table (`landAnswer`), then says what it means. */
 	const land = React.useCallback(
@@ -892,12 +910,16 @@ export function useTenderFlow(
 				attemptRef.current = null;
 			let failure = error;
 			// A refused record is judged by the press's rule: its attention row, or PAYMENT213.
-			if (command?.kind === 'record')
-				try {
-					if (await judgeResentRecord(command.body.payment as PaymentRow, error)) return;
-				} catch (refused) {
-					failure = refused;
-				}
+			if (command?.kind === 'record') {
+				const judged = await judgeResentRecord(command.body.payment as PaymentRow, error).catch(
+					(refused: unknown) => void (failure = refused)
+				);
+				// A definite refusal, returned (its row stored) or thrown (nothing stored), ends its sale's
+				// attempt, as the bridge's does; an unanswered one keeps it (Greptile, CodeRabbit on #4313).
+				if (judged || failure instanceof RecordManualPaymentError)
+					await resolveCompletionAttempt(storeDB, order.uuid);
+				if (judged) return;
+			}
 			// The poster's settle refreshed the order: its ledger says whether a void's leg holds money.
 			const held = (id: string) =>
 				readLedger(order.getLatest().payload.meta_data).some(
@@ -916,10 +938,12 @@ export function useTenderFlow(
 			failed = retryFailure(failure, t, command, held, legPresents);
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
-			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
-			await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes)).catch(
-				() => undefined
-			);
+			// off (Codex 4346411073, 4346556717), unless a re-send paid the sale (#4313). A failed sweep
+			// is finished by the next settle's.
+			if (await saleStillOpen(storeDB, order).catch(() => false))
+				await sweepDeadRounding(storeDB, order, dp, (edit) =>
+					writeLedgerChanges(order, edit)
+				).catch(() => undefined);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
 			if (failed) sayMoneyReport(logger, failed, orderContext);
@@ -963,7 +987,7 @@ export function useTenderFlow(
 			});
 		}
 	}, [
-		recordLedger,
+		writeLedgerChanges,
 		ctx,
 		storeDB,
 		order,
@@ -1036,7 +1060,7 @@ export function useTenderFlow(
 				rounding: method?.defaults.rounding,
 				cartConfig,
 				t,
-				write: (changes) => recordLedger(target, changes),
+				write: (resolve) => writeLedgerChanges(target, resolve),
 			});
 			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
 			const attempt: Parameters<typeof recordSaleAttempt>[1] = {
@@ -1359,7 +1383,6 @@ export function useTenderFlow(
 		entryMinor,
 		cartConfig,
 		method,
-		recordLedger,
 		writeLedgerChanges,
 		order,
 		recordManualPayment,
