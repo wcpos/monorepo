@@ -10,10 +10,25 @@ const TOKEN = 'secret-writer-jwt';
 const NATIVE = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E Android tablet'];
 const SUITE = { id: 'reg-suite', name: 'Register', store_id: STORE_ID };
 const row = (name) => ({ id: `reg-${name}`, name, store_id: STORE_ID });
+const DEVICES = [SUITE, ...NATIVE.map(row)];
+
+/** A register session on the register `name`, opened `hours` ago (GMT, as the store serves it). */
+const session = (id, name, hours, overrides = {}) => ({
+	id,
+	register_id: `reg-${name}`,
+	status: 'open',
+	opened_at_gmt: new Date(Date.now() - hours * 60 * 60 * 1000)
+		.toISOString()
+		.slice(0, 19)
+		.replace('T', ' '),
+	expected: { cash: '12.5000', card: '3.0000' },
+	...overrides,
+});
 
 /**
  * Runs in the child, in place of the network: sign-in and healthy products, plus the registers
- * routes as `scenario` describes them. Every request is recorded and printed when the seed exits.
+ * and sessions routes as `scenario` describes them; `scenario.refuse` ({ method, route, status })
+ * refuses one of them. Every request is recorded and printed when the seed exits.
  */
 function stubStore(scenario) {
 	const calls = [];
@@ -43,9 +58,24 @@ function stubStore(scenario) {
 			method,
 			route,
 			storeId: url.searchParams.get('store_id'),
+			registerId: url.searchParams.get('register_id'),
+			status: url.searchParams.get('status'),
 			signedIn: (url.searchParams.get('authorization') ?? init.headers.authorization) !== undefined,
 			body: init.body && JSON.parse(init.body),
 		});
+		const { refuse, sessions = [] } = scenario;
+		if (refuse?.route === route && refuse.method === method)
+			return json({ code: 'refused' }, refuse.status);
+		const { registerId, status } = calls.at(-1);
+		if (route === 'wcpos/v2/sessions')
+			return json(
+				sessions.filter((row) => row.register_id === registerId && row.status === status)
+			);
+		if (route.startsWith('wcpos/v2/sessions/')) {
+			const row = sessions.find(({ id }) => id === route.split('/')[3]);
+			if (method === 'POST') row.status = JSON.parse(init.body).status;
+			return json(row);
+		}
 		if (route.startsWith('wcpos/v2/registers')) {
 			if (method === 'GET') return json(scenario.registers, scenario.listStatus);
 			const { status = 201, body } = scenario.post ?? {};
@@ -104,18 +134,40 @@ function seed(scenario, storeUrl = 'https://dev-pro.wcpos.com') {
 		[],
 		'a register is only ever added'
 	);
-	assert.ok(registerCalls.every((call) => call.signedIn));
+	const sessionCalls = calls.filter((call) => call.route.startsWith('wcpos/v2/sessions'));
+	assert.ok([...registerCalls, ...sessionCalls].every((call) => call.signedIn));
 	const posts = registerCalls.filter((call) => call.method === 'POST');
+	const sessionPosts = sessionCalls
+		.filter((call) => call.method === 'POST')
+		.map(({ route, body: { at, ...body } }) => {
+			assert.equal(new Date(at).toISOString(), at);
+			assert.ok(Math.abs(Date.now() - Date.parse(at)) < 5 * 60 * 1000, `closed now, not ${at}`);
+			return { route, body };
+		});
 	return {
 		status: child.status,
 		output,
 		calls,
 		registerCalls,
 		posts: posts.map((call) => call.body),
+		sessionCalls,
+		sessionPosts,
 	};
 }
 
 const created = (names) => names.map((name) => ({ name, store_id: STORE_ID }));
+const statusPost = (id, body) => ({ route: `wcpos/v2/sessions/${id}/status`, body });
+const counting = (id) => statusPost(id, { status: 'counting' });
+const closed = (id, counted = { cash: '12.5000', card: '3.0000' }) =>
+	statusPost(id, { status: 'closed', counted });
+const lines = (run, start) => run.output.split('\n').filter((line) => line.startsWith(start));
+/** Seed a store holding `sessions`; whatever happens to them, the seed goes on to a clean exit. */
+function seedSessions(sessions, scenario = {}, storeUrl = undefined) {
+	const run = seed({ registers: DEVICES, sessions, ...scenario }, storeUrl);
+	assert.equal(run.status, 0, run.output);
+	assert.match(run.output, /Variable product .* present/, 'the product steps still run');
+	return run;
+}
 
 test('adds each missing native register once, and only the missing ones', () => {
 	for (const [listed, missing] of [
@@ -230,4 +282,96 @@ test('leaves the registers of every other store alone', () => {
 	const run = seed({ registers: [] }, 'https://dev-next.wcpos.com');
 	assert.equal(run.status, 0, run.output);
 	assert.deepEqual(run.registerCalls, []);
+});
+
+test('closes an open session a day old on each device register, through counting', () => {
+	const sessions = NATIVE.map((name, index) => session(`s${index}`, name, 25));
+	const run = seedSessions(sessions);
+	assert.deepEqual(
+		run.sessionPosts,
+		sessions.flatMap(({ id }) => [counting(id), closed(id)])
+	);
+	assert.deepEqual(
+		lines(run, '  closed register session'),
+		sessions.map(
+			({ id, opened_at_gmt }, index) =>
+				`  closed register session ${id} on "${NATIVE[index]}" (opened ${opened_at_gmt} GMT)`
+		)
+	);
+});
+
+test('leaves an open session younger than a day, or of unknown age', () => {
+	const undated = session('undated', 'E2E iPad', 0, { opened_at_gmt: 'unknown' });
+	const run = seedSessions([session('young', 'E2E iPhone', 23), undated]);
+	assert.deepEqual(run.sessionPosts, []);
+});
+
+test('closes a session left in counting at any age, with the one closed POST', () => {
+	const run = seedSessions([session('cut-off', 'E2E iPad', 1, { status: 'counting' })]);
+	assert.deepEqual(run.sessionPosts, [closed('cut-off')]);
+});
+
+test('never asks for the sessions of the suite register or of another store', () => {
+	const elsewhere = { ...row('E2E iPhone'), id: 'reg-other-store', store_id: 7 };
+	const run = seedSessions(
+		[session('suite', 'suite', 25), session('elsewhere', 'other-store', 25)],
+		{ registers: [...DEVICES, elsewhere] }
+	);
+	assert.deepEqual(
+		[...new Set(run.sessionCalls.map((call) => call.registerId))],
+		NATIVE.map((name) => `reg-${name}`)
+	);
+	assert.deepEqual(run.sessionPosts, []);
+});
+
+test('counts a negative tender and a missing cash tender as zero', () => {
+	const run = seedSessions([
+		session('negative', 'E2E iPhone', 25, { expected: { cash: '-2.0000', card: '3.0000' } }),
+		session('no-cash', 'E2E iPad', 25, { expected: { card: '-1.0000' } }),
+	]);
+	assert.deepEqual(run.sessionPosts, [
+		counting('negative'),
+		closed('negative', { cash: '0', card: '3.0000' }),
+		counting('no-cash'),
+		closed('no-cash', { cash: '0', card: '0' }),
+	]);
+});
+
+test('posts nothing for a session whose detail serves no expected figures', () => {
+	const blind = session('blind', 'E2E iPhone', 25, { expected: undefined });
+	const run = seedSessions([blind, session('next', 'E2E iPad', 25)]);
+	assert.deepEqual(run.sessionPosts, [counting('next'), closed('next')]);
+	assert.deepEqual(lines(run, '⚠'), [
+		'⚠ Register session on "E2E iPhone" not closed: detail: HTTP 200 without expected figures',
+	]);
+});
+
+test('a refused close is a warning, and the next device is still closed', () => {
+	const refused = session('refused', 'E2E iPhone', 25, { status: 'counting' });
+	const run = seedSessions([refused, session('next', 'E2E iPad', 25)], {
+		refuse: { method: 'POST', route: 'wcpos/v2/sessions/refused/status', status: 403 },
+	});
+	assert.deepEqual(run.sessionPosts, [closed('refused'), counting('next'), closed('next')]);
+	assert.deepEqual(lines(run, '⚠'), [
+		'⚠ Register session on "E2E iPhone" not closed: closed: HTTP 403',
+	]);
+	assert.equal(lines(run, '  closed register session').length, 1);
+});
+
+test('a refused session list is a warning', () => {
+	const run = seedSessions([session('unseen', 'E2E iPhone', 25)], {
+		refuse: { method: 'GET', route: 'wcpos/v2/sessions', status: 403 },
+	});
+	assert.deepEqual(run.sessionPosts, []);
+	const warning = (name, status) =>
+		`⚠ Register sessions of "${name}" not listed: ${status} list: HTTP 403`;
+	assert.deepEqual(
+		lines(run, '⚠'),
+		NATIVE.flatMap((name) => [warning(name, 'open'), warning(name, 'counting')])
+	);
+});
+
+test('asks no other store for its sessions', () => {
+	const run = seedSessions([session('s', 'E2E iPhone', 25)], {}, 'https://dev-next.wcpos.com');
+	assert.deepEqual(run.sessionCalls, []);
 });

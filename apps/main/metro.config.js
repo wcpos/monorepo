@@ -62,6 +62,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
 			filePath: path.join(__dirname, `components/gallery/registry${gallery ? '' : '.stub'}.tsx`),
 		};
 	}
+	if (moduleName === '@wcpos/main/lib/e2e-touch-log') {
+		const e2e = process.env.EXPO_PUBLIC_WCPOS_E2E === '1' && platform !== 'web';
+		return {
+			type: 'sourceFile',
+			filePath: path.join(__dirname, `lib/e2e-touch-log${e2e ? '' : '.stub'}.ts`),
+		};
+	}
 	if (moduleName === 'rxdb-premium/plugins/shared') {
 		return { type: 'sourceFile', filePath: rxdbPremiumESMShared };
 	}

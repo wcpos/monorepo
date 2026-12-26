@@ -6,7 +6,7 @@ import {
 	type SessionResponse,
 	type SessionTransport,
 } from './register-session-cleanup';
-import { NATIVE_REGISTER_NAMES } from './suite-register';
+import { DOCS_REGISTER_PREFIX, NATIVE_REGISTER_NAMES } from './suite-register';
 
 import type { APIRequestContext } from '@playwright/test';
 
@@ -21,6 +21,7 @@ const STALE = '2026-11-09 09:36:00';
 const FRESH = '2026-11-09 14:30:00';
 const THREE_HOURS_OLD = '2026-11-09 12:00:00';
 const DAY_AND_HOUR_OLD = '2026-11-08 14:00:00';
+const THIRTY_DAYS_OLD = '2026-10-10 15:00:00';
 
 type Call = { method: 'GET' | 'POST'; route: string; body?: unknown };
 
@@ -50,6 +51,8 @@ function mockStore(
 		if (call.route.endsWith('/status')) return { status: 200, body: {} };
 		if (call.route.startsWith('wcpos/v2/sessions/'))
 			return { status: 200, body: { expected: { cash: '412.5000', card: '88.0000' } } };
+		if (call.route.startsWith('wcpos/v2/registers/'))
+			return { status: 200, body: { id: call.route.split('/').pop(), name: 'Register' } };
 		return { status: 404, body: { code: 'rest_no_route' } };
 	};
 	const transport: SessionTransport = {
@@ -150,26 +153,33 @@ test.describe('register-session-cleanup', () => {
 	});
 
 	/** Clean up one E2E session opened at `openedAt` on a register the store names `name` (null: a 404). */
-	async function cleanOne(name: string | null, openedAt: string) {
-		const store = mockStore([session('s', { opened_at_gmt: openedAt })], (call) =>
-			call.route === 'wcpos/v2/registers/reg-s' && name !== null
-				? { status: 200, body: { id: 'reg-s', name } }
-				: undefined
-		);
-		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
-		return { closed: result.closed, failed: result.failed, posts: store.posts().length };
+	async function cleanOne(name: string | null, openedAt: string, overrides = {}) {
+		const row = session('s', { opened_at_gmt: openedAt, ...overrides });
+		const store = mockStore([row], (call) => {
+			if (call.route !== `wcpos/v2/registers/${row.register_id}`) return undefined;
+			return name === null
+				? { status: 404, body: { code: 'rest_no_route' } }
+				: { status: 200, body: { id: row.register_id, name } };
+		});
+		const warnings: string[] = [];
+		const warn = console.warn;
+		console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
+		try {
+			const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
+			return { ...result, posts: store.posts().length, warnings };
+		} finally {
+			console.warn = warn;
+		}
 	}
 
+	const untouched = { closed: [], failed: [], leftOpen: [], skipped: null, posts: 0, warnings: [] };
+
 	for (const name of NATIVE_REGISTER_NAMES) {
-		test(`a session on "${name}" is left open until it is a day old`, async () => {
-			const leftOpen = { closed: [], failed: [], posts: 0 };
-			expect(await cleanOne(name, FRESH)).toEqual(leftOpen);
-			expect(await cleanOne(name, THREE_HOURS_OLD)).toEqual(leftOpen);
-			expect(await cleanOne(name, DAY_AND_HOUR_OLD)).toEqual({
-				closed: ['s'],
-				failed: [],
-				posts: 2,
-			});
+		test(`a session on "${name}" is left open whatever its age`, async () => {
+			for (const openedAt of [FRESH, THREE_HOURS_OLD, DAY_AND_HOUR_OLD, THIRTY_DAYS_OLD]) {
+				expect(await cleanOne(name, openedAt)).toEqual(untouched);
+				expect(await cleanOne(name, openedAt, { status: 'counting' })).toEqual(untouched);
+			}
 		});
 	}
 
@@ -177,11 +187,30 @@ test.describe('register-session-cleanup', () => {
 		expect((await cleanOne('Climb Register', FRESH)).closed).toEqual(['s']);
 	});
 
-	test('the two-hour floor holds on "Register" and on a register whose name cannot be read', async () => {
-		for (const name of ['Register', null]) {
-			expect((await cleanOne(name, FRESH)).closed).toEqual([]);
-			expect((await cleanOne(name, THREE_HOURS_OLD)).closed).toEqual(['s']);
+	test('the two-hour floor holds on "Register"', async () => {
+		expect((await cleanOne('Register', FRESH)).closed).toEqual([]);
+		expect((await cleanOne('Register', THREE_HOURS_OLD)).closed).toEqual(['s']);
+	});
+
+	test('a session on a register whose name cannot be read is left open and warned about once', async () => {
+		for (const openedAt of [FRESH, THREE_HOURS_OLD, DAY_AND_HOUR_OLD, THIRTY_DAYS_OLD]) {
+			expect(await cleanOne(null, openedAt)).toEqual({
+				...untouched,
+				warnings: [
+					"[register-cleanup] session s (register reg-s) left open: its register's name could not be read",
+				],
+			});
 		}
+	});
+
+	test('the docs register is known by its id: the two-hour floor holds without its name', async () => {
+		const docs = { register_id: `${DOCS_REGISTER_PREFIX}-0000-4000-8000-000000000000` };
+		expect(await cleanOne(null, FRESH, docs)).toEqual(untouched);
+		expect(await cleanOne(null, THREE_HOURS_OLD, docs)).toEqual({
+			...untouched,
+			closed: ['s'],
+			posts: 2,
+		});
 	});
 
 	test('a 404 sessions route (older plugin) is skipped with the reason', async () => {
