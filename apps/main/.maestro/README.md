@@ -272,6 +272,13 @@ fired at least 250 ms late. Late with a long task over the same time means the
 thread was busy; late without one means it was not woken. Read this only when
 the start line says `js-stall watching {"longTasks":true}` (#4342).
 
+For a settings tap that opened nothing (#3886), grep the same log for
+`WCPOS_E2E ui-settings`. A good tap: `press-in`, `press-out` (last if brief),
+`press`, `touch-end`, `open committed`. `touch-cancel`, no `press`: the system
+took the touch. `unmount`, `mount` between `press-in` and `touch-end`: button
+replaced under the finger. Only `press` missing: another view in the app took
+the touch (the lines cannot tell which), or the finger was judged outside it.
+
 Known classes, by what the screenshot shows:
 
 | Screenshot / verdict                                                                                                                     | Class                                                                                                               | Handled by                                                                                                                    | Do not                                                           |

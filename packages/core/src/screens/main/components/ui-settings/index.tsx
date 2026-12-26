@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { GestureResponderEvent } from 'react-native';
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
@@ -99,6 +100,34 @@ interface Props {
 // E2E-only trace for #3886.
 const isE2E = () => process.env.EXPO_PUBLIC_WCPOS_E2E === '1';
 
+/** E2E only (#3886): a lost press never reaches `openSettings`, so log what the finger did. */
+function TracedIconButton(props: React.ComponentProps<typeof IconButton>) {
+	const { testID, onPressIn, onPressOut, onTouchEnd, onTouchCancel } = props;
+	const log = React.useCallback(
+		(what: string) => console.warn(`WCPOS_E2E ui-settings ${what} ${testID}`),
+		[testID]
+	);
+	const traced =
+		(what: string, next?: ((event: GestureResponderEvent) => void) | null) =>
+		(event: GestureResponderEvent) => {
+			log(what);
+			next?.(event);
+		};
+	React.useEffect(() => {
+		log('mount');
+		return () => log('unmount');
+	}, [log]);
+	return (
+		<IconButton
+			{...props}
+			onPressIn={traced('press-in', onPressIn)}
+			onPressOut={traced('press-out', onPressOut)}
+			onTouchEnd={traced('touch-end', onTouchEnd)}
+			onTouchCancel={traced('touch-cancel', onTouchCancel)}
+		/>
+	);
+}
+
 /**
  * The one chrome for display settings: a side panel with the form in a scrolling body and
  * Close + Restore defaults in its footer. The POS forms and the pages' columns-only form both
@@ -116,6 +145,7 @@ function UISettingsDialog({
 }: Props) {
 	const [openDialog, setOpenDialog] = React.useState(false);
 	const t = useT();
+	const TriggerButton = isE2E() ? TracedIconButton : IconButton;
 	const buttonPressHandlerRef = React.useRef<(() => void) | null>(null);
 
 	const openSettings = () => {
@@ -145,7 +175,7 @@ function UISettingsDialog({
 			<Dialog open={openDialog} onOpenChange={setOpenDialog}>
 				<Tooltip>
 					<TooltipTrigger asChild onPress={openSettings}>
-						<IconButton
+						<TriggerButton
 							name="filters"
 							testID={triggerTestID}
 							accessibilityLabel={triggerLabel ?? title}
