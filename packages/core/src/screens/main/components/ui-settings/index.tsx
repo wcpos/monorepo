@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { GestureResponderEvent } from 'react-native';
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
@@ -100,32 +99,18 @@ interface Props {
 // E2E-only trace for #3886.
 const isE2E = () => process.env.EXPO_PUBLIC_WCPOS_E2E === '1';
 
-/** E2E only (#3886): a lost press never reaches `openSettings`, so log what the finger did. */
+/** E2E only (#3886): log when the button is replaced; the root touch log cannot tell. */
 function TracedIconButton(props: React.ComponentProps<typeof IconButton>) {
-	const { testID, onPressIn, onPressOut, onTouchEnd, onTouchCancel } = props;
+	const { testID } = props;
 	const log = React.useCallback(
 		(what: string) => console.warn(`WCPOS_E2E ui-settings ${what} ${testID}`),
 		[testID]
 	);
-	const traced =
-		(what: string, next?: ((event: GestureResponderEvent) => void) | null) =>
-		(event: GestureResponderEvent) => {
-			log(what);
-			next?.(event);
-		};
 	React.useEffect(() => {
 		log('mount');
 		return () => log('unmount');
 	}, [log]);
-	return (
-		<IconButton
-			{...props}
-			onPressIn={traced('press-in', onPressIn)}
-			onPressOut={traced('press-out', onPressOut)}
-			onTouchEnd={traced('touch-end', onTouchEnd)}
-			onTouchCancel={traced('touch-cancel', onTouchCancel)}
-		/>
-	);
+	return <IconButton {...props} />;
 }
 
 /**
