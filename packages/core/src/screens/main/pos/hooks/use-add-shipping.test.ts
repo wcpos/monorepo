@@ -172,7 +172,29 @@ describe('useAddShipping', () => {
 		});
 
 		expect(mockLoggerInfo).not.toHaveBeenCalled();
+		expect(mockLoggerError).toHaveBeenCalledTimes(1);
+		expect(mockLoggerError).toHaveBeenCalledWith('Failed to add shipping to cart', {
+			showToast: true,
+			code: 'CART_UPDATE_FAILED',
+			toast: { title: 'pos.error_adding_shipping_to_cart' },
+			context: { methodTitle: 'Local delivery', methodId: 'local-delivery' },
+		});
 	});
+
+	it.each([false, undefined])(
+		'returns false without a second report when addItemToOrder returns %s',
+		async (answer) => {
+			mockAddItemToOrder.mockResolvedValueOnce(answer);
+			const { result } = renderHook(() => useAddShipping());
+
+			await act(async () => {
+				await expect(result.current.addShipping(shipping)).resolves.toBe(false);
+			});
+
+			expect(mockLoggerError).not.toHaveBeenCalled();
+			expect(mockLoggerInfo).not.toHaveBeenCalled();
+		}
+	);
 
 	it('reports a calculation error with its message in context', async () => {
 		(calculateCartLine as unknown as jest.Mock).mockImplementationOnce(() => {

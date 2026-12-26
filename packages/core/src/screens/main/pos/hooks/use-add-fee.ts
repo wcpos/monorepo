@@ -93,7 +93,16 @@ export const useAddFee = () => {
 
 				// The engine speaks structural line types; this boundary writes back to the
 				// DB document they came from.
-				if (!(await addItemToOrder('fee_lines', newFeeLine as FeeLine))) {
+				const added = await addItemToOrder('fee_lines', newFeeLine as FeeLine);
+				// Only `null` (refused by the cart scope) is reported here: `false` and
+				// `undefined` have already told the cashier.
+				if (added === null) {
+					reportCartFailure(orderLogger, 'Failed to add fee to cart', {
+						toastTitle: t('pos.error_adding_fee_to_cart'),
+						context: { feeName: data.name },
+					});
+				}
+				if (!added) {
 					return false;
 				}
 
