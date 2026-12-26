@@ -199,12 +199,55 @@ describe('split V1 entry', () => {
 		expect(one.entryMinor).toBe(1);
 		expect(typeKeys(one, '5').entryMinor).toBe(15);
 	});
+	const setEntry = (from: TenderState, minor: number) =>
+		tenderReducer(from, { type: 'set-entry', minor });
 	it.each([
-		[25, '3', 25],
-		[10, '0', 100],
-	])('a digit after the %i percent chip obeys the same limit: %s leaves %i', (chip, key, want) => {
-		const chosen = tenderReducer(percentEntry, { type: 'set-entry', minor: chip });
-		expect(typeKeys(chosen, key).entryMinor).toBe(want);
+		[50, '30', 30],
+		[25, '3', 3],
+		[10, '0', 0],
+		[20, '125', 12],
+		[50, '100', 100],
+	])(
+		'the first digit after the %i percent chip replaces its number (#4326): %s leaves %i',
+		(chip, keys, want) => {
+			expect(typeKeys(setEntry(percentEntry, chip), keys)).toMatchObject({
+				entryMode: 'percent',
+				entryMinor: want,
+			});
+		}
+	);
+	it('a method chosen after a percent chip keeps the next digit replacing it (#4326)', () => {
+		const picked = tenderReducer(setEntry(percentEntry, 25), {
+			type: 'pick-method',
+			methodId: 'pos_cash',
+			prefillMinor: 9295,
+			readerId: null,
+		});
+		expect(typeKeys(picked, '30')).toMatchObject({ entryMode: 'percent', entryMinor: 30 });
+	});
+	it('backspace and C edit the chip number, and the next digit adds to what is left (#4326)', () => {
+		const chosen = setEntry(percentEntry, 50);
+		const five = tenderReducer(chosen, { type: 'key', key: 'backspace' });
+		expect(five.entryMinor).toBe(5);
+		expect(typeKeys(five, '0').entryMinor).toBe(50);
+		const cleared = tenderReducer(chosen, { type: 'key', key: 'clear' });
+		expect(cleared.entryMinor).toBe(0);
+		expect(typeKeys(cleared, '3').entryMinor).toBe(3);
+	});
+	it('a percent typed by hand is never replaced by a digit past 100 (#4326)', () => {
+		const fifty = typeKeys(percentEntry, '50');
+		expect(fifty.entryMinor).toBe(50);
+		expect(typeKeys(fifty, '3')).toBe(fifty);
+	});
+	it('a chip tapped again after digits is replaced again (#4326)', () => {
+		const three = typeKeys(setEntry(percentEntry, 50), '3');
+		expect(typeKeys(setEntry(three, 25), '4').entryMinor).toBe(4);
+	});
+	it('a digit after a money figure still adds to it (#4326)', () => {
+		expect(typeKeys(setEntry(state, 2000), '5')).toMatchObject({
+			entryMode: 'money',
+			entryMinor: 20005,
+		});
 	});
 	it('the percent limit leaves a money entry and "+ amount" alone', () => {
 		const money = tenderReducer(percentEntry, { type: 'set-entry-mode', mode: 'money' });

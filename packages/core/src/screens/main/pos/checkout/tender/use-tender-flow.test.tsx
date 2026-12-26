@@ -1626,6 +1626,25 @@ describe('useTenderFlow', () => {
 		);
 	});
 
+	it('2, 5 typed after the 50 percent chip takes 25 percent (#4326)', async () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		act(() => result.current.commands.dispatch({ type: 'set-entry-mode', mode: 'percent' }));
+		act(() => result.current.commands.dispatch({ type: 'set-entry', minor: 50 }));
+		for (const key of ['2', '5'] as const)
+			act(() => result.current.commands.dispatch({ type: 'key', key }));
+		expect(result.current.figures.enteredLegMinor).toBe(2324);
+		await act(async () => {
+			await result.current.commands.takeTender();
+		});
+		expect(mockRecordManualPayment).toHaveBeenCalledTimes(1);
+		expect(mockRecordManualPayment).toHaveBeenCalledWith(
+			order,
+			cash,
+			expect.objectContaining({ amount: '23.24' })
+		);
+	});
+
 	it('a method chosen after Percent keeps the percent at 0, and 2, 5 takes 25 percent (#4331)', async () => {
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		act(() => result.current.commands.dispatch({ type: 'back' }));
