@@ -29,6 +29,7 @@ import {
 import { DesktopWindowChrome } from '../components/desktop-window-chrome';
 import { LiveTabGate } from '../components/live-tab-gate';
 import { RootError } from '../components/root-error';
+import { startE2eJsStallLog } from '../lib/e2e-js-stall-log';
 // Configures EAS Observe at import, before any screen mounts (see lib/observe.ts).
 import { useObserveConsent } from '../lib/observe';
 import '../global.css';
@@ -36,6 +37,9 @@ import '../polyfills';
 
 const authSession = WebBrowser.maybeCompleteAuthSession();
 if (authSession.type === 'success') markRedirectHandedToOpener();
+
+// Does nothing outside native E2E bundles.
+startE2eJsStallLog();
 
 /**
  * Determines the appropriate toast theme based on the current Uniwind theme.

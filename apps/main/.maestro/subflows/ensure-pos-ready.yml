@@ -141,6 +141,13 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # #3886: name a sheet that never opened, instead of failing 15 s later on the
+      # Variations scroll. app-console.log carries WCPOS_E2E ui-settings press / open committed.
+      - extendedWaitUntil:
+          visible:
+            id: "products-ui-settings"
+          timeout: 10000
+          label: "products settings sheet opened after the tap (#3886)"
       # On tablets the tree can lag the open sheet (run 47800391307; #3886 R16).
       # If the first find misses, scrollUntilVisible swipes from the centre,
       # hitting the backdrop and closing the sheet. The wait is optional:
@@ -176,6 +183,13 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # #3886: name a sheet that never opened, instead of failing 15 s later on the
+      # Variations scroll. app-console.log carries WCPOS_E2E ui-settings press / open committed.
+      - extendedWaitUntil:
+          visible:
+            id: "products-ui-settings"
+          timeout: 10000
+          label: "products settings sheet opened after the tap (#3886)"
       - scrollUntilVisible:
           element:
             id: "products-variations-style-inline"

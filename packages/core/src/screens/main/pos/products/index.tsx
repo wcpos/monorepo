@@ -593,6 +593,7 @@ function POSProductsContent({
 								side={side}
 								title={t('pos_products.product_settings')}
 								triggerTestID="products-settings-button"
+								contentTestID="products-ui-settings"
 							>
 								<UISettingsForm />
 							</UISettingsDialog>
