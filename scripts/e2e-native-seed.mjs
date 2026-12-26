@@ -8,7 +8,8 @@
  * 04/06 sell, and the variable product flow 07 opens (created when missing,
  * repaired when drifted; store-agnostic policy).
  * On dev-pro it also adds the register each native device sells on when it is
- * missing (#4316); it never renames, changes or deletes one.
+ * missing (#4316) and closes the old sessions on those registers (#4367); it
+ * never renames, changes or deletes a register.
  * Fuller reset (pruning accumulated E2E orders/customers) extends here later.
  *
  * Env: E2E_STORE_URL (default https://dev-pro.wcpos.com)
@@ -207,13 +208,19 @@ const TRANSPORT = await (async () => {
 const api = (route, init = {}) => authedFetch(route, TRANSPORT, init);
 
 // One register per native test device, so the web suite's session cleanup never
-// closes a till under a native flow (#4316). dev-pro only: the other stores list
+// closes a till under a native flow (#4316): it leaves these registers alone, and
+// their old sessions are closed here (#4367). dev-pro only: the other stores list
 // one register, so the app binds it without showing the picker.
 // Keep the names in step with NATIVE_REGISTER_NAMES in
 // apps/main/e2e/suite-register.ts and with subflows/ensure-pos-ready.yml.
 const REGISTER_STORE_ID = 24128;
 const SUITE_REGISTER = 'Register';
 const NATIVE_REGISTERS = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E Android tablet'];
+// Closing here is safe because this run's devices have not started. The age keeps
+// a second native run that starts meanwhile from closing a young session under the
+// first one's devices. Limit: two overlapping runs, with a session crossing 24
+// hours between their seeds.
+const DEVICE_SESSION_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 if (storeHost === 'dev-pro.wcpos.com') {
 	const registersApi = (route, init) => authedFetch(route, TRANSPORT, init, 'wcpos/v2');
@@ -275,6 +282,60 @@ if (storeHost === 'dev-pro.wcpos.com') {
 			native.map((row) => `"${row.name}" (${row.id})`).join(', ') +
 			'.'
 	);
+
+	// Best effort: a session that stays open is a warning, never a failed seed. The
+	// flows open a closed register themselves and can sell on an old open session.
+	// An error's message holds the step and the status, never a URL.
+	async function sessionsApi(step, route, data) {
+		const init = data && { method: 'POST', body: JSON.stringify(data) };
+		const response = await registersApi(`sessions${route}`, init).catch((error) => {
+			throw new Error(`${step}: ${error.message}`);
+		});
+		if (!response.ok) throw new Error(`${step}: HTTP ${response.status}`);
+		return { status: response.status, body: await response.json().catch(() => null) };
+	}
+	// The twin of `closeSession` and `countedFromExpected` in
+	// apps/main/e2e/register-session-cleanup.ts: TypeScript, which plain node cannot import.
+	async function closeSession({ id, status }) {
+		const detail = await sessionsApi('detail', `/${id}`);
+		if (!detail.body?.expected)
+			throw new Error(`detail: HTTP ${detail.status} without expected figures`);
+		const counted = { cash: '0', ...detail.body.expected };
+		for (const [tender, amount] of Object.entries(counted))
+			if (amount.startsWith('-')) counted[tender] = '0';
+		const at = new Date().toISOString();
+		if (status === 'open')
+			await sessionsApi('counting', `/${id}/status`, { status: 'counting', at });
+		await sessionsApi('closed', `/${id}/status`, { status: 'closed', at, counted });
+	}
+	for (const { id: registerId, name } of native) {
+		const sessions = [];
+		for (const status of ['open', 'counting']) {
+			try {
+				const query = `?register_id=${registerId}&status=${status}&per_page=100`;
+				const list = await sessionsApi(`${status} list`, query);
+				if (!Array.isArray(list.body))
+					throw new Error(`${status} list: HTTP ${list.status} without a list`);
+				sessions.push(...list.body);
+			} catch (error) {
+				console.warn(`⚠ Register sessions of "${name}" not listed: ${error.message}`);
+			}
+		}
+		for (const session of sessions) {
+			try {
+				const openedAt = Date.parse(`${session.opened_at_gmt?.replace(' ', 'T')}Z`);
+				const old = session.status === 'open' && Date.now() - openedAt >= DEVICE_SESSION_MIN_AGE_MS;
+				// No flow counts a register, so `counting` is a close that was cut off, at any age.
+				if (!old && session.status !== 'counting') continue;
+				await closeSession(session);
+				console.log(
+					`  closed register session ${session.id} on "${name}" (opened ${session.opened_at_gmt} GMT)`
+				);
+			} catch (error) {
+				console.warn(`⚠ Register session on "${name}" not closed: ${error.message}`);
+			}
+		}
+	}
 }
 
 // Simple product for flows 04/06 (cash sale, cart quantity editing).
