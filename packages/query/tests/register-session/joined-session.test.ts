@@ -24,6 +24,7 @@ import {
 	type ServerMovementRow,
 } from '../../src/register-session/queue';
 import { readSessionSales } from '../../src/register-session/reads';
+import { refreshSessions } from '../../src/register-session/refresh';
 import { remintRegister } from '../../src/register-session/register-document';
 import { fetchSessionRecords } from '../../src/register-session/session-records';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
@@ -755,4 +756,187 @@ it('T18: an unsent sale is waited for before a withheld paid-in is final', async
 	expect(closureIncomplete(closure)?.final).not.toBe(true);
 	expect(closure.till_expected).toEqual({ cash: '101.0900' });
 	expect(closure.movement_ids).toEqual(['in']);
+});
+
+describe('the closure’s figures beside a joined till', () => {
+	const snapshot = (
+		server_expected: Record<string, string>,
+		patch: Partial<RegisterSessionRow> = {}
+	): Partial<RegisterSessionRow> => ({
+		...beforeMovements,
+		server_expected,
+		server_expected_at: '2026-10-28T12:00:00.000Z',
+		server_order_ids: [],
+		server_sales_count: 0,
+		...patch,
+	});
+	const known = { server_ledger_row_ids: ['card-1'], server_order_ids: [1] };
+	const refundKnown = { server_refund_ids: [30] };
+	beforeEach(() => http.get.mockResolvedValue({ data: { joined_sessions: [a] } }));
+
+	it.each<{
+		name: string;
+		sold: [session: string, kind: string];
+		refund: [session: string, amount: string];
+		patch: Partial<RegisterSessionRow>;
+		expected: Record<string, string>;
+	}>([
+		{
+			name: 'R1: a card sale of A refunded in B, snapshot from before the join',
+			sold: ['A', 'card'],
+			refund: ['B', '20'],
+			patch: snapshot({ cash: '100.0000', card: '-20.0000' }, refundKnown),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R2: the same, refunded in part',
+			sold: ['A', 'card'],
+			refund: ['B', '5'],
+			patch: snapshot({ cash: '100.0000', card: '-5.0000' }, refundKnown),
+			expected: { cash: '100.0000', card: '15.0000' },
+		},
+		{
+			name: 'R3: a cash sale of A refunded in B, snapshot from before the join',
+			sold: ['A', 'cash'],
+			refund: ['B', '20'],
+			patch: snapshot({ cash: '80.0000' }, refundKnown),
+			expected: { cash: '100.0000' },
+		},
+		{
+			name: 'R4: as R1, snapshot from after the join',
+			sold: ['A', 'card'],
+			refund: ['B', '20'],
+			patch: snapshot({ cash: '100.0000', card: '0.0000' }, { ...known, ...refundKnown }),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R5: as R1, no snapshot',
+			sold: ['A', 'card'],
+			refund: ['B', '20'],
+			patch: {},
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R6: a card sale of B refunded in A since the snapshot',
+			sold: ['B', 'card'],
+			refund: ['A', '20'],
+			patch: snapshot({ cash: '100.0000', card: '20.0000' }, known),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+	])('$name', async ({ sold: [session, kind], refund: [sessionId, amount], patch, expected }) => {
+		const refunds = [{ id: 30, amount, status: 'succeeded' }];
+		const paid = { ...payment(1, session, kind, '20'), refunded_amount: amount, refunds };
+		await engineDB.collections.orders.insert(sale(1, session, [paid]));
+		await engineDB.collections.refunds.insert({
+			uuid: 'refund-30',
+			remoteId: remoteIdOrNull(30),
+			remoteKey: remoteKeyFor(remoteIdOrNull(30)),
+			sessionId,
+			payload: {
+				id: 30,
+				parent_id: 1,
+				amount,
+				meta_data: [{ key: '_wcpos_session', value: sessionId }],
+			},
+			sync: { revision: '1', partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		});
+		expect((await close(patch)).till_expected).toEqual(expected);
+	});
+
+	it('R7: a later paid-in of A is added to a snapshot that holds its sale', async () => {
+		const payments = [payment(1, 'A', 'cash', '20'), payment(1, 'A', 'card', '5')];
+		await engineDB.collections.orders.insert(sale(1, 'A', payments));
+		answerMovements(answered());
+		const closure = await close(
+			snapshot({ cash: '120.0000' }, { ...known, server_ledger_row_ids: ['cash-1'] })
+		);
+		expect(closure.till_expected).toEqual({ cash: '130.0000', card: '5.0000' });
+	});
+});
+
+describe('a join first learned by the close', () => {
+	const alreadyOpen = 'wcpos_session_already_open';
+	const posts: string[] = [];
+	const drain = () =>
+		drainRegisterSessionQueue({
+			storeDB,
+			userDB,
+			siteUuid: 'site',
+			engine,
+			http,
+			scopeId: 'test-scope',
+		});
+	const stateOf = async () => ({
+		movement: (await storeDB.cash_movements.findOne('in').exec())!.toJSON(),
+		closure: (await storeDB.closures.findOne('B').exec())!.toJSON(),
+	});
+
+	/** A and a paid-in held as plain refusals, then B closed here while the store has it open. */
+	async function closed(patch: { session_id?: string; sync_error?: string } = {}) {
+		await refusedTill();
+		const till = (await storeDB.register_sessions.findOne('A').exec())!;
+		await till.incrementalPatch({ sync_error: alreadyOpen });
+		const { actor, ...movement } = answered();
+		await storeDB.cash_movements.insert({
+			...movement,
+			created_by: actor,
+			sync_status: 'failed',
+			sync_attempts: 1,
+			sync_error: alreadyOpen,
+			...patch,
+		});
+		http.get.mockResolvedValue({ data: { joined_sessions: [a] } });
+		const closure = await close({ server_status: 'open' });
+		expect(closure.movement_ids).toEqual(['in']);
+		expect(closure.till_expected).toEqual({ cash: '110.0000' });
+
+		let status = 'open';
+		const wire = () => ({ ...a, id: 'B', register_id: 'register', status, counted_float: '100' });
+		http.get.mockImplementation(async (url: string) => ({
+			data: url === 'sessions' ? [wire()] : { ...wire(), joined_sessions: [a], movements: [] },
+		}));
+		posts.length = 0;
+		http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+			posts.push(url.endsWith('/status') ? `${url} ${body.status}` : url);
+			if (url === 'movements') return { data: answered() };
+			if (!url.endsWith('/status')) return { data: body };
+			status = body.status as string;
+			return { data: wire() };
+		});
+		return till;
+	}
+
+	it.each(['', ', after a restart'])('sends its cash before the status%s', async (restart) => {
+		await closed();
+		if (restart) joinedSessions.next(new Map());
+		await drain();
+		// Nothing of B may leave on the pass that sends the cash.
+		expect(posts).toEqual(['movements']);
+		expect((await stateOf()).movement.sync_status).toBe('synced');
+		for (let pass = 0; pass < 2; pass++) {
+			await refreshSessions({ registerId: 'register', http, storeDB });
+			await drain();
+		}
+		expect(posts).toEqual([
+			'movements',
+			'sessions/B/status counting',
+			'sessions/B/status closed',
+			'closures',
+		]);
+		const { movement, closure } = await stateOf();
+		expect(movement.sync_status).toBe('synced');
+		expect(closure.sync_status).toBe('synced');
+	});
+
+	it.each([
+		['A', 'movement_refused'],
+		['B', alreadyOpen],
+	])('leaves the cash of %s failed with %s alone', async (session_id, sync_error) => {
+		const till = await closed({ session_id, sync_error });
+		await drain();
+		expect(posts).not.toContain('movements');
+		expect((await stateOf()).movement).toMatchObject({ sync_status: 'failed', sync_error });
+		expect(till.getLatest().sync_error).toBe(alreadyOpen);
+	});
 });

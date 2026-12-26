@@ -10,6 +10,7 @@ import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/reg
 import { getLogger } from '@wcpos/utils/logger';
 
 import { SESSION_SET_ASIDE } from '../../src/register-session/drawer-rules';
+import { joinedSessions } from '../../src/register-session/joined';
 import { type ServerMovementRow, sessionRestored, synced } from '../../src/register-session/queue';
 import { refreshSessions } from '../../src/register-session/refresh';
 
@@ -332,4 +333,24 @@ it('T16: a malformed joined list on one session does not stop the rest of the re
 		server_expected: { cash: '50.0000' },
 	});
 	expect(await db.register_sessions.findOne(expired.id).exec()).toBeNull();
+});
+
+it('announces a joined list only when it changes, no entry being an empty one', async () => {
+	joinedSessions.next(new Map());
+	const seen = jest.fn();
+	subscriptions.add(joinedSessions.subscribe(seen));
+	seen.mockClear();
+	await refresh([open]);
+	expect(seen).not.toHaveBeenCalled();
+
+	const joined = [{ id: 'A', opened_at_gmt: open.opened_at_gmt }];
+	const answer = { ...detail, joined_sessions: joined };
+	await refresh([open], answer);
+	await refresh([open], answer);
+	expect(seen).toHaveBeenCalledTimes(1);
+	expect(joinedSessions.value.get(open.id)).toEqual(joined);
+
+	await refresh([open]);
+	expect(seen).toHaveBeenCalledTimes(2);
+	expect(joinedSessions.value.get(open.id)).toEqual([]);
 });

@@ -1333,6 +1333,14 @@ describe('a till joined to the session', () => {
 		expect(snapshot.unsyncedCount).toBe(2);
 	});
 
+	it('T10: a refused and an unsent paid-in of it both stay in the figure', async () => {
+		joinA();
+		await insert();
+		await paidIn({ sync_status: 'failed', sync_error: 'movement_refused' });
+		await paidIn({ id: 'unsent', amount: '5', sync_status: 'pending' });
+		expect((await drawer()).expected).toEqual({ cash: '115.0000' });
+	});
+
 	it('T11: without a join the other till’s records stay out and movements are the documents', async () => {
 		await insert();
 		await joinedSale();
@@ -1345,5 +1353,143 @@ describe('a till joined to the session', () => {
 		expect(ids(snapshot)).toEqual(['m1']);
 		expect(snapshot.movements[0]).toBe(own.getLatest());
 		expect('toJSON' in snapshot.movements[0]).toBe(true);
+	});
+
+	const known = { server_ledger_row_ids: ['leg-1'], server_order_ids: [1] };
+	const refundKnown = { server_refund_ids: [30], server_terms: { float: '100.0000' } };
+
+	it.each<{
+		name: string;
+		sold: [session: string, kind: string];
+		refund: [session: string, amount: string];
+		snapshot: Partial<RegisterSessionRow>;
+		expected: Record<string, string>;
+	}>([
+		{
+			name: 'R1: a card sale of A refunded here, snapshot from before the join',
+			sold: ['A', 'card'],
+			refund: ['s1', '20'],
+			snapshot: snapshotOf('100.0000', {
+				...refundKnown,
+				server_expected: { cash: '100.0000', card: '-20.0000' },
+			}),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R2: the same, refunded in part',
+			sold: ['A', 'card'],
+			refund: ['s1', '5'],
+			snapshot: snapshotOf('100.0000', {
+				...refundKnown,
+				server_expected: { cash: '100.0000', card: '-5.0000' },
+			}),
+			expected: { cash: '100.0000', card: '15.0000' },
+		},
+		{
+			name: 'R3: a cash sale of A refunded here, snapshot from before the join',
+			sold: ['A', 'cash'],
+			refund: ['s1', '20'],
+			snapshot: snapshotOf('80.0000', {
+				server_refund_ids: [30],
+				server_terms: { float: '100.0000', cash_refunds: { amount: '20.0000', count: 1 } },
+			}),
+			expected: { cash: '100.0000' },
+		},
+		{
+			name: 'R4: as R1, snapshot from after the join',
+			sold: ['A', 'card'],
+			refund: ['s1', '20'],
+			snapshot: snapshotOf('100.0000', {
+				...known,
+				...refundKnown,
+				server_expected: { cash: '100.0000', card: '0.0000' },
+			}),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R5: as R1, no snapshot',
+			sold: ['A', 'card'],
+			refund: ['s1', '20'],
+			snapshot: {},
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+		{
+			name: 'R6: a card sale of this session refunded in A since the snapshot',
+			sold: ['s1', 'card'],
+			refund: ['A', '20'],
+			snapshot: snapshotOf('100.0000', {
+				...known,
+				server_expected: { cash: '100.0000', card: '20.0000' },
+				server_terms: { float: '100.0000' },
+			}),
+			expected: { cash: '100.0000', card: '0.0000' },
+		},
+	])('$name', async ({ sold: [session, kind], refund: [refunder, amount], ...figures }) => {
+		joinA();
+		const refunds = [{ id: 30, amount, status: 'succeeded' }];
+		const paid = { kind, method_id: kind, amount: '20', refunded_amount: amount, refunds };
+		await joinedSale([leg(session, paid)]);
+		await engineDB.collections.refunds.insert({
+			uuid: 'refund-30',
+			remoteId: remoteIdOrNull(30),
+			remoteKey: remoteKeyFor(remoteIdOrNull(30)),
+			sessionId: refunder,
+			payload: {
+				id: 30,
+				parent_id: 1,
+				amount,
+				meta_data: [{ key: '_wcpos_session', value: refunder }],
+			},
+			sync: { revision: '1', partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		});
+		await insert(figures.snapshot);
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual(figures.expected);
+		expect(partsOf(snapshot)).toBe(figures.expected.cash);
+	});
+
+	it('R7: adds its later paid-in to a snapshot that holds its sale', async () => {
+		joinA();
+		await joinedSale([
+			leg('A', { amount: '20' }),
+			leg('A', { id: 'leg-2', kind: 'card', method_id: 'card', amount: '5' }),
+		]);
+		await paidIn();
+		await insert(
+			snapshotOf('120.0000', {
+				...known,
+				server_terms: { float: '100.0000', cash_sales: { amount: '20.0000', count: 1 } },
+			})
+		);
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '130.0000', card: '5.0000' });
+		expect(partsOf(snapshot)).toBe('130.0000');
+	});
+
+	it('R8: counts this session’s own unsent sale beside a snapshot without order ids', async () => {
+		joinA();
+		const at = '2026-10-28T13:06:00';
+		const order = engineOrder({
+			uuid: 'order-2',
+			id: 2,
+			status: 'completed',
+			date_modified_gmt: at,
+			meta_data: [
+				{ key: '_wcpos_session', value: 's1' },
+				{ key: '_wcpos_payments', value: { schema: 1, payments: [leg('s1')] } },
+				{ key: '_wcpos_completions', value: [{ id: 'c1', n: 1, session: 's1' }] },
+			],
+		});
+		await engineDB.collections.orders.insert({
+			...order,
+			remoteId: null,
+			// Made before the snapshot, so only the missing id says the store has not counted it.
+			payload: { ...(order.payload as object), id: undefined, date_created_gmt: at },
+		});
+		await insert(snapshotOf('100.0000', { server_order_ids: null }));
+		const snapshot = await drawer();
+		expect(snapshot.salesCount).toBe(1);
+		expect(snapshot.expected).toEqual({ cash: '101.0900' });
 	});
 });

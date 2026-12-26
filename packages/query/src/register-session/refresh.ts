@@ -4,15 +4,14 @@ import type { RegisterSessionRow } from '@wcpos/database';
 
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { recordRegisterFact } from './audit';
-import { SESSION_JOINED } from './drawer-rules';
 import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import {
 	adoptMovementRow,
 	adoptSessionRow,
+	repairJoined,
 	type ServerMovementRow,
 	type SessionHttp,
 } from './queue';
-import { retryMovement } from './session-store';
 
 export const sessionRefreshRequests = new Subject<{
 	storeDB: RegisterStoreDatabase;
@@ -20,23 +19,6 @@ export const sessionRefreshRequests = new Subject<{
 }>();
 
 const pruneCutoff = () => new Date(Date.now() - 7 * 86400_000).toISOString();
-
-const ALREADY_OPEN = 'wcpos_session_already_open';
-/** Sessions this till holds as plainly refused, now known to be joined: their cash can be sent. */
-async function repairJoined(storeDB: RegisterStoreDatabase, joined: readonly JoinedSession[]) {
-	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
-	const held = await sessions.findByIds(joined.map(({ id }) => id)).exec();
-	for (const session of held.values()) {
-		const { id, status, sync_status, sync_error } = session;
-		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
-		const refused = await movements
-			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
-			.exec();
-		for (const movement of refused) await retryMovement(storeDB, movement.id);
-		// Marked last, so the next refresh finishes a repair that was interrupted.
-		await session.incrementalPatch({ sync_error: SESSION_JOINED });
-	}
-}
 
 export async function refreshSessions({
 	registerId,
@@ -113,7 +95,10 @@ export async function refreshSessions({
 		}
 		if (joined) {
 			setJoinedSessions(row.id, joined);
-			await repairJoined(storeDB, joined);
+			await repairJoined(
+				storeDB,
+				joined.map(({ id }) => id)
+			);
 		}
 		// Capture the server snapshot boundary before any local persistence awaits.
 		const boundary = detail.as_of_gmt
