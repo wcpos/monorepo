@@ -939,4 +939,98 @@ describe('a join first learned by the close', () => {
 		expect((await stateOf()).movement).toMatchObject({ sync_status: 'failed', sync_error });
 		expect(till.getLatest().sync_error).toBe(alreadyOpen);
 	});
+
+	describe('when the close itself got no answer', () => {
+		const statuses = ['sessions/B/status counting', 'sessions/B/status closed'];
+
+		/** A's refused paid-in, B closed offline, then the store back and B's status sent. */
+		async function closedOffline(sync_error = alreadyOpen) {
+			await refusedTill();
+			const till = (await storeDB.register_sessions.findOne('A').exec())!;
+			await till.incrementalPatch({ sync_error: alreadyOpen });
+			const { actor, ...movement } = answered();
+			await storeDB.cash_movements.insert({
+				...movement,
+				created_by: actor,
+				sync_status: 'failed',
+				sync_attempts: 1,
+				sync_error,
+			});
+			http.get.mockRejectedValue(new Error('offline'));
+			const held = await close({ server_status: 'open' }, 'no_answer');
+			expect(held.movement_ids).toEqual([]);
+
+			let status = 'open';
+			const wire = () => ({ ...a, id: 'B', register_id: 'register', status, counted_float: '100' });
+			http.get.mockImplementation(async (url: string) => ({
+				data: url === 'sessions' ? [wire()] : { ...wire(), joined_sessions: [a], movements: [] },
+			}));
+			posts.length = 0;
+			http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+				posts.push(url.endsWith('/status') ? `${url} ${body.status}` : url);
+				if (url === 'movements') return { data: answered() };
+				if (!url.endsWith('/status')) return { data: body };
+				status = body.status as string;
+				return { data: wire() };
+			});
+			await drain();
+			expect(posts).toEqual(statuses);
+			return till;
+		}
+		const refresh = () => refreshSessions({ registerId: 'register', http, storeDB });
+		/** The bridge finishes a held close after the refresh; only now is A's cash named. */
+		async function finishClose() {
+			await refresh();
+			expect((await closeB()).movement_ids).toEqual(['in']);
+		}
+		async function settle() {
+			for (let pass = 0; pass < 2; pass++) {
+				await drain();
+				await refresh();
+			}
+		}
+
+		it.each(['', ', after a restart'])('sends its cash after the status%s', async (restart) => {
+			await closedOffline();
+			await finishClose();
+			if (restart) joinedSessions.next(new Map());
+			await settle();
+			expect(posts).toEqual([...statuses, 'movements', 'closures']);
+			const { movement, closure } = await stateOf();
+			expect(movement.sync_status).toBe('synced');
+			expect(closure.sync_status).toBe('synced');
+			expect(closure.till_expected).toEqual({ cash: '110.0000' });
+		});
+
+		it('leaves its cash failed with movement_refused alone', async () => {
+			const till = await closedOffline('movement_refused');
+			await finishClose();
+			await settle();
+			expect(posts).toEqual(statuses);
+			expect((await stateOf()).movement).toMatchObject({
+				sync_status: 'failed',
+				sync_error: 'movement_refused',
+			});
+			expect(till.getLatest().sync_error).toBe(alreadyOpen);
+		});
+
+		it.each(['pending', 'failed'] as const)(
+			'leaves its cash alone while no pending closure names it: %s',
+			async (sync_status) => {
+				const till = await closedOffline();
+				// Held, the closure is pending without A's cash. Finished, it names it but has failed.
+				if (sync_status === 'failed') {
+					await finishClose();
+					const closure = (await storeDB.closures.findOne('B').exec())!;
+					await closure.incrementalPatch({ sync_status });
+				}
+				await drain();
+				expect(posts).toEqual(statuses);
+				const { movement, closure } = await stateOf();
+				expect(closure.sync_status).toBe(sync_status);
+				expect(movement).toMatchObject({ sync_status: 'failed', sync_error: alreadyOpen });
+				expect(till.getLatest().sync_error).toBe(alreadyOpen);
+			}
+		);
+	});
 });

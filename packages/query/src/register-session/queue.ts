@@ -494,6 +494,17 @@ async function drain(deps: Deps) {
 			await acknowledge(row, response.data as RegisterSessionRow);
 		});
 	}
+	const refused = await movements
+		.find({ selector: { sync_status: 'failed', sync_error: ALREADY_OPEN } })
+		.exec();
+	if (refused.length) {
+		// A closure names another session's cash only when the store joined that session, so the
+		// closure is the proof: `joinedSessions` is memory only and gone after a restart.
+		const unsent = await closures.find({ selector: { sync_status: 'pending' } }).exec();
+		const named = new Set(unsent.flatMap(({ movement_ids }) => movement_ids));
+		const proven = refused.filter(({ id }) => named.has(id));
+		await repairJoined(storeDB, [...new Set(proven.map(({ session_id }) => session_id))]);
+	}
 	for (const snapshot of rows) {
 		const row = snapshot.getLatest();
 		if (!due(row) || !row.server_status || !row.pending_status) continue;
@@ -503,18 +514,6 @@ async function drain(deps: Deps) {
 		if (row.pending_status === 'closed') {
 			const closure = await closures.findOne(row.id).exec();
 			if (!closure) continue;
-			// The close may be the first to learn of a join. Naming another session's cash proves it.
-			const refused = await movements
-				.find({
-					selector: {
-						id: { $in: closure.movement_ids },
-						session_id: { $ne: row.id },
-						sync_status: 'failed',
-						sync_error: ALREADY_OPEN,
-					},
-				})
-				.exec();
-			await repairJoined(storeDB, [...new Set(refused.map(({ session_id }) => session_id))]);
 			// A joined till's cash arriving after the close would be a late correction, not part of it.
 			const named = await movements
 				.find({ selector: { id: { $in: closure.movement_ids }, sync_status: 'pending' } })
