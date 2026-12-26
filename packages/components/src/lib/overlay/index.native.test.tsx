@@ -4,7 +4,7 @@ import { Pressable, type PressableProps, StyleSheet, View, type ViewProps } from
 import { render, screen } from '@testing-library/react';
 
 import { EdgeSurface } from '../../edge-surface';
-import { EASE, EASE_EXIT } from '../motion';
+import { EASE, EASE_EXIT, POPOVER_FADE } from '../motion';
 import {
 	OVERLAY_MOTION,
 	OVERLAY_PANEL,
@@ -28,6 +28,8 @@ jest.mock('react-native', () => {
 			select: (o: { ios?: unknown; native?: unknown; default?: unknown }) =>
 				o.ios ?? o.native ?? o.default,
 		},
+		// jsdom measures the window as 0×0, where a slide would start at its resting place.
+		useWindowDimensions: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
 		// RN-web omits native-only props from the DOM; record them at its boundary.
 		View: (props: ViewProps) => {
 			mockViews.push(props);
@@ -53,7 +55,11 @@ jest.mock('../../keyboard-controller', () => ({
 }));
 jest.mock('expo-router', () => ({ router: { back: jest.fn() } }));
 jest.mock('react-native-reanimated', () => {
-	const started: { toValue: unknown; callback?: (finished: boolean) => void }[] = [];
+	const started: {
+		toValue: unknown;
+		config: unknown;
+		callback?: (finished: boolean) => void;
+	}[] = [];
 	const pending: ((finished: boolean) => void)[] = [];
 	return {
 		__esModule: true,
@@ -89,11 +95,11 @@ jest.mock('react-native-reanimated', () => {
 		__started: started,
 		__pending: pending,
 		cancelAnimation: () => pending.splice(0).forEach((callback) => callback(false)),
-		useAnimatedStyle: () => ({}),
-		useSharedValue: (value: unknown) => ({ value }),
+		useAnimatedStyle: (style: () => unknown) => style(),
+		useSharedValue: (value: unknown) => jest.requireActual('react').useRef({ value }).current,
 		withSequence: (...animations: unknown[]) => animations,
-		withTiming: (toValue: unknown, _config: unknown, callback?: (finished: boolean) => void) => {
-			started.push({ toValue, callback });
+		withTiming: (toValue: unknown, config: unknown, callback?: (finished: boolean) => void) => {
+			started.push({ toValue, config, callback });
 			if (callback) pending.push(callback);
 			return toValue;
 		},
@@ -103,7 +109,12 @@ jest.mock('react-native-worklets', () => ({
 	scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
 }));
 
+const { __started: startedTimings } = jest.requireMock<{
+	__started: { toValue: unknown; config: unknown }[];
+}>('react-native-reanimated');
+
 beforeEach(() => {
+	startedTimings.length = 0;
 	mockViews.length = 0;
 	mockScrimProps.length = 0;
 	mockAnimatedViews.length = 0;
@@ -366,13 +377,57 @@ it('keeps anchored native content full-bleed and reachable without keyboard or i
 		accessibilityElementsHidden: true,
 	});
 	expect(mockScrimProps.at(-1)?.className).toBeUndefined();
-	expect(mockAnimatedViews.at(-1)).toMatchObject({
-		style: StyleSheet.absoluteFill,
-		pointerEvents: 'box-none',
-		entering: OVERLAY_MOTION.anchored.entering,
-		exiting: OVERLAY_MOTION.anchored.exiting,
-	});
+	const layer = mockAnimatedViews.at(-1)!;
+	expect(StyleSheet.flatten(layer.style)).toMatchObject(StyleSheet.absoluteFill);
+	expect(layer.pointerEvents).toBe('box-none');
+	// The entrance is an animated style, not `entering` (#3707).
+	expect(layer.entering).toBeUndefined();
+	expect(layer.exiting).toBe(OVERLAY_MOTION.anchored.exiting);
 	expect(screen.getByTestId('probe')).toHaveAttribute('data-defer', 'false');
+});
+
+/** The panel's style on its first render, and once its entrance has run. */
+function enterStyles(presentation: OverlayPresentation) {
+	const shell = () => (
+		<OverlayShell presentation={presentation} open Scrim={Pressable}>
+			<View />
+		</OverlayShell>
+	);
+	const { rerender } = render(shell());
+	const first = StyleSheet.flatten(mockAnimatedViews[0].style)!;
+	rerender(shell());
+	return { first, last: StyleSheet.flatten(mockAnimatedViews.at(-1)!.style)! };
+}
+
+it('fades anchored native content in with an animated style that rests at full opacity', () => {
+	const { first, last } = enterStyles('anchored');
+	expect(first.opacity).toBe(0);
+	expect(last.opacity).toBe(1);
+	expect(last.transform).toBeUndefined();
+	expect(startedTimings).toContainEqual(
+		expect.objectContaining({
+			toValue: 1,
+			config: { duration: POPOVER_FADE, easing: EASE, reduceMotion: 'system' },
+		})
+	);
+});
+
+it.each([
+	['center', undefined, 0],
+	['left', 'translateX', -1024],
+	['right', 'translateX', 1024],
+	['page', 'translateX', 1024],
+	['bottom', 'translateY', 768],
+] as const)('brings the native %s panel to rest', (presentation, axis, from) => {
+	const { first, last } = enterStyles(presentation);
+	if (!axis) {
+		expect(first.opacity).toBe(from);
+		expect(last.opacity).toBe(1);
+		return;
+	}
+	expect(first.transform).toEqual([{ [axis]: from }]);
+	// `closeTo`: the left panel rests at -0.
+	expect(last.transform).toEqual([{ [axis]: expect.closeTo(0) }]);
 });
 
 it('closes a sheet on the hardware back and the accessibility escape when it owns its dismiss', () => {

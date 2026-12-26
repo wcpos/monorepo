@@ -16,12 +16,8 @@ import {
 } from 'react-native';
 
 import Animated, {
-	FadeIn,
 	FadeOut,
 	ReduceMotion,
-	SlideInDown,
-	SlideInLeft,
-	SlideInRight,
 	SlideOutDown,
 	SlideOutLeft,
 	SlideOutRight,
@@ -255,48 +251,41 @@ export const OVERLAY_MOTION: Record<
 	{
 		enter: string;
 		exit: string;
-		entering: NonNullable<React.ComponentProps<typeof Animated.View>['entering']>;
 		exiting: NonNullable<React.ComponentProps<typeof Animated.View>['exiting']>;
 	}
 > = {
 	anchored: {
 		enter: 'web:animate-pop-in',
 		exit: 'web:animate-pop-out',
-		entering: FadeIn.duration(POPOVER_FADE).easing(EASE),
 		exiting: FadeOut.duration(POPOVER_FADE).easing(EASE),
 	},
 	center: {
 		enter: 'web:animate-dialog-in',
 		exit: 'web:animate-dialog-out',
-		entering: FadeIn.duration(OVERLAY_FADE).easing(EASE),
 		exiting: FadeOut.duration(OVERLAY_FADE).easing(EASE),
 	},
 	left: {
 		enter: 'web:animate-panel-in-left',
 		exit: 'web:animate-panel-out-left',
-		entering: SlideInLeft.duration(PANEL_SLIDE).easing(EASE),
 		exiting: SlideOutLeft.duration(PANEL_SLIDE_OUT).easing(EASE_EXIT),
 	},
 	right: {
 		enter: 'web:animate-panel-in-right',
 		exit: 'web:animate-panel-out-right',
-		entering: SlideInRight.duration(PANEL_SLIDE).easing(EASE),
 		exiting: SlideOutRight.duration(PANEL_SLIDE_OUT).easing(EASE_EXIT),
 	},
 	bottom: {
 		enter: 'web:animate-sheet-in',
 		exit: 'web:animate-sheet-out',
-		entering: SlideInDown.duration(SHEET_RISE).easing(EASE),
 		exiting: SlideOutDown.duration(PANEL_SLIDE_OUT).easing(EASE_EXIT),
 	},
 	page: {
 		enter: 'web:animate-panel-in-right',
 		exit: 'web:animate-panel-out-right',
-		entering: SlideInRight.duration(PANEL_SLIDE).easing(EASE),
 		exiting: SlideOutRight.duration(PANEL_SLIDE_OUT).easing(EASE_EXIT),
 	},
 };
-/** Native, non-anchored panels: the `entering` durations above, played by an animated style (#3678). */
+/** Native: how long each presentation takes to enter, played by an animated style (#3678, #3707). */
 const PANEL_ENTER_DURATION: Record<OverlayPresentation, number> = {
 	anchored: POPOVER_FADE,
 	center: OVERLAY_FADE,
@@ -305,6 +294,45 @@ const PANEL_ENTER_DURATION: Record<OverlayPresentation, number> = {
 	page: PANEL_SLIDE,
 	bottom: SHEET_RISE,
 };
+/** Native: 0 at mount, then to 1 over `duration`; the caller's animated style turns it into the entrance. */
+function useEnterProgress(duration: number) {
+	const enter = useSharedValue(0);
+	// An effect because the entrance starts when the view mounts, with no event to start it from.
+	React.useEffect(() => {
+		if (isWeb) return;
+		enter.value = withTiming(1, {
+			duration,
+			easing: EASE,
+			reduceMotion: ReduceMotion.System,
+		});
+	}, [enter, duration]);
+	return enter;
+}
+/**
+ * Native: the full-bleed layer an anchored panel or a tooltip fades in and out on. No `entering`,
+ * for the reason at the shell's panel below (#3678, #3707). Mount it inside the portal, whose
+ * children mount on open: anywhere higher, the fade plays once, unseen, when the screen loads.
+ */
+export function AnchoredLayer({
+	onAccessibilityEscape,
+	children,
+}: {
+	onAccessibilityEscape?: () => void;
+	children: React.ReactNode;
+}) {
+	const enter = useEnterProgress(PANEL_ENTER_DURATION.anchored);
+	const enterStyle = useAnimatedStyle(() => ({ opacity: enter.value }));
+	return (
+		<Animated.View
+			style={[StyleSheet.absoluteFill, enterStyle]}
+			pointerEvents="box-none"
+			onAccessibilityEscape={onAccessibilityEscape}
+			exiting={OVERLAY_MOTION.anchored.exiting}
+		>
+			{children}
+		</Animated.View>
+	);
+}
 /**
  * The phone sheet's panel for an overlay that mounts no primitive `Content` (the popover
  * family under the phone width): the drawn sheet skin, the rise from `open`, the caller's
@@ -416,17 +444,9 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 	const stripTop = inline ? owedStrip : stripHeight;
 	const keyboardVisible = useKeyboardVisible();
 	const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-	const enter = useSharedValue(0);
 	// Fixed at mount, so the entrance plays once, as `entering` did.
 	const [enterDuration] = React.useState(() => PANEL_ENTER_DURATION[presentation]);
-	React.useEffect(() => {
-		if (isWeb) return;
-		enter.value = withTiming(1, {
-			duration: enterDuration,
-			easing: EASE,
-			reduceMotion: ReduceMotion.System,
-		});
-	}, [enter, enterDuration]);
+	const enter = useEnterProgress(enterDuration);
 	const enterStyle = useAnimatedStyle(() => {
 		const rest = 1 - enter.value;
 		if (presentation === 'center') return { opacity: enter.value };
@@ -610,15 +630,7 @@ export function OverlayShell(props: OverlayShellProps): React.JSX.Element {
 							accessibilityElementsHidden
 							testID={testID ? `${testID}-scrim` : 'overlay-scrim'}
 						/>
-						<Animated.View
-							style={StyleSheet.absoluteFill}
-							pointerEvents="box-none"
-							onAccessibilityEscape={onDismiss}
-							entering={OVERLAY_MOTION.anchored.entering}
-							exiting={OVERLAY_MOTION.anchored.exiting}
-						>
-							{children}
-						</Animated.View>
+						<AnchoredLayer onAccessibilityEscape={onDismiss}>{children}</AnchoredLayer>
 					</View>
 				)}
 			</OverlayContext.Provider>
