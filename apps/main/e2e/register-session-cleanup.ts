@@ -38,19 +38,11 @@ import type { StoreRequestAuth } from './order-cleanup';
  * run shares, and only PR runs queue for the shared store, so a close can land under another run
  * still selling on it. Two hours bounds that to once per two hours and a session to roughly 250
  * E2E sales (~130 an hour on 11-09), well under the ~700 that broke the 128 MB limit.
- * This floor holds on the suite's own register, and on one whose name cannot be read. The native
- * devices' registers have the longer floor below. A session an E2E cashier opened on any other
- * (ui-climb's "Climb Register", 2026-11-12) is closed whatever its age, since no run sells there.
+ * This floor holds on the suite's own register. A session an E2E cashier opened on any other
+ * (ui-climb's "Climb Register", 2026-11-12) is closed whatever its age, since no run sells there,
+ * except on a native device's register, which this cleanup never closes.
  */
 const SESSION_MIN_AGE_MS = 2 * 60 * 60 * 1000;
-
-/**
- * The floor on a native device's register (`NATIVE_REGISTER_NAMES`). Longer, because a web run must
- * not close a till under a native flow (run 51273834128, 2026-12-23, flow 06), and the native flows
- * open their own till again at the start of each flow. About 50 runs a day with a few sales each
- * keep a 24-hour session under the ~250 sales the two-hour floor was chosen for.
- */
-const NATIVE_SESSION_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Per request: the setup job has a 20-minute budget, and a stalled store must not eat it. */
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -142,17 +134,13 @@ async function registerName(transport: SessionTransport, id: string): Promise<st
 	return status < 300 && typeof name === 'string' ? name : null;
 }
 
-/** How old a session on this register must be before it is closed; null closes it at any age. */
-function minAgeToClose(id: string, name: string | null): number | null {
-	if (name === null || isSuiteRegister({ id, name })) return SESSION_MIN_AGE_MS;
-	return isNativeRegister(name) ? NATIVE_SESSION_MIN_AGE_MS : null;
-}
-
 /**
  * Close every open or counting session that one of `usernames` opened, on any register: over
- * `SESSION_MIN_AGE_MS` ago on the suite's own, over `NATIVE_SESSION_MIN_AGE_MS` ago on a native
- * device's, at any age on every other. A register whose name cannot be read counts as the suite's,
- * so every session of theirs costs one register read. Sessions other people opened are
+ * `SESSION_MIN_AGE_MS` ago on the suite's own, at any age on every other. Never on a native
+ * device's (`NATIVE_REGISTER_NAMES`): the device may be selling there (run 51954031952, flow 04),
+ * so `scripts/e2e-native-seed.mjs` closes those before its own run's devices start. A register
+ * whose name cannot be read could be a device's, so it is left too, for the next run; every
+ * session of theirs costs one register read to know. Sessions other people opened are
  * never touched: the store may be shared with humans. One of those past `SESSION_MIN_AGE_MS` is
  * warned about and listed in `leftOpen`, since E2E sales land on it if it is on the suite's till.
  */
@@ -202,8 +190,16 @@ export async function closeOpenRegisterSessions(
 		}
 		try {
 			const name = await registerName(transport, row.register_id);
-			const minAge = minAgeToClose(row.register_id, name);
-			if (minAge !== null && !(now - openedAt >= minAge)) continue;
+			if (name !== null && isNativeRegister(name)) continue;
+			// The docs register is known by its id, so it needs no name.
+			const isSuite = isSuiteRegister({ id: row.register_id, name: name ?? '' });
+			if (name === null && !isSuite) {
+				console.warn(
+					`${LOG} session ${row.id} (register ${row.register_id}) left open: its register's name could not be read`
+				);
+				continue;
+			}
+			if (isSuite && !(now - openedAt >= SESSION_MIN_AGE_MS)) continue;
 			await closeSession(transport, row, at);
 			result.closed.push(row.id);
 			console.log(
