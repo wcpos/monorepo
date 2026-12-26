@@ -264,6 +264,41 @@ env:
       visible: 'Continue'
     commands:
       - tapOn: 'Continue'
+# The iOS web sign-in sheet can stall on a blank page after `Continue` (#4357).
+# With no login form after 30 s, close the sheet and open it ONCE more, logged.
+# `Cancel` is the system sheet's own button, which the app cannot label, so it
+# is selected by text. The required 60 s wait below still fails the flow when
+# the second sheet stays blank too.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: 'Username or Email Address|Nombre de usuario o correo electrónico'
+          timeout: 30000
+          optional: true
+      - runFlow:
+          when:
+            notVisible: 'Username or Email Address|Nombre de usuario o correo electrónico'
+          commands:
+            - evalScript: "${console.log('WCPOS_E2E sign-in sheet showed no login form within 30 s, closing it and opening it once more')}"
+            - tapOn:
+                text: 'Cancel'
+                optional: true
+            - waitForAnimationToEnd:
+                timeout: 5000
+            - tapOn:
+                id: 'add-user-button'
+                optional: true
+            - extendedWaitUntil:
+                visible: 'Continue|Username or Email Address|Nombre de usuario o correo electrónico'
+                timeout: 20000
+                optional: true
+            - runFlow:
+                when:
+                  visible: 'Continue'
+                commands:
+                  - tapOn: 'Continue'
 # Fresh CI emulators open the Custom Tab into Chrome's FIRST-RUN experience
 # ("Welcome to Chrome") — the login page sits behind it, which is where every
 # Android nightly died (verified from run 33066217397's failure screenshot).

@@ -53,3 +53,36 @@ test('the logged add-user re-tap is optional but the following sign-in wait is r
 	assert.equal(wait?.timeout, 60000);
 	assert.notEqual(wait.optional, true);
 });
+
+test('a blank iOS sign-in sheet is closed and opened once more, logged, before the required login-form wait', () => {
+	const logLine = /sign-in sheet showed no login form within 30 s/;
+	const loginForm = 'Username or Email Address|Nombre de usuario o correo electrónico';
+	const index = commands.findIndex((step) => logLine.test(JSON.stringify(step)));
+	assert.ok(index > 0);
+	assert.equal(commands[index - 1].runFlow?.when?.visible, 'Continue');
+
+	const { when, commands: inner } = commands[index].runFlow;
+	assert.deepEqual(when, { platform: 'iOS' });
+	assert.equal(inner.length, 2);
+	assert.deepEqual(inner[0], {
+		extendedWaitUntil: { visible: loginForm, timeout: 30000, optional: true },
+	});
+	const reopen = inner[1].runFlow;
+	assert.deepEqual(reopen.when, { notVisible: loginForm });
+	assert.match(reopen.commands[0].evalScript, logLine);
+	assert.deepEqual(reopen.commands.slice(1), [
+		{ tapOn: { text: 'Cancel', optional: true } },
+		{ waitForAnimationToEnd: { timeout: 5000 } },
+		{ tapOn: { id: 'add-user-button', optional: true } },
+		{ extendedWaitUntil: { visible: `Continue|${loginForm}`, timeout: 20000, optional: true } },
+		{ runFlow: { when: { visible: 'Continue' }, commands: [{ tapOn: 'Continue' }] } },
+	]);
+
+	// One reopen, never two.
+	assert.equal(JSON.stringify(commands).split(logLine).length - 1, 1);
+
+	const wait = commands[index + 1].extendedWaitUntil;
+	assert.equal(wait?.timeout, 60000);
+	assert.ok(wait.visible.includes('Use without an account'));
+	assert.notEqual(wait.optional, true);
+});
