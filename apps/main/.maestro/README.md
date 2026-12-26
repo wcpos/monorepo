@@ -266,6 +266,12 @@ On Android, grep `logcat.txt` for
 `EXPO_PUBLIC_WCPOS_E2E=1`, and it is the only detailed Android evidence there
 is under `--no-dev --minify`.
 
+For a still screen, grep the same log for `WCPOS_E2E js-`: `js-long-task` is JS
+work that held the thread for 200 ms or more, `js-timer-late` a 2 s timer that
+fired at least 250 ms late. Late with a long task over the same time means the
+thread was busy; late without one means it was not woken. Read this only when
+the start line says `js-stall watching {"longTasks":true}` (#4342).
+
 Known classes, by what the screenshot shows:
 
 | Screenshot / verdict                                                                                                                     | Class                                                                                                               | Handled by                                                                                                                    | Do not                                                           |
