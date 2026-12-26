@@ -4,6 +4,7 @@ import type { RegisterSessionRow } from '@wcpos/database';
 
 import { registerCollections, type RegisterStoreDatabase } from './store-database';
 import { recordRegisterFact } from './audit';
+import { SESSION_JOINED } from './drawer-rules';
 import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import {
 	adoptMovementRow,
@@ -11,6 +12,7 @@ import {
 	type ServerMovementRow,
 	type SessionHttp,
 } from './queue';
+import { retryMovement } from './session-store';
 
 export const sessionRefreshRequests = new Subject<{
 	storeDB: RegisterStoreDatabase;
@@ -18,6 +20,23 @@ export const sessionRefreshRequests = new Subject<{
 }>();
 
 const pruneCutoff = () => new Date(Date.now() - 7 * 86400_000).toISOString();
+
+const ALREADY_OPEN = 'wcpos_session_already_open';
+/** Sessions this till holds as plainly refused, now known to be joined: their cash can be sent. */
+async function repairJoined(storeDB: RegisterStoreDatabase, joined: readonly JoinedSession[]) {
+	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
+	const held = await sessions.findByIds(joined.map(({ id }) => id)).exec();
+	for (const session of held.values()) {
+		const { id, status, sync_status, sync_error } = session;
+		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
+		const refused = await movements
+			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
+			.exec();
+		for (const movement of refused) await retryMovement(storeDB, movement.id);
+		// Marked last, so the next refresh finishes a repair that was interrupted.
+		await session.incrementalPatch({ sync_error: SESSION_JOINED });
+	}
+}
 
 export async function refreshSessions({
 	registerId,
@@ -62,6 +81,7 @@ export async function refreshSessions({
 		for (const movement of relatedMovements) held.add(movement.session_id);
 		for (const row of candidates) if (!held.has(row.id)) skip.add(row);
 	}
+	let malformed: unknown;
 	for (const row of rows) {
 		if (skip.has(row)) continue;
 		await adoptSessionRow(sessions, row);
@@ -84,7 +104,17 @@ export async function refreshSessions({
 			terms?: RegisterSessionRow['server_terms'];
 			sales_count?: number;
 		};
-		setJoinedSessions(row.id, answeredRows(detail.joined_sessions, 'joined_sessions'));
+		let joined: JoinedSession[] | undefined;
+		try {
+			joined = answeredRows(detail.joined_sessions, 'joined_sessions');
+		} catch (error) {
+			// The last good list stands, and the rest of the refresh does not depend on this one.
+			malformed ??= error;
+		}
+		if (joined) {
+			setJoinedSessions(row.id, joined);
+			await repairJoined(storeDB, joined);
+		}
 		// Capture the server snapshot boundary before any local persistence awaits.
 		const boundary = detail.as_of_gmt
 			? detail.as_of_gmt.replace(/Z?$/, 'Z')
@@ -128,4 +158,5 @@ export async function refreshSessions({
 		await row.remove();
 		recordRegisterFact({ kind: 'session-pruned', sessionId: row.id, registerId });
 	}
+	if (malformed) throw malformed;
 }

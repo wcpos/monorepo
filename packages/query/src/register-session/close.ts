@@ -18,7 +18,7 @@ import {
 	isLiveMovement,
 	isSessionSale,
 } from './drawer-rules';
-import { asOneSession } from './joined';
+import { asOneSession, joinedSessions } from './joined';
 import {
 	ClosureReleaseError,
 	countedPayment,
@@ -187,7 +187,8 @@ async function closeOnce(
 			: listing?.ledgerRows;
 	const trashedOrderIds = listing?.trashed.orders.map(({ payload }) => payload.id!);
 	let missing = listing && (await missingSessionRecords(ctx.engine, listing));
-	const joined = listing?.joined ?? [];
+	// With no answer, the joined tills already known: the cashier counted against a drawer with them.
+	const joined = listing?.joined ?? joinedSessions.value.get(sessionId) ?? [];
 	const settle = () => settleSessionAccounting(ctx.engine, closed, trashedOrderIds, joined);
 	let settled = await settle();
 	if (listing && missing) {
@@ -267,9 +268,12 @@ async function closeOnce(
 			row.amount == null &&
 			isLiveMovement(row, stored)
 	);
+	// The store's own expected cash already holds the opening float.
+	const latest = closed.getLatest();
+	const unknownFloat = latest.counted_float == null && !latest.server_expected;
 	let incomplete: ClosureIncomplete | null = null;
 	if (reason) incomplete = waitingMark(reason, closureIncomplete(written));
-	else if (!listing || missing || unknownCash) {
+	else if (!listing || missing || unknownCash || unknownFloat) {
 		const tries = completing ? closureIncomplete(written)!.tries + 1 : 0;
 		// The store withholds the amount from this cashier on every try, so that alone is final at once.
 		const final = (!!listing && !missing) || tries >= COMPLETE_WAITS_MS.length + 1;

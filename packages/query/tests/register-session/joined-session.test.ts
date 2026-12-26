@@ -18,13 +18,14 @@ import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { closureIncomplete, SESSION_JOINED } from '../../src/register-session/drawer-rules';
-import { asOneSession } from '../../src/register-session/joined';
+import { asOneSession, joinedSessions } from '../../src/register-session/joined';
 import {
 	drainRegisterSessionQueue,
 	type ServerMovementRow,
 } from '../../src/register-session/queue';
 import { readSessionSales } from '../../src/register-session/reads';
 import { remintRegister } from '../../src/register-session/register-document';
+import { fetchSessionRecords } from '../../src/register-session/session-records';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
 import {
 	createEngineDatabase,
@@ -575,6 +576,9 @@ it.each([
 	{ movements: [{ ...answered(), type: 'other' }] },
 	{ movements: [answered({ created_at_gmt: undefined })] },
 	{ movements: [answered(), answered({ id: 'next', session_id: undefined })] },
+	{ movements: [answered({ id: undefined })] },
+	{ joined_sessions: [{ opened_at_gmt: a.opened_at_gmt }] },
+	{ movements: [{ ...answered(), created_at_gmt: 1 }] },
 ])('F5: a malformed answer %j marks the closure until a good one', async (malformed) => {
 	await engineDB.collections.orders.insert(sale());
 	http.get.mockResolvedValue({ data: { ...listing, ...malformed } });
@@ -672,4 +676,83 @@ it('G7: a missing sale still holds the closure beside a blind paid-in', async ()
 	http.get.mockResolvedValue({ data: { ...listing, movements: [blind()] } });
 	const closure = await close({}, 'missing');
 	expect(closureIncomplete(closure)).toMatchObject({ order_ids: [1], final: false });
+});
+
+const joinA = () => joinedSessions.next(new Map([['B', [a]]]));
+afterEach(() => joinedSessions.next(new Map()));
+
+it('T12: a close with no answer counts the joined till already known and waits', async () => {
+	joinA();
+	await engineDB.collections.orders.insert(sale());
+	http.get.mockRejectedValue(new Error('offline'));
+	const closure = await close({}, 'no_answer');
+	figures(closure);
+	expect(closure.order_ids).toEqual(['order-1']);
+	expect(closureIncomplete(closure)).toMatchObject({ final: false, tries: 0 });
+});
+
+describe('T13: the store answers 404 for the session', () => {
+	beforeEach(async () => {
+		await engineDB.collections.orders.insert(sale());
+		http.get.mockRejectedValue({
+			response: { status: 404, data: { code: 'wcpos_session_not_found' } },
+		});
+	});
+	const fetched = (strict: boolean) =>
+		fetchSessionRecords(engine, http, b, engine.active()!.scopeId, strict);
+
+	it('is no answer while a joined till is known', async () => {
+		joinA();
+		expect(await fetched(false)).toBeNull();
+		expect(await fetched(true)).toBeNull();
+		const closure = await close({}, 'no_answer');
+		figures(closure);
+		expect(closureIncomplete(closure)).toMatchObject({ final: false, tries: 0 });
+	});
+
+	it('is an empty answer when none is', async () => {
+		expect(await fetched(false)).toMatchObject({ joined: [], movements: [] });
+		expect(await fetched(true)).toMatchObject({ joined: [], movements: [] });
+		const closure = await close();
+		expect(closure.till_expected).toEqual({ cash: '100.0000' });
+		expect(closure.order_ids).toEqual([]);
+		expect(closureIncomplete(closure)).toBeNull();
+	});
+});
+
+describe('T17: the opening float', () => {
+	beforeEach(() => http.get.mockResolvedValue({ data: {} }));
+
+	it('marks the closure at once when the store withholds it', async () => {
+		const closure = await close({ counted_float: null }, 'no_answer');
+		expect(closureIncomplete(closure)).toEqual(unknownAmount);
+	});
+
+	it('is not needed beside the store’s own expected cash', async () => {
+		const closure = await close({
+			...beforeMovements,
+			counted_float: null,
+			server_expected: { cash: '110.0000' },
+		});
+		expect(closure.till_expected).toEqual({ cash: '110.0000' });
+		expect(closureIncomplete(closure)).toBeNull();
+	});
+
+	it('leaves the closure unmarked when this till knows it', async () => {
+		const closure = await close();
+		expect(closure.till_expected).toEqual({ cash: '100.0000' });
+		expect(closureIncomplete(closure)).toBeNull();
+	});
+});
+
+it('T18: an unsent sale is waited for before a withheld paid-in is final', async () => {
+	await engineDB.collections.orders.insert({
+		...sale(1, 'B'),
+		local: { dirty: true, pendingMutationIds: [] },
+	});
+	answerMovements(blind());
+	const closure = await close({}, 'sale');
+	expect(closureIncomplete(closure)?.final).not.toBe(true);
+	expect(closure.till_expected).toEqual({ cash: '101.0900' });
+	expect(closure.movement_ids).toEqual(['in']);
 });

@@ -14,6 +14,8 @@ import type {
 import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
+import { fromMinor, toMinor } from '@wcpos/order-math';
+import { remoteIdOrNull, remoteKeyFor } from '@wcpos/sync-core';
 
 import {
 	type DrawerContext,
@@ -29,6 +31,7 @@ import {
 	SESSION_SET_ASIDE,
 	unsyncedCount,
 } from '../../src/register-session/drawer-rules';
+import { joinedSessions } from '../../src/register-session/joined';
 import { refreshSessions } from '../../src/register-session/refresh';
 import {
 	closeSession,
@@ -1105,4 +1108,242 @@ describe('the last completion that names a session holds the sale: the case tabl
 			}).toEqual({ session, counts });
 		}
 	);
+});
+
+// Two tills opened the register offline: the store keeps s1 and joins the other till's session A.
+describe('a till joined to the session', () => {
+	const joinA = () =>
+		joinedSessions.next(new Map([['s1', [{ id: 'A', opened_at_gmt: '2026-10-28 12:00:00' }]]]));
+	afterEach(() => joinedSessions.next(new Map()));
+
+	const leg = (session_id: string, patch: Record<string, unknown> = {}) => ({
+		id: 'leg-1',
+		created_at_gmt: '2026-10-28T12:30:00',
+		updated_at_gmt: '2026-10-28T12:30:00',
+		session_id,
+		kind: 'cash',
+		method_id: 'cash',
+		status: 'captured',
+		amount: '1.09',
+		refunded_amount: '0',
+		refunds: [],
+		...patch,
+	});
+	/** A's sale; made before s1 opened unless told otherwise. */
+	const joinedSale = (payments = [leg('A')], modified = '2026-10-28T12:30:00') =>
+		engineDB.collections.orders.insert(
+			engineOrder({
+				uuid: 'order-1',
+				id: 1,
+				status: 'completed',
+				date_modified_gmt: modified,
+				meta_data: [
+					{ key: '_wcpos_session', value: 'A' },
+					{ key: '_wcpos_payments', value: { schema: 1, payments } },
+					{ key: '_wcpos_completions', value: [{ id: 'c1', n: 1, session: 'A' }] },
+				],
+			})
+		);
+	const paidIn = (patch: Record<string, unknown> = {}) =>
+		storeDB.cash_movements.insert(
+			movement({ id: 'in', session_id: 'A', amount: '10', reason: 'Change', ...patch })
+		);
+	const snapshotOf = (cash: string, patch: Partial<RegisterSessionRow> = {}) => ({
+		server_expected: { cash },
+		server_expected_at: '2026-10-28T13:10:00.000Z',
+		server_movement_ids: [],
+		server_ledger_row_ids: [],
+		server_refund_ids: [],
+		server_order_ids: [],
+		server_sales_count: 0,
+		...patch,
+	});
+	const ids = ({ movements }: RegisterDrawer) => movements.map(({ id }) => id).sort();
+	const partsOf = ({ terms }: RegisterDrawer) =>
+		fromMinor(
+			[
+				terms!.float,
+				terms!.cashSales.amount,
+				...terms!.paidIn.map(({ amount }) => amount),
+				terms!.cashCorrections,
+			].reduce((sum, amount) => sum + toMinor(amount, 4), 0) -
+				toMinor(terms!.paidOut.amount, 4) -
+				toMinor(terms!.cashRefunds.amount, 4),
+			4
+		);
+
+	it('T1: counts its sale made before this session opened', async () => {
+		joinA();
+		await insert();
+		await joinedSale();
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '101.0900' });
+		expect(snapshot.salesCount).toBe(1);
+		expect(ids(snapshot)).toEqual([]);
+	});
+
+	it('T2: counts and lists its paid-in', async () => {
+		joinA();
+		await insert();
+		await joinedSale();
+		await paidIn();
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '111.0900' });
+		expect(snapshot.salesCount).toBe(1);
+		expect(ids(snapshot)).toEqual(['in']);
+		expect(snapshot.terms).toMatchObject({
+			cashSales: { amount: '1.0900', count: 1 },
+			paidIn: [{ amount: '10.0000', note: 'Change' }],
+		});
+		expect(partsOf(snapshot)).toBe('111.0900');
+	});
+
+	it('T3: adds nothing the store’s snapshot already counts', async () => {
+		joinA();
+		await insert(
+			snapshotOf('111.0900', {
+				server_movement_ids: ['in'],
+				server_ledger_row_ids: ['leg-1'],
+				server_order_ids: [1],
+				server_sales_count: 1,
+				server_terms: {
+					float: '100.0000',
+					cash_sales: { amount: '1.0900', count: 1 },
+					paid_in: [{ id: 'in', amount: '10.0000', reason: 'Change' }],
+				},
+			})
+		);
+		await joinedSale();
+		await paidIn();
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '111.0900' });
+		expect(snapshot.salesCount).toBe(1);
+		expect(ids(snapshot)).toEqual(['in']);
+		expect(snapshot.terms).toMatchObject({
+			cashSales: { amount: '1.0900', count: 1 },
+			paidIn: [{ amount: '10.0000' }],
+		});
+		expect(partsOf(snapshot)).toBe('111.0900');
+	});
+
+	it('T4: adds its sale to an older snapshot', async () => {
+		joinA();
+		await insert(snapshotOf('100.0000'));
+		const at = '2026-10-28T14:00:00';
+		await joinedSale([leg('A', { created_at_gmt: at, updated_at_gmt: at })], at);
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '101.0900' });
+		expect(snapshot.salesCount).toBe(1);
+	});
+
+	it('T5: takes its cash refund out of the drawer once', async () => {
+		joinA();
+		await insert();
+		const refunds = [{ id: 30, amount: '1.09', status: 'succeeded' }];
+		await joinedSale([leg('A', { refunded_amount: '1.09', refunds })]);
+		await engineDB.collections.refunds.insert({
+			uuid: 'refund-30',
+			remoteId: remoteIdOrNull(30),
+			remoteKey: remoteKeyFor(remoteIdOrNull(30)),
+			sessionId: 'A',
+			payload: {
+				id: 30,
+				parent_id: 1,
+				amount: '1.09',
+				meta_data: [{ key: '_wcpos_session', value: 'A' }],
+			},
+			sync: { revision: '1', partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		});
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '100.0000' });
+		expect(snapshot.terms).toMatchObject({
+			cashSales: { amount: '1.0900', count: 1 },
+			cashRefunds: { amount: '1.0900', count: 1 },
+		});
+	});
+
+	it('T6: its paid-in and the void of it cancel out, both listed', async () => {
+		joinA();
+		await insert();
+		await paidIn({ voided_by: 'void' });
+		await paidIn({ id: 'void', type: 'void', amount: '0', voids: 'in' });
+		const snapshot = await drawer((value) => value.movements.length !== 1);
+		expect(snapshot.expected).toEqual({ cash: '100.0000' });
+		expect(ids(snapshot)).toEqual(['in', 'void']);
+	});
+
+	it('T7: moves the figures when the join is learned later, on the same subscription', async () => {
+		await insert();
+		await joinedSale();
+		await paidIn({ id: 'look', type: 'no_sale', amount: '0' });
+		const seen = jest.fn();
+		const subscription = observeRegisterDrawer(ctx, 'A').subscribe(seen);
+		const latest = (): RegisterDrawer => seen.mock.lastCall![0];
+		await drawer();
+		expect(latest().expected).toEqual({ cash: '100.0000' });
+		expect(latest().salesCount).toBe(0);
+		expect(ids(latest())).toEqual([]);
+		joinA();
+		await drawer((value) => value.salesCount === 1).catch(() => undefined);
+		subscription.unsubscribe();
+		expect(latest().expected).toEqual({ cash: '101.0900' });
+		expect(latest().salesCount).toBe(1);
+		expect(ids(latest())).toEqual(['look']);
+	});
+
+	it('T8: a sale split across the two tills counts each leg once and is one sale', async () => {
+		joinA();
+		await insert();
+		await joinedSale(
+			[
+				leg('A', { amount: '1.00' }),
+				leg('s1', { id: 'leg-2', kind: 'card', method_id: 'card', amount: '0.09' }),
+			],
+			'2026-10-28T14:00:00'
+		);
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '101.0000', card: '0.0900' });
+		expect(snapshot.salesCount).toBe(1);
+	});
+
+	it.each([
+		['A', 'wcpos_session_not_found', false],
+		['A', SESSION_SET_ASIDE, false],
+		['s1', 'wcpos_session_not_found', true],
+	])(
+		'T9: a movement of %s failed with %s: unreachable is %s',
+		async (session_id, sync_error, is) => {
+			joinA();
+			await insert();
+			await paidIn({ session_id, sync_status: 'failed', sync_error });
+			const snapshot = await drawer();
+			expect(ids(snapshot)).toEqual(['in']);
+			expect(snapshot.sessionUnreachable).toBe(is);
+		}
+	);
+
+	it('T10: its refused cash is offered and its unsent movements are counted', async () => {
+		joinA();
+		await insert();
+		await paidIn({ sync_status: 'failed', sync_error: 'movement_refused' });
+		await paidIn({ id: 'unsent', sync_status: 'pending' });
+		const snapshot = await drawer();
+		expect(snapshot.refusedCash.map(({ id }) => id)).toEqual(['in']);
+		expect(snapshot.unsyncedCount).toBe(2);
+	});
+
+	it('T11: without a join the other till’s records stay out and movements are the documents', async () => {
+		await insert();
+		await joinedSale();
+		await paidIn();
+		await engineDB.collections.orders.insert(sale(2, '10'));
+		const own = await storeDB.cash_movements.insert(movement({}));
+		const snapshot = await drawer();
+		expect(snapshot.expected).toEqual({ cash: '130.0000' });
+		expect(snapshot.salesCount).toBe(1);
+		expect(ids(snapshot)).toEqual(['m1']);
+		expect(snapshot.movements[0]).toBe(own.getLatest());
+		expect('toJSON' in snapshot.movements[0]).toBe(true);
+	});
 });
