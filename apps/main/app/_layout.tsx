@@ -9,6 +9,7 @@ import { useUniwind } from 'uniwind';
 
 import { isLightTheme } from '@wcpos/components/lib/themes';
 import { GalleryRootLayout, IS_GALLERY_BUILD } from '@wcpos/main/components/gallery/registry';
+import { e2eTouchProps } from '@wcpos/main/lib/e2e-touch-log';
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
 import { KeyboardProvider } from '@wcpos/components/keyboard-controller';
 import { Toast, Toaster } from '@wcpos/components/toast';
@@ -126,7 +127,8 @@ function MerchantRootLayout() {
 			<SafeAreaProvider style={{ overflow: 'hidden' }}>
 				{/* Desktop only: publishes the frameless window's title-bar strip, part of the top edge. */}
 				<DesktopWindowChrome>
-					<GestureHandlerRootView style={{ flex: 1 }}>
+					{/* The touch props do nothing outside native E2E bundles. */}
+					<GestureHandlerRootView style={{ flex: 1 }} {...e2eTouchProps}>
 						<KeyboardProvider>
 							<HydrationProviders>
 								{/* Inside the hydration sandwich (it reads the store's Scale

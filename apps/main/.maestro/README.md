@@ -272,12 +272,16 @@ fired at least 250 ms late. Late with a long task over the same time means the
 thread was busy; late without one means it was not woken. Read this only when
 the start line says `js-stall watching {"longTasks":true}` (#4342).
 
-For a settings tap that opened nothing (#3886), grep the same log for
-`WCPOS_E2E ui-settings`. A good tap: `press-in`, `press-out` (last if brief),
-`press`, `touch-end`, `open committed`. `touch-cancel`, no `press`: the system
-took the touch. `unmount`, `mount` between `press-in` and `touch-end`: button
-replaced under the finger. Only `press` missing: another view in the app took
-the touch (the lines cannot tell which), or the finger was judged outside it.
+For a tap that did nothing (#3886, #4306, #4369), grep the same log for `WCPOS_E2E touch` and
+`WCPOS_E2E press`. A good tap: `RESPONDER_GRANT`, `touch start`, perhaps `ENTER_PRESS_RECT`,
+`RESPONDER_RELEASE`, `touch end`. No `touch start`: the touch never reached React. `touch start`
+names another view: that view was on top. `start`, no `RESPONDER_GRANT`, a `scroll` name: that list
+may have taken it (still moving, or the keyboard was up and the list does not pass taps on); `scroll`
+null: nothing took it. `RESPONDER_TERMINATED` or `touch cancel`: the system or a gesture took it.
+`LEAVE_PRESS_RECT` before the release: finger judged outside. `start`, no `end` or `cancel`: the view
+went away under the finger. Good release, no screen change: the app's own code or drawing.
+`pressable` is read from the tree, not reported by React Native: a disabled one is named too. The log
+is removed once the three issues have a cause.
 
 Known classes, by what the screenshot shows:
 

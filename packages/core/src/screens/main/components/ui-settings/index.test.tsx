@@ -107,7 +107,7 @@ it('outside E2E the settings press opens the dialog and logs nothing', () => {
 	);
 });
 
-it('E2E bundles trace each step of a touch on the settings button', () => {
+it('E2E bundles trace the mount and unmount of the settings button, not its touches', () => {
 	process.env.EXPO_PUBLIC_WCPOS_E2E = '1';
 	const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 	const { unmount } = render(dialog);
@@ -118,11 +118,10 @@ it('E2E bundles trace each step of a touch on the settings button', () => {
 	button?.onTouchCancel?.({} as never);
 	unmount();
 
-	expect(warn.mock.calls).toEqual(
-		['mount', 'press-in', 'press-out', 'touch-end', 'touch-cancel', 'unmount'].map((what) => [
-			`WCPOS_E2E ui-settings ${what} products-settings-button`,
-		])
-	);
+	expect(warn.mock.calls).toEqual([
+		['WCPOS_E2E ui-settings mount products-settings-button'],
+		['WCPOS_E2E ui-settings unmount products-settings-button'],
+	]);
 });
 
 it('a re-render in an E2E bundle logs no second mount and no unmount', () => {
@@ -156,7 +155,7 @@ it.each([undefined, ''])('with the E2E flag %j the button is the plain IconButto
 
 it('the traced button passes on the handlers and the ref the trigger gives it', () => {
 	process.env.EXPO_PUBLIC_WCPOS_E2E = '1';
-	jest.spyOn(console, 'warn').mockImplementation(() => {});
+	const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 	const handlers = {
 		onPressIn: jest.fn(),
 		onPressOut: jest.fn(),
@@ -169,13 +168,7 @@ it('the traced button passes on the handlers and the ref the trigger gives it', 
 	const button = mockIconButtonProps.at(-1);
 
 	expect(button?.ref).toBe(ref);
-	for (const name of ['onPressIn', 'onPressOut', 'onTouchEnd', 'onTouchCancel'] as const) {
-		const event = {} as never;
-		button?.[name]?.(event);
-		expect(handlers[name]).toHaveBeenCalledTimes(1);
-		expect(handlers[name].mock.calls[0][0]).toBe(event);
-	}
-	expect(console.warn).toHaveBeenCalledWith(
-		'WCPOS_E2E ui-settings press-in products-settings-button'
-	);
+	for (const name of ['onPressIn', 'onPressOut', 'onTouchEnd', 'onTouchCancel'] as const)
+		expect(button?.[name]).toBe(handlers[name]);
+	expect(warn.mock.calls).toEqual([['WCPOS_E2E ui-settings mount products-settings-button']]);
 });
