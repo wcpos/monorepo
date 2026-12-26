@@ -3,20 +3,23 @@ import type { GestureResponderEvent } from 'react-native';
 // @ts-expect-error React Native publishes no types for this module.
 import pressEvents from 'react-native/Libraries/Pressability/PressabilityPerformanceEventEmitter';
 
-type Fiber = { type: unknown; memoizedProps: Record<string, unknown> | null; return: Fiber | null };
+type Props = Record<string, unknown> | null;
+type Host = { canonical?: { currentProps?: Props } } | null;
+type Fiber = { type: unknown; memoizedProps: Props; stateNode?: Host; return: Fiber | null };
+
+// A testID can end in a typed key, an email, a code or an amount: cut it there.
+const TYPED_END = /(-key|customer-email|checkout-quick|den-tile|remove-coupon)-.*/s;
 
 function logTouch(phase: string, event: GestureResponderEvent) {
 	const target = event.target as { __internalInstanceHandle?: Fiber } | null;
 	const path: Fiber[] = [];
 	for (let at = target?.__internalInstanceHandle ?? null; at; at = at.return) path.push(at);
 
-	// A testID can end in a typed key, an email or an amount: cut it there.
-	const ids = path.map(({ memoizedProps }) =>
-		String(memoizedProps?.testID ?? '').replace(/(-key|customer-email|checkout-quick)-.*/s, '$1')
+	// `memoizedProps` can be one render old here; `currentProps` is what the view shows now.
+	const hostProps = path.map(({ type, stateNode, memoizedProps }) =>
+		typeof type === 'string' ? (stateNode?.canonical?.currentProps ?? memoizedProps) : null
 	);
-	const hostProps = path.map(({ type, memoizedProps }) =>
-		typeof type === 'string' ? memoizedProps : null
-	);
+	const ids = hostProps.map((props) => String(props?.testID ?? '').replace(TYPED_END, '$1'));
 	const scroll = hostProps.findIndex((props) => props?.onScrollShouldSetResponder);
 	const pressable = hostProps.findIndex(
 		(props) => props?.onResponderGrant && !props.onScrollShouldSetResponder

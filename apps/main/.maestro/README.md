@@ -280,9 +280,8 @@ may have taken it (still moving, or the keyboard was up and the list does not pa
 null: nothing took it. `RESPONDER_TERMINATED` or `touch cancel`: the system or a gesture took it.
 `LEAVE_PRESS_RECT` before the release: finger judged outside. `start`, no `end` or `cancel`: the view
 went away under the finger. Good release, no screen change: the app's own code or drawing.
-`pressable` is read from the tree, not reported by React Native: a disabled one is named too. Names
-can be one render old: a recycled list row may show the id it had before. The log is removed once
-the three issues have a cause.
+`pressable` is read from the tree, not reported by React Native: a disabled one is named too. The log
+is removed once the three issues have a cause.
 
 Known classes, by what the screenshot shows:
 

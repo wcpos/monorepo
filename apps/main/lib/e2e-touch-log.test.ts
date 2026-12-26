@@ -7,7 +7,7 @@ import pressEvents from 'react-native/Libraries/Pressability/PressabilityPerform
 
 import { e2eTouchProps } from './e2e-touch-log';
 
-type Row = [type: unknown, props: Record<string, unknown> | null];
+type Row = [type: unknown, props: Record<string, unknown> | null, stateNode?: unknown];
 
 const handler = () => true;
 const press = { onResponderGrant: handler };
@@ -23,10 +23,16 @@ const tile: Row = ['RCTView', { testID: 'tile', ...press }];
 /** An event target whose fiber path is `rows`, the touched view first. */
 const targetOf = (...rows: Row[]) => ({
 	__internalInstanceHandle: rows.reduceRight<object | null>(
-		(parent, [type, memoizedProps]) => ({ type, memoizedProps, return: parent }),
+		(parent, [type, memoizedProps, stateNode]) => ({
+			type,
+			memoizedProps,
+			stateNode,
+			return: parent,
+		}),
 		null
 	),
 });
+const showing = (currentProps: Row[1]) => ({ canonical: { currentProps } });
 const eventOn = (target: unknown, more = {}) =>
 	({ target, ...more }) as unknown as GestureResponderEvent;
 type Name = string | null;
@@ -77,7 +83,29 @@ describe('touch lines', () => {
 				['RCTView', { testID: 'a' }],
 				[Component, { testID: 'b', ...press }],
 			],
-			line('RCTView', ['a', 'b'], null, null),
+			line('RCTView', ['a'], null, null),
+		],
+		[
+			'a recycled row by the props it shows now',
+			[
+				text,
+				['RCTView', { testID: 'product-1', ...press }, showing({ testID: 'product-2', ...press })],
+			],
+			line('RCTText', ['product-2'], 'product-2', null),
+		],
+		[
+			'a view that was pressable one render ago',
+			[['RCTView', { testID: 'row', ...press }, showing({ testID: 'row' })]],
+			line('RCTView', ['row'], null, null),
+		],
+		[
+			'views without current props by their memoized ones',
+			[
+				['RCTView', { testID: 'none', ...press }],
+				['RCTView', { testID: 'null' }, null],
+				['RCTScrollView', { testID: 'no-canonical', ...list }, {}],
+			],
+			line('RCTView', ['none', 'null', 'no-canonical'], 'none', 'no-canonical'),
 		],
 		[
 			'a pressable without a testID inside a named one',
@@ -134,6 +162,8 @@ describe('touch lines', () => {
 		['open-register-key-00', 'open-register-key'],
 		['customer-email-jo-key-1@example.com', 'customer-email'],
 		['checkout-quick-20.00', 'checkout-quick'],
+		['den-tile-20', 'den-tile'],
+		['remove-coupon-SUMMER', 'remove-coupon'],
 		['pin-pane-keypad', 'pin-pane-keypad'],
 		['checkout-percent-15', 'checkout-percent-15'],
 	])('%s is logged as %s', (testID, cut) => {
