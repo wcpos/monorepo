@@ -14,7 +14,8 @@ export function FilterBar() {
 	const { resetFilters } = useQueryStateActions<'coupons'>();
 	const t = useT();
 	return (
-		<ChipRow>
+		// Table cells save on blur, so the first tap closes the keyboard and saves the edit (#4374).
+		<ChipRow keyboardShouldPersistTaps="never">
 			<StatusPill />
 			<DiscountTypePill />
 			<DateRangePill />

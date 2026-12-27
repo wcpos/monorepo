@@ -139,6 +139,24 @@ describe('coupon filter pills', () => {
 	});
 });
 
+const mockChipRowProps = jest.fn();
+jest.mock('@wcpos/components/chip-row', () => {
+	const { ChipRow } = jest.requireActual('@wcpos/components/chip-row');
+	return {
+		ChipRow: (props: React.ComponentProps<typeof ChipRow>) => {
+			mockChipRowProps(props);
+			return <ChipRow {...props} />;
+		},
+	};
+});
+
+it('keeps the first tap for the keyboard, so an edited cell saves on blur', () => {
+	renderPill(<FilterBar />);
+	expect(mockChipRowProps).toHaveBeenLastCalledWith(
+		expect.objectContaining({ keyboardShouldPersistTaps: 'never' })
+	);
+});
+
 it('shows Clear all only for multiple groups and resets them', () => {
 	renderPill(<FilterBar />);
 	expect(screen.queryByTestId('coupons-filter-clear-all')).toBeNull();

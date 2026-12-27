@@ -121,3 +121,12 @@ it('lets the first tap on a chip act while the keyboard is open', () => {
 	);
 	expect(screen.getByTestId('scroller').getAttribute('data-taps')).toBe('handled');
 });
+
+it('keeps the first tap for the keyboard when the caller asks for it', () => {
+	render(
+		<ChipRow keyboardShouldPersistTaps="never">
+			<button />
+		</ChipRow>
+	);
+	expect(screen.getByTestId('scroller').getAttribute('data-taps')).toBe('never');
+});

@@ -19,10 +19,13 @@ import { Skeleton } from '../skeleton';
 export function ChipRow({
 	testID,
 	ref,
+	keyboardShouldPersistTaps = 'handled',
 	children,
 }: {
 	testID?: string;
 	ref?: React.Ref<ScrollViewInstance>;
+	/** The first tap with the keyboard open acts (`handled`, the default) or only closes it (`never`, for tables whose cells save on blur). */
+	keyboardShouldPersistTaps?: 'never' | 'handled';
 	children: React.ReactNode;
 }) {
 	return (
@@ -32,7 +35,7 @@ export function ChipRow({
 				horizontal
 				showsHorizontalScrollIndicator={false}
 				contentContainerClassName="items-center gap-2"
-				keyboardShouldPersistTaps="handled"
+				keyboardShouldPersistTaps={keyboardShouldPersistTaps}
 			>
 				{children}
 			</ScrollView>
