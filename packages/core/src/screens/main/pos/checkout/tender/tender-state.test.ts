@@ -530,6 +530,7 @@ it.each<[string, TenderState, number, boolean]>([
 	expect(tenderReducer(state, { type: 'set-plan', plan, balanceMinor: 9295 })).toEqual({
 		...state,
 		entryMode: 'money',
+		percentFromChip: false,
 		plan,
 		entryMinor,
 		entryDirty,
