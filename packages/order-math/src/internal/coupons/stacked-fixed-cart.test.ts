@@ -1004,6 +1004,30 @@ const stackedCases: StackedCase[] = [
 			order: { discount_total: 1.51, discount_tax: 0.18, total_tax: 0.16, total: 1.42 },
 		},
 	},
+	{
+		name: 'case z4: 10 x 1, 0.06 x 2 and 0.01 x 4, percent 75, then fixed cart 0.07, exactly one cent per unit left is not the last pass',
+		cart: [
+			{ price: 10, quantity: 1, subtotal: '10', subtotalTax: '1.22' },
+			{ price: 0.06, quantity: 2, subtotal: '0.12', subtotalTax: '0.01' },
+			{ price: 0.01, quantity: 4, subtotal: '0.04', subtotalTax: '0' },
+		],
+		coupons: [
+			{ discount_type: 'percent', amount: '75' },
+			{ discount_type: 'fixed_cart', amount: '0.07' },
+		],
+		store: {
+			lines: [
+				{ total: 2.47, total_tax: 0.3, taxes: [0.247, 0.05434] },
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+			],
+			coupons: [
+				{ discount: 7.62, discount_tax: 0.93 },
+				{ discount: 0.07, discount_tax: 0 },
+			],
+			order: { discount_total: 7.69, discount_tax: 0.94, total_tax: 0.3, total: 2.77 },
+		},
+	},
 ];
 
 describe('stacked coupons settle to WooCommerce figures', () => {
