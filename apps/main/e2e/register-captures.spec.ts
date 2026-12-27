@@ -348,8 +348,8 @@ for (const [device, viewport] of Object.entries(CAPTURE_DEVICES)) {
 						await state('paid', async () => {
 							const auth = authorization();
 							if (!auth) throw new Error('No captured store authorization');
-							const methods = await fetchDescriptors(page.request, info, auth);
-							const cash = methods?.find(
+							const found = await fetchDescriptors(page.request, info, auth, authorization);
+							const cash = found.descriptors?.find(
 								(method) =>
 									method.kind === 'cash' && method.pos_enabled && method.capture?.mode === 'manual'
 							);
