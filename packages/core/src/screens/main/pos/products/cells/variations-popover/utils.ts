@@ -43,7 +43,7 @@ type VariationHit = { record: EngineRecord<'variations'> };
  * WooCommerce global attributes have stable IDs, but custom/local attributes use id=0.
  * Match on both id and name so multiple custom attributes do not collapse together.
  */
-function isSameAttribute(
+export function isSameAttribute(
 	attribute: { id?: number; name?: string },
 	targetAttrId: number,
 	targetAttrName: string
