@@ -164,6 +164,10 @@ describe('touch lines', () => {
 		['checkout-quick-20.00', 'checkout-quick'],
 		['den-tile-20', 'den-tile'],
 		['remove-coupon-SUMMER', 'remove-coupon'],
+		['state-select-option-CA', 'state-select-option'],
+		['country-select-option-US', 'country-select-option'],
+		['customer-select-option-5', 'customer-select-option'],
+		['variation-option-Extra-option-large', 'variation-option'],
 		['pin-pane-keypad', 'pin-pane-keypad'],
 		['checkout-percent-15', 'checkout-percent-15'],
 	])('%s is logged as %s', (testID, cut) => {
