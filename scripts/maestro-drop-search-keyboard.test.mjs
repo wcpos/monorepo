@@ -27,7 +27,8 @@ test('the first block still checks for a visible search box and a hidden cart ta
 test('neither block calls hideKeyboard', () => {
 	for (const { runFlow } of steps) {
 		for (const command of runFlow.commands) {
-			assert.ok(!Object.hasOwn(command, 'hideKeyboard'));
+			const name = typeof command === 'string' ? command : Object.keys(command)[0];
+			assert.notEqual(name, 'hideKeyboard');
 		}
 	}
 });
