@@ -19,6 +19,7 @@ import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
 import { observeRegisterDrawer } from '../../src/register-session/drawer';
 import {
+	closureHeld,
 	closureIncomplete,
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
@@ -1338,19 +1339,28 @@ describe('a join first learned by the close', () => {
 				expect(row.synced_rows_at ?? null).toBeNull();
 			}
 
-			it('row 1: is superseded, and B’s closure is sent once with X’s cash', async () => {
-				await closedOffline();
-				expect((await closure('X')).till_expected).toEqual({ cash: '110.0000' });
-				online(['X']);
-				await cycles();
-				await closeHere('B');
-				await cycles();
-				expect(bodies('movements')).toEqual([cashOf('X')]);
-				expect(bodies('closures')).toEqual([closureOf('B', 2, '110.0000')]);
-				expect(bodies('closures')[0].counted).toEqual({ cash: '110' });
-				expect((await closure('B')).sync_status).toBe('synced');
-				await superseded();
-			});
+			it.each([
+				['held for want of an answer', true],
+				['not held', false],
+			])(
+				'row 1: %s, is superseded, and B’s closure is sent once with X’s cash',
+				async (_, held) => {
+					await closedOffline();
+					const first = (await storeDB.closures.findOne('X').exec())!;
+					if (!held) await first.incrementalPatch({ breakdowns: {} });
+					expect(closureHeld(first.getLatest())).toBe(held);
+					expect((await closure('X')).till_expected).toEqual({ cash: '110.0000' });
+					online(['X']);
+					await cycles();
+					await closeHere('B');
+					await cycles();
+					expect(bodies('movements')).toEqual([cashOf('X')]);
+					expect(bodies('closures')).toEqual([closureOf('B', 2, '110.0000')]);
+					expect(bodies('closures')[0].counted).toEqual({ cash: '110' });
+					expect((await closure('B')).sync_status).toBe('synced');
+					await superseded();
+				}
+			);
 
 			it('row 2: held, is superseded, while X’s unsent sale still holds B’s closure', async () => {
 				const order = await engineDB.collections.orders.insert({
