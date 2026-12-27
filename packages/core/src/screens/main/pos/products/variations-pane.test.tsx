@@ -23,6 +23,7 @@ const hits = [
 const answeredWith = (found: typeof hits = hits) =>
 	fakeQueryHandle({ result: { hits: found }, total: 99 });
 let mockHandle: FakeHandle = answeredWith();
+const mockSort = { field: 'name', direction: 'asc' };
 const bind = jest.fn((..._args: unknown[]) => mockHandle);
 // The registry, for the reset test: one handle per key while retained, joined on the owner's
 // retain and left on the last release, as the real one claims the key on start and releases it
@@ -59,7 +60,8 @@ jest.mock('../../../../query', () => {
 		// The owner's contract: acquire by key (memoised on the fiber), retain while mounted.
 		useCollectionQueryHandle: (...args: unknown[]) => {
 			const key = JSON.stringify(args.slice(1));
-			const fixed = bind(...args);
+			// The scope test reads the state without its sort, which is the ordering tests' switch.
+			const fixed = bind(args[0], { ...(args[1] as object), sort: undefined }, args[2]);
 			const acquired = ReactActual.useMemo(
 				() => (mockRegistry.on ? mockAcquire(key) : null),
 				[key]
@@ -68,7 +70,7 @@ jest.mock('../../../../query', () => {
 			ReactActual.useEffect(() => handle.retain(), [handle]);
 			return handle;
 		},
-		useQueryState: () => ({ filters: { status: 'publish' } }),
+		useQueryState: () => ({ filters: { status: 'publish' }, sort: mockSort }),
 		useQueryStateActions: () => ({}),
 	};
 });
@@ -184,6 +186,7 @@ const parent = {
 } as unknown as React.ComponentProps<typeof VariationsPane>['parent'];
 beforeEach(() => {
 	mockHandle = answeredWith();
+	mockSort.field = 'name';
 	mockSkeletonMounts.value = 0;
 	bind.mockClear();
 	mockRegistry.on = false;
@@ -358,4 +361,62 @@ it('recovers from a failed read on the boundary’s reset: the remount reads a f
 	expect(mockRegistry.created).toHaveLength(2);
 	expect(mockRegistry.created[1]).not.toBe(failed);
 	expect(screen.getByTestId('grid').textContent).toBe('one,two');
+});
+
+describe.each([
+	{ surface: 'list', testID: 'hits', back: undefined },
+	{ surface: 'tiles', testID: 'grid', back: jest.fn() },
+])('the order of the variations as $surface', ({ testID, back }) => {
+	const sized = {
+		uuid: 'parent',
+		payload: {
+			name: 'Tee',
+			variations: [1, 2, 3, 4],
+			attributes: [
+				{ id: 0, name: 'Fit', options: ['Regular'] },
+				{ id: 0, name: 'Size', options: ['S', 'M', 'L', 'XL'] },
+			],
+		},
+	} as unknown as typeof parent;
+	const sizedHit = (size: string, payload: { name?: string; menu_order?: number } = {}) => ({
+		id: payload.name ?? size,
+		record: {
+			payload: {
+				name: size,
+				menu_order: 0,
+				attributes: [
+					{ id: 0, name: 'Fit', option: 'Regular' },
+					{ id: 0, name: 'Size', option: size },
+				],
+				...payload,
+			},
+		},
+	});
+	function drawnOrder(found: ReturnType<typeof sizedHit>[], sortField = 'menu_order') {
+		mockSort.field = sortField;
+		mockHandle.set({ result: { hits: found } });
+		render(<VariationsPane parent={sized} back={back} />);
+		return screen.getByTestId(testID).textContent;
+	}
+
+	it('breaks a menu_order tie by the parent’s option order', () => {
+		const found = ['L', 'M', 'S', 'XL'].map((size) => sizedHit(size));
+		expect(drawnOrder(found)).toBe('S,M,L,XL');
+	});
+	it('puts menu_order before the option order', () => {
+		const found = [
+			sizedHit('S', { menu_order: 2 }),
+			sizedHit('M', { menu_order: 1 }),
+			sizedHit('L', { menu_order: undefined }),
+		];
+		expect(drawnOrder(found)).toBe('L,M,S');
+	});
+	it('falls back to the name when the options tie too', () => {
+		const found = [sizedHit('S', { name: 'Tee B' }), sizedHit('S', { name: 'Tee A' })];
+		expect(drawnOrder(found)).toBe('Tee A,Tee B');
+	});
+	it('leaves a column sort exactly as the query answered it', () => {
+		const found = ['L', 'M', 'S', 'XL'].map((size) => sizedHit(size));
+		expect(drawnOrder(found, 'name')).toBe('L,M,S,XL');
+	});
 });
