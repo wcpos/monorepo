@@ -7,8 +7,8 @@ type Props = Record<string, unknown> | null;
 type Host = { canonical?: { currentProps?: Props } } | null;
 type Fiber = { type: unknown; memoizedProps: Props; stateNode?: Host; return: Fiber | null };
 
-// A testID can end in a typed key, an email, a code or an amount: cut it there.
-const TYPED_END = /(-key|customer-email|checkout-quick|den-tile|remove-coupon)-.*/s;
+// A testID can end in a typed key, an option value, an email, a code or an amount: cut it there.
+const TYPED_END = /(-key|-option|customer-email|checkout-quick|den-tile|remove-coupon)-.*/s;
 
 function logTouch(phase: string, event: GestureResponderEvent) {
 	const target = event.target as { __internalInstanceHandle?: Fiber } | null;
