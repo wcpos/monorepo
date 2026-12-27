@@ -41,6 +41,7 @@ import {
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
 	sessionJoined,
+	unaccepted,
 } from './drawer-rules';
 import { retryMovement } from './session-store';
 
@@ -303,8 +304,8 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
 	const held = await sessions.findByIds([...joined]).exec();
 	for (const session of held.values()) {
-		const { id, status, sync_status, sync_error } = session;
-		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
+		const { id, sync_status, sync_error } = session;
+		if (sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
 		const refused = await movements
 			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
 			.exec();
@@ -625,6 +626,13 @@ async function drain(deps: Deps) {
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
+		const session = await sessions.findOne(row.session_id).exec();
+		// The store refuses a joined session's own closure for good, and its cash is counted by the
+		// closure of the session it was joined to. Checked before the hold: held, it blocks the next.
+		if (unaccepted(row) && session?.status === 'closed' && sessionJoined(session)) {
+			await row.incrementalPatch({ ...synced, sync_status: 'superseded' });
+			continue;
+		}
 		if (closureHeld(row)) continue;
 		if (
 			closureRows.some(
@@ -635,7 +643,6 @@ async function drain(deps: Deps) {
 			)
 		)
 			continue;
-		const session = await sessions.findOne(row.session_id).exec();
 		const entries = await movements.find({ selector: { id: { $in: row.movement_ids } } }).exec();
 		const dependencies = await Promise.all(
 			row.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
