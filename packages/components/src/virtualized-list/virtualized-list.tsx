@@ -33,6 +33,7 @@ function List<T>({
 	ListFooterComponent,
 	renderScrollComponent,
 	nestedScrollEnabled,
+	keyboardShouldPersistTaps = 'handled',
 }: ListProps<T>) {
 	const flashRef = React.useRef<FlashListRef<T>>(null);
 
@@ -101,6 +102,7 @@ function List<T>({
 				extraData={extraData}
 				getItemType={getItemType}
 				ListFooterComponent={ListFooterComponent}
+				keyboardShouldPersistTaps={keyboardShouldPersistTaps}
 			/>
 		</Parent>
 	);

@@ -262,6 +262,12 @@ describe('CouponsScreen query-state wiring', () => {
 		expect(mockDataTableProps).not.toHaveProperty('resource');
 	});
 
+	// #4374: a cell saves on blur, so the first tap must close the keyboard before it acts.
+	it('keeps the first tap for the keyboard, so an edited cell saves on blur', () => {
+		render(<CouponsScreen />);
+		expect(mockDataTableProps.keyboardShouldPersistTaps).toBe('never');
+	});
+
 	it('patches an inline edit through the coupons mutation', () => {
 		render(<CouponsScreen />);
 		const { meta } = mockDataTableProps.tableConfig as {

@@ -1,0 +1,15 @@
+appId: com.wcpos.main.dev
+---
+# The first tap on a tile adds with the keyboard still open (#4374), so on a phone the keyboard
+# can cover the tab bar. The search box's return key closes it; never `hideKeyboard` here, which
+# is Back on Android (README item 9).
+- runFlow:
+    when:
+      true: "${typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'phone'}"
+      visible:
+        id: "search-products"
+      notVisible:
+        id: "pos-tab-cart"
+    commands:
+      - evalScript: "${console.log('WCPOS_E2E keyboard covering the tab bar after the add, dismissing')}"
+      - pressKey: Enter

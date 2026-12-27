@@ -32,6 +32,7 @@ export function ChipRow({
 				horizontal
 				showsHorizontalScrollIndicator={false}
 				contentContainerClassName="items-center gap-2"
+				keyboardShouldPersistTaps="handled"
 			>
 				{children}
 			</ScrollView>
