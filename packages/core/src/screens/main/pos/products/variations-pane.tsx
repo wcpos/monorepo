@@ -23,6 +23,7 @@ import { DataTable } from '../../components/data-table';
 import { DataTableSkeleton } from '../../components/data-table/skeleton';
 import { matchesStockStatusFilter } from '../../components/product/stock-filter';
 import { useVariationsRefresh } from './cells/variations-popover/use-variations-refresh';
+import { isSameAttribute } from './cells/variations-popover/utils';
 import { OwnFooterContext, type OwnFooterNumbers, ProductsFooter } from './footer';
 import { VariationsGrid } from './variations-grid';
 import { VariationName, VariationRow, VariationStock } from './rows/variation-row';
@@ -59,7 +60,9 @@ const ANSWER_ONLY: SnapshotFields = [];
 function inStoreOrder(hits: Hit[], sortField: string, attributes: Attribute[] = []) {
 	if (sortField !== 'menu_order') return hits;
 	const position = ({ record }: Hit, { id, name, options = [] }: Attribute) => {
-		const own = record.payload.attributes?.find((each) => each.id === id && each.name === name);
+		const own = record.payload.attributes?.find((each) =>
+			isSameAttribute(each, id ?? 0, name ?? '')
+		);
 		return options.indexOf(own?.option ?? '');
 	};
 	return [...hits].sort((a, b) => {

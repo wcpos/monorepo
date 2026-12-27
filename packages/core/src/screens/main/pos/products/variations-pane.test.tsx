@@ -378,7 +378,14 @@ describe.each([
 			],
 		},
 	} as unknown as typeof parent;
-	const sizedHit = (size: string, payload: { name?: string; menu_order?: number } = {}) => ({
+	const sizedHit = (
+		size: string,
+		payload: {
+			name?: string;
+			menu_order?: number;
+			attributes?: { id: number; option: string }[];
+		} = {}
+	) => ({
 		id: payload.name ?? size,
 		record: {
 			payload: {
@@ -392,16 +399,33 @@ describe.each([
 			},
 		},
 	});
-	function drawnOrder(found: ReturnType<typeof sizedHit>[], sortField = 'menu_order') {
+	function drawnOrder(
+		found: ReturnType<typeof sizedHit>[],
+		sortField = 'menu_order',
+		product = sized
+	) {
 		mockSort.field = sortField;
 		mockHandle.set({ result: { hits: found } });
-		render(<VariationsPane parent={sized} back={back} />);
+		render(<VariationsPane parent={product} back={back} />);
 		return screen.getByTestId(testID).textContent;
 	}
 
 	it('breaks a menu_order tie by the parent’s option order', () => {
 		const found = ['L', 'M', 'S', 'XL'].map((size) => sizedHit(size));
 		expect(drawnOrder(found)).toBe('S,M,L,XL');
+	});
+	it('matches a shared attribute whose name the variation leaves out', () => {
+		const shared = {
+			...sized,
+			payload: {
+				...sized.payload,
+				attributes: [{ id: 5, name: 'Size', options: ['S', 'M', 'L', 'XL'] }],
+			},
+		} as typeof parent;
+		const found = ['L', 'M', 'S', 'XL'].map((size) =>
+			sizedHit(size, { attributes: [{ id: 5, option: size }] })
+		);
+		expect(drawnOrder(found, 'menu_order', shared)).toBe('S,M,L,XL');
 	});
 	it('puts menu_order before the option order', () => {
 		const found = [
