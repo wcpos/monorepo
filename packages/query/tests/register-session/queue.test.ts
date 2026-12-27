@@ -481,7 +481,6 @@ describe('a till refused before it knew the refusal was a join', () => {
 	it.each([
 		['is not joined', {}, plain, false],
 		['was refused for another reason', { sync_error: 'rest_forbidden' }, plain, true],
-		['is closed', { status: 'closed' as const }, plain, true],
 		['holds cash refused for another reason', {}, 'movement_refused', true],
 	])('T15: cash of a session that %s stays failed', async (_, patch, sync_error, joined) => {
 		const { row, movement, winner, refused } = await refusedOpen(false);
@@ -491,6 +490,20 @@ describe('a till refused before it knew the refusal was a join', () => {
 		expect(http.post).not.toHaveBeenCalled();
 		expect(row.getLatest().sync_status).toBe('failed');
 		expect(movement.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error });
+	});
+
+	it('T15: cash of a session that is closed here is sent once a refresh says it is joined', async () => {
+		const { row, movement, winner, refused } = await refusedOpen(false);
+		await row.incrementalPatch({ status: 'closed' });
+		await nextCycle(winner, [refused]);
+		expect(row.getLatest().toJSON()).toMatchObject({
+			sync_status: 'failed',
+			sync_error: SESSION_JOINED,
+		});
+		expect(http.post.mock.calls).toEqual([
+			['movements', expect.objectContaining({ id: movement.id, session_id: row.id, amount: '10' })],
+		]);
+		expect(movement.getLatest().sync_status).toBe('synced');
 	});
 });
 

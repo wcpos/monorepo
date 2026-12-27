@@ -1,5 +1,5 @@
-import { of } from 'rxjs';
-import { addRxPlugin, createRxDatabase, type RxDatabase } from 'rxdb';
+import { filter, firstValueFrom, of } from 'rxjs';
+import { addRxPlugin, createRxDatabase, type RxCollection, type RxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
@@ -17,7 +17,12 @@ import {
 import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
-import { closureIncomplete, SESSION_JOINED } from '../../src/register-session/drawer-rules';
+import { observeRegisterDrawer } from '../../src/register-session/drawer';
+import {
+	closureIncomplete,
+	SESSION_JOINED,
+	SESSION_SET_ASIDE,
+} from '../../src/register-session/drawer-rules';
 import { asOneSession, joinedSessions } from '../../src/register-session/joined';
 import {
 	drainRegisterSessionQueue,
@@ -27,7 +32,12 @@ import { readSessionSales } from '../../src/register-session/reads';
 import { refreshSessions } from '../../src/register-session/refresh';
 import { remintRegister } from '../../src/register-session/register-document';
 import { fetchSessionRecords } from '../../src/register-session/session-records';
-import { backToSelling, retryMovement } from '../../src/register-session/session-store';
+import {
+	backToSelling,
+	findHeldCloses,
+	retryMovement,
+	setAsideSession,
+} from '../../src/register-session/session-store';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
 import {
 	createEngineDatabase,
@@ -1036,8 +1046,13 @@ describe('a join first learned by the close', () => {
 	});
 
 	describe('whose closure proves the join', () => {
-		const paidIn = (id: string, session_id: string, sync_status: 'pending' | 'failed') => {
-			const { actor, ...movement } = answered({ id, session_id });
+		const paidIn = (
+			id: string,
+			session_id: string,
+			sync_status: 'pending' | 'failed',
+			amount = '10'
+		) => {
+			const { actor, ...movement } = answered({ id, session_id, amount });
 			const sync_error = sync_status === 'failed' ? alreadyOpen : null;
 			return storeDB.cash_movements.insert({
 				...movement,
@@ -1219,6 +1234,279 @@ describe('a join first learned by the close', () => {
 			expect(posts).toEqual(['movements in']);
 			expect((await session('X')).sync_error).toBe(SESSION_JOINED);
 			expect((await cash('in')).sync_status).toBe('synced');
+			for (const id of ['X', 'B'])
+				expect((await storeDB.closures.findOne(id).exec())!.sync_status).toBe('pending');
+		});
+
+		describe('X, closed offline here before the store joined it to B', () => {
+			type Body = Record<string, unknown>;
+			const closeHere = (id: string, cash = '110') => {
+				const ctx: CloseContext = {
+					storeDB,
+					userDB,
+					engine,
+					http,
+					siteUuid: 'site',
+					actor: { id: '7', name: 'Pat' },
+					site: { get$: () => of([]) } as unknown as CloseContext['site'],
+					credentials: { id: 7, display_name: 'Pat' },
+					timezone: 'device',
+					registerName: 'Front',
+				};
+				return closeRegister(ctx, id, { counted: { cash } });
+			};
+			const openHere = (id: string) =>
+				storeDB.register_sessions.insert({
+					...b,
+					id,
+					status: 'open',
+					server_status: null,
+					sync_status: 'pending',
+					opened_at_gmt: '2026-10-28T09:00:00.000Z',
+				});
+			/** Closure 1: X opened offline with 100.00, 10.00 paid in, and closed offline. */
+			async function closedOffline(id = 'X', amount = '10') {
+				http.get.mockRejectedValue(new Error('offline'));
+				await openHere(id);
+				await paidIn(`in-${id}`, id, 'pending', amount);
+				await closeHere(id);
+			}
+			let sent: [string, Body][];
+			/** Each session the store has open or closed. */
+			let known: Record<string, string>;
+			/** The store as the plugin answers: a session it joined to B gets the same 409 for ever. */
+			function online(joined: string[], says = true) {
+				sent = [];
+				known = { B: 'open' };
+				const wire = (id: string) => ({
+					...a,
+					id,
+					register_id: 'register',
+					status: known[id],
+					counted_float: '100',
+					movements: [],
+					joined_sessions:
+						id === 'B' ? joined.map((x) => ({ ...a, id: x, counted_float: '100' })) : [],
+				});
+				http.get.mockImplementation(async (url: string) => ({
+					data: url === 'sessions' ? Object.keys(known).map(wire) : wire(url.split('/')[1]),
+				}));
+				http.post.mockImplementation(async (url: string, body: Body) => {
+					sent.push([`${url} ${body.id ?? body.status}`, body]);
+					if (url === 'movements') return { data: answered(body as Partial<ServerMovementRow>) };
+					if (url === 'closures') return { data: body };
+					const id = String(body.id ?? url.split('/')[1]);
+					if (url === 'sessions' && (joined.includes(id) || known.B !== 'closed')) {
+						const data = { session_id: 'B', joined: says && joined.includes(id) };
+						throw { response: { status: 409, data: { code: alreadyOpen, data } } };
+					}
+					known[id] = String(body.status ?? 'open');
+					return { data: wire(id) };
+				});
+			}
+			/** The bridge: send, refresh, finish the held closes. */
+			async function cycles(count = 3) {
+				const { register_sessions, cash_movements, closures } = storeDB;
+				for (let pass = 0; pass < count; pass++) {
+					for (const rows of [register_sessions, cash_movements, closures] as RxCollection[])
+						for (const row of await rows.find().exec())
+							await row.incrementalPatch({ sync_next_at: null });
+					await drain();
+					await refreshSessions({ registerId: 'register', http, storeDB });
+					for (const { id } of await findHeldCloses(storeDB)) await closeHere(id);
+				}
+			}
+			const closure = async (id: string) =>
+				(await storeDB.closures.findOne(id).exec())!.toMutableJSON();
+			const bodies = (url: string) =>
+				sent.filter(([to]) => to.startsWith(`${url} `)).map(([, body]) => body);
+			const cashOf = (id: string, amount = '10') =>
+				expect.objectContaining({ id: `in-${id}`, session_id: id, type: 'paid_in', amount });
+			const closureOf = (id: string, number: number, cash: string) =>
+				expect.objectContaining({ id, session_id: id, number, till_expected: { cash } });
+			async function superseded(id = 'X') {
+				const row = await closure(id);
+				expect(row).toMatchObject({
+					number: 1,
+					sync_status: 'superseded',
+					sync_attempts: 0,
+					sync_next_at: null,
+					sync_error: null,
+				});
+				// No store closure is known for it, so it stays this till's own row.
+				expect(row.server_closure_id ?? null).toBeNull();
+				expect(row.synced_rows_at ?? null).toBeNull();
+			}
+
+			it('row 1: is superseded, and B’s closure is sent once with X’s cash', async () => {
+				await closedOffline();
+				expect((await closure('X')).till_expected).toEqual({ cash: '110.0000' });
+				online(['X']);
+				await cycles();
+				await closeHere('B');
+				await cycles();
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect(bodies('closures')).toEqual([closureOf('B', 2, '110.0000')]);
+				expect(bodies('closures')[0].counted).toEqual({ cash: '110' });
+				expect((await closure('B')).sync_status).toBe('synced');
+				await superseded();
+			});
+
+			it('row 2: held, is superseded, while X’s unsent sale still holds B’s closure', async () => {
+				const order = await engineDB.collections.orders.insert({
+					...sale(1, 'X'),
+					local: { dirty: true, pendingMutationIds: [] },
+				});
+				await closedOffline();
+				const held = { reason: 'sale', final: false };
+				expect(closureIncomplete(await closure('X'))).toMatchObject(held);
+				online(['X']);
+				await cycles();
+				await closeHere('B', '111.09');
+				await cycles();
+				await superseded();
+				expect(bodies('closures')).toEqual([]);
+				const waiting = await closure('B');
+				expect(waiting).toMatchObject({ sync_status: 'pending', order_ids: ['order-1'] });
+				expect(closureIncomplete(waiting)).toMatchObject(held);
+
+				await order.incrementalPatch({ local: { dirty: false, pendingMutationIds: [] } });
+				await cycles();
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect(bodies('closures')).toEqual([closureOf('B', 2, '111.0900')]);
+				expect(bodies('closures')[0].period_sales_total).toBe('1.0900');
+			});
+
+			it('row 3: failed, is superseded', async () => {
+				await closedOffline();
+				const first = (await storeDB.closures.findOne('X').exec())!;
+				await first.incrementalPatch({ sync_status: 'failed', sync_attempts: 6, sync_error: 'x' });
+				online(['X']);
+				await cycles();
+				await closeHere('B');
+				await cycles();
+				await superseded();
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect(bodies('closures')).toEqual([closureOf('B', 2, '110.0000')]);
+			});
+
+			it('row 4: refused with the plain code, sends its cash once the store lists it', async () => {
+				await closedOffline();
+				online(['X'], false);
+				await drain();
+				expect((await cash('in-X')).sync_error).toBe(alreadyOpen);
+				expect(bodies('movements')).toEqual([]);
+				await cycles();
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect((await cash('in-X')).sync_status).toBe('synced');
+				expect((await session('X')).sync_error).toBe(SESSION_JOINED);
+				await superseded();
+				expect(bodies('closures')).toEqual([]);
+			});
+
+			it('row 5: A closed and C open, proven by B’s closure alone, send their cash', async () => {
+				await closedOffline('A', '6');
+				await openHere('C');
+				await paidIn('in-C', 'C', 'pending', '4');
+				await storeDB.register_sessions.insert({ ...b, server_status: 'open' });
+				online(['A', 'C'], false);
+				await drain();
+				expect(bodies('movements')).toEqual([]);
+				await closeHere('B');
+				joinedSessions.next(new Map());
+				await drain();
+				const cashSent = bodies('movements');
+				expect(cashSent).toHaveLength(2);
+				expect(cashSent).toEqual(expect.arrayContaining([cashOf('A', '6'), cashOf('C', '4')]));
+				await cycles();
+				expect(bodies('movements')).toHaveLength(2);
+				expect(bodies('closures')).toEqual([closureOf('B', 2, '110.0000')]);
+				expect((await closure('B')).sync_status).toBe('synced');
+				await superseded('A');
+			});
+
+			it('row 6 (guard): refused with the plain code and no proof, sends nothing', async () => {
+				await closedOffline();
+				online([]);
+				await cycles();
+				expect(sent.map(([to]) => to)).toEqual(['sessions X']);
+				const refused = { sync_status: 'failed', sync_error: alreadyOpen };
+				expect(await session('X')).toMatchObject(refused);
+				expect(await cash('in-X')).toMatchObject(refused);
+				expect((await closure('X')).sync_status).toBe('pending');
+			});
+
+			it('row 7: is superseded when the other till closes B', async () => {
+				await closedOffline();
+				online(['X']);
+				await cycles();
+				known.B = 'closed';
+				await cycles();
+				await superseded();
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect(bodies('closures')).toEqual([]);
+			});
+
+			it('row 8 (guard): X still open has no closure, and B’s is sent as number 1', async () => {
+				await openHere('X');
+				await paidIn('in-X', 'X', 'pending');
+				online(['X']);
+				await cycles();
+				await closeHere('B');
+				await cycles();
+				expect(await storeDB.closures.findOne('X').exec()).toBeNull();
+				expect(await session('X')).toMatchObject({ status: 'open', sync_error: SESSION_JOINED });
+				expect(bodies('movements')).toEqual([cashOf('X')]);
+				expect(bodies('closures')).toEqual([closureOf('B', 1, '110.0000')]);
+			});
+
+			it('row 9 (guard): not joined, still blocks a later closure while the store is down', async () => {
+				await closedOffline();
+				await storeDB.register_sessions.insert({ ...b, status: 'closed', server_status: 'closed' });
+				await pendingClosure('B', 2, []);
+				http.post.mockImplementation(async (url: string, body: Body) => {
+					if (url === 'sessions') throw { response: { status: 503 } };
+					return { data: body };
+				});
+				await drain();
+				expect(http.post.mock.calls.map(([url]) => url)).toEqual(['sessions']);
+				for (const id of ['X', 'B']) expect((await closure(id)).sync_status).toBe('pending');
+			});
+
+			it('row 10 (guard): set aside, is left as it is', async () => {
+				await closedOffline();
+				await setAsideSession(storeDB, 'X', { userDB, siteUuid: 'site' });
+				const before = await closure('X');
+				expect(before).toMatchObject({ sync_status: 'failed', sync_error: SESSION_SET_ASIDE });
+				online(['X']);
+				await cycles();
+				expect(sent).toEqual([]);
+				expect(await closure('X')).toEqual(before);
+				for (const row of [await session('X'), await cash('in-X')])
+					expect(row).toMatchObject({ sync_status: 'failed', sync_error: SESSION_SET_ASIDE });
+			});
+
+			it('row 11: after a restart X is not current, and a third closure is sent', async () => {
+				await closedOffline();
+				online(['X']);
+				await cycles();
+				await closeHere('B');
+				await cycles();
+				joinedSessions.next(new Map());
+				const ctx = { storeDB, userDB, siteUuid: 'site', engine };
+				const drawer = await firstValueFrom(
+					observeRegisterDrawer(ctx, 'register').pipe(filter((value) => value !== null))
+				);
+				expect([drawer?.session?.id, drawer?.refusedClose]).toEqual([undefined, false]);
+				await openHere('G');
+				await cycles();
+				await closeHere('G', '100');
+				await cycles();
+				expect(bodies('closures')).toEqual([
+					closureOf('B', 2, '110.0000'),
+					closureOf('G', 3, '100.0000'),
+				]);
+			});
 		});
 	});
 });
