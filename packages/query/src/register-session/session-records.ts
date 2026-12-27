@@ -10,7 +10,7 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { failureFacts } from './failure-facts';
 import { isoGmt } from './register-document';
 import { afterBaseline, type ClosureRefund } from './baseline';
-import { answeredRows, type JoinedSession } from './joined';
+import { answeredRows, type JoinedSession, joinedSessions } from './joined';
 import { observeEngineQuery } from '../engine-query';
 import { mergeAnsweredRow } from '../mutations/money-answer';
 
@@ -163,6 +163,8 @@ export async function fetchSessionRecords(
 		const { data } = await http.get(`sessions/${sessionId}`).catch((error) => {
 			if (!error || failureFacts(error).status !== 404) throw error;
 			if (strict404 && failureFacts(error).errorCode !== 'wcpos_session_not_found') throw error;
+			// The store joined tills to this session before, so a 404 is not "nothing to add".
+			if (joinedSessions.value.get(sessionId)?.length) throw error;
 			warn(error);
 			return { data: {} };
 		});

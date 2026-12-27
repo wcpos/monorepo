@@ -28,11 +28,11 @@ import { getLogger } from '@wcpos/utils/logger';
 
 import { openSessionSelector } from './session-store';
 import { isoGmt } from './register-document';
+import { type JoinedSession, joinedSessions } from './joined';
 import { observeEngineQuery } from '../engine-query';
 import { declareRequirements } from '../requirement-bridge';
 import { observeFollowedCollection } from '../use-local-collection';
 
-import type { JoinedSession } from './joined';
 import type { RxCollection } from 'rxdb';
 import type { ReadonlyEngineRecord } from '../records/readonly-engine-record';
 import type { RegisterStoreDatabase } from './store-database';
@@ -208,12 +208,31 @@ function createSessionAccountingState() {
 	return { missingParentKey, pendingParents, accountingChanges, latestAccounting };
 }
 
-/** A session's sales, refunds and refund parents; a missing parent is asked of the engine. */
+/** One list, so a session with none keeps the same list between emissions. */
+const NONE_JOINED: readonly JoinedSession[] = [];
+
+/**
+ * A session's sales, refunds and refund parents, with those of the sessions joined to it; a
+ * missing parent is asked of the engine.
+ */
 export function observeSessionAccounting(
 	engine: RxdbSyncEngine,
 	current: Observable<RegisterSessionRow | undefined | null>
 ) {
-	return sessionAccounting(engine, current, createSessionAccountingState());
+	const state = createSessionAccountingState();
+	return combineLatest([current, joinedSessions]).pipe(
+		map(([session, bySession]) => ({
+			session,
+			joined: (session && bySession.get(session.id)) ?? NONE_JOINED,
+		})),
+		distinctUntilChanged(
+			(previous, next) =>
+				previous.joined === next.joined &&
+				(previous.session === null) === (next.session === null) &&
+				previous.session?.id === next.session?.id
+		),
+		switchMap(({ session, joined }) => sessionAccounting(engine, of(session), state, [], joined))
+	);
 }
 
 export async function readSessionSales(

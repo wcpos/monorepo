@@ -10,6 +10,7 @@ import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/reg
 import { getLogger } from '@wcpos/utils/logger';
 
 import { SESSION_SET_ASIDE } from '../../src/register-session/drawer-rules';
+import { joinedSessions } from '../../src/register-session/joined';
 import { type ServerMovementRow, sessionRestored, synced } from '../../src/register-session/queue';
 import { refreshSessions } from '../../src/register-session/refresh';
 
@@ -296,4 +297,60 @@ it('emits sessionRestored once when only the closure is still set aside', async 
 	]);
 	expect((await db.register_sessions.findOne(open.id).exec())?.toJSON()).toEqual(before);
 	expect((await db.closures.findOne(open.id).exec())?.sync_error).toBe('wcpos_session_not_found');
+});
+
+it('T16: a malformed joined list on one session does not stop the rest of the refresh', async () => {
+	const second = { ...open, id: 'second' };
+	await db.register_sessions.insert({
+		...expired,
+		opened_at_gmt: '2026-01-01T09:00:00.000Z',
+		server_status: 'closed',
+		...synced,
+	});
+	const answers: Record<string, unknown> = {
+		sessions: [open, second, expired],
+		'sessions/open': { ...detail, joined_sessions: [null] },
+		'sessions/second': { ...detail, ...second, expected: { cash: '50.0000' }, movements: [] },
+	};
+	const refreshed = refreshSessions({
+		storeDB: db,
+		registerId,
+		http: {
+			get: async (url) => ({ data: answers[url] }),
+			post: async () => {
+				throw new Error('Unexpected POST');
+			},
+		},
+	});
+	await expect(refreshed).rejects.toThrow('joined_sessions');
+	expect((await db.register_sessions.findOne(open.id).exec())?.toJSON()).toMatchObject({
+		server_expected: detail.expected,
+		server_movement_ids: [payment.id, reversal.id],
+	});
+	expect(await db.cash_movements.findOne(payment.id).exec()).not.toBeNull();
+	expect(await db.cash_movements.findOne(reversal.id).exec()).not.toBeNull();
+	expect((await db.register_sessions.findOne(second.id).exec())?.toJSON()).toMatchObject({
+		server_expected: { cash: '50.0000' },
+	});
+	expect(await db.register_sessions.findOne(expired.id).exec()).toBeNull();
+});
+
+it('announces a joined list only when it changes, no entry being an empty one', async () => {
+	joinedSessions.next(new Map());
+	const seen = jest.fn();
+	subscriptions.add(joinedSessions.subscribe(seen));
+	seen.mockClear();
+	await refresh([open]);
+	expect(seen).not.toHaveBeenCalled();
+
+	const joined = [{ id: 'A', opened_at_gmt: open.opened_at_gmt }];
+	const answer = { ...detail, joined_sessions: joined };
+	await refresh([open], answer);
+	await refresh([open], answer);
+	expect(seen).toHaveBeenCalledTimes(1);
+	expect(joinedSessions.value.get(open.id)).toEqual(joined);
+
+	await refresh([open]);
+	expect(seen).toHaveBeenCalledTimes(2);
+	expect(joinedSessions.value.get(open.id)).toEqual([]);
 });

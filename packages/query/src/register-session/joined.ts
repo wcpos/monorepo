@@ -51,7 +51,7 @@ export function answeredRows<T extends { id: string }>(
 
 export function setJoinedSessions(sessionId: string, joined: readonly JoinedSession[]): void {
 	const current = joinedSessions.value;
-	if (!deepEqual(current.get(sessionId), joined))
+	if (!deepEqual(current.get(sessionId) ?? [], joined))
 		joinedSessions.next(new Map(current).set(sessionId, joined));
 }
 
@@ -72,7 +72,7 @@ export function asOneSession(
 			: entry;
 	const remap = <T extends { session_id?: string | null }>(row: T) =>
 		row?.session_id && ids.has(row.session_id) ? { ...row, session_id: sessionId } : row;
-	const orders = lists.orders.map(({ uuid, local, payload }) => {
+	const orders = lists.orders.map(({ uuid, remoteId, local, payload }) => {
 		const meta_data = payload.meta_data?.map((entry) => {
 			const { key, value } = entry;
 			if (key !== LEDGER_META_KEY && key !== '_wcpos_completions') return stamp(entry);
@@ -93,7 +93,7 @@ export function asOneSession(
 			} else return entry;
 			return { ...entry, value: encoded ? JSON.stringify(data) : data };
 		});
-		return { uuid, local, payload: { ...payload, meta_data } };
+		return { uuid, remoteId, local, payload: { ...payload, meta_data } };
 	});
 	const refundRecords = lists.refundRecords.map((refund) => ({
 		...refund,

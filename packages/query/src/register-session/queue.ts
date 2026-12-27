@@ -42,6 +42,7 @@ import {
 	SESSION_SET_ASIDE,
 	sessionJoined,
 } from './drawer-rules';
+import { retryMovement } from './session-store';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -138,6 +139,7 @@ export type SessionHttp = {
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 };
 type Deps = {
+	storeDB: RegisterStoreDatabase;
 	closures: ClosureCollection;
 	userDB: UserDatabase;
 	siteUuid: string;
@@ -277,6 +279,7 @@ export function drainRegisterSessionQueue({
 	const active = engine.active();
 	const deps: Deps = {
 		...input,
+		storeDB,
 		sessions,
 		movements,
 		closures,
@@ -294,8 +297,25 @@ export function drainRegisterSessionQueue({
 	inFlight.set(deps.sessions, promise);
 	return promise;
 }
+const ALREADY_OPEN = 'wcpos_session_already_open';
+/** Sessions this till holds as plainly refused, now known to be joined: their cash can be sent. */
+export async function repairJoined(storeDB: RegisterStoreDatabase, joined: readonly string[]) {
+	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
+	const held = await sessions.findByIds([...joined]).exec();
+	for (const session of held.values()) {
+		const { id, status, sync_status, sync_error } = session;
+		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
+		const refused = await movements
+			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
+			.exec();
+		for (const movement of refused) await retryMovement(storeDB, movement.id);
+		// Marked last, so the next refresh finishes a repair that was interrupted.
+		await session.incrementalPatch({ sync_error: SESSION_JOINED });
+	}
+}
+
 async function drain(deps: Deps) {
-	const { sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
+	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -473,6 +493,19 @@ async function drain(deps: Deps) {
 			});
 			await acknowledge(row, response.data as RegisterSessionRow);
 		});
+	}
+	const refused = await movements
+		.find({ selector: { sync_status: 'failed', sync_error: ALREADY_OPEN } })
+		.exec();
+	if (refused.length) {
+		// A closure names another session's cash only when the store joined that session, so the
+		// closure is the proof: `joinedSessions` is memory only and gone after a restart. A session's
+		// own closure names its cash too, and is no proof.
+		const unsent = await closures.find({ selector: { sync_status: 'pending' } }).exec();
+		const proven = refused.filter(({ id, session_id }) =>
+			unsent.some((closure) => closure.id !== session_id && closure.movement_ids.includes(id))
+		);
+		await repairJoined(storeDB, [...new Set(proven.map(({ session_id }) => session_id))]);
 	}
 	for (const snapshot of rows) {
 		const row = snapshot.getLatest();

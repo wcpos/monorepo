@@ -894,6 +894,7 @@ export async function findHeldCloses(storeDB: RegisterStoreDatabase, now = Date.
 
 export type ClosureOrder = {
 	uuid: string;
+	remoteId?: unknown;
 	local?: { dirty: boolean };
 	payload: Partial<
 		Pick<
