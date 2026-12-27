@@ -2,7 +2,12 @@ import * as React from 'react';
 
 import { Suspense } from '@wcpos/components/suspense';
 import * as VirtualizedList from '@wcpos/components/virtualized-list';
-import { type EngineRecord, type QueryHandle, useDocField } from '@wcpos/query';
+import {
+	type EngineRecord,
+	type ProductPayload,
+	type QueryHandle,
+	useDocField,
+} from '@wcpos/query';
 import { remoteIdOrNull } from '@wcpos/sync-core';
 
 import { useT } from '../../../../contexts/translations';
@@ -31,6 +36,7 @@ import { VariationParentNameContext } from './cells/variation-name';
 import type { SnapshotFields } from '../../../../query';
 
 type Hit = { record: EngineRecord<'variations'> };
+type Attribute = NonNullable<ProductPayload['attributes']>[number];
 
 type Props = {
 	parent: EngineRecord<'products'>;
@@ -48,9 +54,26 @@ function NoListFooter() {
 // The pane re-renders for the answer alone; the footer and the grid read `active` themselves.
 const ANSWER_ONLY: SnapshotFields = [];
 
+// The engine breaks menu_order ties by id, and variations nobody dragged all tie at 0: the
+// order the merchant gave the parent's options decides those, then the name.
+function inStoreOrder(hits: Hit[], sortField: string, attributes: Attribute[] = []) {
+	if (sortField !== 'menu_order') return hits;
+	const position = ({ record }: Hit, { id, name, options = [] }: Attribute) => {
+		const own = record.payload.attributes?.find((each) => each.id === id && each.name === name);
+		return options.indexOf(own?.option ?? '');
+	};
+	return [...hits].sort((a, b) => {
+		const byMenu = (a.record.payload.menu_order ?? 0) - (b.record.payload.menu_order ?? 0);
+		const byOption = attributes.map((attribute) => position(a, attribute) - position(b, attribute));
+		const byName = (a.record.payload.name ?? '').localeCompare(b.record.payload.name ?? '');
+		return byMenu || byOption.find((difference) => difference !== 0) || byName;
+	});
+}
+
 export function VariationsPane({ parent, back, ...props }: Props) {
 	const state = useQueryState<'variations'>();
 	const variationIds: number[] = useDocField(parent, (value) => value.payload.variations) ?? [];
+	const attributes = useDocField(parent, (value) => value.payload.attributes);
 	const remoteIds = variationIds.map(remoteIdOrNull).filter((remoteId) => remoteId !== null);
 	const handle = useCollectionQueryHandle('variations', state, { remoteIds });
 	// The popover's bounded, logged refresh retry: a first refresh that hangs or returns
@@ -82,6 +105,7 @@ export function VariationsPane({ parent, back, ...props }: Props) {
 		// from here. The handle is owned below that boundary, so its reset remounts the pane
 		// over a fresh read rather than the failed one.
 		if (snapshot.error) throw snapshot.error;
+		const dealt = liveHits ?? lastHits;
 		// The grid is handed the answer itself: it never suspends (a tile that suspended, or was
 		// swapped for a skeleton, mid-deal would lose its place), and it has to hear the
 		// variations arrive when a cold refresh fills an answer that started empty.
@@ -90,7 +114,7 @@ export function VariationsPane({ parent, back, ...props }: Props) {
 				parent={parent}
 				back={back}
 				handle={handle}
-				hits={liveHits ?? lastHits}
+				hits={dealt && inStoreOrder(dealt, state.sort.field, attributes)}
 				{...props}
 			/>
 		);
@@ -116,6 +140,7 @@ function VariationsTable({ parent, handle, stockStatus }: Props & { handle: Quer
 	const hits = (result.hits as Hit[]).filter((hit) =>
 		matchesStockStatusFilter(hit.record.payload, stockStatus)
 	);
+	const attributes = useDocField(parent, (value) => value.payload.attributes);
 	const parentCount = useDocField(parent, (value) => value.payload.variations?.length);
 	// Each row names its product above its chips; the inline table's rows do not (see the cell).
 	const parentName = useDocField(parent, (value) => value.payload.name);
@@ -144,7 +169,7 @@ function VariationsTable({ parent, handle, stockStatus }: Props & { handle: Quer
 					columnLabels={{ name: t('pos_products.option') }}
 					collectionName="variations"
 					handle={handle}
-					tableConfig={{ data: hits }}
+					tableConfig={{ data: inStoreOrder(hits, state.sort.field, attributes) }}
 					sort={state.sort}
 					actions={actions}
 					cells={{
