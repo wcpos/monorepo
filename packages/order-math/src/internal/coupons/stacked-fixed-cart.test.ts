@@ -928,6 +928,82 @@ const stackedCases: StackedCase[] = [
 			order: { discount_total: 16.1, discount_tax: 1.96, total_tax: 2.14, total: 19.69 },
 		},
 	},
+	{
+		name: 'case z1: 40 x 1 and 0.05 x 500, percent 90 on the second, then fixed cart 5, cents lost',
+		cart: [
+			{ price: 40, quantity: 1, subtotal: '40', subtotalTax: '4.88' },
+			{ price: 0.05, quantity: 500, subtotal: '25', subtotalTax: '3.05' },
+		],
+		coupons: [
+			{ discount_type: 'percent', amount: '90', product_ids: [2] },
+			{ discount_type: 'fixed_cart', amount: '5' },
+		],
+		store: {
+			lines: [
+				{ total: 39.99, total_tax: 4.88, taxes: [3.999, 0.87978] },
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+			],
+			coupons: [
+				{ discount: 22.5, discount_tax: 2.75 },
+				{ discount: 2.51, discount_tax: 0.31 },
+			],
+			order: { discount_total: 25.01, discount_tax: 3.05, total_tax: 4.88, total: 44.87 },
+		},
+	},
+	{
+		name: 'case z2: 0.03 x 4 and 0.01 x 8, percent 10, fixed cart 0.07, then fixed cart 36, more than the cart',
+		cart: [
+			{ price: 0.03, quantity: 4, subtotal: '0.12', subtotalTax: '0.01' },
+			{ price: 0.01, quantity: 8, subtotal: '0.08', subtotalTax: '0.01' },
+		],
+		coupons: [
+			{ discount_type: 'percent', amount: '10' },
+			{ discount_type: 'fixed_cart', amount: '0.07' },
+			{ discount_type: 'fixed_cart', amount: '36' },
+		],
+		store: {
+			lines: [
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+			],
+			coupons: [
+				{ discount: 0.02, discount_tax: 0 },
+				{ discount: 0.07, discount_tax: 0 },
+				{ discount: 0.11, discount_tax: 0.02 },
+			],
+			order: { discount_total: 0.2, discount_tax: 0.02, total_tax: 0, total: 0 },
+		},
+	},
+	{
+		name: 'case z3: six cheap lines, percent 33, then fixed cart 0.63, cents lost',
+		cart: [
+			{ price: 0.1, quantity: 2, subtotal: '0.2', subtotalTax: '0.02' },
+			{ price: 0.02, quantity: 7, subtotal: '0.14', subtotalTax: '0.01' },
+			{ price: 0.33, quantity: 4, subtotal: '1.32', subtotalTax: '0.16' },
+			{ price: 0.15, quantity: 3, subtotal: '0.45', subtotalTax: '0.06' },
+			{ price: 0.03, quantity: 7, subtotal: '0.21', subtotalTax: '0.02' },
+			{ price: 0.05, quantity: 9, subtotal: '0.45', subtotalTax: '0.06' },
+		],
+		coupons: [
+			{ discount_type: 'percent', amount: '33' },
+			{ discount_type: 'fixed_cart', amount: '0.63' },
+		],
+		store: {
+			lines: [
+				{ total: 0.1, total_tax: 0.01, taxes: [0.01, 0.0022] },
+				{ total: 0, total_tax: 0, taxes: [0, 0] },
+				{ total: 0.77, total_tax: 0.1, taxes: [0.077, 0.01694] },
+				{ total: 0.25, total_tax: 0.04, taxes: [0.025, 0.0055] },
+				{ total: 0.01, total_tax: 0, taxes: [0.001, 0.00022] },
+				{ total: 0.13, total_tax: 0.01, taxes: [0.013, 0.00286] },
+			],
+			coupons: [
+				{ discount: 0.91, discount_tax: 0.12 },
+				{ discount: 0.6, discount_tax: 0.07 },
+			],
+			order: { discount_total: 1.51, discount_tax: 0.18, total_tax: 0.16, total: 1.42 },
+		},
+	},
 ];
 
 describe('stacked coupons settle to WooCommerce figures', () => {

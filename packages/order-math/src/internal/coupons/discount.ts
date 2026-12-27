@@ -201,15 +201,8 @@ function calculateFixedCartDiscount(
 		return { totalDiscount: 0, perItem: [] };
 	}
 
-	const cartTotalCents = discountableItems.reduce((sum, item) => sum + leftCents(item), 0);
-	if (cartTotalCents === 0) {
-		return { totalDiscount: 0, perItem: [] };
-	}
-
-	const amountCents = addNumberPrecision(
-		Math.min(amount, removeNumberPrecision(cartTotalCents, dp)),
-		dp
-	);
+	// Not clipped to what is left on the cart: WC divides the full amount by the unit count
+	const amountCents = addNumberPrecision(amount, dp);
 
 	// Count total discountable units (WC: array_sum(wp_list_pluck($items_to_apply, 'quantity')))
 	const totalItemCount = discountableItems.reduce((sum, item) => sum + item.quantity, 0);
@@ -286,9 +279,11 @@ function calculateFixedProductDiscount(
  * After floor(), total discount may be less than the intended amount.
  * Distribute the remainder 1 cent at a time to the most expensive items first.
  *
- * One pass, or with `repeat` (fixed cart) as many as it takes: when a cheap item is used up,
- * the excess flows back to items with remaining capacity. This mirrors WC's
- * recursive apply_coupon_fixed_cart() → apply_coupon_fixed_product() pattern.
+ * One pass of a cent per unit, or with `repeat` (fixed cart) a pass for as long as a cent per
+ * unit is left: when a cheap item is used up, the excess flows back to items with remaining
+ * capacity. With less than a cent per unit left there is one last pass, and what the items
+ * cannot take in it is lost. This mirrors WC's recursive apply_coupon_fixed_cart(), which
+ * ends in apply_coupon_remainder().
  */
 function applyCouponRemainder(
 	itemDiscounts: { item: CouponLineItem; discountCents: number; index: number }[],
@@ -300,8 +295,8 @@ function applyCouponRemainder(
 
 	let remaining = remainderCents;
 
-	// Iterative redistribution: keep distributing until remainder = 0
-	// or no item can absorb more.
+	// Iterative redistribution: keep distributing until remainder = 0,
+	// the last pass is done or no item can absorb more.
 	while (remaining > 0) {
 		// Filter to items with remaining capacity, sorted by price descending
 		const withCapacity = [...itemDiscounts]
@@ -310,6 +305,8 @@ function applyCouponRemainder(
 
 		if (withCapacity.length === 0) break;
 
+		const units = withCapacity.reduce((sum, entry) => sum + entry.item.quantity, 0);
+		const lastPass = !repeat || remaining < units;
 		let distributed = false;
 
 		for (const entry of withCapacity) {
@@ -332,6 +329,6 @@ function applyCouponRemainder(
 		}
 
 		// If a full pass distributed nothing, no item can absorb more
-		if (!repeat || !distributed) break;
+		if (lastPass || !distributed) break;
 	}
 }
