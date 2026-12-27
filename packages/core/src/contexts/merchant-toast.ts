@@ -82,10 +82,10 @@ export function resolveMerchantToastText(
  * Deliberately a CONSTRAINT rather than a closed shape: every other field on a
  * toast config is a sonner option this adapter knows nothing about and must
  * hand through untouched, so it is the caller's own config type that flows
- * across the seam. This pins only the three fields the adapter actually
+ * across the seam. This pins only the four fields the adapter actually
  * touches.
  *
- * The `object &` is load-bearing, not decoration: with three optional fields
+ * The `object &` is load-bearing, not decoration: with four optional fields
  * and nothing else, this is a WEAK type, and TypeScript rejects any config
  * that happens to share none of them — the Toaster's legacy `text1` variant,
  * for one. Intersecting with `object` keeps the constraint honest without
@@ -107,6 +107,8 @@ export type MerchantToastConfig = object & {
 	 * narrowing it here would reject the real Toaster's config type.
 	 */
 	description?: unknown;
+	/** Sonner also accepts a ReactNode in place of an action object. */
+	action?: unknown;
 };
 
 /** A config that carries merchant copy — the branch that gets rewritten. */
@@ -149,10 +151,16 @@ export function createMerchantToast<TConfig extends MerchantToastConfig, TResult
 
 		const { merchantCopy, ...rest } = config;
 		const { title, description } = resolveMerchantToastText(t, merchantCopy);
+		const helpAction =
+			merchantCopy.helpAction && typeof config.action === 'object' ? config.action : null;
+		const helpLabel = helpAction
+			? resolvedOrNull(t('settings.card_readers.help'), 'settings.card_readers.help')
+			: null;
 
 		const rewritten = {
 			...rest,
 			title,
+			...(helpLabel !== null ? { action: { ...helpAction, label: helpLabel } } : {}),
 			// An explicit `toast.text2` is the call site's own second sentence and
 			// outranks the code's action hint.
 			...(config.description === undefined && description !== undefined ? { description } : {}),

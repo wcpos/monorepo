@@ -78,6 +78,8 @@ export interface MerchantToastCopy {
 	explicitTitle?: string;
 	/** The typed error code, when the call site supplied one. */
 	errorCode?: string;
+	/** The action is the logger's own error-code help link, so its label may be translated. */
+	helpAction?: true;
 	/** The log message. Written for developers; the last resort. */
 	logMessage: string;
 }
@@ -876,6 +878,7 @@ const mainTransport = (props: any) => {
 
 			if (shouldShowErrorCode) {
 				const errorCodeURL = getErrorCodeDocURL(errorCode);
+				toastConfig.merchantCopy.helpAction = true;
 				toastConfig.action = {
 					label: 'Help',
 					onClick: async () => {
