@@ -106,14 +106,16 @@ jest.mock('@wcpos/components/virtualized-list', () => ({
 		ListEmptyComponent,
 		ListFooterComponent,
 		onEndReached,
+		keyboardShouldPersistTaps,
 	}: {
 		data: unknown[];
 		renderItem: (value: { item: unknown; index: number }) => React.ReactNode;
 		ListEmptyComponent: React.ComponentType;
 		ListFooterComponent?: React.ComponentType;
 		onEndReached?: () => void;
+		keyboardShouldPersistTaps?: 'never' | 'handled';
 	}) => (
-		<div>
+		<div data-testid="list" data-taps={keyboardShouldPersistTaps}>
 			{data.length ? (
 				data.map((item, index) => (
 					<React.Fragment key={index}>{renderItem({ item, index })}</React.Fragment>
