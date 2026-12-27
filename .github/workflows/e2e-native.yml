@@ -206,8 +206,8 @@ jobs:
           SHA=$(git rev-parse HEAD)
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           case "$RAW_PLATFORM" in
-            all|ios|android) PLATFORM="$RAW_PLATFORM" ;;
-            *) echo "::error::platform must be all, ios or android (got: $RAW_PLATFORM)"; exit 1 ;;
+            ios) PLATFORM="$RAW_PLATFORM" ;;
+            *) echo "::error::the #4342 load run is iPhone only: dispatch with platform=ios (got: $RAW_PLATFORM)"; exit 1 ;;
           esac
           echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
           # Device classes per event. Pull requests run PHONES only: the JS under
@@ -222,13 +222,12 @@ jobs:
           ANDROID_PHONE='{"name":"phone","profile":"pixel_6","record_size":"540x1200"}'
           ANDROID_TABLET='{"name":"tablet","profile":"pixel_tablet","record_size":"1280x800"}'
           IOS_PHONE='{"name":"phone","simulator":"iPhone 16 Pro"}'
-          IOS_TABLET='{"name":"tablet","simulator":"iPad Pro 11-inch (M4)"}'
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             echo "android_devices=[$ANDROID_PHONE]" >> "$GITHUB_OUTPUT"
             echo "ios_devices=[$IOS_PHONE]" >> "$GITHUB_OUTPUT"
           else
             echo "android_devices=[$ANDROID_PHONE,$ANDROID_TABLET]" >> "$GITHUB_OUTPUT"
-            echo "ios_devices=[$IOS_PHONE,$IOS_TABLET]" >> "$GITHUB_OUTPUT"
+            echo "ios_devices=[$IOS_PHONE]" >> "$GITHUB_OUTPUT"
           fi
           echo "Testing main @ $SHA (platform: $PLATFORM)"
 
@@ -240,7 +239,7 @@ jobs:
       - name: 🏗 Setup monorepo
         uses: ./.github/actions/setup-monorepo
         with:
-          expo-token: ${{ secrets.EXPO_TOKEN }}
+          # #4342 load run: no expo-token, so nothing in this job can reach EAS.
           rxdb-license-key: ${{ secrets.RXDB_LICENSE_KEY }}
 
       # `@expo/fingerprint` is Expo's own answer to "does this need a new
@@ -345,8 +344,6 @@ jobs:
         if: >-
           steps.cache.outputs.cache-hit != 'true'
           && steps.recover.outputs.hit != 'true'
-          && (github.event_name == 'pull_request'
-          || (github.event_name == 'workflow_dispatch' && github.event.inputs.build != 'true'))
         env:
           PLATFORM: ${{ steps.resolve.outputs.platform }}
           CACHE_KEY: ${{ steps.fingerprint.outputs.cache_key }}
@@ -357,7 +354,7 @@ jobs:
         run: |
           set -uo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "::error::No cached dev client for $CACHE_KEY ($PLATFORM). JS-only changes never need a build — Metro serves the checked-out JS — so a miss means the NATIVE fingerprint moved. Dispatch again with build=true (and platform=ios|android if only one is affected) to authorise the spend (iOS \$2, Android \$1)."
+            echo "::error::No cached dev client for $CACHE_KEY ($PLATFORM). The #4342 load run never builds one, whatever the build input says: this branch has no EAS build step."
             exit 1
           fi
           if [ "$NATIVE_PLAN" != "rebuild" ]; then
@@ -438,34 +435,7 @@ jobs:
           E2E_PRODUCT_WRITER_PASS: ${{ secrets.E2E_PRODUCT_WRITER_PASS }}
         run: node scripts/e2e-native-seed.mjs
 
-      # The `development` profile — the SAME dev client developers build and
-      # use by hand. One artifact serves both audiences, which is the point:
-      # it contains no JS, so it only needs rebuilding when the native
-      # fingerprint moves.
-      - name: 🛠 Build dev client on EAS (native fingerprint changed)
-        if: steps.cache.outputs.cache-hit != 'true' && steps.recover.outputs.hit != 'true' && steps.refuse.outputs.refused != 'true'
-        working-directory: apps/main
-        env:
-          PLATFORM: ${{ steps.resolve.outputs.platform }}
-          EAS_BUILD_PROFILE: development
-        run: |
-          mkdir -p ../../e2e-builds
-          eas build --profile development --platform "$PLATFORM" --non-interactive --wait --json > /tmp/builds.json
-          IOS_URL=$(jq -r '.[] | select(.platform=="IOS") | .artifacts.buildUrl' /tmp/builds.json)
-          ANDROID_URL=$(jq -r '.[] | select(.platform=="ANDROID") | .artifacts.buildUrl' /tmp/builds.json)
-          # A single-platform build yields one artifact; the other URL is empty
-          # and its test job is skipped, so there is nothing to download. Empty
-          # AND unexpectedly-missing look alike here, so assert the artifact the
-          # selection promised rather than letting a silent miss reach the test
-          # job as a confusing "file not found".
-          if [ "$PLATFORM" != "android" ]; then
-            [ -n "$IOS_URL" ] || { echo "::error::iOS build produced no artifact URL"; exit 1; }
-            curl -fsSL "$IOS_URL" -o ../../e2e-builds/wcpos-e2e-ios.tar.gz
-          fi
-          if [ "$PLATFORM" != "ios" ]; then
-            [ -n "$ANDROID_URL" ] || { echo "::error::Android build produced no artifact URL"; exit 1; }
-            curl -fsSL "$ANDROID_URL" -o ../../e2e-builds/wcpos-e2e-android.apk
-          fi
+      # #4342 load run: the EAS build step is removed from this branch.
 
       # The stamp is what the recovery step above matches on: an artifact
       # that cannot say which fingerprint built it cannot be reused.
@@ -488,7 +458,7 @@ jobs:
   android:
     name: 🤖 Android (${{ matrix.device.name }})
     needs: build
-    if: needs.build.outputs.platform != 'ios' && needs.build.outputs.refused != 'true'
+    if: github.event_name == 'never' # #4342 load run: no Android
     permissions:
       contents: read
     # No cross-run serialisation. Owner ruling 2026-09-03: device jobs from
@@ -1265,6 +1235,282 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         run: node scripts/probe-store-health.mjs --wait-until-healthy "$E2E_STORE_URL" "pro store" "before the flows started"
+      # #4342 load run. The flows and scripts come from main, so everything this run adds is written
+      # here. Diagnostic branch, never merged.
+      - name: 🧪 Write the load-run files
+        run: |
+          mkdir -p "$RUNNER_TEMP/load-run"
+          cat > "$RUNNER_TEMP/load-run/load.py" <<'PY'
+          """#4342 load run: CPU load on request, and a sampler. Local requests only; process names, never arguments."""
+          import ctypes, json, os, resource, select, signal, subprocess, sys, threading, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import parse_qs, urlparse
+
+          PORT = 18342
+          LIBC = ctypes.CDLL(None)
+          KEYS = ("sequence", "status", "orderId", "productId", "quantity", "durationMs", "marks", "startedAtEpochMs")
+
+
+          def now():
+              return int(time.time() * 1000)
+
+
+          def foreground():
+              # The scheduling class of the app's own threads; a default-class worker would give way to them.
+              return LIBC.pthread_set_qos_class_self_np(0x21, 0)
+
+
+          def every(ms):
+              # A plain sleep can wake 150 ms late (timer coalescing); a NOTE_CRITICAL (0x20) kernel timer does not.
+              foreground()
+              kq = select.kqueue()
+              kq.control([select.kevent(1, select.KQ_FILTER_TIMER, select.KQ_EV_ADD, 0x20, ms)], 0)
+              while kq.control(None, 1):
+                  yield
+
+
+          def burn(seconds):
+              # Each line is a deadline, capped at `seconds` whatever happens to the server; ends when it does.
+              qos = foreground()
+              while line := sys.stdin.readline():
+                  start, cpu = time.time(), time.process_time()
+                  end = min(float(line), start + seconds)
+                  while time.time() < end:
+                      for _ in range(20000):
+                          pass
+                  print(json.dumps({"startMs": int(start * 1000), "stopMs": now(),
+                                    "cpuMs": int((time.process_time() - cpu) * 1000), "qos": qos}), flush=True)
+
+
+          class Run:
+              def __init__(self, out, workers, seconds):
+                  self.cores, self.seconds = os.cpu_count(), seconds
+                  self.lock, self.turn, self.collector = threading.Lock(), threading.Lock(), None
+                  self.adds, self.current = 0, None
+                  self.events = open(os.path.join(out, "load-events.jsonl"), "a", buffering=1)
+                  self.samples = open(os.path.join(out, "load-samples.jsonl"), "a", buffering=1)
+                  self.pool = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "burn", str(seconds)],
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+                               for _ in range(workers or 2 * self.cores)]
+                  sysctl = subprocess.run(["sysctl", "-n", "hw.memsize", "hw.model", "machdep.cpu.brand_string"],
+                                          capture_output=True, text=True).stdout.split("\n")
+                  with open(os.path.join(out, "load-machine.json"), "w") as f:
+                      json.dump({"cores": self.cores, "memBytes": int(sysctl[0]), "model": sysctl[1], "cpu": sysctl[2],
+                                 "workers": len(self.pool), "loadSeconds": seconds, "startedMs": now()}, f)
+
+              def write(self, file, **fields):
+                  with self.lock:
+                      file.write(json.dumps(fields) + "\n")
+
+              def next(self, before):
+                  with self.turn:
+                      if self.collector:
+                          self.collector.join()  # one load at a time, and none left over in an unloaded add
+                      self.adds += 1
+                      load = self.adds % 2 == 0
+                      self.current = {"add": self.adds, "load": load, "before": before}
+                      self.write(self.events, event="add", ms=now(), **self.current)
+                      if load:
+                          end = time.time() + self.seconds
+                          for p in self.pool:
+                              p.stdin.write(f"{end}\n")
+                          self.write(self.events, event="load-start", ms=now(), add=self.adds, workers=len(self.pool))
+                          self.collector = threading.Thread(target=self.collect, args=(self.adds,))
+                          self.collector.start()
+                      return self.current
+
+              def collect(self, add):
+                  done = [json.loads(p.stdout.readline() or "null") for p in self.pool]
+                  self.write(self.events, event="load-stop", ms=now(), add=add, workers=done)
+
+              def sample(self, text):
+                  s = {k: v for k, v in json.loads(text).items() if k in KEYS}
+                  good = s.get("status") == "complete" and s.get("sequence") == self.current["before"] + 1
+                  self.write(self.events, event="sample", ms=now(), add=self.current["add"], good=good, sample=s)
+                  return {"good": good}
+
+              def ticks(self):
+                  LIBC.mach_host_self.restype = ctypes.c_uint32
+                  host, task = LIBC.mach_host_self(), ctypes.c_uint32.in_dll(LIBC, "mach_task_self_")
+                  LIBC.vm_deallocate.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]
+                  last, woke = None, time.time()
+                  for _ in every(100):
+                      gap, woke = time.time() - woke, time.time()
+                      n, count, info = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.POINTER(ctypes.c_uint32)()
+                      if LIBC.host_processor_info(host, 2, ctypes.byref(n), ctypes.byref(info), ctypes.byref(count)) == 0:
+                          v = info[:count.value]
+                          LIBC.vm_deallocate(task, ctypes.cast(info, ctypes.c_void_p), count.value * 4)
+                          cur = (sum(v), sum(v[2::4]))  # ticks: user, system, idle, nice for each core
+                          if last and cur[0] > last[0]:
+                              self.write(self.samples, kind="cpu", ms=now(), gapMs=int(gap * 1000),
+                                         busy=round(100 - 100 * (cur[1] - last[1]) / (cur[0] - last[0]), 1))
+                          last = cur
+
+              def processes(self):
+                  mine, last, at = {p.pid for p in self.pool}, {}, 0
+                  for _ in every(200):
+                      began = time.time()
+                      out = subprocess.run(["/bin/ps", "-Ao", "pid=,time=,ucomm="], capture_output=True, text=True).stdout
+                      t, cur, names, load = time.time(), {}, {}, 0.0
+                      for line in out.splitlines():
+                          pid, cpu, name = [*line.split(None, 2), "?"][:3]
+                          used = 0.0
+                          for part in cpu.replace("-", ":").split(":"):
+                              used = used * 60 + float(part)
+                          cur[int(pid)] = used
+                          delta = used - last.get(int(pid), used if not last else 0.0)
+                          share = 100 * max(delta, 0) / (max(t - at, 0.01) * self.cores)
+                          if int(pid) in mine:
+                              load += share
+                          else:
+                              names[name.strip()] = names.get(name.strip(), 0) + share
+                      if last:
+                          top = sorted(names.items(), key=lambda kv: -kv[1])[:6]
+                          cost = [resource.getrusage(w) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+                          self.write(self.samples, kind="top", ms=int(t * 1000), psMs=int((t - began) * 1000), load=round(load, 1),
+                                     top=[[k, round(v, 1)] for k, v in top if v >= 0.5],
+                                     costMs=int(1000 * sum(c.ru_utime + c.ru_stime for c in cost)))
+                      last, at = cur, t
+
+
+          def serve(out, workers, seconds):
+              run = Run(out, workers, seconds)
+
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      foreground()
+                      url = urlparse(self.path)
+                      q = parse_qs(url.query)
+                      try:
+                          reply = {"/health": lambda: {"adds": run.adds}, "/next": lambda: run.next(int(q["before"][0])),
+                                   "/sample": lambda: run.sample(q["s"][0])}[url.path]()
+                      except (KeyError, TypeError, ValueError):
+                          return self.send_error(400)
+                      data = json.dumps(reply).encode()
+                      self.send_response(200)
+                      self.send_header("Content-Length", str(len(data)))
+                      self.end_headers()
+                      self.wfile.write(data)
+
+                  def log_message(self, *args):
+                      pass
+
+              server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+              signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+              for loop in (run.ticks, run.processes):
+                  threading.Thread(target=loop, daemon=True).start()
+              try:
+                  server.serve_forever()
+              finally:
+                  run.write(run.events, event="server-stop", ms=now())
+                  for p in run.pool:
+                      p.terminate()
+
+
+          if sys.argv[1] == "burn":
+              burn(float(sys.argv[2]))
+          else:
+              serve(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]))
+          PY
+          DIR="$RUNNER_TEMP/load-run"
+          cp -R apps/main/.maestro "$DIR/maestro"
+          # Flow 08's cart navigation with its lost-press guard.
+          cat > "$DIR/maestro/subflows/load-open-cart.yml" <<'YML'
+          appId: com.wcpos.main.dev
+          ---
+          - runFlow:
+              when: { visible: { id: 'pos-tab-cart' } }
+              commands:
+                - tapOn: { id: 'pos-tab-cart' }
+          - extendedWaitUntil: { visible: { id: 'add-cart-item-menu' }, timeout: 10000, optional: true }
+          - runFlow:
+              when: { notVisible: { id: 'add-cart-item-menu' }, visible: { id: 'pos-tab-cart' } }
+              commands:
+                - tapOn: { id: 'pos-tab-cart' }
+          - extendedWaitUntil: { visible: { id: 'add-cart-item-menu' }, timeout: 15000 }
+          YML
+          # Flow 08's void, once per order: the app's own way back to an empty cart. No payment.
+          cat > "$DIR/maestro/subflows/load-empty-cart.yml" <<'YML'
+          appId: com.wcpos.main.dev
+          ---
+          - runFlow:
+              when: { visible: { id: 'cart-quantity-input' } }
+              commands:
+                - tapOn: { id: 'order-meta-button' }
+                - extendedWaitUntil: { visible: { id: 'order-meta-dialog' }, timeout: 15000 }
+                - tapOn: { id: 'void-button' }
+                - extendedWaitUntil: { notVisible: { id: 'cart-quantity-input' }, timeout: 30000 }
+          - extendedWaitUntil: { visible: { id: 'cart-empty' }, timeout: 30000 }
+          YML
+          cat > "$DIR/load-adds.yml" <<'YML'
+          appId: com.wcpos.main.dev
+          env:
+            PRODUCT_SEARCH: WCPOS E2E Simple
+          ---
+          - runFlow: { file: ../subflows/ensure-pos-ready.yml }
+          - runFlow: { file: ../subflows/load-open-cart.yml }
+          - runFlow: { file: ../subflows/load-empty-cart.yml }
+          - tapOn: { id: 'pos-tab-products' }
+          # Search and setup add: flow 10. Not measured; takes the tap that may only dismiss the keyboard.
+          - retry:
+              maxRetries: 2
+              commands:
+                - runFlow:
+                    when: { visible: { id: 'search-products-clear' } }
+                    commands:
+                      - tapOn: { id: 'search-products-clear' }
+                - tapOn: { id: 'search-products' }
+                - eraseText
+                - evalScript: ${output.searchCharIndex = 0}
+                - repeat:
+                    while:
+                      true: ${output.searchCharIndex < PRODUCT_SEARCH.length}
+                    commands:
+                      - inputText: ${PRODUCT_SEARCH.charAt(output.searchCharIndex)}
+                      - evalScript: ${output.searchCharIndex++}
+                - assertVisible:
+                    text: ${PRODUCT_SEARCH}
+          - extendedWaitUntil: { visible: { id: 'product-tile' }, timeout: 60000 }
+          - hideKeyboard: { optional: true }
+          - retry:
+              maxRetries: 1
+              commands:
+                - runFlow:
+                    when: { visible: { id: 'pos-tab-products' } }
+                    commands:
+                      - tapOn: { id: 'pos-tab-products' }
+                - tapOn: { id: 'product-tile', index: 0 }
+                - runFlow:
+                    when: { visible: { id: 'pos-tab-cart' } }
+                    commands:
+                      - tapOn: { id: 'pos-tab-cart' }
+                - extendedWaitUntil: { visible: { id: 'cart-quantity-input' }, timeout: 8000 }
+          - runFlow: { file: ../subflows/load-empty-cart.yml }
+          - repeat:
+              times: 6
+              commands:
+                - copyTextFrom: { id: 'e2e-cart-add-timing' }
+                - evalScript: ${output.cartAddSequence = JSON.parse(maestro.copiedText).sequence}
+                - tapOn: { id: 'pos-tab-products' }
+                - extendedWaitUntil: { visible: { id: 'product-tile' }, timeout: 15000 }
+                # The server numbers the add and, for an even number, starts the load before it answers.
+                - evalScript: "${output.loadAdd = http.get('http://127.0.0.1:18342/next?before=' + output.cartAddSequence).body}"
+                - tapOn: { id: 'product-tile', index: 0, retryTapIfNoChange: false }
+                - runFlow: { file: ../subflows/load-open-cart.yml }
+                # assert-cart-add-timing.yml without its 3000 ms gate: a missing sample is recorded, not fatal.
+                - extendedWaitUntil:
+                    visible:
+                      id: 'e2e-cart-add-timing'
+                      text: ${'.*"sequence":' + (output.cartAddSequence + 1) + ',"status":"complete".*"written":.*'}
+                    timeout: 20000
+                    optional: true
+                - copyTextFrom: { id: 'e2e-cart-add-timing' }
+                - evalScript: "${console.log('WCPOS_E2E_LOAD_ADD ' + output.loadAdd)}"
+                - evalScript: ${console.log('WCPOS_E2E_CART_ADD ' + maestro.copiedText)}
+                - evalScript: "${http.get('http://127.0.0.1:18342/sample?s=' + encodeURIComponent(maestro.copiedText))}"
+                - runFlow: { file: ../subflows/load-empty-cart.yml }
+          YML
+          for n in 1 2 3 4 5 6; do cp "$DIR/load-adds.yml" "$DIR/maestro/flows/load-adds-$n.yml"; done
       - name: 📱 Run Maestro suite on simulator
         run: |
           # pipefail is LOAD-BEARING, not hygiene: `maestro … | tee "$log"`
@@ -1393,7 +1639,8 @@ jobs:
               "$verdict" "$name" "$((seconds / 60))" "$((seconds % 60))" \
               | tee -a "$SUITE_LOG"
           }
-          for flow in apps/main/.maestro/flows/*.yml; do
+          # #4342 load run: sign in with flows 01 and 02 as they are, then only the generated flows.
+          for flow in apps/main/.maestro/flows/01-*.yml apps/main/.maestro/flows/02-*.yml; do
             echo "▶ ${flow}"
             started=$SECONDS
             if run_flow "$flow"; then
@@ -1403,6 +1650,31 @@ jobs:
               exit 1
             fi
           done
+          # The measured part (#4342). A failed generated flow does not stop the next one: the
+          # server owns the add number, so the off/on order carries on. Two spare flows make up lost adds.
+          FLOW_DEADLINE_SECONDS=600
+          RECORD="$HOME/.maestro/tests"
+          nohup python3 -I "$RUNNER_TEMP/load-run/load.py" serve "$RECORD" 0 8 > "$RECORD/load-server.log" 2>&1 &
+          load_pid=$!
+          trap 'kill -TERM "$load_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            curl -sf --max-time 2 -o /dev/null http://127.0.0.1:18342/health && break
+            [ "$i" -lt 30 ] || { echo "::error::the load server did not start"; cat "$RECORD/load-server.log"; exit 1; }
+            sleep 1
+          done
+          good=0
+          for flow in "$RUNNER_TEMP"/load-run/maestro/flows/load-adds-*.yml; do
+            if [ "$SECONDS" -ge 2400 ]; then echo "::warning::no time for another generated flow"; break; fi
+            echo "▶ ${flow}"
+            started=$SECONDS
+            verdict=Passed
+            run_flow "$flow" || { verdict=Failed; echo "::warning::$(basename "$flow") stopped early; the next one carries on"; }
+            record_timing "$flow" "$verdict" "$((SECONDS - started))"
+            good=$(grep -c '"good": true' "$RECORD/load-events.jsonl" || true)
+            echo "adds with a complete sample so far: $good"
+            if [ "$good" -ge 24 ]; then break; fi
+          done
+          [ "$good" -ge 24 ] || { echo "::error::only $good of 24 adds have a complete sample"; exit 1; }
         env:
           # Maestro's XCUITest driver compiles and installs its runner on
           # first launch; macOS runners routinely exceed the 15s default —
@@ -1725,7 +1997,7 @@ jobs:
   main-ledger:
     name: 📕 main native ledger
     needs: [native-gate, android, ios]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'never' # #4342 load run: writes no ledger
     permissions:
       issues: write
       contents: read
