@@ -1,8 +1,8 @@
 appId: com.wcpos.main.dev
 ---
-# After a tile tap, the open keyboard hides the cart tab from Maestro on Android phones (#4374).
-# iOS still reports the tab as visible, so check the system keyboard's Return key instead.
-# On iPad the keyboard can cover checkout too.
+# After a tile tap the open keyboard can cover the cart tab (#4374). Android drops the covered tab
+# from the hierarchy. iOS sometimes drops it and sometimes still reports it as visible, so a second
+# block checks for the system keyboard's Return key. On iPad the keyboard can cover checkout too.
 - runFlow:
     when:
       true: "${typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'phone'}"
