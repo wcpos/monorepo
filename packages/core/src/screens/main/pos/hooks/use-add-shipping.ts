@@ -92,7 +92,19 @@ export const useAddShipping = () => {
 
 				// The engine speaks structural line types; this boundary writes back to the
 				// DB document they came from.
-				if (!(await addItemToOrder('shipping_lines', newShippingLine as ShippingLine))) {
+				const added = await addItemToOrder('shipping_lines', newShippingLine as ShippingLine);
+				// Only `null` (refused by the cart scope) is reported here: `false` and
+				// `undefined` have already told the cashier.
+				if (added === null) {
+					reportCartFailure(orderLogger, 'Failed to add shipping to cart', {
+						toastTitle: t('pos.error_adding_shipping_to_cart'),
+						context: {
+							methodTitle: data.method_title,
+							methodId: data.method_id,
+						},
+					});
+				}
+				if (!added) {
 					return false;
 				}
 
