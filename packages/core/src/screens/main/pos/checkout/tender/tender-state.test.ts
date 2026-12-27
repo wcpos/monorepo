@@ -500,6 +500,42 @@ it('sets, clears and arms plans', () => {
 	});
 });
 
+const run = (from: TenderState, ...actions: TenderAction[]) => actions.reduce(tenderReducer, from);
+const percentMode = { type: 'set-entry-mode', mode: 'percent' } as const;
+const typedPercent = run(
+	initTenderState({ methodId: 'cash', balanceMinor: 9295 }),
+	percentMode,
+	{ type: 'key', key: '2' },
+	{ type: 'key', key: '5' }
+);
+it.each<[string, TenderState, number, boolean]>([
+	// The keys are dead with no method chosen, so the typed percent is put there by hand.
+	['no method, percent typed', { ...typedPercent, view: 'select', methodId: null }, 0, false],
+	[
+		'no method, percent chip',
+		run(initialTenderState, percentMode, { type: 'set-entry', minor: 25 }),
+		0,
+		false,
+	],
+	[
+		'no method, money typed',
+		run(initialTenderState, { type: 'set-entry', minor: 2500 }),
+		2500,
+		true,
+	],
+	['method chosen, percent typed', typedPercent, 4648, false],
+])('a plan never reads a percent as money (#4335): %s', (_, state, entryMinor, entryDirty) => {
+	expect(state).toMatchObject({ entryMinor: entryDirty ? 2500 : 25, entryDirty: true });
+	const plan = { kind: 'even', ways: 2, from: 0 } as const;
+	expect(tenderReducer(state, { type: 'set-plan', plan, balanceMinor: 9295 })).toEqual({
+		...state,
+		entryMode: 'money',
+		plan,
+		entryMinor,
+		entryDirty,
+	});
+});
+
 it('opens and closes the share choice, which a new payment or a plan closes', () => {
 	const open = tenderReducer({ ...initialTenderState, view: 'amount' }, { type: 'toggle-share' });
 	expect(open.shareOpen).toBe(true);
