@@ -89,11 +89,15 @@ export function calculateLineItemRefund(input: LineItemInput): LineItemRefund {
  * still refundable: money refunded by amount alone (a custom amount) can already have returned part
  * of a line's remainder, and then the rounded shares, which the form allowed before, are used.
  * The refund's amount (computeRefundAmount: the custom amount and the rounding fee's share counted)
- * is what must fit, and it comes back with the lines.
+ * is what must fit, and it comes back with the lines. Remainders that do not fit because stored
+ * value paid part of the order are lowered to the money left (coverStoredValue).
  */
 export function calculateLineItemRefunds(
 	items: LineItemInput[],
-	input: Omit<Parameters<typeof computeRefundAmount>[0], 'lineItemRefunds'>
+	input: Omit<Parameters<typeof computeRefundAmount>[0], 'lineItemRefunds'> & {
+		/** What gift cards and store credit took off the order's total, when they did. */
+		storedValue?: string;
+	}
 ): { lineItemRefunds: LineItemRefund[]; amount: string; rounding: string | null } {
 	const refund = (lineItemRefunds: LineItemRefund[]) => ({
 		lineItemRefunds,
@@ -103,8 +107,73 @@ export function calculateLineItemRefunds(
 		toMinor(amount, input.dp ?? 2) <= toMinor(input.maxRefundable, input.dp ?? 2);
 	const remainders = refund(items.map(calculateLineItemRefund));
 	if (fits(remainders)) return remainders;
+	const covered = coverStoredValue(remainders.lineItemRefunds, input);
+	if (covered) return covered;
 	const shares = refund(items.map(calculateLineItemShare));
 	return fits(shares) ? shares : remainders;
+}
+
+/**
+ * Every line's refund when stored value (a gift card, store credit) paid part of the order: it took
+ * its amount off the order's total only, so the full lines add up to more than the money paid. The
+ * card gets its part back from its own plugin once the whole order is refunded, so the money left
+ * is all refunded and the card's part comes off the lines: the nets first, because the sale kept
+ * its full tax, then the taxes. Only for every remaining unit (a part shrunk to fit would refund the
+ * last of the money while goods stay out) and only when the stored value explains the whole gap;
+ * otherwise null.
+ */
+function coverStoredValue(
+	lineItemRefunds: LineItemRefund[],
+	input: Parameters<typeof calculateLineItemRefunds>[1]
+): ReturnType<typeof calculateLineItemRefunds> | null {
+	const { lineItems, customAmount, maxRefundable, roundingFee, storedValue, dp = 2 } = input;
+	const amountMinor = toMinor(maxRefundable, dp);
+	if (amountMinor <= 0 || toMinor(customAmount, dp) !== 0 || !everyUnitSelected(lineItems)) {
+		return null;
+	}
+	const nets = lineItemRefunds.map((line) => toMinor(line.refund_total, dp));
+	const taxes = lineItemRefunds.flatMap((line) =>
+		line.refund_tax.map((tax) => toMinor(tax.refund_total, dp))
+	);
+	const sum = (parts: number[]) => parts.reduce((total, part) => total + part, 0);
+	const held = (parts: number[]) => sum(parts.map((part) => Math.max(0, part)));
+	const feeMinor = toMinor(roundingFee, dp);
+	const cover = sum(nets) + sum(taxes) + feeMinor - amountMinor;
+	if (cover <= 0 || cover > toMinor(storedValue, dp) || cover > held(nets) + held(taxes)) {
+		return null;
+	}
+	const fromNets = Math.min(cover, held(nets));
+	const netsLeft = takeInProportion(nets, fromNets);
+	const taxesLeft = takeInProportion(taxes, cover - fromNets);
+	let taxIndex = 0;
+	return {
+		lineItemRefunds: lineItemRefunds.map((line, index) => ({
+			refund_total: fromMinor(netsLeft[index], dp),
+			refund_tax: line.refund_tax.map((tax) => ({
+				id: tax.id,
+				refund_total: fromMinor(taxesLeft[taxIndex++], dp),
+			})),
+		})),
+		amount: fromMinor(amountMinor, dp),
+		rounding: feeMinor !== 0 ? fromMinor(feeMinor, dp) : null,
+	};
+}
+
+/**
+ * Takes `amount` (minor units, no more than the positive parts hold) off the positive parts in
+ * proportion to them, the odd units by largest remainder. BigInt, because the product of two large
+ * amounts passes 2^53 in currencies like IRR, and an inexact share can take a line below zero.
+ */
+function takeInProportion(parts: number[], amount: number): number[] {
+	const weights = parts.map((part) => BigInt(Math.max(0, part)));
+	const sum = weights.reduce((total, weight) => total + weight, 0n);
+	if (sum === 0n) return parts;
+	const taken = weights.map((weight) => Number((BigInt(amount) * weight) / sum));
+	const rest = weights.map((weight) => (BigInt(amount) * weight) % sum);
+	const odd = amount - taken.reduce((total, share) => total + share, 0);
+	const byRest = parts.map((_, index) => index).sort((a, b) => Number(rest[b] - rest[a]) || a - b);
+	byRest.slice(0, odd).forEach((index) => (taken[index] += 1));
+	return parts.map((part, index) => part - taken[index]);
 }
 
 function calculateLineItemShare(input: LineItemInput): LineItemRefund {
@@ -178,10 +247,7 @@ export function computeRefundAmount(input: {
 	const { lineItems, lineItemRefunds, customAmount, maxRefundable, roundingFee, dp = 2 } = input;
 	const total = calculateRefundTotal({ lineItemRefunds, customAmount, dp });
 	const feeMinor = toMinor(roundingFee, dp);
-	const everyUnit =
-		lineItems.some((item) => item.remaining_quantity > 0) &&
-		lineItems.every((item) => item.refund_qty === item.remaining_quantity);
-	if (feeMinor === 0 || !everyUnit || toMinor(customAmount, dp) !== 0) {
+	if (feeMinor === 0 || !everyUnitSelected(lineItems) || toMinor(customAmount, dp) !== 0) {
 		return { amount: total, rounding: null };
 	}
 	const gapMinor = toMinor(maxRefundable, dp) - toMinor(total, dp);
@@ -189,6 +255,13 @@ export function computeRefundAmount(input: {
 	return explained
 		? { amount: fromMinor(toMinor(total, dp) + gapMinor, dp), rounding: fromMinor(gapMinor, dp) }
 		: { amount: total, rounding: null };
+}
+
+function everyUnitSelected(lineItems: { refund_qty: number; remaining_quantity: number }[]) {
+	return (
+		lineItems.some((item) => item.remaining_quantity > 0) &&
+		lineItems.every((item) => item.refund_qty === item.remaining_quantity)
+	);
 }
 
 export function formatLineItemRefundWithTax(
