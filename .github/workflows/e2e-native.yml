@@ -1654,7 +1654,7 @@ jobs:
           # server owns the add number, so the off/on order carries on. Two spare flows make up lost adds.
           FLOW_DEADLINE_SECONDS=600
           RECORD="$HOME/.maestro/tests"
-          nohup python3 -I "$RUNNER_TEMP/load-run/load.py" serve "$RECORD" 0 8 > "$RECORD/load-server.log" 2>&1 &
+          nohup python3 -I "$RUNNER_TEMP/load-run/load.py" serve "$RECORD" 0 12 > "$RECORD/load-server.log" 2>&1 &
           load_pid=$!
           trap 'kill -TERM "$load_pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do
