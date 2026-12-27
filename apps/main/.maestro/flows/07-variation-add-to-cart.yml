@@ -151,6 +151,8 @@ env:
     notVisible:
       id: "variation-popover-add-to-cart"
     timeout: 15000
+- runFlow:
+    file: ../subflows/drop-search-keyboard.yml
 # Phone layout: switch to the cart tab.
 #
 # One logged retry of the tab tap. Twice on CI iOS phones (runs 33317998775 and

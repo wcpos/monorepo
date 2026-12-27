@@ -72,6 +72,8 @@ type ListProps<T> = {
 	renderScrollComponent?: FlashListProps<T>['renderScrollComponent'];
 	/** A list inside a page that scrolls on the same axis: Android hands it its own drags. */
 	nestedScrollEnabled?: boolean;
+	/** The first tap with the keyboard open acts (`handled`, the default) or only closes it (`never`, for rows whose fields save on blur). */
+	keyboardShouldPersistTaps?: 'never' | 'handled';
 };
 
 type ItemProps<T> = ViewProps & {

@@ -152,6 +152,8 @@ function CouponsColumn() {
 			{(table) => (
 				<DataTable<CouponRow>
 					id="coupons"
+					// Editable cells save on blur: the first tap closes the keyboard, and so saves (#4374).
+					keyboardShouldPersistTaps="never"
 					collectionName="coupons"
 					handle={handle}
 					sort={state.sort}

@@ -258,6 +258,12 @@ describe('ProductsScreen query-state wiring', () => {
 		expect(mockDataTableProps).not.toHaveProperty('resource');
 	});
 
+	// #4374: a cell saves on blur, so the first tap must close the keyboard before it acts.
+	it('keeps the first tap for the keyboard, so an edited cell saves on blur', () => {
+		render(<ProductsScreen />);
+		expect(mockDataTableProps.keyboardShouldPersistTaps).toBe('never');
+	});
+
 	it('keeps custom variation detail expansion under screen ownership', () => {
 		render(<ProductsScreen />);
 

@@ -123,6 +123,7 @@ export function VariableProductRow({
 					 */}
 					<ScrollView
 						scrollEnabled={false}
+						keyboardShouldPersistTaps="handled"
 						showsVerticalScrollIndicator={false}
 						onContentSizeChange={(_w, h) => {
 							height.value = h;

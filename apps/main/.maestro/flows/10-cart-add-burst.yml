@@ -105,6 +105,8 @@ env:
           id: "product-tile"
           index: 0
       - runFlow:
+          file: ../subflows/drop-search-keyboard.yml
+      - runFlow:
           when:
             visible:
               id: "pos-tab-cart"

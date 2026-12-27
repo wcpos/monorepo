@@ -105,6 +105,8 @@ interface CommonProps<TData extends RowData> {
 	 * re-fires an end-reached the guard ignored while pending).
 	 */
 	onEndReached?: () => void;
+	/** `never` for a table whose cells save on blur; unset takes the list's default. */
+	keyboardShouldPersistTaps?: 'never' | 'handled';
 }
 
 type TableProps<TSortField extends string> = {
@@ -241,6 +243,7 @@ function DataTableBody<TData extends RowData, TSortField extends string = string
 		getItemType,
 		ListFooterComponent,
 		onEndReached,
+		keyboardShouldPersistTaps,
 	} = props;
 	const pointer = usePointer();
 	const { uiSettings, getUILabel, patchUI } = useUISettings(id);
@@ -437,6 +440,7 @@ function DataTableBody<TData extends RowData, TSortField extends string = string
 									)
 								}
 								extraData={extraData}
+								keyboardShouldPersistTaps={keyboardShouldPersistTaps}
 							/>
 						</VirtualizedList.Root>
 					</RowLayoutContext.Provider>

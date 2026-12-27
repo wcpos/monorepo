@@ -193,8 +193,12 @@ for (const dir of isMain ? sourceDirs : []) {
 	}
 }
 
+// Keys of the iOS system keyboard, not app testIDs.
+const iosKeyboardIds = new Set(['Return']);
+
 // 3. Match: exact literal, or dynamic-tail flow id / template prefix overlap.
 export function missingTestIds(flowId, literals, prefixes) {
+	if (iosKeyboardIds.has(flowId)) return [];
 	if (/^\([^.*+?^${}()|[\]\\]+(?:\|[^.*+?^${}()|[\]\\]+)+\)$/.test(flowId)) {
 		return flowId
 			.slice(1, -1)

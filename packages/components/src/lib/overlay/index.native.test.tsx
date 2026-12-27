@@ -1,11 +1,20 @@
 import * as React from 'react';
-import { Pressable, type PressableProps, StyleSheet, View, type ViewProps } from 'react-native';
+import {
+	Pressable,
+	type PressableProps,
+	type ScrollViewProps,
+	StyleSheet,
+	View,
+	type ViewProps,
+} from 'react-native';
 
 import { render, screen } from '@testing-library/react';
 
 import { EdgeSurface } from '../../edge-surface';
+import { DeviceScope } from '../device';
 import { EASE, EASE_EXIT, POPOVER_FADE } from '../motion';
 import {
+	AnchoredOverlay,
 	OVERLAY_MOTION,
 	OVERLAY_PANEL,
 	type OverlayPresentation,
@@ -16,6 +25,7 @@ import {
 
 const mockViews: ViewProps[] = [];
 const mockScrimProps: PressableProps[] = [];
+const mockScrollProps: ScrollViewProps[] = [];
 const mockAnimatedViews: (ViewProps & { entering?: unknown; exiting?: unknown })[] = [];
 
 jest.mock('react-native', () => {
@@ -39,6 +49,12 @@ jest.mock('react-native', () => {
 			mockScrimProps.push(props);
 			return <actual.Pressable {...props} />;
 		},
+		ScrollView: (props: ScrollViewProps) => {
+			mockScrollProps.push(props);
+			return <>{props.children}</>;
+		},
+		// RN-web's throws; the phone sheet asks for it to move accessibility focus.
+		findNodeHandle: () => null,
 	};
 });
 // The spacing unit: Regular's 4 unless a test steps it (Spacious 5).
@@ -117,6 +133,7 @@ beforeEach(() => {
 	startedTimings.length = 0;
 	mockViews.length = 0;
 	mockScrimProps.length = 0;
+	mockScrollProps.length = 0;
 	mockAnimatedViews.length = 0;
 });
 
@@ -501,4 +518,21 @@ it.each([true, false, undefined])('exposes the native fill decision for fill=%s'
 		</OverlayShell>
 	);
 	expect(seen.at(-1)).toMatchObject({ fill: fill === true });
+});
+
+// #4374: the default gives the first tap to the open keyboard, and the option never acts.
+it('lets the first tap on a phone sheet list act while the keyboard is open', () => {
+	render(
+		<DeviceScope phone>
+			<AnchoredOverlay
+				anchor={{ Portal: React.Fragment, Scrim: Pressable, Content: View }}
+				open
+				onOpenChange={jest.fn()}
+				size="w-72"
+				list="menu"
+				content={{ children: <View testID="option" /> }}
+			/>
+		</DeviceScope>
+	);
+	expect(mockScrollProps.at(-1)?.keyboardShouldPersistTaps).toBe('handled');
 });
