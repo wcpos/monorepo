@@ -51,11 +51,13 @@ export interface Descriptor {
 	capabilities?: { change?: boolean };
 }
 
+/** `authorization` in the answer is the one that worked; a null getter means no retry on a 401. */
 export async function fetchDescriptors(
 	request: APIRequestContext,
 	testInfo: TestInfo,
-	authorization: StoreAuthorization
-): Promise<Descriptor[] | null> {
+	authorization: StoreAuthorization,
+	storeAuthorization: (() => StoreAuthorization | null) | null
+): Promise<{ descriptors: Descriptor[] | null; authorization: StoreAuthorization }> {
 	const base = getStoreUrl(testInfo).replace(/\/+$/, '');
 	const route = '/wcpos/v2/payment-methods';
 	const { headers, params } = storeRequestOptions(authorization);
@@ -73,13 +75,20 @@ export async function fetchDescriptors(
 			failOnStatusCode: false,
 		});
 	}
-	if (response.status() === 404) return null;
+	// The token can expire after it was resolved: ask once more with a fresh one, never twice.
+	if (response.status() === 401 && storeAuthorization) {
+		const fresh = await resolveProbeAuthorization(request, base, storeAuthorization, {
+			route: '/wcpos/v2/orders',
+		});
+		return fetchDescriptors(request, testInfo, fresh, null);
+	}
+	if (response.status() === 404) return { descriptors: null, authorization };
 	expect(response.status(), `${route} must answer or 404, not error`).toBeLessThan(400);
 
 	const body = (await response.json()) as { schema?: number; methods?: Descriptor[] };
 	expect(body?.schema, `${route} must serve payments contract schema 1`).toBe(1);
 	expect(Array.isArray(body?.methods), `${route} must carry a methods array`).toBe(true);
-	return body.methods ?? [];
+	return { descriptors: body.methods ?? [], authorization };
 }
 
 export async function requireTenderCheckout(
@@ -88,13 +97,18 @@ export async function requireTenderCheckout(
 	storeAuthorization: () => StoreAuthorization | null,
 	mode: 'tender' | 'legacy'
 ): Promise<{ authorization: StoreAuthorization; descriptors: Descriptor[] }> {
-	const authorization = await resolveProbeAuthorization(
+	const resolved = await resolveProbeAuthorization(
 		request,
 		getStoreUrl(testInfo),
 		storeAuthorization,
 		{ route: '/wcpos/v2/orders' }
 	);
-	const descriptors = await fetchDescriptors(request, testInfo, authorization);
+	const { authorization, descriptors } = await fetchDescriptors(
+		request,
+		testInfo,
+		resolved,
+		storeAuthorization
+	);
 	liveTest.skip(descriptors === null, 'store does not serve the payments contract');
 	expect(mode, 'a store serving the payments contract must render the tender checkout').toBe(
 		'tender'

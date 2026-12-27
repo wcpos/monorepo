@@ -5,6 +5,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { becomesVisible, ensureRegisterOpen } from '../fixtures';
+import { skipFirstUnauthorized } from '../settled-answer';
 import { cashInputs } from './cash-figure';
 
 /** Phone when the tab bar's Products tab is on screen, else the columns layout. */
@@ -121,11 +122,11 @@ export async function closeRegister(page: Page): Promise<void> {
 			throw new Error(`a count of ${candidates.join(' or ')} must match the expected cash`);
 		}
 		const pushed = page.waitForResponse(
-			(response) => {
+			skipFirstUnauthorized((response) => {
 				const url = new URL(response.url());
 				const path = url.searchParams.get('rest_route') ?? url.pathname;
 				return response.request().method() === 'POST' && /\/wcpos\/v2\/closures$/.test(path);
-			},
+			}),
 			{ timeout: CLOSE_PUSH_TIMEOUT_MS }
 		);
 		pushed.catch(() => undefined); // a UI step that throws below must not leave it unhandled
