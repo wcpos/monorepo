@@ -3405,6 +3405,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(statuses(rows)).toEqual(['superseded', 'synced']);
 		expect(await till()).toEqual(at180);
 		await thirdIsAt185();
+		expect(logger.warn).not.toHaveBeenCalledWith(unchecked, expect.anything());
 	});
 
 	it.each([401, 403])(
