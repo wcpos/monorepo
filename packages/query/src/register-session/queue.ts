@@ -478,7 +478,12 @@ async function drain(deps: Deps) {
 				predecessor.id !== row.id &&
 				predecessor.register_id === row.register_id &&
 				predecessor.sync_status !== 'failed' &&
-				predecessor.server_status !== 'closed'
+				predecessor.server_status !== 'closed' &&
+				// Two sessions closed offline must not wait for each other (#4397): the older goes first.
+				(!!predecessor.server_status ||
+					row.status !== 'closed' ||
+					predecessor.opened_at_gmt < row.opened_at_gmt ||
+					(predecessor.opened_at_gmt === row.opened_at_gmt && predecessor.id < row.id))
 			);
 		});
 		if (!due(row) || row.server_status || closingPredecessor) continue;

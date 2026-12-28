@@ -9,6 +9,8 @@ import { getLogger } from '@wcpos/utils/logger';
 import type {
 	CashMovementRow,
 	ClosureDocument,
+	ClosureRow,
+	RegisterSessionRow,
 	StoreDatabase,
 	UserDatabase,
 } from '@wcpos/database';
@@ -68,6 +70,7 @@ import { createEngineDatabase, createFakeEngine, engineOrder } from '../../src/t
 import { refreshSessions } from '../../src/register-session/refresh';
 import { deriveDrawerTerms } from '../../src/register-session/expected';
 import { reversalsInFlight } from '../../src/register-session/reversal-claims';
+import stuckTill from './__fixtures__/stuck-two-offline-2.0.json';
 
 setPremiumFlag();
 addRxPlugin(RxDBLocalDocumentsPlugin);
@@ -3489,5 +3492,298 @@ describe('#2016: retry and abandon keep the closure row', () => {
 				unsentMovements: 1,
 			});
 		});
+	});
+});
+
+describe('sessions closed offline on one register (#4397)', () => {
+	type Request = { step: string; body: Record<string, unknown> };
+	type ServerSession = Record<string, unknown> & { id: string; status: string };
+
+	/** A session opened offline under a readable id, so the expected lists read as they are sent. */
+	const openedOffline = (id: string, openedAt: string, registerId = 'register') =>
+		db.register_sessions.insert({
+			id,
+			register_id: registerId,
+			store_id: null,
+			status: 'open',
+			opened_at_gmt: openedAt,
+			opened_by: 7,
+			business_day: openedAt.slice(0, 10),
+			expected_float: null,
+			counted_float: '100',
+			sync_status: 'pending',
+			sync_attempts: 0,
+		});
+	async function closedOffline(id: string, openedAt: string, registerId?: string) {
+		await openedOffline(id, openedAt, registerId);
+		await startCounting(db, id);
+		await closeSession(db, id, { counted: { cash: '100' } });
+		await seedClosure(id);
+	}
+	const refusal = (status: number, code: string, data = {}) => ({
+		response: { status, data: { code, data } },
+	});
+
+	/**
+	 * The store, back online. It keeps its own rows, holds one live session per register as the real
+	 * one does, and records every POST in order, refused ones too.
+	 */
+	function storeIsBack({
+		refuses,
+		noAnswer,
+	}: { refuses?: string; noAnswer?: { id: string; lost: 'request' | 'answer' } } = {}) {
+		const requests: Request[] = [];
+		const sessions = new Map<string, ServerSession>();
+		const cash: ServerMovementRow[] = [];
+		const steps = () => requests.map(({ step }) => step);
+		const sessionById = (id: string) => {
+			const session = sessions.get(id);
+			if (!session) throw refusal(404, 'wcpos_session_not_found');
+			return session;
+		};
+		const receive = (body: Record<string, unknown>) => {
+			const session = {
+				...serverListRow({ ...body, opened_at_gmt: body.opened_at }),
+				id: String(body.id),
+				status: 'open',
+			};
+			sessions.set(session.id, session);
+			return session;
+		};
+		function openAtStore(body: Record<string, unknown>) {
+			const id = String(body.id);
+			if (id === refuses) throw refusal(400, 'rest_invalid_param');
+			const silent =
+				id === noAnswer?.id && steps().filter((step) => step === `open ${id}`).length === 1;
+			if (silent && noAnswer?.lost === 'request') throw new Error('Network Error');
+			const busy = [...sessions.values()].find(
+				(other) =>
+					other.id !== id && other.register_id === body.register_id && other.status !== 'closed'
+			);
+			if (busy) throw refusal(409, 'wcpos_session_already_open', { session_id: busy.id });
+			const session = sessions.get(id) ?? receive(body);
+			if (silent) throw new Error('Network Error');
+			return session;
+		}
+		function move(id: string, { status, at, counted }: Record<string, unknown>) {
+			const session = sessionById(id);
+			session.status = String(status);
+			if (status === 'counting') session.counting_started_at_gmt = at;
+			if (status === 'closed') Object.assign(session, { closed_at_gmt: at, counted });
+			return session;
+		}
+		http.get.mockImplementation(async (url: string, options) => {
+			if (url !== 'sessions') {
+				const session = sessionById(url.split('/')[1]);
+				return {
+					data: { ...session, movements: cash.filter((row) => row.session_id === session.id) },
+				};
+			}
+			const register = options.params.register_id;
+			return { data: [...sessions.values()].filter((row) => row.register_id === register) };
+		});
+		http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+			const [route, id] = url.split('/');
+			if (id) {
+				requests.push({ step: `${body.status} ${id}`, body });
+				return { data: { ...move(id, body) } };
+			}
+			if (route === 'sessions') {
+				requests.push({ step: `open ${body.id}`, body });
+				return { data: { ...openAtStore(body) } };
+			}
+			if (route === 'movements') {
+				requests.push({ step: `movement ${body.session_id}`, body });
+				if (sessionById(String(body.session_id)).status !== 'open')
+					throw refusal(409, 'wcpos_session_not_open');
+				const row = { ...body, created_at_gmt: body.created_at, created_by: 7 };
+				cash.push(serverMovementRow(row as unknown as CashMovementRow));
+				return { data: cash[cash.length - 1] };
+			}
+			requests.push({ step: `closure ${body.session_id}`, body });
+			return { data: body };
+		});
+		return { requests, steps, receive };
+	}
+
+	/** Rounds of sending and refreshing, each after the wait a failed request asked for. */
+	async function settle(registers = ['register']) {
+		for (let round = 0; round < 8; round++) {
+			for (const row of await db.register_sessions.find().exec())
+				if (row.sync_next_at) await row.incrementalPatch({ sync_next_at: null });
+			await drain();
+			for (const registerId of registers) await refreshSessions({ registerId, http, storeDB: db });
+		}
+	}
+	/** Every row the store does not have, whatever the reason. */
+	async function unsent() {
+		const selector = { sync_status: { $ne: 'synced' } } as const;
+		const [sessions, movements, closures] = await Promise.all([
+			db.register_sessions.find({ selector }).exec(),
+			db.cash_movements.find({ selector }).exec(),
+			db.closures.find({ selector }).exec(),
+		]);
+		return [
+			...sessions.map((row) => `session ${row.id} ${row.sync_status}`),
+			...movements.map((row) => `movement ${row.id} ${row.sync_status}`),
+			...closures.map((row) => `closure ${row.id} ${row.sync_status}`),
+		];
+	}
+	const whole = (id: string) => [`open ${id}`, `counting ${id}`, `closed ${id}`, `closure ${id}`];
+	const day = (date: number) => `2026-09-${date}T09:00:00.000Z`;
+
+	it.each([
+		['R4: one', ['s1']],
+		['R1: two', ['s1', 's2']],
+		['R2: three', ['s1', 's2', 's3']],
+	])('%s closed offline: each is sent whole, oldest first', async (_, ids) => {
+		for (const [index, id] of ids.entries()) await closedOffline(id, day(11 + index));
+		const store = storeIsBack();
+		await settle();
+		expect(store.steps()).toEqual(ids.flatMap(whole));
+		expect(await unsent()).toEqual([]);
+	});
+
+	it.each([
+		['R4: one', ['s1']],
+		['R3: two', ['s1', 's2']],
+	])('%s closed offline and one open: the open one goes last and stays open', async (_, ids) => {
+		for (const [index, id] of ids.entries()) await closedOffline(id, day(11 + index));
+		const live = await openedOffline('live', day(19));
+		const store = storeIsBack();
+		await settle();
+		expect(store.steps()).toEqual([...ids.flatMap(whole), 'open live']);
+		expect(await unsent()).toEqual([]);
+		expect(live.getLatest()).toMatchObject({ status: 'open', server_status: 'open' });
+	});
+
+	it('R5: a till the 2.0.x code left stuck sends everything once, and then nothing more', async () => {
+		// `insert`, not `bulkInsert`: a row that does not fit the schema must throw here.
+		for (const row of stuckTill.register_sessions)
+			await db.register_sessions.insert(row as RegisterSessionRow);
+		for (const row of stuckTill.cash_movements)
+			await db.cash_movements.insert(row as CashMovementRow);
+		for (const row of stuckTill.closures) await db.closures.insert(row as ClosureRow);
+		await userDB.upsertLocal('register', stuckTill.register);
+		const store = storeIsBack();
+		await settle();
+		const [first, second] = stuckTill.register_sessions.map(({ id }) => id);
+		const everything = [first, second].flatMap((id) => [
+			`open ${id}`,
+			`movement ${id}`,
+			`counting ${id}`,
+			`closed ${id}`,
+			`closure ${id}`,
+		]);
+		expect(store.steps()).toEqual(everything);
+		// The figures of each shift leave as the till recorded them.
+		const sent = (kind: string) =>
+			store.requests.filter(({ step }) => step.startsWith(`${kind} `)).map(({ body }) => body);
+		expect(sent('open').map((body) => body.opened_at)).toEqual([day(11), day(12)]);
+		expect(sent('movement').map((body) => body.amount)).toEqual(['10', '5']);
+		expect(sent('closed').map((body) => body.counted)).toEqual([{ cash: '110' }, { cash: '105' }]);
+		expect(sent('closure')).toMatchObject([
+			{ number: 1, counted: { cash: '110' }, till_expected: { cash: '110.0000' } },
+			{ number: 2, counted: { cash: '105' }, till_expected: { cash: '105.0000' } },
+		]);
+		expect(await unsent()).toEqual([]);
+		await settle();
+		expect(store.steps()).toEqual(everything);
+	});
+
+	it.each(['request', 'answer'] as const)(
+		'R6: the first open gets no answer (its %s is lost): the second session waits for the first',
+		async (lost) => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ noAnswer: { id: 's1', lost } });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s1'), ...whole('s2')]);
+			expect(await unsent()).toEqual([]);
+		}
+	);
+
+	it('R7: a later session the store already holds is closed there before the earlier one opens', async () => {
+		await closedOffline('s1', day(11));
+		await closedOffline('s2', day(12));
+		const later = (await db.register_sessions.findOne('s2').exec())!;
+		await later.incrementalPatch({ server_status: 'open' });
+		const store = storeIsBack();
+		const { register_id, business_day, counted_float } = later;
+		store.receive({ id: 's2', register_id, business_day, counted_float, opened_at: day(12) });
+		await settle();
+		expect(store.steps()).toEqual([
+			'counting s2',
+			'closed s2',
+			'open s1',
+			'counting s1',
+			'closed s1',
+			// Closures leave by number, and s1 was closed first.
+			'closure s1',
+			'closure s2',
+		]);
+		expect(await unsent()).toEqual([]);
+	});
+
+	it('R8: an open session goes last, also when the clock was set back before it opened', async () => {
+		await closedOffline('s1', day(12));
+		await openedOffline('live', day(10));
+		const store = storeIsBack();
+		await settle();
+		expect(store.steps()).toEqual([...whole('s1'), 'open live']);
+		expect(await unsent()).toEqual([]);
+	});
+
+	it.each([
+		['the lower id closed first', ['a', 'b'], [...whole('a'), ...whole('b')]],
+		[
+			'the lower id closed last',
+			['b', 'a'],
+			// The lower id still opens first; its closure has the higher number, so it waits.
+			['open a', 'counting a', 'closed a', ...whole('b'), 'closure a'],
+		],
+	])('R9: two sessions opened at the same time, %s: both are sent', async (_, ids, expected) => {
+		for (const id of ids) await closedOffline(id, day(11));
+		const store = storeIsBack();
+		await settle();
+		expect(store.steps()).toEqual(expected);
+		expect(await unsent()).toEqual([]);
+	});
+
+	it('R10: sessions of two registers do not wait for each other', async () => {
+		await closedOffline('a', day(11), 'A');
+		await closedOffline('b', day(12), 'B');
+		const store = storeIsBack();
+		const everything = [
+			'open a',
+			'open b',
+			'counting a',
+			'closed a',
+			'counting b',
+			'closed b',
+			'closure a',
+			'closure b',
+		];
+		// One pass sends both: neither waited.
+		await drain();
+		expect(store.steps()).toEqual(everything);
+		await settle(['A', 'B']);
+		expect(store.steps()).toEqual(everything);
+		expect(await unsent()).toEqual([]);
+	});
+
+	it('R11: a first session the store refuses for good does not hold the second', async () => {
+		await closedOffline('s1', day(11));
+		await closedOffline('s2', day(12));
+		const store = storeIsBack({ refuses: 's1' });
+		await settle();
+		expect(store.steps()).toEqual(['open s1', 'open s2', 'counting s2', 'closed s2']);
+		// A separate, older gap with its own issue: the refused session's closure stays pending for
+		// good, and the closure after it waits for its number.
+		expect(await unsent()).toEqual([
+			'session s1 failed',
+			'closure s1 pending',
+			'closure s2 pending',
+		]);
 	});
 });
