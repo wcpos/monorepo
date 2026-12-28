@@ -624,18 +624,26 @@ describe('the entry state and the reads over it', () => {
 	// even if nothing writes the journal; one timer for the earliest lapse, no polling.
 	it('gate sending turns false when the claim lapses with no journal write', async () => {
 		const db = await open();
+		// One clock: this describe's spy pins Date.now() to T, so the claim is stamped T and the
+		// timer is armed for exactly CLAIM_LEASE_MS. Date stays out of the fake timers so the spy
+		// keeps owning it, and `advance` moves it with them.
 		await resent(db);
+		expect((await readOrderCommands(db, 'order')).entries[0]?.claimedAt).toBe(T);
 		jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'queueMicrotask', 'setImmediate'] });
+		const advance = async (ms: number) => {
+			now.mockReturnValue(Date.now() + ms);
+			await jest.advanceTimersByTimeAsync(ms);
+		};
 		const seen: boolean[] = [];
 		const subscription = observeTenderGateSending(db, 'order').subscribe((value) =>
 			seen.push(value)
 		);
 		try {
-			await jest.advanceTimersByTimeAsync(0);
+			await advance(0);
 			expect(seen).toEqual([true]);
-			await jest.advanceTimersByTimeAsync(CLAIM_LEASE_MS - 1);
+			await advance(CLAIM_LEASE_MS - 1);
 			expect(seen).toEqual([true]);
-			await jest.advanceTimersByTimeAsync(1);
+			await advance(1);
 			expect(seen).toEqual([true, false]);
 			expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(true);
 		} finally {
