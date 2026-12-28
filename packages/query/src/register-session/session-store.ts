@@ -779,22 +779,12 @@ export async function writeClosure({
 		// A re-mint drops a held closure's reservation but keeps it in the totals, so correct it like an earlier one.
 		if (reservation ? reservation.row.id !== existing.id : closureHeld(existing)) {
 			// Save the correction first and leave this closure held until every later row has it.
-			const selector = {
-				register_id: registerId,
-				number: { $gt: existing.number },
-				sync_status: 'pending',
-			} as const;
-			const later = await closures.find({ selector }).exec();
-			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
-				existing,
-				...later,
-			]);
-			for (const pendingRow of later) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			const totals = await correctPeriod({ storeDB, userDB, siteUuid }, existing, draft);
 			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 				...previous,
 				...revision,
 				number: previous.number,
-				...totals[existing.id],
+				...totals,
 			}));
 			return row;
 		}
@@ -823,6 +813,47 @@ export async function writeClosure({
 		closureId: row.id,
 	});
 	return row;
+}
+
+type PeriodTotals = Pick<ClosureRow, 'period_sales_total' | 'period_refunds_total'>;
+type RegisterContext = { storeDB: RegisterStoreDatabase; userDB: UserDatabase; siteUuid: string };
+
+/** Correct a closure's period in the register's totals, then in every later row; returns its own totals. */
+async function correctPeriod(
+	{ storeDB, userDB, siteUuid }: RegisterContext,
+	closure: ClosureDocument,
+	{ period_sales_total, period_refunds_total }: PeriodTotals
+) {
+	const { id, register_id, number } = closure;
+	const later = await registerCollections(storeDB)
+		.closures.find({
+			selector: {
+				register_id,
+				number: { $gt: number },
+				sync_status: { $in: ['pending', 'failed'] },
+			},
+		})
+		.exec();
+	const period = { id, period_sales_total, period_refunds_total };
+	const totals = await correctEarlierClosure(userDB, siteUuid, register_id, period, [
+		closure,
+		...later,
+	]);
+	// The receipt snapshot holds the old totals.
+	for (const row of later)
+		await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+			...current,
+			...totals[row.id],
+		}));
+	return totals[id];
+}
+
+/** Take a given-up closure's period out: the closure of the session it was joined to has it (#4391). */
+export async function withdrawClosurePeriod(ctx: RegisterContext, closure: ClosureDocument) {
+	const site = (await readRegister(ctx.userDB))?.sites[ctx.siteUuid];
+	// No totals here to correct, and a throw would stop the whole outbox.
+	if (!site?.registers?.[closure.register_id]) return;
+	await correctPeriod(ctx, closure, { period_sales_total: '0', period_refunds_total: '0' });
 }
 
 /** The reserved closure as the local row; a concurrent writer's row is the row. */

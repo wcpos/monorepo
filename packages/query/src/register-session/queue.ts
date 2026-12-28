@@ -43,7 +43,7 @@ import {
 	sessionJoined,
 	unaccepted,
 } from './drawer-rules';
-import { retryMovement } from './session-store';
+import { retryMovement, withdrawClosurePeriod } from './session-store';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -630,6 +630,8 @@ async function drain(deps: Deps) {
 		// The store refuses a joined session's own closure for good, and its cash is counted by the
 		// closure of the session it was joined to. Checked before the hold: held, it blocks the next.
 		if (unaccepted(row) && session?.status === 'closed' && sessionJoined(session)) {
+			// Marked last, so an interrupted run repeats (#4391).
+			await withdrawClosurePeriod({ storeDB, userDB, siteUuid }, row);
 			await row.incrementalPatch({ ...synced, sync_status: 'superseded' });
 			continue;
 		}

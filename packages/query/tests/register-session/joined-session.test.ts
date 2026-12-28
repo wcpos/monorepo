@@ -31,13 +31,21 @@ import {
 } from '../../src/register-session/queue';
 import { readSessionSales } from '../../src/register-session/reads';
 import { refreshSessions } from '../../src/register-session/refresh';
-import { remintRegister } from '../../src/register-session/register-document';
+import {
+	adoptCounters,
+	readRegister,
+	type RegisterDocument,
+	remintRegister,
+} from '../../src/register-session/register-document';
 import { fetchSessionRecords } from '../../src/register-session/session-records';
 import {
 	backToSelling,
 	findHeldCloses,
+	recoverClosureReservation,
+	requeueClose,
 	retryMovement,
 	setAsideSession,
+	setClosureReceiptSnapshot,
 } from '../../src/register-session/session-store';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
 import {
@@ -1516,6 +1524,306 @@ describe('a join first learned by the close', () => {
 					closureOf('B', 2, '110.0000'),
 					closureOf('G', 3, '100.0000'),
 				]);
+			});
+
+			describe('X’s period comes out of the running total (#4391)', () => {
+				/** A synced cash sale, `refunded` of it given back in the same session. */
+				const sell = (id: number, session: string, amount: string, refunded = '0') =>
+					engineDB.collections.orders.insert(
+						sale(id, session, [
+							{ ...payment(id, session, 'cash', amount), refunded_amount: refunded },
+						])
+					);
+				/** X closed offline as closure 1 with sales of 10 and 20 and a refund of 4. */
+				async function soldOffline() {
+					await sell(1, 'X', '10');
+					await sell(2, 'X', '20', '4');
+					await closedOffline();
+				}
+				const totals = (sales: string, refunds: string) => ({
+					perpetual_sales_total: sales,
+					perpetual_refunds_total: refunds,
+				});
+				const sentTotals = () =>
+					bodies('closures').map(({ id, perpetual_sales_total, perpetual_refunds_total }) => [
+						id,
+						perpetual_sales_total,
+						perpetual_refunds_total,
+					]);
+				/** The next session here, with one sale of 1. */
+				async function closeG() {
+					await openHere('G');
+					await sell(9, 'G', '1');
+					await cycles();
+					await closeHere('G', '101');
+					await cycles();
+				}
+				/** B closed here, X's sales in it, before X's closure is given up. */
+				async function mintedFirst(joined = ['X'], sales = '65.0000', refunds = '8.0000') {
+					// An earlier refusal may have brought B here already.
+					if (!(await storeDB.register_sessions.findOne('B').exec()))
+						await storeDB.register_sessions.insert({ ...b, server_status: 'open' });
+					online(joined, false);
+					await drain();
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					expect(await closure('B')).toMatchObject({
+						sync_status: 'pending',
+						period_sales_total: '35.0000',
+						...totals(sales, refunds),
+					});
+				}
+				const register = async () => (await readRegister(userDB))!.sites.site.registers!.register;
+				/** The register, its reservation and the reserved closure's row hold the same totals. */
+				async function agree(id: string, sales: string, refunds: string) {
+					const { closure_reservation, ...held } = await register();
+					expect(held).toMatchObject(totals(sales, refunds));
+					expect(closure_reservation!.row).toMatchObject({ id, ...totals(sales, refunds) });
+					expect(await closure(id)).toMatchObject(totals(sales, refunds));
+				}
+				/** One drain that dies at its first write of this closure row. */
+				async function stopWriting(id: string) {
+					let stopped = false;
+					storeDB.closures.preSave((next) => {
+						if (stopped || next.id !== id) return;
+						stopped = true;
+						throw new Error('disk');
+					}, false);
+					await expect(drain()).rejects.toThrow('disk');
+					expect((await closure('X')).sync_status).toBe('pending');
+				}
+				const sentB = ['B', '35.0000', '4.0000'];
+				const sentG = ['G', '36.0000', '4.0000'];
+
+				it('T1: B, closed after X is given up, and G are sent without X’s period', async () => {
+					await soldOffline();
+					expect(await closure('X')).toMatchObject(totals('30.0000', '4.0000'));
+					online(['X']);
+					await cycles();
+					await superseded();
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					await cycles();
+					await closeG();
+					expect(sentTotals()).toEqual([
+						['B', '35.0000', '4.0000'],
+						['G', '36.0000', '4.0000'],
+					]);
+					expect(bodies('closures')[0].period_sales_total).toBe('35.0000');
+					// X's own row is the record of what was counted here.
+					expect(await closure('X')).toMatchObject({
+						period_sales_total: '30.0000',
+						...totals('30.0000', '4.0000'),
+					});
+				});
+
+				it('T2: B, numbered before X is given up, is corrected and sent once', async () => {
+					await soldOffline();
+					await mintedFirst();
+					await drain();
+					await superseded();
+					expect(sentTotals()).toEqual([]);
+					await agree('B', '35.0000', '4.0000');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+				});
+
+				it('T3: X failed and B’s failed closure, retried later, is sent with the right totals', async () => {
+					await soldOffline();
+					await mintedFirst();
+					// Before the closures fail: learning the join puts a failed closure back in the outbox.
+					await refreshSessions({ registerId: 'register', http, storeDB });
+					for (const id of ['X', 'B'])
+						await (await storeDB.closures.findOne(id).exec())!.incrementalPatch({
+							sync_status: 'failed',
+							sync_attempts: 6,
+							sync_error: 'x',
+						});
+					await drain();
+					await superseded();
+					expect(await closure('B')).toMatchObject({
+						sync_status: 'failed',
+						...totals('35.0000', '4.0000'),
+					});
+					await agree('B', '35.0000', '4.0000');
+					expect(sentTotals()).toEqual([]);
+					await requeueClose(storeDB, 'B');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+				});
+
+				it('T4a: a stop before X is saved takes its period out once', async () => {
+					await soldOffline();
+					online(['X']);
+					await stopWriting('X');
+					expect(await register()).toMatchObject(totals('0.0000', '0.0000'));
+					await drain();
+					await superseded();
+					expect(await register()).toMatchObject(totals('0.0000', '0.0000'));
+					await cycles();
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					await agree('B', '35.0000', '4.0000');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+				});
+
+				it.each([
+					['T4b', 'B', '65.0000', '8.0000'],
+					['T4c', 'X', '35.0000', '4.0000'],
+				])(
+					'%s: a stop writing %s’s row takes X’s period out once',
+					async (_, id, sales, refunds) => {
+						await soldOffline();
+						await mintedFirst();
+						await stopWriting(id);
+						expect(await register()).toMatchObject(totals('35.0000', '4.0000'));
+						expect(await closure('B')).toMatchObject(totals(sales, refunds));
+						await drain();
+						await superseded();
+						await agree('B', '35.0000', '4.0000');
+						await cycles();
+						expect(sentTotals()).toEqual([sentB]);
+					}
+				);
+
+				it('T5: two closures given up for one session both come out once', async () => {
+					await sell(1, 'A', '10');
+					await closedOffline('A');
+					online(['A', 'X'], false);
+					await drain();
+					await sell(2, 'X', '20', '4');
+					await closedOffline('X');
+					expect(await closure('X')).toMatchObject({ number: 2, ...totals('30.0000', '4.0000') });
+					// A is not given up yet: this till has only the plain refusal, no proof of the join.
+					await mintedFirst(['A', 'X'], '65.0000', '8.0000');
+					await drain();
+					for (const id of ['A', 'X']) expect((await closure(id)).sync_status).toBe('superseded');
+					await agree('B', '35.0000', '4.0000');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+					expect(bodies('closures')[0].number).toBe(3);
+				});
+
+				it.each([
+					['T6a', 'before'],
+					['T6b', 'after'],
+				])('%s: the store’s counters adopted %s X is given up', async (_, when) => {
+					const adopt = () =>
+						adoptCounters(userDB, 'site', 'register', {
+							last_closure_number: 1,
+							...totals('35.0000', '4.0000'),
+						});
+					await soldOffline();
+					if (when === 'before') await adopt();
+					online(['X']);
+					known.B = 'closed';
+					await cycles();
+					await superseded();
+					if (when === 'after') await adopt();
+					expect(await register()).toMatchObject(totals('35.0000', '4.0000'));
+					await closeG();
+					expect(sentTotals()).toEqual([sentG]);
+				});
+
+				it('T7 (guard): X, not joined, is sent and stays counted', async () => {
+					await soldOffline();
+					online([]);
+					known.B = 'closed';
+					await cycles();
+					expect((await closure('X')).sync_status).toBe('synced');
+					await closeG();
+					expect(sentTotals()).toEqual([
+						['X', '30.0000', '4.0000'],
+						['G', '31.0000', '4.0000'],
+					]);
+				});
+
+				it('T8: B, renumbered after the store refuses its number, keeps the right totals', async () => {
+					await soldOffline();
+					await mintedFirst();
+					const [get, post] = [
+						http.get.getMockImplementation()!,
+						http.post.getMockImplementation()!,
+					];
+					const counters = { last_closure_number: 5, ...totals('0.0000', '0.0000') };
+					http.get.mockImplementation(async (url: string) =>
+						url === 'registers/register' ? { data: { counters } } : get(url)
+					);
+					let refused = false;
+					http.post.mockImplementation(async (url: string, body: Body) => {
+						const reply = await post(url, body);
+						if (url !== 'closures' || refused) return reply;
+						refused = true;
+						const data = { code: 'wcpos_closure_number_invalid' };
+						throw { response: { status: 409, data } };
+					});
+					await cycles();
+					expect(sentTotals()).toEqual([sentB, sentB]);
+					expect(bodies('closures').map(({ number }) => number)).toEqual([2, 6]);
+					await agree('B', '35.0000', '4.0000');
+				});
+
+				it('T9: X held with zero figures has nothing to take out', async () => {
+					await closedOffline();
+					await sell(1, 'X', '10');
+					await sell(2, 'X', '20', '4');
+					expect(closureHeld(await closure('X'))).toBe(true);
+					expect(await closure('X')).toMatchObject(totals('0.0000', '0.0000'));
+					online(['X']);
+					await cycles();
+					await superseded();
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+				});
+
+				it('T10: a period the register never received is not taken out of its totals', async () => {
+					const before = totals('100.0000', '7.0000');
+					await adoptCounters(userDB, 'site', 'register', { last_closure_number: 0, ...before });
+					await soldOffline();
+					// The till died after X's row and before the register took its period.
+					const doc = (await userDB.getLocal<RegisterDocument>('register'))!;
+					await doc.incrementalModify((data) => {
+						const held = data.sites.site.registers!.register;
+						Object.assign(held, before);
+						held.closure_reservation!.applied = false;
+						return data;
+					});
+					online(['X']);
+					await drain();
+					await superseded();
+					expect(await register()).toMatchObject(before);
+					// The next cycle finishes the reservation before it sends.
+					const { row } = (await register()).closure_reservation!;
+					await recoverClosureReservation({ storeDB, userDB, siteUuid: 'site' }, row);
+					expect(await register()).toMatchObject(before);
+					await cycles();
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					await cycles();
+					expect(sentTotals()).toEqual([['B', '135.0000', '11.0000']]);
+				});
+
+				it('T11: B’s printed receipt, which holds the old totals, is dropped', async () => {
+					await soldOffline();
+					await mintedFirst();
+					await setClosureReceiptSnapshot(storeDB, 'B', '{"total":"65.0000"}');
+					await drain();
+					await superseded();
+					expect((await closure('B')).receipt_snapshot).toBeUndefined();
+					await agree('B', '35.0000', '4.0000');
+				});
+
+				it('a register with no totals here does not stop the outbox', async () => {
+					await soldOffline();
+					const doc = (await userDB.getLocal<RegisterDocument>('register'))!;
+					await doc.incrementalModify((data) => ({ ...data, sites: {} }));
+					online(['X']);
+					await drain();
+					await superseded();
+				});
 			});
 		});
 	});
