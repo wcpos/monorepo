@@ -28,7 +28,11 @@ import {
 import { writeFacetFor } from './collections/collection-descriptors';
 import { emptySeedPersistedSchedulerTasksResult, ordersAwaitingRepull } from './scheduler';
 import * as orderTaskSeeder from './scheduler/rx-order-scheduler-task-seeder';
-import { queueFor, requeueBornTwiceSnapshot } from './write-path/write-intents';
+import {
+	queueFor,
+	requeueBornTwiceSnapshot,
+	requeueRejectedMutation,
+} from './write-path/write-intents';
 import { discardConsequence } from './write-path/conflict-resolution';
 import { heldOpenCartMutations } from './write-path/open-cart-hold';
 import * as refundChildren from './write-path/refund-children';
@@ -4190,6 +4194,286 @@ describe('#507 offline write flows through the public handle', () => {
 			// …and none that it does — keeping 'refused note' would overwrite the live
 			// edit, because the recovery is ordered behind it.
 			expect(recovery?.payload).not.toHaveProperty('customer_note');
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	/**
+	 * dev-pro #390806 (2026-12-28): a refused WHOLE-order save, then a note edit the
+	 * store ACCEPTED. The note is the store's now; Send again must re-send only what
+	 * is still unsaved (the quantity), never the refused save's old note over it.
+	 */
+	it('#832 R7a: Send again keeps a note a LATER acknowledged write already saved', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const refused = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+			});
+			server.script((env) =>
+				env.mutationId === refused.mutationId
+					? { kind: 'invalid_param' as const, message: 'refused' }
+					: undefined
+			);
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', rejected: 1 });
+
+			await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFOREAFTER' },
+			});
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+
+			await engine.resolveConflict(refused.mutationId, 'requeue-rebuilt');
+			const [requeued] = await queueRows(engine);
+			expect(requeued).toMatchObject({ status: 'pending', requeuedFrom: refused.mutationId });
+			const payload = requeued.payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			const sent = server.received.at(-1)?.payload as Record<string, unknown>;
+			expect(sent.customer_note).not.toBe('BEFORE');
+			expect(sent).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832 R7a: an edit queued while Send again rebuilds keeps its fields — the recovery is rebuilt against it', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const stale = await queue.enqueue({
+				mutationId: 'refused-update',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-01-05T00:00:00.000Z',
+			});
+			await queue.replace({ ...stale, status: 'rejected', rejectedStatus: 400 });
+			// The cashier saves a note AFTER Send again read the queued rows: the second
+			// resident read is inside the rebuild's enqueue, past that read.
+			const orders = scope.database.collections.orders as unknown as {
+				findOne(id: string): { exec(): Promise<unknown> };
+			};
+			const realFindOne = orders.findOne.bind(orders);
+			let reads = 0;
+			let edit: { mutationId: string } | undefined;
+			orders.findOne = (id: string) => ({
+				exec: async () => {
+					const doc = await realFindOne(id).exec();
+					reads += 1;
+					if (reads === 2) {
+						edit = await engine.write({
+							collection: 'orders',
+							operation: 'update',
+							recordId: UUID_A,
+							payload: { customer_note: 'NEWER' },
+						});
+					}
+					return doc;
+				},
+			});
+			await engine.resolveConflict('refused-update', 'requeue-rebuilt');
+			orders.findOne = realFindOne;
+
+			const rows = await queueRows(engine);
+			const survivor = rows.find((row) => row.mutationId === edit?.mutationId);
+			const recovery = rows.find((row) => row.requeuedFrom === 'refused-update');
+			expect(survivor?.payload).toMatchObject({ customer_note: 'NEWER' });
+			// Ordered behind the edit, a recovery carrying the note would overwrite it.
+			expect(recovery?.payload).not.toHaveProperty('customer_note');
+			expect(recovery?.payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832 R7a: Send again right after the accepted row leaves the queue already sees the narrowed dead letter', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const refused = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+			});
+			server.script((env) =>
+				env.mutationId === refused.mutationId
+					? { kind: 'invalid_param' as const, message: 'refused' }
+					: undefined
+			);
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', rejected: 1 });
+			const accepted = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFOREAFTER' },
+			});
+			// Send again runs to completion the instant the accepted row is acknowledged.
+			const realAcknowledge = queue.acknowledge.bind(queue);
+			queue.acknowledge = async (ids) => {
+				await realAcknowledge(ids);
+				if (!ids.includes(accepted.mutationId)) return;
+				const entry = (await queue.all()).find((row) => row.mutationId === refused.mutationId);
+				if (!entry) return;
+				await requeueRejectedMutation({
+					db: scope.database,
+					entry,
+					mintUuid: () => crypto.randomUUID(),
+					now: () => new Date().toISOString(),
+				});
+			};
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			queue.acknowledge = realAcknowledge;
+
+			const recovery = (await queueRows(engine)).find(
+				(row) => row.requeuedFrom === refused.mutationId
+			);
+			expect(recovery).toBeDefined();
+			const payload = recovery?.payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832 R7a: a dead letter narrowed DURING the rebuild is rebuilt from its narrowed fields', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const { fetch } = routedFetch(server, () => ({
+			number: '1042',
+			status: 'processing',
+			customer_note: 'FROM-PULL',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-07-10T00:00:09',
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		const engine = engineWith({ fetch });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const stale = await queue.enqueue({
+				mutationId: 'refused-update',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-01-05T00:00:00.000Z',
+			});
+			await queue.replace({ ...stale, status: 'rejected', rejectedStatus: 400 });
+			// The drain acks a later note edit and narrows the dead letter while the
+			// recovery awaits its resident read — after it has read the old payload.
+			const orders = scope.database.collections.orders as unknown as {
+				findOne(id: string): { exec(): Promise<unknown> };
+			};
+			const realFindOne = orders.findOne.bind(orders);
+			let reads = 0;
+			orders.findOne = (id: string) => ({
+				exec: async () => {
+					reads += 1;
+					if (reads === 1) await queue.narrowRejected('refused-update', ['customer_note']);
+					return realFindOne(id).exec();
+				},
+			});
+			await engine.resolveConflict('refused-update', 'requeue-rebuilt');
+			orders.findOne = realFindOne;
+
+			const rows = await queueRows(engine);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({ status: 'pending', requeuedFrom: 'refused-update' });
+			const payload = rows[0].payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+
+			// Once the recovery is acknowledged nothing marks the order dirty, so a pull applies.
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			await engine.require({
+				id: 'after-recovery',
+				collection: 'orders',
+				kind: 'targeted-records',
+				remoteIds: [42].map(remoteId),
+				forceRefresh: true,
+			}).ready;
+			expect((await orderJson(engine, UUID_A))?.payload).toMatchObject({
+				customer_note: 'FROM-PULL',
+			});
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832: a recovery whose dead letter is settled after its replacement is queued leaves no pending marker behind', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const stale = await queue.enqueue({
+				mutationId: 'refused-update',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { customer_note: 'BEFORE' },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-01-05T00:00:00.000Z',
+			});
+			await queue.replace({ ...stale, status: 'rejected', rejectedStatus: 400 });
+			// A later ack settles the dead letter just before the recovery retires it.
+			const realRemove = queue.removeIfStatus.bind(queue);
+			queue.removeIfStatus = async (id, status) => {
+				await realRemove(id, status);
+				return realRemove(id, status);
+			};
+			await expect(engine.resolveConflict('refused-update', 'requeue-rebuilt')).rejects.toThrow(
+				/settled by something else/
+			);
+			queue.removeIfStatus = realRemove;
+			expect(await queueRows(engine)).toEqual([]);
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
 		} finally {
 			await engine.dispose();
 		}

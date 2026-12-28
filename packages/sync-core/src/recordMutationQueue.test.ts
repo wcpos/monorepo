@@ -451,6 +451,53 @@ describe('RecordMutationQueue — conditional (CAS) transitions (#507 P1-2)', ()
 		expect((await q.all()).map((m) => m.mutationId)).toEqual(['m-pending']);
 	});
 
+	it('narrowRejected drops fields from a dead letter only while it is still rejected — never resurrects it', async () => {
+		const q = new RecordMutationQueue(new InMemoryRecordMutationStorage());
+		const row = await q.enqueue(mut({ mutationId: 'm-dead', payload: { a: 1, b: 2 } }));
+		await q.replace({ ...row, status: 'rejected' });
+		expect(await q.narrowRejected('m-dead', ['a'])).toBe(true);
+		expect((await q.all()).map((m) => m.payload)).toEqual([{ b: 2 }]);
+
+		await q.enqueue(mut({ mutationId: 'm-pending', recordId: 'rec-B', payload: { a: 1 } }));
+		expect(await q.narrowRejected('m-pending', ['a'])).toBe(false);
+		await q.removeIfStatus('m-dead', 'rejected'); // a Store health resolution got there first
+		expect(await q.narrowRejected('m-dead', ['b'])).toBe(false);
+		expect((await q.all()).map((m) => [m.mutationId, m.payload])).toEqual([
+			['m-pending', { a: 1 }],
+		]);
+	});
+
+	it('narrowRejected keeps retrying while other windows keep moving the still-rejected row', async () => {
+		// Five windows in a row take a resolution claim between the read and the write:
+		// each lost race is another writer's progress, so no attempt bound applies.
+		class Contended extends InMemoryRecordMutationStorage {
+			competing = 5;
+			async appendIfUnchanged(
+				m: Parameters<InMemoryRecordMutationStorage['appendIfUnchanged']>[0],
+				rev: string | null
+			) {
+				if (this.competing > 0) {
+					await this.append({
+						...m,
+						payload: { a: 1, b: 2 },
+						resolutionClaimBy: `w${this.competing}`,
+					});
+					this.competing -= 1;
+				}
+				return super.appendIfUnchanged(m, rev);
+			}
+		}
+		const storage = new Contended();
+		const q = new RecordMutationQueue(storage);
+		const row = await q.enqueue(mut({ mutationId: 'm-dead', payload: { a: 1, b: 2 } }));
+		await q.replace({ ...row, status: 'rejected' });
+		expect(await q.narrowRejected('m-dead', ['a'])).toBe(true);
+		expect(storage.competing).toBe(0);
+		expect((await q.all()).map((m) => [m.payload, m.resolutionClaimBy])).toEqual([
+			[{ b: 2 }, 'w1'],
+		]);
+	});
+
 	it('claim refuses a row that was removed after the scan — never resurrects it', async () => {
 		const q = new RecordMutationQueue(new InMemoryRecordMutationStorage());
 		const row = await q.enqueue(mut({ mutationId: 'm-annihilated' }));

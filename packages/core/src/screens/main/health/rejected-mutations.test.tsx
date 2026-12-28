@@ -358,6 +358,24 @@ describe('RejectedMutationsPanel', () => {
 		expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
 	});
 
+	it('says "try again in a moment" (info, no reload advice) when another change to the record is being sent', async () => {
+		mockResolveConflict.mockRejectedValueOnce(
+			new Error(
+				'requeue: another change to orders/o-1 is being sent right now — try again in a moment'
+			)
+		);
+		const { getByTestId } = render(<RejectedMutationsPanel />);
+
+		await press(getByTestId('db-rejected-requeue-m-1'));
+
+		expect(mockToast).toHaveBeenCalledWith({
+			type: 'info',
+			text1: 'Couldn’t queue that again.',
+			text2: 'The store is busy right now — try again in a moment.',
+		});
+		expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+	});
+
 	it('shows follower deferral as information instead of a failure', async () => {
 		const error = new Error('resolveConflict deferred');
 		error.name = 'WritePlaneFollowerError';

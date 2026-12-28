@@ -16,7 +16,7 @@ beforeEach(() => {
 	mockKeys = [number];
 });
 
-it('keeps sending a key learned after opening until the next mount', () => {
+it('leaves a key learned after opening unlocked until the next mount', () => {
 	mockKeys = [];
 	const { result, rerender, unmount } = renderHook(() => useTaxIdMeta('orders'));
 	expect(result.current(number)).toBe(false);
