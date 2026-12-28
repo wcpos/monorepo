@@ -4196,6 +4196,55 @@ describe('#507 offline write flows through the public handle', () => {
 	});
 
 	/**
+	 * dev-pro #390806 (2026-12-28): a refused WHOLE-order save, then a note edit the
+	 * store ACCEPTED. The note is the store's now; Send again must re-send only what
+	 * is still unsaved (the quantity), never the refused save's old note over it.
+	 */
+	it('#832 R7a: Send again keeps a note a LATER acknowledged write already saved', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const refused = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+			});
+			server.script((env) =>
+				env.mutationId === refused.mutationId
+					? { kind: 'invalid_param' as const, message: 'refused' }
+					: undefined
+			);
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', rejected: 1 });
+
+			await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFOREAFTER' },
+			});
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+
+			await engine.resolveConflict(refused.mutationId, 'requeue-rebuilt');
+			const [requeued] = await queueRows(engine);
+			expect(requeued).toMatchObject({ status: 'pending', requeuedFrom: refused.mutationId });
+			const payload = requeued.payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			const sent = server.received.at(-1)?.payload as Record<string, unknown>;
+			expect(sent.customer_note).not.toBe('BEFORE');
+			expect(sent).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	/**
 	 * The subtraction asks "is this field owned by a LIVE row?", never "is that row
 	 * newer?". `seq` cannot answer the second question: a coalesced replacement
 	 * KEEPS the original seq (so a crash stranding both generations leaves a strictly

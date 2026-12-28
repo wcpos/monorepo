@@ -634,7 +634,11 @@ export async function drainMutationQueue(input: {
 	// `meta_data` never counts (no recovery takes it from a dead letter). A refused
 	// DELETE is a statement about existence, not fields, and stays. A dead letter still
 	// carrying a field the accepted write omitted (a refused completion's `status` under
-	// a plain re-sync, which ADR 0040 strips) keeps that intent and stays listed. "Carried"
+	// a plain re-sync, which ADR 0040 strips) keeps that intent and stays listed — NARROWED
+	// to the fields the accepted write did not carry: the rest are the store's now, and a
+	// requeue lays the dead letter's fields over the resident, so keeping them would send
+	// the refused values back over the accepted ones (dev-pro #390806). Only an UPDATE's
+	// fields are re-sent that way; `id` stays, discard reads it (conflict-resolution.ts). "Carried"
 	// means ON THE WIRE (`sentFields`): the push adapter's sanitizers drop fields the queue
 	// row still holds — a refused `status: 'completed'` queued again is stripped before it is
 	// sent, so reading the row's payload would count a field the server never saw.
@@ -676,7 +680,16 @@ export async function drainMutationQueue(input: {
 			)
 				continue;
 			const carried = onWire(row).filter((key) => key !== 'meta_data');
-			if (!carried.every((key) => accepted.has(key))) continue;
+			if (!carried.every((key) => accepted.has(key))) {
+				const covered = carried.filter((key) => key !== 'id' && accepted.has(key));
+				if (row.operation !== 'update' || covered.length === 0) continue;
+				try {
+					await input.queue.narrowRejected(row.mutationId, covered);
+				} catch {
+					// the ack is durable; an unnarrowed dead letter stays listed as it was
+				}
+				continue;
+			}
 			let settled = false;
 			try {
 				// CAS: a Store health resolution racing this settles exactly once either way.
