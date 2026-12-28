@@ -3750,6 +3750,18 @@ describe('sessions closed offline on one register (#4397)', () => {
 		expect(await unsent()).toEqual([]);
 	});
 
+	it.each(['request', 'answer'] as const)(
+		'R9b: two sessions opened at the same time, the first open gets no answer (its %s is lost): the second waits',
+		async (lost) => {
+			await closedOffline('a', day(11));
+			await closedOffline('b', day(11));
+			const store = storeIsBack({ noAnswer: { id: 'a', lost } });
+			await settle();
+			expect(store.steps()).toEqual(['open a', ...whole('a'), ...whole('b')]);
+			expect(await unsent()).toEqual([]);
+		}
+	);
+
 	it('R10: sessions of two registers do not wait for each other', async () => {
 		await closedOffline('a', day(11), 'A');
 		await closedOffline('b', day(12), 'B');
