@@ -289,12 +289,18 @@ export function EditOrderMetaForm({
 	const onlyRegister =
 		storeChanged && targetLoaded && target.registers.length === 1 ? target.registers[0].id : '';
 	React.useEffect(() => {
+		// Only into the empty register a store pick leaves: a rollback re-binds the order's own store
+		// and register under a render that still holds the staged store, and must keep its register.
 		// eslint-disable-next-line react-you-might-not-need-an-effect/no-event-handler -- The store's directory answers asynchronously, after the pick.
-		if (onlyRegister) handOverForm.setValue('register_id', onlyRegister);
-	}, [onlyRegister, handOverForm]);
+		if (onlyRegister && !registerId) handOverForm.setValue('register_id', onlyRegister);
+	}, [onlyRegister, registerId, handOverForm]);
 	const blocked =
 		// Another store: wait for its registers; with some, one is chosen before the order can go.
 		(storeChanged && (!targetLoaded || (target.registers.length > 0 && !registerId))) ||
+		// A changed register is always one of the target store's own.
+		(changed('register') &&
+			!!effectiveRegisterId &&
+			!target.registers.some((row) => row.id === effectiveRegisterId)) ||
 		// The confirm names the new cashier: never "Hand this order to ?".
 		(changed('cashier') && !cashierLabel);
 	// The confirm names where the order goes: a cashier, else the place, else just the store.
