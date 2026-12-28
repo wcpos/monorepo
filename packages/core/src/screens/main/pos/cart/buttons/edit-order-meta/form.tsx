@@ -55,6 +55,7 @@ import { useCashierLabel } from '../../../../hooks/use-cashier-label';
 import { useOrderStatusLabel } from '../../../../hooks/use-order-status-label';
 import { storeListResource } from '../../../../hooks/store-list-resource';
 import { useStorageMoneyPathGuard } from '../../../../hooks/use-storage-health';
+import { useTaxIdMeta } from '../../../../hooks/use-tax-id-meta';
 import { useUserCapabilities } from '../../../../hooks/use-user-capabilities';
 import { useCurrentOrderActions } from '../../../contexts/current-order';
 import { FormErrors } from '../../../../components/form-errors';
@@ -130,6 +131,8 @@ export function EditOrderMetaForm({
 	onUnsentChange?: (unsent: boolean) => void;
 }) {
 	const t = useT();
+	const { isTaxIdKey, withoutTaxIds } = useTaxIdMeta('order');
+	const lock = { is: isTaxIdKey, where: t('pos_cart.change_under_customer_tax_id') };
 	const { writeOrderFields } = useOrderFieldsWrite();
 	const { close: closeDialog } = useDialog();
 	const pushDocument = usePushDocument();
@@ -185,7 +188,9 @@ export function EditOrderMetaForm({
 		// Autosave never writes the identity rows: the hand-over does, on Send, and the local
 		// patch keeps the stored ones.
 		metaDraft: (rows) =>
-			rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? ''))),
+			withoutTaxIds(
+				rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? '')))
+			),
 	});
 	React.useEffect(() => {
 		if (!flushRef) return;
@@ -651,7 +656,7 @@ export function EditOrderMetaForm({
 							}
 						/>
 					)}
-					<MetaDataForm testID="order-meta" hiddenKeys={PROTECTED_ORDER_META_KEYS} />
+					<MetaDataForm testID="order-meta" hiddenKeys={PROTECTED_ORDER_META_KEYS} locked={lock} />
 					<PropertyAddRow>
 						{!currencyRow.shown && (
 							<PropertyAdd

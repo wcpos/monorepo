@@ -210,7 +210,7 @@ jest.mock('../../../../contexts/countries', () => ({
 	CountriesProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useAppState: () => ({ store: mockStore, site: {}, wpCredentials: {} }),
+	useAppState: () => ({ store: mockStore, site: { uuid: 'site-1' }, wpCredentials: {} }),
 	useStoreSession: () => ({ store: mockStore, site: {}, wpCredentials: {} }),
 }));
 jest.mock('../../../../hooks/use-local-date', () => ({
@@ -227,6 +227,7 @@ jest.mock('@wcpos/query', () => ({
 }));
 jest.mock('@wcpos/query/user-db', () => ({
 	...jest.requireActual('@wcpos/query/user-db'),
+	taxIdMetaKeys: () => [],
 	observeCredentialStores: () => mockStores,
 }));
 jest.mock('@wcpos/query/record-readers', () => ({

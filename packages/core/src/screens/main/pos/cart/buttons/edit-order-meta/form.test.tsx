@@ -215,7 +215,10 @@ jest.mock('../../../../hooks/use-order-status-label', () => ({
 	useOrderStatusLabel: () => ({ getLabel: (status: string) => status }),
 }));
 jest.mock('../../../../../../contexts/translations', () => ({ useT: () => mockT }));
+let mockTaxKeys: string[] = [];
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => mockTaxKeys }));
 jest.mock('../../../../../../contexts/app-state', () => ({
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
 	useStoreSession: () => ({ store: { id: 2 }, wpCredentials: { id: 7 } }),
 }));
 jest.mock('@wcpos/query', () => {
@@ -336,6 +339,7 @@ async function confirm() {
 	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send-confirm')));
 }
 beforeEach(() => {
+	mockTaxKeys = [];
 	jest.clearAllMocks();
 	mockCaps = allCaps(true);
 	order.payload = payload;
@@ -355,6 +359,37 @@ beforeEach(() => {
 	mockPush.mockResolvedValue(order);
 	mockGuard.mockReturnValue(false);
 });
+it.each([true, false])('locks and omits the cart tax key only when listed: %s', async (listed) => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'draft' };
+	const stored = { ...vat, value: 'stored' };
+	const note = { key: 'note', value: 'edited' };
+	mockTaxKeys = listed ? [vat.key] : [];
+	order.payload = { ...payload, meta_data: [stored] };
+	const formData = {
+		...payload,
+		cashier_id: '7',
+		meta_data: [vat, { ...note, value: 'before' }],
+	};
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	fireEvent.click(screen.getByTestId('order-meta-hidden-fields-toggle'));
+	const row = screen.getByTestId('order-meta-row-meta-0');
+	if (listed) {
+		expect(row.textContent).toBe(vat.key + 'pos_cart.change_under_customer_tax_id');
+		expect(row.querySelector('input')).toBeNull();
+		expect(screen.queryByTestId('order-meta-remove-meta-0')).toBeNull();
+	} else {
+		expect(screen.getByDisplayValue(vat.value)).toBeTruthy();
+		expect(screen.getByTestId('order-meta-remove-meta-0')).toBeTruthy();
+	}
+	fireEvent.change(screen.getByDisplayValue('before'), { target: { value: note.value } });
+	await waitFor(() =>
+		expect(mockPatch).toHaveBeenCalledWith({
+			document: order,
+			data: { meta_data: listed ? [note] : [vat, note] },
+		})
+	);
+});
+
 it('autosaves a note locally without confirmation, push, or a status write', async () => {
 	render(
 		<EditOrderMetaForm order={order as never} {...formProps({ ...payload, cashier_id: '7' })} />

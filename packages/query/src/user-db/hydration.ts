@@ -5,6 +5,7 @@ import { getLogger } from '@wcpos/utils/logger';
 import { settleRegister } from '../register-session/register-document';
 import { upsertEmbeddedCredentials } from './credentials';
 import { upsertSiteData } from './sites';
+import { saveTaxIdMetaKeys } from './tax-id-meta-keys';
 import {
 	generateStoreLocalID,
 	insertStorePayloads,
@@ -63,6 +64,7 @@ export async function applyEmbeddedBootPayload(
 	// full-document write and would drop the locally-owned `wp_credentials`
 	// link array, which the embedded payload never carries (#902).
 	const siteDoc = await upsertSiteData(userDB, site);
+	await saveTaxIdMetaKeys(userDB, siteDoc.uuid!, site.tax_id_meta_keys);
 	// The credential merges for the same reason: its `stores` links reset to `[]` otherwise.
 	const wpCredentialsDoc = await upsertEmbeddedCredentials(userDB, wp_credentials);
 

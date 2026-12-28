@@ -13,6 +13,7 @@ import { useAppInfo } from '../../../../hooks/use-app-info';
 import { asShipping } from '../../components/customer/address-rows';
 import { useRecordAutosave } from '../../components/use-record-autosave';
 import { CustomerForm, customerFormSchema } from '../../components/customer/customer-form';
+import { useTaxIdMeta } from '../../hooks/use-tax-id-meta';
 import { useCustomerRecord } from '../commands/use-customer-record';
 import { DeleteCustomerDialog, useCustomerActions } from '../customer-actions';
 
@@ -33,6 +34,7 @@ export function EditCustomerForm(props: Props) {
 
 function EditCustomerFormFields({ customer }: Props) {
 	const t = useT();
+	const { withoutTaxIds } = useTaxIdMeta('customer');
 	const { saveCustomerFields } = useCustomerRecord();
 	const { close } = useDialog();
 	// The modal route sits outside the list's ProAccessProvider, so it reads the licence itself.
@@ -64,6 +66,7 @@ function EditCustomerFormFields({ customer }: Props) {
 	const { flush } = useRecordAutosave({
 		form,
 		readOnly,
+		metaDraft: withoutTaxIds,
 		stored: () => customer.getLatest().payload,
 		persist: (data) => saveCustomerFields(customer, data),
 		compose: async (root, value) => {

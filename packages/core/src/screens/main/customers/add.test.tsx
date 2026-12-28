@@ -52,6 +52,10 @@ jest.mock('../hooks/use-user-capabilities', () => ({
 	useUserCapabilities: () => ({ known: true, caps: new Proxy({}, { get: () => true }) }),
 }));
 
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
+jest.mock('../../../contexts/app-state', () => ({
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
+}));
 jest.mock('../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
