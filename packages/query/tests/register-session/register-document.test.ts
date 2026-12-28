@@ -26,6 +26,7 @@ import {
 	readRegister,
 	recordCarriedFrom,
 	recordLiveSession,
+	type RegisterDocument,
 	remintRegister,
 	reviseClosureReservation,
 	settleRegister,
@@ -340,6 +341,24 @@ describe('#4400: a store read around one closure', () => {
 		await advancePerpetual(db, 'site', 'a', period);
 		await advancePerpetual(db, 'site', 'a', period);
 		expect(await total()).toEqual(['130.0000', '14.0000']);
+	});
+
+	it('T30: a till updated from 2.0 between numbering and applying', async () => {
+		await adoptCounters(db, 'site', 'a', store('100', '10'));
+		await mintClosureNumber(db, 'site', 'a', closure);
+		expect((await bucket()).closure_reservation).toMatchObject({
+			applied: false,
+			row: { perpetual_sales_total: '130.0000', perpetual_refunds_total: '14.0000' },
+		});
+		const doc = await db.getLocal<RegisterDocument>('register');
+		await doc!.incrementalModify((data) => {
+			const register = data.sites.site.registers!.a;
+			register.perpetual_sales_total = '120.0000';
+			register.perpetual_refunds_total = '10.0000';
+			return data;
+		});
+		await advancePerpetual(db, 'site', 'a', period);
+		expect(await total()).toEqual(['150.0000', '14.0000']);
 	});
 
 	it('does not apply a period that the store already has', async () => {

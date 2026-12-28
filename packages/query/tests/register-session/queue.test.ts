@@ -54,6 +54,7 @@ import {
 	isoGmt,
 	readLiveSession,
 	recordLiveSession,
+	type RegisterDocument,
 	remintRegister,
 	reviseClosureReservation,
 } from '../../src/register-session/register-document';
@@ -3151,6 +3152,143 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(sent()).toEqual([at130, at150]);
 		expect(printed(row)).toEqual(at150);
 		expect(await till()).toEqual(at150);
+	});
+
+	const elsewhere = {
+		id: 'other-till',
+		number: 1,
+		period_sales_total: '30',
+		period_refunds_total: '4',
+	};
+	const exists = {
+		response: {
+			status: 409,
+			data: { code: 'wcpos_closure_exists', data: { closure_id: elsewhere.id } },
+		},
+	};
+
+	it('T26: two offline, the store already has the first under another id', async () => {
+		const rows = await offline(first, second);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		expect(sent()).toEqual([['160.0000', '18.0000'], at140]);
+		expect(await till()).toEqual(at140);
+		const [last] = await offline(third);
+		expect(printed(last)).toEqual(at145);
+		await drain();
+		expect(sent()[2]).toEqual(at145);
+		expect(await till()).toEqual(at145);
+	});
+
+	it('T26b: one after the other, the store already has the first under another id', async () => {
+		await offline(first);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		await drain();
+		expect(await till()).toEqual(at130);
+		const [next] = await offline(second);
+		expect(printed(next)).toEqual(at140);
+		await drain();
+		expect(sent()[1]).toEqual(at140);
+		const [last] = await offline(third);
+		expect(printed(last)).toEqual(at145);
+		await drain();
+		expect(sent()[2]).toEqual(at145);
+		expect(await till()).toEqual(at145);
+	});
+
+	it.each([new Error('Network Error'), refuse(503, 'unavailable')])(
+		'T26c: the store goes away before the read after the 409 (%s)',
+		async (error) => {
+			const rows = await offline(first, second);
+			filed.set(elsewhere.id, elsewhere);
+			http.get
+				.mockImplementationOnce(async () => ({ data: { counters: store() } }))
+				.mockRejectedValueOnce(error)
+				.mockImplementation(async () => ({ data: { counters: store() } }));
+			http.post.mockRejectedValueOnce(exists).mockRejectedValueOnce(exists);
+			await drain();
+			expect(rows[0].getLatest()).toMatchObject({
+				sync_status: 'pending',
+				sync_attempts: 1,
+				sync_next_at: expect.any(Number),
+			});
+			expect(sent()).toHaveLength(1);
+			await drainAgain(rows[0]);
+			expect(statuses(rows)).toEqual(['superseded', 'synced']);
+			const at160 = ['160.0000', '18.0000'];
+			expect(sent()).toEqual([at160, at160, at140]);
+			expect(await till()).toEqual(at140);
+		}
+	);
+
+	it('T26d, known limit: without totals the second goes out at 40 / 4', async () => {
+		http.get.mockRejectedValue(refuse(403, 'unavailable'));
+		const rows = await offline(first, second);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		const local = ['40.0000', '4.0000'];
+		expect(sent()).toEqual([['30.0000', '4.0000'], local]);
+		expect(mismatches.splice(0)).toEqual([{ sent: local, store: at140 }]);
+	});
+
+	it('T27: both closures go unanswered through renumbering', async () => {
+		const rows = await offline(first, second);
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		http.post.mockRejectedValueOnce(refuse(409, 'wcpos_closure_number_invalid'));
+		loseAnswer();
+		loseAnswer();
+		await drain();
+		await drain();
+		await readStore();
+		const [last] = await offline(third);
+		expect(printed(last)).toEqual(at145);
+		rows.push(last);
+		for (let i = 0; i < 3; i++) {
+			for (const row of rows) await row.getLatest().incrementalPatch({ sync_next_at: null });
+			await drain();
+		}
+		expect(statuses(rows)).toEqual(['synced', 'synced', 'synced']);
+		expect(rows.map((row) => totalsOf(filed.get(row.id)!))).toEqual([at130, at140, at145]);
+		expect(await till()).toEqual(at145);
+	});
+
+	it('T28: the till was killed before the period was applied', async () => {
+		await offline(first);
+		const doc = await userDB.getLocal<RegisterDocument>('register');
+		await doc!.incrementalModify((data) => {
+			const local = data.sites.site.registers!.register;
+			local.closure_reservation!.applied = false;
+			local.perpetual_sales_total = '0.0000';
+			local.perpetual_refunds_total = '0.0000';
+			return data;
+		});
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		await drain();
+		expect(sent()).toEqual([at130]);
+		expect(await till()).toEqual(at130);
+	});
+
+	it('T29: the register document was lost and the store refuses the read', async () => {
+		const rows = await offline(first);
+		const doc = await userDB.getLocal<RegisterDocument>('register');
+		await doc!.incrementalModify((data) => {
+			delete data.sites.site.registers!.register;
+			return data;
+		});
+		http.get.mockRejectedValue(refuse(403, 'unavailable'));
+		await drain();
+		const local = ['30.0000', '4.0000'];
+		expect(sent()).toEqual([local]);
+		expect(statuses(rows)).toEqual(['synced']);
+		expect(await till()).toEqual(at130);
+		expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
 	});
 
 	it('marks the row synced before the totals, and sends again when they cannot be saved', async () => {

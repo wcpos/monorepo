@@ -317,9 +317,12 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 
 async function drain(deps: Deps) {
 	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
-	async function readFloor(registerId: string) {
+	async function fetchFloor(registerId: string) {
 		const response = await http.get(`registers/${registerId}`);
-		const floor = readCounters((response?.data as { counters?: unknown })?.counters);
+		return readCounters((response?.data as { counters?: unknown })?.counters);
+	}
+	async function readFloor(registerId: string) {
+		const floor = await fetchFloor(registerId);
 		if (floor) await adoptCounters(userDB, siteUuid, registerId, floor, { storeDB });
 	}
 	async function send(
@@ -341,11 +344,27 @@ async function drain(deps: Deps) {
 			if (doc.collection === closures && status === 409) {
 				const closure = doc as ClosureDocument;
 				if (body?.code === 'wcpos_closure_exists' && body.data?.closure_id) {
-					await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
-					await closure.incrementalPatch({
-						...synced,
-						sync_status: 'superseded',
-						server_closure_id: body.data.closure_id,
+					const server_closure_id = body.data.closure_id;
+					await send(closure, endpoint, async () => {
+						const delivered = closure.getLatest();
+						const floor = await fetchFloor(closure.register_id).catch((error) => {
+							if (retryable(failureFacts(error).status)) throw error;
+							return null;
+						});
+						await closure.incrementalPatch({
+							...synced,
+							sync_status: 'superseded',
+							server_closure_id,
+						});
+						// The store's totals hold this period under the other id (#4400).
+						if (floor) {
+							await adoptCounters(userDB, siteUuid, closure.register_id, floor, {
+								storeDB,
+								delivered,
+							});
+						} else {
+							await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
+						}
 					});
 					return;
 				}

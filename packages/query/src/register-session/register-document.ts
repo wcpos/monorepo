@@ -636,7 +636,7 @@ export async function mintClosureNumber(
 						perpetual_sales_total: fromMinor(sales, 4),
 						perpetual_refunds_total: fromMinor(refunds, 4),
 					},
-					applied: !!applied || !!closure.number_retried,
+					applied: !!applied,
 				}
 			: register.closure_reservation;
 		const previous = register.closure_reservation?.row;
