@@ -10,6 +10,7 @@ import type { StoreDatabase } from '@wcpos/database';
 import {
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
+	observeTenderGateSending,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
 } from '../../src/store-local';
@@ -586,6 +587,37 @@ describe('the entry state and the reads over it', () => {
 		expect(!!entry && isDeferred(entry)).toBe(mark);
 		// The session owes a re-send for the candidate's scope (`test-scope`), whoever reads it.
 		expect(!!entry && owedResend(entry, 'test-scope')).toBe(owed);
+	});
+
+	// What the gate says (Paul, 2026-12-28): while every unanswered command is still in flight
+	// under a live claim the payment is still sending; Try again only once a claim is released.
+	it.each<[string, (db: Db) => Promise<unknown>, boolean, boolean]>([
+		['the deferred record re-claimed: no gate', reclaimed, false, false],
+		['the re-send marked sent and in flight', resent, true, true],
+		['its claim released with no answer', released, true, false],
+		[
+			'its claim lapsed with no answer',
+			async (db) => {
+				await resent(db);
+				now.mockReturnValue(T + CLAIM_LEASE_MS);
+			},
+			true,
+			false,
+		],
+		[
+			'settled by the answer',
+			async (db) => {
+				await resent(db);
+				await settleCommand(db, 'order', 'row-1');
+			},
+			false,
+			false,
+		],
+	])('gate sending: %s', async (_name, build, gate, sending) => {
+		const db = await open();
+		await build(db);
+		expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(gate);
+		expect(await firstValueFrom(observeTenderGateSending(db, 'order'))).toBe(sending);
 	});
 });
 

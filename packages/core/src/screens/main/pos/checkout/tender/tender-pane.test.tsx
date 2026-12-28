@@ -280,6 +280,7 @@ function makeFlow(count = 1): TenderFlow {
 		invoiceSent: null,
 		unansweredAttempt: null,
 		unansweredCommand: false,
+		commandSending: false,
 		confirmDialog: null,
 	});
 }
@@ -537,6 +538,17 @@ it('the unanswered gate re-sends the command, and leaves a live terminal leg its
 	render(<UnansweredGate flow={flow} />);
 	fireEvent.click(screen.getByTestId('checkout-unanswered-retry'));
 	expect(flow.commands.retryCommand).toHaveBeenCalledTimes(1);
+});
+
+// Paul, 2026-12-28: while the command is still in flight the gate says so and offers no Try again.
+it('the gate says the payment is still sending while its command is in flight', () => {
+	render(
+		<UnansweredGate flow={{ ...makeFlow(), unansweredCommand: true, commandSending: true }} />
+	);
+	const gate = screen.getByTestId('checkout-unanswered').textContent;
+	expect(gate).toContain('This payment is still being sent.');
+	expect(gate).not.toContain('The store has not answered the last payment.');
+	expect(screen.queryByTestId('checkout-unanswered-retry')).toBeNull();
 });
 
 it.each([

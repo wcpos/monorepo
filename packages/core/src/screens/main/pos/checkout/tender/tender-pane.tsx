@@ -82,6 +82,16 @@ interface Props {
 
 export function UnansweredGate({ flow }: { flow: TenderFlow }) {
 	const t = useT();
+	// Still in flight (a reconnect re-send, a Try again): nothing is unanswered yet, so there is
+	// nothing to try again; the keypad stays blocked all the same (Paul, 2026-12-28).
+	if (flow.commandSending)
+		return (
+			<Notice
+				tone="warning"
+				title={t('pos_checkout.payment_still_sending')}
+				testID="checkout-unanswered"
+			/>
+		);
 	return (
 		<Notice
 			tone="warning"

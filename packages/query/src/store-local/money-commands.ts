@@ -492,6 +492,24 @@ export function observeTenderGate(
 	);
 }
 
+/**
+ * The gate's commands are all still on their way: every unanswered one is in flight under a live
+ * claim (a reconnect re-send, a Try again). The gate then says the payment is still sending, and
+ * offers Try again only once a claim is released, or lapses, with no answer (Paul, 2026-12-28).
+ */
+export function observeTenderGateSending(
+	storeDB: StoreLocalDatabase,
+	orderUuid: string
+): Observable<boolean> {
+	return observeOrderCommands(storeDB, orderUuid).pipe(
+		map((entries) => {
+			const open = entries.filter((entry) => phaseOf(entry) === 'unanswered');
+			return open.length > 0 && open.every((entry) => commandState(entry).kind === 'in-flight');
+		}),
+		distinctUntilChanged()
+	);
+}
+
 /** A command the store owes an answer, and the row a `record` carries (else null). */
 export interface AwaitedCommand {
 	readonly kind: MoneyCommandKind;

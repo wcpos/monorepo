@@ -14,6 +14,7 @@ export {
 export {
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
+	observeTenderGateSending,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
 } from './money-commands';
