@@ -365,13 +365,12 @@ export function EditOrderMetaForm({
 		// open copy (or a completion a pull adopted meanwhile) cannot reopen a sale another till
 		// completed, and its rollback restores the cashier alone. The identity is stamped onto the
 		// order's meta as it stands (the autosaved rows included), never onto a form snapshot.
-		// An order with no store keeps no `_pos_store` row for NO_STORE (the carrier's rule).
+		// An order with no store keeps no `_pos_store` row for NO_STORE (the carrier's rule), on the
+		// send and its rollback. A send that ADDED a store is rolled back to NO_STORE as a value: an
+		// omitted protected row would survive the local write and the revert push.
 		const storeId = Number(store_id) || NO_STORE;
-		const withoutNoStore = (
-			rows: ReturnType<typeof wooMetaCarrier.stampIdentity>,
-			id: number | string
-		) =>
-			id === NO_STORE && identity.storeId === null
+		const withoutNoStore = (rows: ReturnType<typeof wooMetaCarrier.stampIdentity>) =>
+			storeId === NO_STORE && identity.storeId === null
 				? rows.filter((entry) => entry.key !== POS_META_KEYS.store)
 				: rows;
 		const patch = () => ({
@@ -384,8 +383,7 @@ export function EditOrderMetaForm({
 					// None chosen keeps the order's own, unless it moved to a store without registers.
 					registerId: register_id || (store_id !== base.store_id ? null : undefined),
 					tillId: identity.tillId,
-				}),
-				storeId
+				})
 			),
 		});
 		let patched = false;
@@ -408,8 +406,7 @@ export function EditOrderMetaForm({
 							storeId: identity.storeId ?? NO_STORE,
 							registerId: identity.registerId ?? null,
 							tillId: identity.tillId,
-						}),
-						identity.storeId ?? NO_STORE
+						})
 					),
 				}));
 				// The failed send may still land: a timed-out outcome is unknown and a queued

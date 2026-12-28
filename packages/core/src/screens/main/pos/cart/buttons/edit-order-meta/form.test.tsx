@@ -853,6 +853,40 @@ describe('the hand-over box', () => {
 		expect(mockMove).toHaveBeenCalledWith('');
 	});
 
+	// A store the send added to an order with none is reset by the rollback, locally and on the
+	// rollback push: an omitted protected row survives the local write (`protectOrderMeta`).
+	it('a refused send that gave a store-less order a store rolls the store back to none', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		const noStoreMeta = meta.filter((entry) => entry.key !== '_pos_store');
+		order.payload = { ...payload, meta_data: noStoreMeta };
+		const pushedStores: unknown[] = [];
+		mockPush.mockImplementation((doc: typeof order) => {
+			pushedStores.push(doc.payload.meta_data.find((entry) => entry.key === '_pos_store')?.value);
+			return pushedStores.length === 1
+				? Promise.reject(new Error('refused'))
+				: Promise.resolve(doc);
+		});
+		const props = formProps({ ...payload, cashier_id: '7', meta_data: noStoreMeta });
+		render(
+			<EditOrderMetaForm
+				order={order as never}
+				{...props}
+				handOverData={{ ...props.handOverData, store_id: '' }}
+			/>
+		);
+		await choose('order-meta-store-select', '6');
+		await act(async () => fireEvent.click(send()));
+		await confirm();
+		await waitFor(() => expect(pushedStores).toHaveLength(2));
+		expect(pushedStores[0]).toBe('6');
+		expect(pushedStores[1]).toBe('0');
+		expect(wooMetaCarrier.readIdentity(order.payload.meta_data).storeId).toBe('0');
+	});
+
 	it("without the reassign capability the Cashier row shows the order's cashier as text, with no picker", () => {
 		mockCaps = { ...allCaps(true), canReassignSales: false };
 		mockStores = [
