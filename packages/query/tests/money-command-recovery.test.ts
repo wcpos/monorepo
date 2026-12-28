@@ -4,6 +4,7 @@
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { firstValueFrom } from 'rxjs';
 
 import type { StoreDatabase } from '@wcpos/database';
 
@@ -18,6 +19,8 @@ import {
 	deferEntry,
 	markSent,
 	type MoneyCommandEntry,
+	observeTenderGate,
+	observeTenderGateSending,
 	refuseEntry,
 	releaseClaim,
 } from '../src/store-local/money-commands';
@@ -479,5 +482,57 @@ it('offline, a ladder step that comes due fires nothing and does not advance the
 		expect(timers.delays).toEqual([30_000, 30_000]);
 	} finally {
 		timers.restore();
+	}
+});
+
+// Live, #4406 on dev-pro: an unanswered payments POST is aborted at 30 s, just after its claim's
+// lease lapses, and this till's queued recovery re-claims it ~15 ms later. The gate must never
+// say "not answered" in between: this till's own recovery running or owed a run is sending.
+it("the gate keeps saying sending across a lapse this till's own recovery takes over", async () => {
+	const T = 1_000_000;
+	const now = jest.spyOn(Date, 'now').mockReturnValue(T);
+	jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'queueMicrotask', 'setImmediate'] });
+	const advance = async (ms: number) => {
+		now.mockReturnValue(Date.now() + ms);
+		await jest.advanceTimersByTimeAsync(ms);
+	};
+	const claimAndSend = async (claimant: string) => {
+		await claimRoute(storeDB, closeRoute('order'), claimant, command('order', 'c-1'));
+		await markSent(storeDB, 'order', 'c-1', 'sha256:r1', claimant);
+	};
+	// Each run claims and posts; the post hangs until the test answers it.
+	const runs: (() => void)[] = [];
+	mockRecover.mockImplementation(async () => {
+		await claimAndSend(`run-${runs.length + 1}`);
+		await new Promise<void>((resolve) => runs.push(resolve));
+		return [];
+	});
+	const seen: boolean[] = [];
+	const subscription = observeTenderGateSending(storeDB, 'order').subscribe((value) =>
+		seen.push(value)
+	);
+	try {
+		const { mount, due } = session();
+		mount();
+		await advance(0);
+		expect(seen).toEqual([false, true]);
+		// The lease lapses while run 1's post is still out; its lapse timer queues run 2.
+		await advance(CLAIM_LEASE_MS + 1);
+		expect(due).toHaveBeenCalledTimes(1);
+		// The post is aborted: run 1 releases its claim and ends; run 2 re-claims and re-sends.
+		await releaseClaim(storeDB, 'order', 'c-1', 'run-1');
+		runs[0]();
+		await advance(0);
+		expect(runs).toHaveLength(2);
+		expect(await firstValueFrom(observeTenderGate(storeDB, 'order'))).toBe(true);
+		expect(seen).toEqual([false, true]);
+		// Run 2 ends with no answer and nothing queued: Try again is back.
+		await releaseClaim(storeDB, 'order', 'c-1', 'run-2');
+		runs[1]();
+		await advance(0);
+		expect(seen).toEqual([false, true, false]);
+	} finally {
+		subscription.unsubscribe();
+		jest.useRealTimers();
 	}
 });

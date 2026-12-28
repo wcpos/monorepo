@@ -1,4 +1,4 @@
-import { concat, of, timer } from 'rxjs';
+import { BehaviorSubject, combineLatest, concat, of, timer } from 'rxjs';
 import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
 import type { PaymentRow } from '@wcpos/order-math';
@@ -494,6 +494,12 @@ export function observeTenderGate(
 }
 
 /**
+ * This process's money command recovery (one store session at a time): a run owed (`due` fired,
+ * not started) or running re-sends a lapsed or released claim itself, so the gate reads it as sending.
+ */
+export const recoveryActivity = new BehaviorSubject({ owed: false, running: false });
+
+/**
  * The gate's commands are all still on their way: every unanswered one is in flight under a live
  * claim (a reconnect re-send, a Try again). The gate then says the payment is still sending, and
  * offers Try again only once a claim is released, or lapses, with no answer (Paul, 2026-12-28).
@@ -507,12 +513,16 @@ export function observeTenderGateSending(
 			const states = entries
 				.filter((entry) => phaseOf(entry) === 'unanswered')
 				.map((entry) => commandState(entry));
-			if (states.length === 0 || !states.every((state) => state.kind === 'in-flight'))
-				return of(false);
+			if (states.length === 0) return of(false);
 			// The earliest lease lapsing ends "every one in flight", written or not: one timer,
 			// replaced by the next journal emission and cleared on unsubscribe.
 			const lapse = Math.min(...states.map((state) => ('lapsesAt' in state ? state.lapsesAt : 0)));
-			return concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
+			const claimed = !states.every((state) => state.kind === 'in-flight')
+				? of(false)
+				: concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
+			return combineLatest([claimed, recoveryActivity]).pipe(
+				map(([live, recovery]) => live || recovery.owed || recovery.running)
+			);
 		}),
 		distinctUntilChanged()
 	);

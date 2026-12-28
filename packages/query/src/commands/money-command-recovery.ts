@@ -6,6 +6,7 @@ import {
 	nextClaimExpiry,
 	observeMoneyJournal,
 	owedResend,
+	recoveryActivity,
 } from '../store-local/money-commands';
 
 import type { QueryRuntime } from '../provider';
@@ -44,7 +45,11 @@ export function moneyCommandRecovery(input: {
 	/** A claim lapsed or a ladder step came due: the caller runs `recover` in its own run queue. */
 	due: () => void;
 }): { recover(): Promise<readonly RecoveredOrder[]>; suspend(): void; resume(): void } {
-	const { runtime, storeDB, online, due } = input;
+	const { runtime, storeDB, online } = input;
+	const due = () => {
+		recoveryActivity.next({ ...recoveryActivity.value, owed: true });
+		input.due();
+	};
 	let suspended = false;
 	// The claim-lapse re-run: a crashed process's claim survives it, so its command is tried then.
 	let lapse: ReturnType<typeof setTimeout> | undefined;
@@ -108,12 +113,13 @@ export function moneyCommandRecovery(input: {
 			// client, and an old journal's command must not go out through the new store. Refused
 			// once the session is suspended, a send stays journaled for its own session's recovery.
 			const http = input.client();
+			recoveryActivity.next({ owed: false, running: true });
 			const recovered = await recoverMoneyCommands(runtime, storeDB, {
 				post: (url, body) =>
 					suspended
 						? Promise.reject(new Error('money_command_session_stopped'))
 						: http.post(url, body),
-			});
+			}).finally(() => recoveryActivity.next({ ...recoveryActivity.value, running: false }));
 			const entries = await firstValueFrom(observeMoneyJournal(storeDB)).catch(() => null);
 			retryPending = false;
 			schedule(entries);
@@ -129,6 +135,7 @@ export function moneyCommandRecovery(input: {
 		/** Effect cleanup: timers and the watch end, posts refuse; the ladder position is kept (#2836). */
 		suspend() {
 			suspended = true;
+			recoveryActivity.next({ owed: false, running: false });
 			if (lapse !== undefined) clearTimeout(lapse);
 			lapse = undefined;
 			if (retry !== undefined) clearTimeout(retry);
