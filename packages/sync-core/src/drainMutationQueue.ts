@@ -1318,6 +1318,11 @@ export async function drainMutationQueue(input: {
 			if (input.signal?.aborted) {
 				break;
 			}
+			// Settle the record's dead letters while this row is still queued: until it leaves,
+			// a recovery strips its fields (or refuses it in flight), so no Send again can read a
+			// dead letter this ack covers before it is narrowed. The store's 2xx is the coverage;
+			// a failed ack below re-pushes the same accepted fields.
+			await settleSupersededDeadLetters(sent, result);
 			await input.queue.acknowledge([mutation.mutationId]);
 			settleFailures.delete(`ack:${mutation.mutationId}`);
 			pushed += 1;
@@ -1348,7 +1353,6 @@ export async function drainMutationQueue(input: {
 			}
 			continue;
 		}
-		await settleSupersededDeadLetters(sent, result);
 		input.onAcknowledged?.(draining);
 	}
 

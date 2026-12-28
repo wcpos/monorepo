@@ -28,7 +28,11 @@ import {
 import { writeFacetFor } from './collections/collection-descriptors';
 import { emptySeedPersistedSchedulerTasksResult, ordersAwaitingRepull } from './scheduler';
 import * as orderTaskSeeder from './scheduler/rx-order-scheduler-task-seeder';
-import { queueFor, requeueBornTwiceSnapshot } from './write-path/write-intents';
+import {
+	queueFor,
+	requeueBornTwiceSnapshot,
+	requeueRejectedMutation,
+} from './write-path/write-intents';
 import { discardConsequence } from './write-path/conflict-resolution';
 import { heldOpenCartMutations } from './write-path/open-cart-hold';
 import * as refundChildren from './write-path/refund-children';
@@ -4239,6 +4243,63 @@ describe('#507 offline write flows through the public handle', () => {
 			const sent = server.received.at(-1)?.payload as Record<string, unknown>;
 			expect(sent.customer_note).not.toBe('BEFORE');
 			expect(sent).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832 R7a: Send again right after the accepted row leaves the queue already sees the narrowed dead letter', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const refused = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+			});
+			server.script((env) =>
+				env.mutationId === refused.mutationId
+					? { kind: 'invalid_param' as const, message: 'refused' }
+					: undefined
+			);
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', rejected: 1 });
+			const accepted = await engine.write({
+				collection: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { customer_note: 'BEFOREAFTER' },
+			});
+			// Send again runs to completion the instant the accepted row is acknowledged.
+			const realAcknowledge = queue.acknowledge.bind(queue);
+			queue.acknowledge = async (ids) => {
+				await realAcknowledge(ids);
+				if (!ids.includes(accepted.mutationId)) return;
+				const entry = (await queue.all()).find((row) => row.mutationId === refused.mutationId);
+				if (!entry) return;
+				await requeueRejectedMutation({
+					db: scope.database,
+					entry,
+					mintUuid: () => crypto.randomUUID(),
+					now: () => new Date().toISOString(),
+				});
+			};
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			queue.acknowledge = realAcknowledge;
+
+			const recovery = (await queueRows(engine)).find(
+				(row) => row.requeuedFrom === refused.mutationId
+			);
+			expect(recovery).toBeDefined();
+			const payload = recovery?.payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
 		} finally {
 			await engine.dispose();
 		}
