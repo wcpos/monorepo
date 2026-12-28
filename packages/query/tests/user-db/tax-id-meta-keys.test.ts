@@ -93,6 +93,16 @@ it('refreshes keys separately from the site and clears them for empty and older 
 	expect(await saved(site.uuid)).toEqual({ keys: [] });
 });
 
+it('keeps only string keys when refreshing site info', async () => {
+	const doc = await saveConnectedSite(db, user, { ...site }, undefined);
+	await recordSiteInfo(doc, {
+		wcpos_version: '2.1',
+		tax_id_meta_keys: ['_vat', 5, null, { key: '_x' }, '_cpf'],
+	});
+	expect(taxIdMetaKeys(site.uuid)).toEqual(['_vat', '_cpf']);
+	expect(await saved(site.uuid)).toEqual({ keys: ['_vat', '_cpf'] });
+});
+
 it('saves the raw connect keys before parsing can discard them', async () => {
 	const doc = await saveConnectedSite(db, user, { ...site }, site.url);
 	expect(doc.toJSON()).not.toHaveProperty('tax_id_meta_keys');

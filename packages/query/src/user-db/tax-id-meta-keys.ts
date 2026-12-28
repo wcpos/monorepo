@@ -19,7 +19,7 @@ export async function saveTaxIdMetaKeys(
 	siteUuid: string,
 	value: unknown
 ): Promise<void> {
-	const keys = Array.isArray(value) ? value : [];
+	const keys = Array.isArray(value) ? value.filter((key) => typeof key === 'string') : [];
 	await userDB.upsertLocal(documentId(siteUuid), { keys });
 	lists.set(siteUuid, keys);
 }
