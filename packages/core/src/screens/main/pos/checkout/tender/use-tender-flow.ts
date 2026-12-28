@@ -33,9 +33,9 @@ import {
 	useRecordField,
 } from '@wcpos/query';
 import {
+	observeGateSending,
 	observeStoredValueSales,
 	observeTenderGate,
-	observeTenderGateSending,
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
@@ -285,7 +285,7 @@ export function useTenderFlow(
 			error: () => undefined,
 		});
 		subscription.add(
-			observeTenderGateSending(storeDB, order.uuid).subscribe({
+			observeGateSending(storeDB, order.uuid).subscribe({
 				next: setSending,
 				error: () => undefined,
 			})

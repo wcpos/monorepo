@@ -12,9 +12,9 @@ export {
 	retainCompletionAttempt,
 } from './completion-journal';
 export {
+	observeGateSending,
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
-	observeTenderGateSending,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
 } from './money-commands';

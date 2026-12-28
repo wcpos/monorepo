@@ -504,7 +504,7 @@ export const recoveryActivity = new BehaviorSubject({ owed: false, running: fals
  * claim (a reconnect re-send, a Try again). The gate then says the payment is still sending, and
  * offers Try again only once a claim is released, or lapses, with no answer (Paul, 2026-12-28).
  */
-export function observeTenderGateSending(
+export function observeGateSending(
 	storeDB: StoreLocalDatabase,
 	orderUuid: string
 ): Observable<boolean> {

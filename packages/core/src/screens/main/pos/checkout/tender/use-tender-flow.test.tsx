@@ -121,7 +121,7 @@ const mockReaderState = {
 };
 // The money command journal's tender gate (ADR 0040): a command dispatched and not answered.
 const mockGate$ = new BehaviorSubject(false);
-// Every gating command is still in flight under a live claim (query `observeTenderGateSending`).
+// Every gating command is still in flight under a live claim (query `observeGateSending`).
 const mockGateSending$ = new BehaviorSubject(false);
 const mockResend = jest.fn(
 	async (
@@ -5787,7 +5787,7 @@ jest.mock('../hooks/use-sale-context', () => ({
 // Journal storage is exercised against RxDB in the owner/journal suites.
 jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
-	observeTenderGateSending: () => mockGateSending$,
+	observeGateSending: () => mockGateSending$,
 	recordCompletionAttempt: jest.fn(async () => {}),
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),

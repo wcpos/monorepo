@@ -8,9 +8,9 @@ import { firstValueFrom } from 'rxjs';
 import type { StoreDatabase } from '@wcpos/database';
 
 import {
+	observeGateSending,
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
-	observeTenderGateSending,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
 } from '../../src/store-local';
@@ -617,7 +617,7 @@ describe('the entry state and the reads over it', () => {
 		const db = await open();
 		await build(db);
 		expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(gate);
-		expect(await firstValueFrom(observeTenderGateSending(db, 'order'))).toBe(sending);
+		expect(await firstValueFrom(observeGateSending(db, 'order'))).toBe(sending);
 	});
 
 	// CodeRabbit on #4406: a mounted checkout gets Try again back when the claim's lease lapses,
@@ -635,9 +635,7 @@ describe('the entry state and the reads over it', () => {
 			await jest.advanceTimersByTimeAsync(ms);
 		};
 		const seen: boolean[] = [];
-		const subscription = observeTenderGateSending(db, 'order').subscribe((value) =>
-			seen.push(value)
-		);
+		const subscription = observeGateSending(db, 'order').subscribe((value) => seen.push(value));
 		try {
 			await advance(0);
 			expect(seen).toEqual([true]);

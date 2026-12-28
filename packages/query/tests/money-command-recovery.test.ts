@@ -19,8 +19,8 @@ import {
 	deferEntry,
 	markSent,
 	type MoneyCommandEntry,
+	observeGateSending,
 	observeTenderGate,
-	observeTenderGateSending,
 	refuseEntry,
 	releaseClaim,
 } from '../src/store-local/money-commands';
@@ -508,9 +508,7 @@ it("the gate keeps saying sending across a lapse this till's own recovery takes 
 		return [];
 	});
 	const seen: boolean[] = [];
-	const subscription = observeTenderGateSending(storeDB, 'order').subscribe((value) =>
-		seen.push(value)
-	);
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
 	try {
 		const { mount, due } = session();
 		mount();
