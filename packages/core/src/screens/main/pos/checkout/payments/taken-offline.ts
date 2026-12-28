@@ -1,10 +1,14 @@
+import { firstValueFrom } from 'rxjs';
+
 import {
 	type MetaDataEntry,
 	type PaymentRow,
 	readLedger,
+	readOrderPayments,
 	samePaymentId,
 	withLedger,
 } from '@wcpos/order-math';
+import { observeTakenOffline } from '@wcpos/query/store-local';
 
 /**
  * The order's meta with each payment taken offline that its ledger lacks (`observeTakenOffline`):
@@ -19,3 +23,20 @@ export function withTakenOffline(
 	const missing = takenOffline.filter((row) => !held.some((own) => samePaymentId(own.id, row.id)));
 	return missing.length > 0 ? withLedger(metaData, [...held, ...missing]) : metaData;
 }
+
+/** What the order has taken: the one read of the tender's pane, its plan and the commit check. */
+export const readTaken = (
+	order: { total?: string; meta_data?: readonly MetaDataEntry[] | null },
+	takenOffline: readonly PaymentRow[],
+	options: Parameters<typeof readOrderPayments>[1]
+) =>
+	readOrderPayments(
+		{ ...order, meta_data: withTakenOffline(order.meta_data, takenOffline) },
+		options
+	);
+
+/** The journal's payments taken offline, now; an unreadable journal counts none (the store re-checks). */
+export const readTakenOffline = (...args: Parameters<typeof observeTakenOffline>) =>
+	Promise.resolve(args)
+		.then((read) => firstValueFrom(observeTakenOffline(...read)))
+		.catch((): PaymentRow[] => []);

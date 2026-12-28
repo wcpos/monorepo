@@ -1,4 +1,3 @@
-import { readOrderPayments } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
 import { RegisterSessionRequiredError, requireOpenSession } from '@wcpos/query/register-session';
 
@@ -11,6 +10,7 @@ import {
 import { conditionRules } from '../conditions/evaluate';
 import { countConditionsInSlot } from '../conditions/snapshot';
 import { enqueueOrderMutation, type OrderMutationContext } from '../hooks/order-mutation-queue';
+import { readTaken, readTakenOffline } from './payments/taken-offline';
 import { readStoreCreditFacts } from './store-credit-facts';
 
 import './tender/tender-guards';
@@ -88,13 +88,14 @@ export function commitSale<R>(
 	options?: { queue?: OrderMutationContext; source?: 'user' | 'system' }
 ): Promise<ActionRefusal | R> {
 	const run = async (queue: OrderMutationContext): Promise<ActionRefusal | R> => {
+		const takenOffline = await readTakenOffline(ctx.storeDB, order.uuid);
 		const record = (queue.order ?? order) as EngineRecord<'orders'>; // the record that receives the write
 		const storeCredit = await readStoreCreditFacts(ctx, record, reachable);
 		const latest = record.getLatest().payload;
 		const retained = amounts.kind === 'retained-captures';
 		const balanceMinor = retained
 			? 0
-			: readOrderPayments(latest, { dp: ctx.dp, methods: [] }).balanceMinor;
+			: readTaken(latest, takenOffline, { dp: ctx.dp, methods: [] }).balanceMinor;
 		// The keypad's facts were read at render, before any cart edit queued ahead.
 		if (amounts.kind === 'entry' && amounts.expectedBalanceMinor !== balanceMinor)
 			return {

@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import cloneDeep from 'lodash/cloneDeep';
-import { firstValueFrom } from 'rxjs';
 
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { moneyCommandPoster, useDocField, useQueryRuntime } from '@wcpos/query';
@@ -12,7 +11,7 @@ import {
 	readOrderPayments,
 	samePaymentId,
 } from '@wcpos/order-math';
-import { observeTakenOffline, readAwaitingAnswer } from '@wcpos/query/store-local';
+import { readAwaitingAnswer } from '@wcpos/query/store-local';
 import type { EngineRecord } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../../contexts/app-state';
@@ -27,7 +26,7 @@ import { useSaleContext } from '../hooks/use-sale-context';
 import { recordFailure, sayMoneyReport } from '../money-outcome';
 import { raisePaymentRefusal } from './payment-refusal-attention';
 import { awaitAwake, recordManualPayment } from './record-manual-payment';
-import { withTakenOffline } from './taken-offline';
+import { readTakenOffline, withTakenOffline } from './taken-offline';
 
 import type { RecordManualPaymentInput, RecordManualPaymentOutcome } from './record-manual-payment';
 
@@ -68,7 +67,7 @@ export function useRecordManualPayment(): (
 			const { registerId, sessionId } = input.session;
 			const payload = order.getLatest?.().payload ?? order.payload;
 			// Taken offline, not answered yet: counted, ledger or not (`withTakenOffline`).
-			const takenOffline = await firstValueFrom(observeTakenOffline(storeDB, order.uuid));
+			const takenOffline = await readTakenOffline(storeDB, order.uuid);
 			const paymentOrder = {
 				uuid: order.uuid,
 				id: payload.id ?? null,

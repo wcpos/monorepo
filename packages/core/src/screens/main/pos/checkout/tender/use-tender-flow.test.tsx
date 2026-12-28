@@ -2442,6 +2442,57 @@ describe('useTenderFlow', () => {
 		}
 	});
 
+	// Greptile on #4409: the commit check reads the same taken total as the pane, so the press for the
+	// remainder is recorded, not refused as a changed order.
+	it('a press for the remainder after an offline leg the store has not answered is recorded', async () => {
+		mockDeferred$.next([payment({ id: 'offline-leg', recorded_offline: true })]);
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => {
+				await result.current.commands.takeTender();
+			});
+			expect(mockRecordManualPayment).toHaveBeenCalledWith(
+				order,
+				cash,
+				expect.objectContaining({ amount: '42.95' })
+			);
+		} finally {
+			mockDeferred$.next([]);
+		}
+	});
+
+	// Greptile on #4409: a payment taken offline is not the till's to cancel until the store answers
+	// it (as offline); nothing is sent and nothing is said cancelled.
+	it('a payment taken offline is not cancelled before the store answers it', async () => {
+		mockDeferred$.next([payment({ id: 'offline-leg', recorded_offline: true })]);
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.cancelOnePayment('offline-leg'));
+			expect(mockVoidPayments).not.toHaveBeenCalled();
+			expect(mockInfo).toHaveBeenCalledWith(
+				'pos_checkout.void_needs_connection',
+				expect.anything()
+			);
+			expect(mockInfo).not.toHaveBeenCalledWith(
+				'pos_checkout.payment_cancelled',
+				expect.anything()
+			);
+		} finally {
+			mockDeferred$.next([]);
+		}
+	});
+
+	// Greptile on #4409: a cancel that voided nothing is not a cancel.
+	it('a cancel whose void matched no payment is not reported cancelled', async () => {
+		mockPayload.meta_data = withLedger([], [payment({ id: 'b', amount: '15.00' })]);
+		mockVoidPayments.mockImplementationOnce(async () => ({ rows: [], failed: [] }));
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelOnePayment('b'));
+		expect(mockVoidPayments).toHaveBeenCalledTimes(1);
+		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
+	});
+
 	it('advances the plan only for a recorded leg and shows its actual ledger amount', async () => {
 		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		act(() =>

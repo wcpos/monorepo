@@ -139,7 +139,7 @@ import {
 	type TenderState,
 } from './tender-state';
 import { runsWholeOrder, type TenderFigures, tenderFigures } from './tender-figures';
-import { withTakenOffline } from '../payments/taken-offline';
+import { readTaken } from '../payments/taken-offline';
 import {
 	buildTenderTiles,
 	deviceTransports,
@@ -354,8 +354,8 @@ export function useTenderFlow(
 		return () => subscription.unsubscribe();
 	}, [storeDB, order.uuid]);
 	const { rows, paidMinor, balanceMinor } = React.useMemo(() => {
-		const meta_data = withTakenOffline(payload.meta_data, takenOffline);
-		return readOrderPayments({ total: payload.total, meta_data }, { dp, methods });
+		const taken = { total: payload.total, meta_data: payload.meta_data };
+		return readTaken(taken, takenOffline, { dp, methods });
 	}, [payload.total, payload.meta_data, takenOffline, methods, dp]);
 	const totalMinor = toMinor(payload.total, dp);
 	// Initialised from the checkout store rather than always from scratch: the store carries
@@ -1709,6 +1709,12 @@ export function useTenderFlow(
 
 	/** The void and what it says, shared by both cancels: false unless every named leg is voided. */
 	async function voidAndReport(paymentIds?: string[]) {
+		// Taken offline, not answered yet: the store has to hear it first, as for any offline cancel.
+		const unanswered = takenOffline.filter(({ id }) => !paymentIds || paymentIds.includes(id));
+		const offline = { kind: 'offline', paymentIds: unanswered.map(({ id }) => id) } as const;
+		if (unanswered.length > 0)
+			voidReport(offline, t).forEach((r) => sayMoneyReport(logger, r, orderContext));
+		if (unanswered.length > 0) return false;
 		let outcome: Parameters<typeof voidReport>[0];
 		try {
 			if (
@@ -1736,7 +1742,10 @@ export function useTenderFlow(
 		}
 		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
 		if ('thrown' in outcome || outcome.kind === 'offline') return false;
-		return outcome.failed.length > 0 ? false : outcome.rows.length;
+		const { rows: voided } = outcome;
+		// A named payment the void did not match was not cancelled.
+		if (paymentIds?.some((id) => !voided.some((row) => samePaymentId(row.id, id)))) return false;
+		return outcome.failed.length > 0 ? false : voided.length;
 	}
 
 	const runCancelPayment = React.useCallback(async () => {
