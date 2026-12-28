@@ -7516,6 +7516,17 @@ describe('offline payments the store has not answered, after its copy replaces t
 		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
 	});
 
+	// Greptile on #4414: a journal read that fails reports through the void's own failure path.
+	it('a cancel whose journal read fails tells the cashier and cancels nothing', async () => {
+		mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [payment({ id: 'b' })]) };
+		jest.mocked(readAwaitingAnswer).mockRejectedValueOnce(new Error('journal unreadable'));
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelOnePayment('b'));
+		expect(mockVoidPayments).not.toHaveBeenCalled();
+		expect(mockError).toHaveBeenCalledWith('pos_checkout.void_failed', expect.anything());
+		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
+	});
+
 	it('a cancel whose void matched no payment is not reported cancelled', async () => {
 		mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [payment({ id: 'b' })]) };
 		mockVoidPayments.mockImplementationOnce(async () => ({ rows: [], failed: [] }));

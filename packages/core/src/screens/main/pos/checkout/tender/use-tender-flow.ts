@@ -1700,16 +1700,15 @@ export function useTenderFlow(
 
 	/** The void and what it says, shared by both cancels: false unless every named leg is voided. */
 	async function voidAndReport(paymentIds?: string[]) {
-		// A payment the store has not answered yet is not the till's to cancel: read when confirmed.
-		const owed = (await readAwaitingAnswer(storeDB, order.uuid)).flatMap(({ row }) => row ?? []);
-		const named = owed.filter(({ id }) => !paymentIds?.every((other) => !samePaymentId(other, id)));
-		const offline = { kind: 'offline', paymentIds: named.map(({ id }) => id) } as const;
-		if (named.length > 0)
-			voidReport(offline, t).forEach((r) => sayMoneyReport(logger, r, orderContext));
-		if (named.length > 0) return false;
 		let outcome: Parameters<typeof voidReport>[0];
 		try {
+			// A payment the store has not answered yet is not the till's to cancel: read when confirmed.
+			const owed = (await readAwaitingAnswer(storeDB, order.uuid)).flatMap(({ row }) => row ?? []);
+			const named = owed.filter(
+				({ id }) => !paymentIds?.every((other) => !samePaymentId(other, id))
+			);
 			if (
+				named.length === 0 &&
 				rows.some(
 					(row) =>
 						(!paymentIds || paymentIds.includes(row.id)) &&
@@ -1725,7 +1724,10 @@ export function useTenderFlow(
 			}
 			// The poster journals the void as sent before it posts: this press, not unanswered.
 			setPressing(true);
-			outcome = await voidPayments(order, paymentIds);
+			outcome =
+				named.length > 0
+					? { kind: 'offline', paymentIds: named.map(({ id }) => id) }
+					: await voidPayments(order, paymentIds);
 			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
