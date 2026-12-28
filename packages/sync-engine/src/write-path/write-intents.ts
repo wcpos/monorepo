@@ -259,8 +259,14 @@ export async function enqueueWriteIntent(input: {
 	mintUuid: () => string;
 	now: () => string;
 	observe?: SyncObserver;
-	/** `source`: the dead letter's payload a recovery was built from; it must not move before the append. */
-	provenance?: { requeuedFrom: string; requeueCount: number; source?: Record<string, unknown> };
+	/** `source` / `live`: the dead letter's payload and the record's queued row ids a recovery
+	 * was built from; neither may move before the append. */
+	provenance?: {
+		requeuedFrom: string;
+		requeueCount: number;
+		source?: Record<string, unknown>;
+		live?: readonly string[];
+	};
 	/** False for a web follower whose cross-tab `_rev` cache cannot safely CAS an
 	 * existing queue row. It may only append a fresh mutation. Default true. */
 	canCoalesce?: boolean;
@@ -763,7 +769,7 @@ export async function enqueueWriteIntent(input: {
 				// intent — and a rebuilt CREATE ordered after a delete recreates a record
 				// the cashier just deleted. On mismatch, re-read and re-decide; the
 				// delete guard at the top of the loop then refuses.
-				const observedIds = placement.observedIds.join('|');
+				const observedIds = (input.provenance?.live ?? placement.observedIds).join('|');
 				const source = input.provenance?.source;
 				const queued = await queue.enqueueWhen(
 					mutation,
@@ -1145,6 +1151,7 @@ export async function requeueRejectedMutation(input: {
 			requeuedFrom: entry.mutationId,
 			requeueCount: (entry.requeueCount ?? 0) + 1,
 			source: entry.payload,
+			live: queued.map((item) => item.mutationId).sort(),
 		},
 	}).catch((error: { code?: string }) => {
 		if (error?.code === 'rebuild') return null;
