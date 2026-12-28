@@ -73,6 +73,7 @@ const write = jest.fn(async (changes: PayloadChanges) => {
 });
 const dispatch = jest.fn();
 let stamps: SplitDeps['stamps'];
+let takenOffline: SplitDeps['takenOffline'] = [];
 
 function commands(state: Partial<SplitDeps['state']> = {}) {
 	return splitCommands({
@@ -84,6 +85,7 @@ function commands(state: Partial<SplitDeps['state']> = {}) {
 		titleOf,
 		stamps,
 		logContext: { orderId: 42, orderUUID: 'order-1' },
+		takenOffline,
 	});
 }
 const even: TenderPlan = { kind: 'even', ways: 2, from: 0 };
@@ -93,6 +95,7 @@ beforeEach(() => {
 	resetCheckoutMode();
 	jest.clearAllMocks();
 	payload = { total: '92.95', meta_data: [] };
+	takenOffline = [];
 	stamps = { current: Promise.resolve() };
 });
 
@@ -274,6 +277,15 @@ describe('a press', () => {
 });
 
 describe('a leg landed', () => {
+	// #4409: a payment taken offline and held only by the journal counts when the next leg is planned.
+	it('plans the next leg with a payment taken offline the ledger lacks', () => {
+		takenOffline = [payment({ id: 'offline', amount: '40.00' })];
+		const row = payment({ id: 'b', amount: '20.00' });
+		payload.meta_data = withLedger([], [row]);
+		commands().legRecorded(row);
+		expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ balanceMinor: 3295 }));
+	});
+
 	it('a partial payment journals its picked units on the order, once (#3421)', async () => {
 		const row = payment();
 		setAllocations('order-1', { [row.id]: { line: 1 } });

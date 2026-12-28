@@ -7,7 +7,6 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	activeAwaitingCustomer,
 	type DeclaredValues,
-	derive,
 	fromMinor,
 	type GatewayAttempt,
 	isLivePaymentStatus,
@@ -18,7 +17,6 @@ import {
 	type PaymentTransport,
 	readGatewayAttempts,
 	readLedger,
-	readOrderPayments,
 	samePaymentId,
 	toMinor,
 } from '@wcpos/order-math';
@@ -34,7 +32,6 @@ import {
 } from '@wcpos/query';
 import {
 	observeStoredValueSales,
-	observeTakenOffline,
 	observeTenderGate,
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
@@ -139,7 +136,7 @@ import {
 	type TenderState,
 } from './tender-state';
 import { runsWholeOrder, type TenderFigures, tenderFigures } from './tender-figures';
-import { readTaken } from '../payments/taken-offline';
+import { readTaken, readTakenOffline, useTakenOffline } from '../payments/taken-offline';
 import {
 	buildTenderTiles,
 	deviceTransports,
@@ -344,15 +341,8 @@ export function useTenderFlow(
 	const leaveHost = useLeaveCheckoutHost(host);
 	const t = useT();
 
-	// A payment taken offline counts until the store answers it (`withTakenOffline`).
-	const [takenOffline, setTakenOffline] = React.useState<PaymentRow[]>([]);
-	React.useEffect(() => {
-		const subscription = observeTakenOffline(storeDB, order.uuid).subscribe({
-			next: setTakenOffline,
-			error: () => undefined,
-		});
-		return () => subscription.unsubscribe();
-	}, [storeDB, order.uuid]);
+	// A payment taken offline counts until the store answers it (`readTaken`).
+	const takenOffline = useTakenOffline(storeDB, order.uuid);
 	const { rows, paidMinor, balanceMinor } = React.useMemo(() => {
 		const taken = { total: payload.total, meta_data: payload.meta_data };
 		return readTaken(taken, takenOffline, { dp, methods });
@@ -428,8 +418,9 @@ export function useTenderFlow(
 				titleOf,
 				stamps,
 				logContext: orderContext,
+				takenOffline,
 			}),
-		[order, writeLedgerChanges, state, dp, titleOf, stamps, orderContext]
+		[order, writeLedgerChanges, state, dp, titleOf, stamps, orderContext, takenOffline]
 	);
 	// Picks changed, the pane's or the bill's (the other column): they are the entry again, and
 	// they replace an active plan (its cap would otherwise charge a planned share for a bigger
@@ -1422,8 +1413,7 @@ export function useTenderFlow(
 				remaining.trim() &&
 				Number.isFinite(Number(remaining)) &&
 				toMinor(remaining, dp) === 0 &&
-				toMinor(derive(latest.total, readLedger(latest.meta_data), methods, { dp }).balance, dp) ===
-					0
+				readTaken(latest, takenOffline, { dp, methods }).balanceMinor === 0
 			) {
 				confirmedZero.current = true;
 				try {
@@ -1710,7 +1700,9 @@ export function useTenderFlow(
 	/** The void and what it says, shared by both cancels: false unless every named leg is voided. */
 	async function voidAndReport(paymentIds?: string[]) {
 		// Taken offline, not answered yet: the store has to hear it first, as for any offline cancel.
-		const unanswered = takenOffline.filter(({ id }) => !paymentIds || paymentIds.includes(id));
+		const unanswered = (await readTakenOffline(storeDB, order.uuid)).filter(
+			({ id }) => !paymentIds || paymentIds.includes(id)
+		);
 		const offline = { kind: 'offline', paymentIds: unanswered.map(({ id }) => id) } as const;
 		if (unanswered.length > 0)
 			voidReport(offline, t).forEach((r) => sayMoneyReport(logger, r, orderContext));

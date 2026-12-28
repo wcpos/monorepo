@@ -28,6 +28,7 @@ import {
 	setTenderPlan,
 } from '../checkout-mode';
 import { type Allocations, mergedAllocations, rowsSince, type SplitView } from './split-view';
+import { withTakenOffline } from '../payments/taken-offline';
 import {
 	planLegs,
 	type TenderAction,
@@ -53,6 +54,7 @@ export interface SplitDeps {
 	/** One chain per order: a partial leg's stamp a later one overtook must not put older units back. */
 	stamps: { current: Promise<void> };
 	logContext: Record<string, unknown>;
+	takenOffline: readonly PaymentRow[];
 }
 
 /** What one press knew: the keypad's split as it was drawn, and the sale's amounts. */
@@ -252,7 +254,8 @@ export function splitCommands(deps: SplitDeps) {
 		 * journaled on the order (#3421): the completing leg's provenance write carries its own.
 		 */
 		legRecorded(row: PaymentRow) {
-			const latest = readLedger(order.getLatest().payload.meta_data);
+			const meta = withTakenOffline(order.getLatest().payload.meta_data, deps.takenOffline);
+			const latest = readLedger(meta);
 			const index = latest.findIndex((candidate) => candidate.id === row.id);
 			if (index < 0) latest.push(row);
 			else latest[index] = row;

@@ -1,4 +1,6 @@
-import { firstValueFrom } from 'rxjs';
+import * as React from 'react';
+
+import { defer, firstValueFrom } from 'rxjs';
 
 import {
 	type MetaDataEntry,
@@ -40,3 +42,14 @@ export const readTakenOffline = (...args: Parameters<typeof observeTakenOffline>
 	Promise.resolve(args)
 		.then((read) => firstValueFrom(observeTakenOffline(...read)))
 		.catch((): PaymentRow[] => []);
+
+/** The same, live, for a reader that renders (`readTaken`). */
+export function useTakenOffline(...args: Parameters<typeof observeTakenOffline>): PaymentRow[] {
+	const [rows, setRows] = React.useState<PaymentRow[]>([]);
+	React.useEffect(() => {
+		const read = defer(() => observeTakenOffline(...args)); // a missing database errors, not throws
+		const subscription = read.subscribe({ next: setRows, error: () => {} });
+		return () => subscription.unsubscribe();
+	}, args); // eslint-disable-line react-hooks/exhaustive-deps -- the store database and the order
+	return rows;
+}

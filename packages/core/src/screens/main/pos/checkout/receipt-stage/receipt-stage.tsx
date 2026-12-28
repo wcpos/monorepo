@@ -17,12 +17,13 @@ import { HStack } from '@wcpos/components/hstack';
 import { IconButton } from '@wcpos/components/icon-button';
 import { Text } from '@wcpos/components/text';
 import { ToneDisc } from '@wcpos/components/tone-disc';
-import { activeAwaitingCustomer, readOrderPayments } from '@wcpos/order-math';
+import { activeAwaitingCustomer } from '@wcpos/order-math';
 import { type EngineRecord, useDocField, useRecordField } from '@wcpos/query';
 import { Platform } from '@wcpos/utils/platform';
 import { useEngineRecord } from '@wcpos/query/record-readers';
 
 import { useFinishSale } from './use-finish-sale';
+import { readTaken, useTakenOffline } from '../payments/taken-offline';
 import { useStoredValueBalances } from '../payments/stored-value/use-stored-value-balances';
 import { finishReceipt } from '../checkout-mode';
 import { useCheckoutBack } from '../column/use-checkout-back';
@@ -179,7 +180,7 @@ function ReceiptStageDocument({
 	const { uiSettings } = useUISettings('pos-cart');
 	const payload = useRecordField(order, (record) => record.payload);
 	const { methods } = usePaymentMethods();
-	const { store } = useStoreSession();
+	const { store, storeDB } = useStoreSession();
 	// The latest store document, not the session's snapshot (see use-tender-flow).
 	const dp = useDocField(store, (value) => value.price_num_decimals) ?? 2;
 	const { format } = useCurrencyFormat({ currencySymbol: payload.currency_symbol });
@@ -191,7 +192,7 @@ function ReceiptStageDocument({
 		testID: 'receipt-print-button',
 	};
 	const actions = sync ? [sync, ...choices, printChoice] : [...choices, printChoice];
-	const payments = readOrderPayments(payload, { dp, methods });
+	const payments = readTaken(payload, useTakenOffline(storeDB, order.uuid), { dp, methods });
 	// A split sale names every method that took money, in ledger order; `derive` only
 	// reports the primary one. A corrected leg and its reversal took no money (#3647).
 	const methodTitles = Array.from(

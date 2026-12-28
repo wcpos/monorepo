@@ -195,6 +195,34 @@ it('an offline row goes through post.defer with provenance, local mirror asserts
 	expect(mockLoggerError).not.toHaveBeenCalled();
 });
 
+// Codex on #4409: an earlier payment held only by the journal (taken offline, not answered yet)
+// counts through the completing offline press: the status is derived over both legs, and only the
+// new leg is written to the resident (the earlier one lands with its own answer, once).
+it('an offline press completing after a payment held only by the journal derives the paid status', async () => {
+	const earlier = {
+		id: 'journal-only',
+		method_id: 'pos_cash',
+		amount: '40.00',
+		status: 'captured',
+	};
+	mockDeferred = [{ ...earlier, recorded_offline: true }];
+	const { result } = renderHook(() => useRecordManualPayment());
+
+	await act(() => result.current(order, method, { session: gateSession(), lane, amount: 60 }));
+
+	expect(mockPatchEngineResident).toHaveBeenCalledWith(
+		expect.objectContaining({
+			changes: expect.objectContaining({
+				payment: expect.objectContaining({ amount: '60.00' }),
+				order: { status: 'completed' },
+				local: true,
+			}),
+		})
+	);
+	const written = JSON.stringify(mockPatchEngineResident.mock.calls);
+	expect(written).not.toContain('journal-only');
+});
+
 it('offline completion stamps meta without a push', async () => {
 	const { result } = renderHook(() => useRecordManualPayment());
 

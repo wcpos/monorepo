@@ -2483,6 +2483,33 @@ describe('useTenderFlow', () => {
 		}
 	});
 
+	// Greptile on #4409: the cancel reads the journal when it is confirmed, not when it was asked: a
+	// payment the store answered while the question was open is cancelled.
+	it('a payment the store answers while the cancel question is open is cancelled', async () => {
+		const offline = payment({ id: 'offline-leg', recorded_offline: true });
+		mockDeferred$.next([offline]);
+		mockConfirm.mockImplementationOnce(async () => {
+			mockDeferred$.next([]);
+			mockPayload.meta_data = withLedger([], [offline]);
+			return true;
+		});
+		mockVoidPayments.mockImplementationOnce(async () => ({
+			rows: [{ ...offline, status: 'voided' as const }],
+			failed: [],
+		}));
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			await act(async () => result.current.commands.cancelOnePayment('offline-leg'));
+			expect(mockVoidPayments).toHaveBeenCalledWith(order, ['offline-leg']);
+			expect(mockInfo).not.toHaveBeenCalledWith(
+				'pos_checkout.void_needs_connection',
+				expect.anything()
+			);
+		} finally {
+			mockDeferred$.next([]);
+		}
+	});
+
 	// Greptile on #4409: a cancel that voided nothing is not a cancel.
 	it('a cancel whose void matched no payment is not reported cancelled', async () => {
 		mockPayload.meta_data = withLedger([], [payment({ id: 'b', amount: '15.00' })]);

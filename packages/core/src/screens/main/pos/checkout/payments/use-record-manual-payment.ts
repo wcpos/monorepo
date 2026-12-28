@@ -5,12 +5,7 @@ import cloneDeep from 'lodash/cloneDeep';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { moneyCommandPoster, useDocField, useQueryRuntime } from '@wcpos/query';
 import { getLogger } from '@wcpos/utils/logger';
-import {
-	type PaymentMethodDescriptor,
-	readLedger,
-	readOrderPayments,
-	samePaymentId,
-} from '@wcpos/order-math';
+import { type PaymentMethodDescriptor, readLedger, samePaymentId } from '@wcpos/order-math';
 import { readAwaitingAnswer } from '@wcpos/query/store-local';
 import type { EngineRecord } from '@wcpos/query';
 
@@ -26,7 +21,7 @@ import { useSaleContext } from '../hooks/use-sale-context';
 import { recordFailure, sayMoneyReport } from '../money-outcome';
 import { raisePaymentRefusal } from './payment-refusal-attention';
 import { awaitAwake, recordManualPayment } from './record-manual-payment';
-import { readTakenOffline, withTakenOffline } from './taken-offline';
+import { readTaken, readTakenOffline, withTakenOffline } from './taken-offline';
 
 import type { RecordManualPaymentInput, RecordManualPaymentOutcome } from './record-manual-payment';
 
@@ -108,7 +103,7 @@ export function useRecordManualPayment(): (
 				// the judge reads the resident's status and ledger-derived balance, as for its own 200.
 				settledRecord: async (rowId) => {
 					const latest = order.getLatest().payload;
-					const view = readOrderPayments(latest, { dp: storeDecimals, methods });
+					const view = readTaken(latest, takenOffline, { dp: storeDecimals, methods });
 					const found = view.rows.find((r) => samePaymentId(r.id, rowId));
 					if (!found) return null;
 					const summary = latest.status
@@ -157,7 +152,8 @@ export function useRecordManualPayment(): (
 						provenanceError = error;
 						throw error;
 					}
-					paymentOrder.meta_data = cloneDeep(order.getLatest().payload.meta_data ?? []);
+					const latest = withTakenOffline(order.getLatest().payload.meta_data, takenOffline);
+					paymentOrder.meta_data = cloneDeep([...(latest ?? [])]);
 				},
 				// The order's own currency wins (see use-tender-flow); the store's only when it has none.
 				currency: payload.currency || storeCurrency,
