@@ -1348,6 +1348,33 @@ it('a record journaled offline but never mirrored is mirrored again, once', asyn
 	journal.noteUnansweredOffline(null);
 });
 
+// CodeRabbit on #4414: one order's failure never stops the re-mirror of the others, and is logged.
+it('one order failing to re-mirror is logged, and the next order is still mirrored', async () => {
+	const route = { orderUuid: 'order-a', kind: 'record' as const, target: null, rowId: 'row-a' };
+	await claimRoute(storeDB, route, 'p', {
+		...{ orderUuid: 'order-a', kind: 'record', path: 'orders/9/payments', target: null },
+		...{ id: 'row-a', body: { payment: cash('row-a') }, approval, scope: 'test-scope' },
+		...{ sentAt: null, sentRevision: null },
+	});
+	await journal.deferEntry(storeDB, 'order-a', 'row-a', 'p');
+	await poster().defer('orders/5/payments', { payment: cash() });
+	const all = Object.values(await journal.readMoneyJournal(storeDB)).flatMap((o) => o.entries);
+	journal.noteUnansweredOffline(all);
+	jest
+		.spyOn(residents, 'findEngineResident')
+		.mockRejectedValueOnce(new Error('storage unavailable'));
+	// The mapped logger mock the source imports (`tests/__mocks__/logger.ts`).
+	const log = jest.requireActual('@wcpos/utils/logger').getLogger();
+	log.warn.mockClear();
+	await remirrorTakenOffline(runtime, storeDB);
+	expect(await ledgerIds()).toEqual(['row-1']);
+	expect(log.warn).toHaveBeenCalledTimes(1);
+	expect(log.warn).toHaveBeenCalledWith('Could not mirror a payment taken offline again', {
+		context: { orderUuid: 'order-a', error: 'storage unavailable' },
+	});
+	journal.noteUnansweredOffline(null);
+});
+
 // Codex on #4414: the recovery can refuse the record after the re-mirror read the journal and
 // before its write; the write re-checks the snapshot, so the refused payment is not reinserted.
 it('a record the store refused after the re-mirror read the journal is not reinserted', async () => {

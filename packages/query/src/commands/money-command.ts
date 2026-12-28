@@ -11,6 +11,7 @@ import {
 	moneyRefusalOf,
 } from '@wcpos/sync-core';
 import { residentRevision } from '@wcpos/sync-engine';
+import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { mintUuid } from '../mint-uuid';
 import { mirrorMoneyAnswer, type MoneyAnswer } from '../mutations/money-answer';
@@ -688,16 +689,24 @@ async function retireSettledChains(runtime: QueryRuntime, storeDB: StoreLocalDat
  */
 export async function remirrorTakenOffline(runtime: QueryRuntime, storeDB: StoreLocalDatabase) {
 	for (const [orderUuid, { entries }] of Object.entries(await readMoneyJournal(storeDB))) {
-		const resident = await findEngineResident(runtime, 'orders', orderUuid);
-		const payload = resident?.getLatest().toJSON().payload as { meta_data?: never } | undefined;
-		const ledger = readLedger(payload?.meta_data);
-		for (const { kind, body, deferredAt } of entries) {
-			const payment = body.payment as PaymentRow | undefined;
-			if (!resident || kind !== 'record' || !deferredAt || !payment) continue;
-			// Still unanswered when the mirror writes: a refusal landing meanwhile is not reinserted.
-			const when = () => isUnansweredOffline(orderUuid, payment.id);
-			if (!ledger.some((row) => samePaymentId(row.id, payment.id)))
-				await mirrorMoneyAnswer(runtime, orderUuid, { payment, local: true, when });
+		// One order's failure never stops the others; it is mirrored again at the next session start.
+		try {
+			const resident = await findEngineResident(runtime, 'orders', orderUuid);
+			const payload = resident?.getLatest().toJSON().payload as { meta_data?: never } | undefined;
+			const ledger = readLedger(payload?.meta_data);
+			for (const { kind, body, deferredAt } of entries) {
+				const payment = body.payment as PaymentRow | undefined;
+				if (!resident || kind !== 'record' || !deferredAt || !payment) continue;
+				// Still unanswered when the mirror writes: a refusal landing meanwhile is not reinserted.
+				const when = () => isUnansweredOffline(orderUuid, payment.id);
+				if (!ledger.some((row) => samePaymentId(row.id, payment.id)))
+					await mirrorMoneyAnswer(runtime, orderUuid, { payment, local: true, when });
+			}
+		} catch (error) {
+			getLogger(['wcpos', 'query', 'money-commands']).warn(
+				'Could not mirror a payment taken offline again',
+				{ context: { orderUuid, error: getErrorMessage(error) } }
+			);
 		}
 	}
 }
