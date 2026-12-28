@@ -7,12 +7,20 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
 import { type MetaDataEntry, withOrderColumns } from '@wcpos/sync-core';
+import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 
 import { writeFacetFor } from '../collections/collection-descriptors';
 import { materializeLocalOnly } from '../materialization/record-materialization';
-import { createEngineHarness } from '../testing';
+import {
+	createEngineHarness,
+	memoryEngineStorage,
+	remoteId,
+	scriptedConnectivity,
+} from '../testing';
 import { EngineOrderRepository } from './engine-order-repository';
 import { mergeProtectedOrderMeta, readUnansweredOfflineWith } from './merge-protected-order-meta';
+
+import type { RxdbSyncEngine } from '../create-rxdb-sync-engine';
 
 setPremiumFlag();
 const UUID = '00000000-0000-4000-8000-000000391159';
@@ -135,4 +143,71 @@ describe('through the engine writes', () => {
 		} as never);
 		expect(ids(await read())).toEqual(['cash-4']);
 	});
+});
+
+// Codex on #4414: the drain's AUTOMATIC 409 recovery re-anchors the resident on the conflict
+// document (`reconcileConflict`), then re-pushes; the row must survive every step.
+it('an auto-recovered 409 and its re-push keep the unanswered offline row at every step', async () => {
+	const server = createFakeWriteServer();
+	server.seed(UUID, { id: 391159, revision: 'sha256:r1' });
+	const connectivity = scriptedConnectivity('offline');
+	const atPush: string[][] = [];
+	let pushes = 0;
+	let engine!: RxdbSyncEngine;
+	const orders = () =>
+		engine.active()!.database.collections.orders as unknown as {
+			insert(doc: unknown): Promise<unknown>;
+			findOne(id: string): {
+				exec(): Promise<{ toJSON(): { payload: { meta_data: MetaDataEntry[] } } }>;
+			};
+		};
+	const ledgerNow = async () =>
+		ids((await orders().findOne(UUID).exec()).toJSON().payload.meta_data);
+	engine = createEngineHarness({
+		site: 'https://ledger-drain.test',
+		identity: { site: 'https://ledger-drain.test', storeId: 1, cashierId: 'drain' },
+		storage: memoryEngineStorage(),
+		mode: 'manual',
+		connectivitySignal: connectivity.signal,
+		routes: { '/changes/config-fingerprint': { fingerprints: {} } },
+		ports: { unansweredOfflinePayments: (uuid) => (uuid === UUID ? new Set(['cash-4']) : null) },
+		awaitReady: false,
+		fetch: async (url, init) => {
+			if (url.includes('/push/')) {
+				pushes += 1;
+				atPush.push(await ledgerNow());
+			}
+			return server.fetch(url, init as never);
+		},
+	}).engine;
+	await engine.ready;
+	try {
+		await orders().insert({
+			...{ posUserId: '', posStoreId: '', uuid: UUID, remoteId: remoteId(391159) },
+			...{ remoteKey: String(remoteId(391159)), number: '391159', status: 'pos-open' },
+			...{ dateCreatedGmt: '2026-12-28T16:46:00', total: '10.00', customerId: 0 },
+			payload: { id: 391159, status: 'pos-open', total: '10.00', meta_data: ledger(offline) },
+			sync: { revision: 'sha256:r1', partial: false, source: 'woo-rest' },
+			local: { dirty: false, pendingMutationIds: [] },
+		});
+		// The store's copy: the order, not the offline payment its own command has not delivered.
+		const current = { id: 391159, status: 'pos-open', total: '10.00', meta_data: ledger() };
+		server.script(() =>
+			pushes === 1 ? { kind: 'conflict', current, currentRevision: 'sha256:r1' } : undefined
+		);
+		await engine.write({
+			collection: 'orders',
+			operation: 'update',
+			recordId: UUID,
+			payload: { id: 391159, customer_note: 'reconnect' },
+			explicit: true,
+		});
+		connectivity.set('online');
+		await engine.sync('write-drain');
+		expect(pushes).toBe(2);
+		expect(atPush).toEqual([['cash-4'], ['cash-4']]);
+		expect(await ledgerNow()).toEqual(['cash-4']);
+	} finally {
+		await engine.dispose();
+	}
 });

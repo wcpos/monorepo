@@ -388,7 +388,9 @@ export class EngineOrderRepository {
 				Array.isArray(entry.storedDocument.payload.meta_data)
 					? entry.storedDocument.payload.meta_data
 					: [],
-				identitySource
+				identitySource,
+				// The early merge feeds the promoted columns; the ledger is decided inside the write.
+				null
 			);
 
 			if (serverMeta.length > 0) {

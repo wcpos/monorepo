@@ -43,7 +43,7 @@ function ledgerOf(meta: MetaDataEntry[]) {
 export function keepUnansweredOfflineRows(
 	localMeta: MetaDataEntry[],
 	incomingMeta: MetaDataEntry[],
-	orderUuid: string | undefined
+	orderUuid: string | null
 ): MetaDataEntry[] {
 	const unanswered = orderUuid ? unansweredOffline?.(orderUuid) : null;
 	const local = unanswered?.size ? ledgerOf(localMeta) : null;
@@ -67,8 +67,9 @@ export function keepUnansweredOfflineRows(
 export function mergeProtectedOrderMeta(
 	localMeta: MetaDataEntry[],
 	incomingMeta: MetaDataEntry[],
-	source: 'server' | 'read' | 'mutation' = 'server',
-	orderUuid?: string
+	source: 'server' | 'read' | 'mutation',
+	/** Required: the order whose unanswered offline rows a server or read merge keeps; null decides none. */
+	orderUuid: string | null
 ) {
 	let serverMeta = [...incomingMeta];
 	const keys = source === 'mutation' ? PROTECTED_ORDER_META_KEYS : POS_ORDER_IDENTITY_META_KEYS;

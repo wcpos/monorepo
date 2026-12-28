@@ -391,6 +391,9 @@ export function noteUnansweredOffline(entries: readonly MoneyCommandEntry[] | nu
 		);
 	}
 }
+/** The same snapshot, for one payment: read inside a write, like the engine's. */
+export const isUnansweredOffline = (orderUuid: string, paymentId: string) =>
+	unansweredOffline.get(orderUuid)?.has(paymentId.toLowerCase()) ?? false;
 /** The engine reads it synchronously, inside the write that adopts the store's copy. */
 export const readUnansweredOfflinePayments = (orderUuid: string): ReadonlySet<string> | null =>
 	unansweredOffline.get(orderUuid) ?? null;

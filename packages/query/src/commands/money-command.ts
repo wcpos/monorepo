@@ -25,6 +25,7 @@ import {
 	dropRefused,
 	dropUnsent,
 	isDeferred,
+	isUnansweredOffline,
 	markSent,
 	type MoneyCommandEntry,
 	type MoneyCommandKind,
@@ -693,8 +694,10 @@ export async function remirrorTakenOffline(runtime: QueryRuntime, storeDB: Store
 		for (const { kind, body, deferredAt } of entries) {
 			const payment = body.payment as PaymentRow | undefined;
 			if (!resident || kind !== 'record' || !deferredAt || !payment) continue;
+			// Still unanswered when the mirror writes: a refusal landing meanwhile is not reinserted.
+			const when = () => isUnansweredOffline(orderUuid, payment.id);
 			if (!ledger.some((row) => samePaymentId(row.id, payment.id)))
-				await mirrorMoneyAnswer(runtime, orderUuid, { payment, local: true });
+				await mirrorMoneyAnswer(runtime, orderUuid, { payment, local: true, when });
 		}
 	}
 }

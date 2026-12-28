@@ -24,7 +24,8 @@ it.each([
 			mergeProtectedOrderMeta(
 				[{ key, value: local, id: localId }],
 				[{ key, value: remote, id: remoteId }],
-				source
+				source,
+				null
 			)
 		).toEqual([{ key, value, id }]);
 	}
@@ -40,7 +41,7 @@ it.each([
 ] as const)('a read keeps resident %s when incoming is %s', (key, value) => {
 	const resident = { key, value: 'local', id: 9 };
 	const incoming = value === undefined ? [] : [{ key, value }];
-	expect(mergeProtectedOrderMeta([resident], incoming, 'read')).toEqual([resident]);
+	expect(mergeProtectedOrderMeta([resident], incoming, 'read', null)).toEqual([resident]);
 });
 
 it.each(['server', 'read', 'mutation'] as const)(
@@ -48,31 +49,31 @@ it.each(['server', 'read', 'mutation'] as const)(
 	(source) => {
 		const genuine = { id: 9, key: '_pos_user', value: 'cashier' };
 		const alias = { id: 3, key: '_pos_user', value: 'renamed ordinary row' };
-		expect(mergeProtectedOrderMeta([genuine], [alias, genuine], source)).toEqual([genuine]);
+		expect(mergeProtectedOrderMeta([genuine], [alias, genuine], source, null)).toEqual([genuine]);
 		expect(
-			mergeProtectedOrderMeta([], [{ key: '_pos_user', value: 'alias' }, genuine], source)
+			mergeProtectedOrderMeta([], [{ key: '_pos_user', value: 'alias' }, genuine], source, null)
 		).toEqual([genuine]);
 		const hint = { id: 8, key: '_wcpos_money_owner_hint', value: 'server' };
-		expect(mergeProtectedOrderMeta([hint], [{ ...hint, value: null }, hint], source)).toEqual([
-			hint,
-		]);
+		expect(mergeProtectedOrderMeta([hint], [{ ...hint, value: null }, hint], source, null)).toEqual(
+			[hint]
+		);
 	}
 );
 
 it('the epoch-era stamp is plain meta, while the local hint survives server adoption', () => {
 	const stamp = { key: '_wcpos_money_owner', value: 'server' };
 	const hint = { key: '_wcpos_money_owner_hint', value: 'server' };
-	expect(mergeProtectedOrderMeta([stamp, hint], [])).toEqual([hint]);
-	expect(mergeProtectedOrderMeta([hint], [stamp])).toEqual([stamp, hint]);
-	expect(mergeProtectedOrderMeta([stamp], [{ ...stamp, value: null }])).toEqual([
+	expect(mergeProtectedOrderMeta([stamp, hint], [], 'server', null)).toEqual([hint]);
+	expect(mergeProtectedOrderMeta([hint], [stamp], 'server', null)).toEqual([stamp, hint]);
+	expect(mergeProtectedOrderMeta([stamp], [{ ...stamp, value: null }], 'server', null)).toEqual([
 		{ ...stamp, value: null },
 	]);
-	expect(mergeProtectedOrderMeta([stamp], [], 'mutation')).toEqual([]);
+	expect(mergeProtectedOrderMeta([stamp], [], 'mutation', null)).toEqual([]);
 });
 
 it('retains VAT exemption when a mutation omits it', () => {
 	const row = { id: 42, key: 'is_vat_exempt', value: 'yes' };
-	expect(mergeProtectedOrderMeta([row], [], 'mutation')).toEqual([row]);
+	expect(mergeProtectedOrderMeta([row], [], 'mutation', null)).toEqual([row]);
 });
 
 it.each(['server', 'read'] as const)(
@@ -87,22 +88,24 @@ it.each(['server', 'read'] as const)(
 			...local,
 			value: JSON.stringify({ at_gmt: '2026-11-22T09:12:00Z', reason: 'Server' }),
 		};
-		expect(mergeProtectedOrderMeta([local], [remote], source)).toEqual([remote]);
-		expect(mergeProtectedOrderMeta([local], [], source)).toEqual([]);
+		expect(mergeProtectedOrderMeta([local], [remote], source, null)).toEqual([remote]);
+		expect(mergeProtectedOrderMeta([local], [], source, null)).toEqual([]);
 	}
 );
 it('keeps the server sale-day fact on mutation, retaining it when omitted', () => {
 	const local = { id: 42, key: '_wcpos_sale_day', value: 'resident' };
 	const edited = { key: '_wcpos_sale_day', value: 'edited' };
-	expect(mergeProtectedOrderMeta([local], [edited], 'mutation')).toEqual([local]);
-	expect(mergeProtectedOrderMeta([local], [], 'mutation')).toEqual([local]);
+	expect(mergeProtectedOrderMeta([local], [edited], 'mutation', null)).toEqual([local]);
+	expect(mergeProtectedOrderMeta([local], [], 'mutation', null)).toEqual([local]);
 });
 
 it('protects the request from omission while letting the editor replace it', () => {
 	const local = { key: '_wcpos_sale_day_request', value: 'old request' };
 	const edited = { ...local, value: 'new request' };
-	expect(mergeProtectedOrderMeta([local], [edited], 'mutation')).toEqual([
+	expect(mergeProtectedOrderMeta([local], [edited], 'mutation', null)).toEqual([
 		{ ...edited, id: undefined },
 	]);
-	expect(mergeProtectedOrderMeta([local], [], 'mutation')).toEqual([{ ...local, id: undefined }]);
+	expect(mergeProtectedOrderMeta([local], [], 'mutation', null)).toEqual([
+		{ ...local, id: undefined },
+	]);
 });

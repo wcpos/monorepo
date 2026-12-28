@@ -1340,10 +1340,30 @@ const chain = async () => (await readOrderCommands(storeDB, 'order')).chain;
 // till's ledger gets the row again, once.
 it('a record journaled offline but never mirrored is mirrored again, once', async () => {
 	await poster().defer('orders/5/payments', { payment: cash() });
+	journal.noteUnansweredOffline(await entries());
 	expect(await ledgerIds()).toEqual([]);
 	await remirrorTakenOffline(runtime, storeDB);
 	await remirrorTakenOffline(runtime, storeDB);
 	expect(await ledgerIds()).toEqual(['row-1']);
+	journal.noteUnansweredOffline(null);
+});
+
+// Codex on #4414: the recovery can refuse the record after the re-mirror read the journal and
+// before its write; the write re-checks the snapshot, so the refused payment is not reinserted.
+it('a record the store refused after the re-mirror read the journal is not reinserted', async () => {
+	await poster().defer('orders/5/payments', { payment: cash() });
+	const read = await entries();
+	journal.noteUnansweredOffline(read);
+	const resident = jest.spyOn(residents, 'findEngineResident');
+	resident.mockImplementationOnce(async (...args) => {
+		// The refusal lands between the re-mirror's journal read and its write.
+		await journal.refuseEntry(storeDB, 'order', 'row-1', null);
+		journal.noteUnansweredOffline(await entries());
+		return jest.requireActual('../src/mutations/resident').findEngineResident(...args);
+	});
+	await remirrorTakenOffline(runtime, storeDB);
+	expect(await ledgerIds()).toEqual([]);
+	journal.noteUnansweredOffline(null);
 });
 
 describe('moneyCommandPoster', () => {

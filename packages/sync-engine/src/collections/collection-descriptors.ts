@@ -210,7 +210,8 @@ export type WriteAck = {
 export type AckIdentityGraft = (
 	payload: Record<string, unknown>,
 	source: Record<string, unknown>,
-	options?: { serverLinesComplete?: boolean; orderUuid?: string }
+	/** `orderUuid` is required: the till's unanswered offline rows are kept for that order. */
+	options: { serverLinesComplete?: boolean; orderUuid: string }
 ) => Record<string, unknown>;
 
 /**
@@ -736,7 +737,7 @@ const ordersWriteFacet = createWriteFacet({
 					),
 					...sourceMeta,
 				],
-				options?.orderUuid
+				options.orderUuid
 			),
 		});
 	},
