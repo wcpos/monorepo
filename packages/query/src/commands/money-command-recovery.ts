@@ -112,6 +112,8 @@ export function moneyCommandRecovery(input: {
 			// Bound to this session (Codex 4344063828 on #2836): a store or site switch swaps the
 			// client, and an old journal's command must not go out through the new store. Refused
 			// once the session is suspended, a send stays journaled for its own session's recovery.
+			// The run takes the queued request; it covers every order until it reads the journal.
+			recoveryActivity.next({ owed: false, orders: null });
 			const http = input.client();
 			const recovered = await recoverMoneyCommands(runtime, storeDB, {
 				post: (url, body) =>

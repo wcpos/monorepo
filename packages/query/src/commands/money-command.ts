@@ -613,8 +613,9 @@ export async function recoverMoneyCommands(
 	const journal = Object.entries(await readMoneyJournal(storeDB));
 	// The orders this run has yet to attempt (`recoveryActivity`); it is the run a `due` owed.
 	const queued = new Set(journal.map(([orderUuid]) => orderUuid));
-	const publish = (owed: boolean) => recoveryActivity.next({ owed, orders: new Set(queued) });
-	publish(false);
+	const publish = () =>
+		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set(queued) });
+	publish();
 	for (const [orderUuid, { entries }] of journal) {
 		const sent = entries.filter((entry) => phaseOf(entry) !== 'unsent' && inScope(entry, scope));
 		if (sent.length === 0) {
@@ -654,7 +655,7 @@ export async function recoverMoneyCommands(
 				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
 		queued.delete(orderUuid);
-		publish(recoveryActivity.value.owed);
+		publish();
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
 	await retireSettledChains(runtime, storeDB).catch(() => undefined);

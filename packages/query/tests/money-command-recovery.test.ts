@@ -505,7 +505,7 @@ it("the gate keeps saying sending across a lapse this till's own recovery takes 
 	const runs: (() => void)[] = [];
 	// As `recoverMoneyCommands` does: the run publishes the order it has yet to attempt, then passes it.
 	mockRecover.mockImplementation(async () => {
-		recoveryActivity.next({ owed: false, orders: new Set(['order']) });
+		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set(['order']) });
 		await claimAndSend(`run-${runs.length + 1}`);
 		await new Promise<void>((resolve) => runs.push(resolve));
 		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set() });
@@ -538,3 +538,79 @@ it("the gate keeps saying sending across a lapse this till's own recovery takes 
 		jest.useRealTimers();
 	}
 });
+
+// Greptile 5076695317 on #4406: a queued run is consumed when it starts, so a run whose first reads
+// reject (the active scope, the journal) ends with nothing covered: Try again is back.
+it('a queued run whose reads reject gives Try again back', async () => {
+	await claimLapsingIn(30);
+	mockRecover.mockRejectedValue(new Error('storage unavailable'));
+	const seen: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
+	try {
+		const { recovery } = session();
+		recovery.resume();
+		await until(() => mockRecover.mock.calls.length === 1);
+		await drain();
+		expect(seen.at(-1)).toBe(false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
+// A run requested while one runs is honoured: the order stays covered until that run ends.
+it('a run requested during recovery is still honoured, and the gate never flashes meanwhile', async () => {
+	await claimLapsingIn(30);
+	const runs: (() => void)[] = [];
+	mockRecover.mockImplementation(() => new Promise((resolve) => runs.push(() => resolve([]))));
+	const seen: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		runs[0]();
+		await until(() => runs.length === 2);
+		expect(seen).not.toContain(false);
+		runs[1]();
+		await until(() => seen.at(-1) === false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
+// The run's other exits leave nothing covered: a throw out of its per-order loop (after it read the
+// journal and named its orders), and the session suspended mid-run (a store switch, unmount).
+it.each(['throws mid-loop', 'is suspended mid-run'] as const)(
+	'a run that %s leaves the order uncovered: Try again is back',
+	async (exit) => {
+		await claimRoute(storeDB, closeRoute('order'), 'p', command('order', 'close-1'));
+		await markSent(storeDB, 'order', 'close-1', 'sha256:r1', 'p');
+		await releaseClaim(storeDB, 'order', 'close-1', 'p');
+		let end!: () => void;
+		mockRecover.mockImplementation(async () => {
+			recoveryActivity.next({ ...recoveryActivity.value, orders: new Set(['order']) });
+			await new Promise<void>((resolve) => (end = resolve));
+			if (exit === 'throws mid-loop') throw new Error('journal unreadable mid-run');
+			return [];
+		});
+		const seen: boolean[] = [];
+		const subscription = observeGateSending(storeDB, 'order').subscribe((value) =>
+			seen.push(value)
+		);
+		try {
+			const { recovery, mount } = session();
+			mount();
+			await until(() => end !== undefined);
+			expect(seen.at(-1)).toBe(true);
+			if (exit === 'is suspended mid-run') recovery.suspend();
+			else end();
+			await drain();
+			expect(seen.at(-1)).toBe(false);
+			end();
+			await drain();
+			expect(seen.at(-1)).toBe(false);
+		} finally {
+			subscription.unsubscribe();
+		}
+	}
+);
