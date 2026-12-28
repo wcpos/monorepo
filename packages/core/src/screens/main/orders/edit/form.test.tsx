@@ -898,6 +898,7 @@ describe('EditOrderForm Update status', () => {
 });
 
 describe('EditOrderForm Cashier and Store', () => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
 	const sale = () => [
 		{ id: 1, key: '_pos_user', value: '7' },
 		{ id: 2, key: '_pos_store', value: '3' },
@@ -939,6 +940,45 @@ describe('EditOrderForm Cashier and Store', () => {
 			await modalActions.get(testID)!.onPress!();
 		});
 	}
+
+	it.each([true, false])('omits the tax ID on Cashier only when listed: %s', async (listed) => {
+		mockTaxKeys = listed ? [vat.key] : [];
+		orderPayload.meta_data = [...sale(), vat];
+		mockPicks.cashier_id = '9';
+		render(<EditOrderForm order={order} />);
+		await press('order-edit-update-cashier');
+		const [user, ...rest] = sale();
+		expect(writes).toStrictEqual([
+			{ meta_data: [{ ...user, value: '9' }, ...rest, ...(listed ? [] : [vat])] },
+		]);
+	});
+
+	it('omits the listed tax ID on Store', async () => {
+		mockTaxKeys = [vat.key];
+		orderPayload.meta_data = [...sale(), vat];
+		mockPicks.store_id = '4';
+		render(<EditOrderForm order={order} />);
+		await press('order-edit-update-store');
+		const [user, store, ...rest] = sale();
+		expect(writes).toStrictEqual([{ meta_data: [user, { ...store, value: '4' }, ...rest] }]);
+	});
+
+	it('omits the listed tax ID when restoring a refused cashier', async () => {
+		mockTaxKeys = [vat.key];
+		orderPayload.meta_data = [...sale(), vat];
+		mockPicks.cashier_id = '9';
+		mockPushDocument.mockImplementationOnce(async () => {
+			orderPayload.meta_data = [...orderPayload.meta_data, vat];
+			throw new Error('HTTP 403');
+		});
+		render(<EditOrderForm order={order} />);
+		await press('order-edit-update-cashier');
+		const [user, ...rest] = sale();
+		expect(writes).toStrictEqual([
+			{ meta_data: [{ ...user, value: '9' }, ...rest] },
+			{ meta_data: sale() },
+		]);
+	});
 
 	it('writes one meta patch that changes only the cashier, then pushes without closing', async () => {
 		mockPicks.cashier_id = '9';

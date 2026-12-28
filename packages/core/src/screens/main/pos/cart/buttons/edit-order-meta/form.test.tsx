@@ -620,6 +620,26 @@ it('the status picker offers pushable statuses and shows a paid status read-only
 	expect(statusProps().disabled).toBe(true);
 });
 
+it.each([true, false])('Send and undo omit only listed tax IDs (listed %s)', async (listed) => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
+	const custom = { key: 'custom', value: 'kept' };
+	mockTaxKeys = listed ? [vat.key] : [];
+	order.payload = { ...payload, meta_data: [...meta, custom, vat] };
+	mockPush.mockRejectedValueOnce(new Error('HTTP 403'));
+	const formData = { ...order.payload, cashier_id: '7' };
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	await stage({ cashier_id: '9' });
+	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
+	await confirm();
+	const [user, ...rest] = [...meta, custom, ...(listed ? [] : [vat])];
+	const writes = mockPatch.mock.calls.map(([input]) => input.data);
+	expect(writes.map((write) => Object.keys(write))).toEqual([['meta_data'], ['meta_data']]);
+	expect(writes).toEqual([
+		{ meta_data: [{ ...user, value: '9' }, ...rest] },
+		{ meta_data: [user, ...rest] },
+	]);
+});
+
 // Status is an intent, never an echo (ADR 0040): a hand-off that changes only the cashier pushes
 // no status, so a stale `pos-open` copy cannot reopen a sale another till completed, and its
 // rollback restores the cashier alone.
