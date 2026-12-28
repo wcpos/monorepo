@@ -164,6 +164,9 @@ export type RevisionToken = string;
 /** A stored row paired with the version token a conditional write must match. */
 export type StoredMutation = { readonly mutation: QueuedMutation; readonly rev: RevisionToken };
 
+/** Narrowing retries: each lost race is another window's single claim/release write. */
+const NARROW_ATTEMPTS = 3;
+
 /**
  * Storage port — an append-only set keyed by `mutationId`. RxDB (durable) or
  * memory (tests).
@@ -1051,15 +1054,19 @@ export class RecordMutationQueue {
 	 * would enqueue a rebuild and both would remove, leaving two live writes for
 	 * one recovery.
 	 */
-	async removeIfStatus(mutationId: string, status: QueuedMutation['status']): Promise<boolean> {
+	async removeIfStatus(
+		mutationId: string,
+		status: QueuedMutation['status'],
+		/** Also refuse when the row moved since the caller read it at this revision. */
+		expectedRev?: RevisionToken
+	): Promise<boolean> {
 		return this.transact(async () => {
-			const stored = (await this.storage.listStored()).find(
-				(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
-			);
+			const stored = await this.stored(mutationId);
 			if (
 				!stored ||
 				stored.mutation.status !== status ||
-				stored.mutation.supersededBy !== undefined
+				stored.mutation.supersededBy !== undefined ||
+				(expectedRev !== undefined && stored.rev !== expectedRev)
 			)
 				return false;
 			// Revision-checked: two concurrent resolutions of one dead letter (two
@@ -1075,24 +1082,34 @@ export class RecordMutationQueue {
 	 * Conditional narrowing (CAS) of a dead letter: drop `keys` from its payload
 	 * ONLY IF it is still 'rejected' and unmarked, revision-checked against the row
 	 * read inside this turn. A row a resolution discarded or re-sent meanwhile is
-	 * never resurrected, and a concurrent write to it is never overwritten.
+	 * never resurrected, and a concurrent write to it is never overwritten: a row another
+	 * window moved is retried while still rejected, as no later drain could narrow it again.
 	 */
 	async narrowRejected(mutationId: string, keys: readonly string[]): Promise<boolean> {
 		return this.transact(async () => {
-			const stored = (await this.storage.listStored()).find(
-				(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
-			);
-			if (
-				!stored ||
-				stored.mutation.status !== 'rejected' ||
-				stored.mutation.supersededBy !== undefined
-			)
-				return false;
-			const payload = Object.fromEntries(
-				Object.entries(stored.mutation.payload ?? {}).filter(([key]) => !keys.includes(key))
-			);
-			return this.storage.appendIfUnchanged({ ...stored.mutation, payload }, stored.rev);
+			for (let attempt = 0; attempt < NARROW_ATTEMPTS; attempt += 1) {
+				const stored = await this.stored(mutationId);
+				if (
+					!stored ||
+					stored.mutation.status !== 'rejected' ||
+					stored.mutation.supersededBy !== undefined
+				)
+					return false;
+				const payload = Object.fromEntries(
+					Object.entries(stored.mutation.payload ?? {}).filter(([key]) => !keys.includes(key))
+				);
+				if (await this.storage.appendIfUnchanged({ ...stored.mutation, payload }, stored.rev))
+					return true;
+			}
+			return false;
 		});
+	}
+
+	/** A stored queue row with the revision a conditional write must match. */
+	async stored(mutationId: string): Promise<StoredMutation | undefined> {
+		return (await this.storage.listStored()).find(
+			(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
+		);
 	}
 
 	/**

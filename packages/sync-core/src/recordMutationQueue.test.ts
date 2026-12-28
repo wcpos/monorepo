@@ -467,6 +467,30 @@ describe('RecordMutationQueue — conditional (CAS) transitions (#507 P1-2)', ()
 		]);
 	});
 
+	it('narrowRejected retries when another window moves the still-rejected row between its read and write', async () => {
+		// Another window takes a resolution claim in the instant between the read and the write.
+		class Contended extends InMemoryRecordMutationStorage {
+			contended = false;
+			async appendIfUnchanged(
+				m: Parameters<InMemoryRecordMutationStorage['appendIfUnchanged']>[0],
+				rev: string | null
+			) {
+				if (!this.contended) {
+					this.contended = true;
+					await this.append({ ...m, payload: { a: 1, b: 2 }, resolutionClaimBy: 'other-window' });
+				}
+				return super.appendIfUnchanged(m, rev);
+			}
+		}
+		const q = new RecordMutationQueue(new Contended());
+		const row = await q.enqueue(mut({ mutationId: 'm-dead', payload: { a: 1, b: 2 } }));
+		await q.replace({ ...row, status: 'rejected' });
+		expect(await q.narrowRejected('m-dead', ['a'])).toBe(true);
+		expect((await q.all()).map((m) => [m.payload, m.resolutionClaimBy])).toEqual([
+			[{ b: 2 }, 'other-window'],
+		]);
+	});
+
 	it('claim refuses a row that was removed after the scan — never resurrects it', async () => {
 		const q = new RecordMutationQueue(new InMemoryRecordMutationStorage());
 		const row = await q.enqueue(mut({ mutationId: 'm-annihilated' }));

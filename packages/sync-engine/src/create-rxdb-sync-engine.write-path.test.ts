@@ -4244,6 +4244,55 @@ describe('#507 offline write flows through the public handle', () => {
 		}
 	});
 
+	it('#832 R7a: a dead letter narrowed DURING the rebuild is rebuilt from its narrowed fields', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const stale = await queue.enqueue({
+				mutationId: 'refused-update',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { customer_note: 'BEFORE', line_items: [{ product_id: 3, quantity: 2 }] },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-01-05T00:00:00.000Z',
+			});
+			await queue.replace({ ...stale, status: 'rejected', rejectedStatus: 400 });
+			// The drain acks a later note edit and narrows the dead letter while the
+			// recovery awaits its resident read — after it has read the old payload.
+			const orders = scope.database.collections.orders as unknown as {
+				findOne(id: string): { exec(): Promise<unknown> };
+			};
+			const realFindOne = orders.findOne.bind(orders);
+			let reads = 0;
+			orders.findOne = (id: string) => ({
+				exec: async () => {
+					reads += 1;
+					if (reads === 1) await queue.narrowRejected('refused-update', ['customer_note']);
+					return realFindOne(id).exec();
+				},
+			});
+			await engine.resolveConflict('refused-update', 'requeue-rebuilt');
+			orders.findOne = realFindOne;
+
+			const rows = await queueRows(engine);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({ status: 'pending', requeuedFrom: 'refused-update' });
+			const payload = rows[0].payload as Record<string, unknown>;
+			expect(payload.customer_note).not.toBe('BEFORE');
+			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+		} finally {
+			await engine.dispose();
+		}
+	});
+
 	/**
 	 * The subtraction asks "is this field owned by a LIVE row?", never "is that row
 	 * newer?". `seq` cannot answer the second question: a coalesced replacement

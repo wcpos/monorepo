@@ -173,6 +173,8 @@ function storablePayload(
 type RenewStage = 'before-enqueue' | 'before-dirty-mark';
 // Avoid burning the stale-placement budget while another local writer finishes its enqueue.
 const WRITER_ADMISSION_BACKOFF_MS = 20;
+/** Rebuilds of one recovery: each follows a later ack that narrowed its dead letter. */
+const REQUEUE_REBUILDS = 3;
 const queues = new WeakMap<object, RecordMutationQueue>();
 export function queueFor(
 	db: RxDatabase,
@@ -1030,6 +1032,8 @@ export async function requeueRejectedMutation(input: {
 	mintUuid: () => string;
 	now: () => string;
 	observe?: SyncObserver;
+	/** Rebuilds so far: a dead letter narrowed mid-rebuild is rebuilt, a bounded number of times. */
+	attempt?: number;
 }): Promise<{ mutationId: string; recordId: string }> {
 	const snapshot = input.entry;
 	const queue = queueFor(input.db);
@@ -1040,8 +1044,9 @@ export async function requeueRejectedMutation(input: {
 	// remove, leaving two live rows for one dead letter. Everything below reads the
 	// FRESH row, not the caller's copy — `requeueCount` in particular, or a second
 	// recovery would re-report the count the first one already superseded.
-	const entry = (await queue.all()).find((item) => item.mutationId === snapshot.mutationId);
-	if (!entry || entry.status !== 'rejected') {
+	const stored = await queue.stored(snapshot.mutationId);
+	const entry = stored?.mutation;
+	if (!stored || !entry || entry.status !== 'rejected') {
 		throw new Error(
 			`requeue: dead letter "${snapshot.mutationId}" was already settled — refresh the list`
 		);
@@ -1131,8 +1136,14 @@ export async function requeueRejectedMutation(input: {
 	// pending — removePending refuses if a drain claimed it in the meantime, and
 	// cancelling an in-flight push would be worse than letting the server's
 	// born-twice guard absorb the duplicate) and refuses.
-	if (!(await queue.removeIfStatus(entry.mutationId, 'rejected'))) {
+	if (!(await queue.removeIfStatus(entry.mutationId, 'rejected', stored.rev))) {
 		await queue.removePending(receipt.mutationId);
+		// A later ack narrowed it (`settleSupersededDeadLetters`): the replacement carried
+		// fields that are the store's now, so rebuild from the fresh row.
+		const attempt = input.attempt ?? 1;
+		const fresh = await queue.stored(entry.mutationId);
+		if (fresh?.mutation.status === 'rejected' && attempt < REQUEUE_REBUILDS)
+			return requeueRejectedMutation({ ...input, attempt: attempt + 1 });
 		throw new Error(
 			`requeue: dead letter "${entry.mutationId}" was settled by something else mid-rebuild — refresh the list`
 		);
