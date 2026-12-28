@@ -28,8 +28,8 @@ import {
 	markReservationDelivered,
 	mintClosureNumber,
 	readCounters,
-	readRegister,
 	type RegisterCounters,
+	totalsToSend,
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
@@ -344,20 +344,17 @@ async function drain(deps: Deps) {
 					return;
 				}
 				if (body?.code === 'wcpos_closure_number_invalid' && !closure.getLatest().number_retried) {
+					// An answer: the store has not got it, so the next send is a first one (#4400).
+					await closure.incrementalPatch({ sync_attempts: 0 });
 					const response = await http.get(`registers/${closure.register_id}`);
 					const floor = readCounters((response.data as { counters?: unknown })?.counters);
-					if (floor) await adoptCounters(userDB, siteUuid, closure.register_id, floor);
+					if (floor) await adoptCounters(userDB, siteUuid, closure.register_id, floor, { storeDB });
 					const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
 						...closure.toJSON(),
 						number_retried: true,
 					});
-					const reserved = (await readRegister(userDB))!.sites[siteUuid].registers![
-						closure.register_id
-					].closure_reservation!.row;
 					await closure.incrementalPatch({
 						number,
-						perpetual_sales_total: reserved.perpetual_sales_total,
-						perpetual_refunds_total: reserved.perpetual_refunds_total,
 						number_retried: true,
 						printed_number: closure.printed_at ? closure.number : null,
 					});
@@ -399,7 +396,11 @@ async function drain(deps: Deps) {
 			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
 			const reason = errorCode ?? body?.message ?? message ?? String(status);
 			const before = doc.getLatest();
-			const attempts = before.sync_attempts + 1;
+			// A closure is counted before its request; one marked synced had its count reset (#4400).
+			const attempts =
+				doc.collection === closures && before.sync_status !== 'synced'
+					? before.sync_attempts
+					: before.sync_attempts + 1;
 			// A set aside made while this request was in flight wins over its reply (#3753).
 			await (doc as RegisterSessionDocument).incrementalModify((local) => {
 				if (local.sync_error === SESSION_SET_ASIDE) return local;
@@ -678,7 +679,17 @@ async function drain(deps: Deps) {
 		}
 		if (due(row) && rowsSynced) {
 			await send(row, 'closures', async () => {
-				const current = row.getLatest();
+				// Saved before the request, so an app killed during it finds the closure as sent. A later
+				// send repeats the totals: the store may have filed them (#4400).
+				const current = await row.incrementalModify(async (local) => {
+					if (!local.sync_attempts) {
+						const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
+						if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
+						Object.assign(local, totals);
+					}
+					local.sync_attempts += 1;
+					return local;
+				});
 				const {
 					id,
 					session_id,
@@ -721,17 +732,6 @@ async function drain(deps: Deps) {
 						breakdowns,
 					})
 				).data as ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
-				await adoptCounters(
-					userDB,
-					siteUuid,
-					row.register_id,
-					readCounters(server.counters) ?? {
-						last_closure_number: server.number,
-						perpetual_sales_total: server.perpetual_sales_total,
-						perpetual_refunds_total: server.perpetual_refunds_total,
-					},
-					{ deliveredClosureId: id }
-				);
 				await row.incrementalPatch({
 					...synced,
 					server_number: server.number,
@@ -757,6 +757,18 @@ async function drain(deps: Deps) {
 					// An offline print is not on the server yet; never lose it.
 					print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
 				});
+				// After the row is synced, so no read of the totals in between counts it as unsent.
+				await adoptCounters(
+					userDB,
+					siteUuid,
+					row.register_id,
+					readCounters(server.counters) ?? {
+						last_closure_number: server.number,
+						perpetual_sales_total: server.perpetual_sales_total,
+						perpetual_refunds_total: server.perpetual_refunds_total,
+					},
+					{ storeDB, delivered: current }
+				);
 			});
 		}
 		if (

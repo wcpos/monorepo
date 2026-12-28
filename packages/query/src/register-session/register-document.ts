@@ -6,6 +6,8 @@ import { readTillAnchor, writeTillAnchor } from '@wcpos/database/till-anchor';
 import { AppInfo } from '@wcpos/utils/app-info';
 import { getLogger } from '@wcpos/utils/logger';
 
+import { registerCollections, type RegisterStoreDatabase } from './store-database';
+
 import type { DeepReadonly } from 'rxdb';
 
 const registerLogger = getLogger(['wcpos', 'app', 'hydration']);
@@ -400,35 +402,101 @@ export type RegisterCounters = {
 	perpetual_refunds_total: string;
 	counters_started_at?: string | null;
 };
+type Register = NonNullable<RegisterDocument['sites'][string]['registers']>[string];
+type Closure = DeepReadonly<ClosureRow>;
+/** A closure's latest figures: its reservation, else its correction, else its row. */
+const latestFigures = (register: Register, row: Closure) =>
+	register.closure_reservation?.row.id === row.id
+		? register.closure_reservation.row
+		: (register.closure_corrections?.[row.id] ?? row);
+type Period = 'period_sales_total' | 'period_refunds_total';
+/** Both running totals from one rule; amounts in minor units. */
+const runningTotals = (rule: (total: keyof PerpetualTotals, period: Period) => number) => ({
+	perpetual_sales_total: fromMinor(rule('perpetual_sales_total', 'period_sales_total'), 4),
+	perpetual_refunds_total: fromMinor(rule('perpetual_refunds_total', 'period_refunds_total'), 4),
+});
+/**
+ * The periods of the closures the store has not got, as the register's total holds them (#4400).
+ * `rows`: every closure of the register here; a reservation not among them is another cashier's.
+ */
+function unsentPeriod(register: Register, rows: readonly Closure[], key: Period, except?: string) {
+	const slot = register.closure_reservation;
+	const unsent = rows.filter((row) => ['pending', 'failed'].includes(row.sync_status));
+	if (slot && !rows.some(({ id }) => id === slot.row.id)) unsent.push(slot.row);
+	return unsent
+		.filter(({ id }) => id !== except && (id !== slot?.row.id || (slot.applied && !slot.delivered)))
+		.reduce((sum, row) => sum + toMinor(latestFigures(register, row)[key], 4), 0);
+}
+/** The store's totals once it has this closure: the register's without the other unsent ones. */
+export async function totalsToSend(
+	userDB: UserDatabase,
+	storeDB: RegisterStoreDatabase,
+	siteUuid: string,
+	closure: Closure
+): Promise<PerpetualTotals> {
+	const { id, register_id } = closure;
+	// The rows first: a closure written in between is then found in the reservation.
+	const rows = await registerCollections(storeDB)
+		.closures.find({ selector: { register_id } })
+		.exec();
+	const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[register_id] ?? {};
+	const slot = register.closure_reservation;
+	const base = slot?.applied === false && slot.row.id === id ? slot.row : register;
+	if (base.perpetual_sales_total == null) return closure;
+	return runningTotals(
+		(total, period) => toMinor(base[total], 4) - unsentPeriod(register, rows, period, id)
+	);
+}
 export async function adoptCounters(
 	userDB: UserDatabase,
 	siteUuid: string,
 	registerId: string,
 	counters: RegisterCounters,
-	options: { deliveredClosureId?: string } = {}
+	/** `delivered`: that closure's row as it was before the store's answer was written to it. */
+	options: {
+		deliveredClosureId?: string;
+		delivered?: Closure;
+		storeDB?: RegisterStoreDatabase;
+	} = {}
 ) {
 	const doc = await userDB.getLocal<RegisterDocument>('register');
 	if (!doc) throw new Error('Register is not initialized');
-	const updated = await doc.incrementalModify((data) => {
+	const { delivered, storeDB } = options;
+	const deliveredId = delivered?.id ?? options.deliveredClosureId;
+	const store = storeDB && registerCollections(storeDB);
+	const updated = await doc.incrementalModify(async (data) => {
 		const bucket = data.sites[siteUuid] ?? { sale_counter: 0 };
 		const found = bucket.registers?.[registerId] ?? {};
-		const register = markDelivered(found, options.deliveredClosureId);
-		// A closure already applied locally but not yet on the server sits on top of the
-		// adopted floor: take its period out before the max and put it back after.
-		const applied = register.closure_reservation?.applied ? register.closure_reservation.row : null;
-		const carried = applied && !register.closure_reservation?.delivered ? applied : null;
-		const periodSales = carried ? toMinor(carried.period_sales_total, 4) : 0;
-		const periodRefunds = carried ? toMinor(carried.period_refunds_total, 4) : 0;
-		const sales =
-			Math.max(
-				toMinor(register.perpetual_sales_total ?? '0', 4) - periodSales,
-				toMinor(counters.perpetual_sales_total, 4)
-			) + periodSales;
-		const refunds =
-			Math.max(
-				toMinor(register.perpetual_refunds_total ?? '0', 4) - periodRefunds,
-				toMinor(counters.perpetual_refunds_total, 4)
-			) + periodRefunds;
+		const register = markDelivered(found, deliveredId);
+		const slot = register.closure_reservation;
+		const selector = { register_id: registerId };
+		const rows: Closure[] = (await store?.closures.find({ selector }).exec()) ?? [];
+		const failed = { selector: { sync_status: 'failed' as const } };
+		const refused = (await store?.cash_movements.find(failed).exec()) ?? [];
+		// Sent, no answer: the store's total may or may not hold it. A refused movement raises the
+		// attempts too, with nothing sent.
+		const unanswered = rows.some(
+			({ id, sync_status, sync_attempts, movement_ids }) =>
+				id !== deliveredId &&
+				sync_status === 'pending' &&
+				sync_attempts > 0 &&
+				!refused.some((movement) => movement_ids.includes(movement.id))
+		);
+		// The closures the store has not got sit on top of the adopted floor: take their periods
+		// out before the max and put them back after, without the one just delivered.
+		const before = rows.map((row) => (delivered && row.id === delivered.id ? delivered : row));
+		const totals = runningTotals(
+			(total, period) =>
+				Math.max(
+					toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period),
+					toMinor(counters[total], 4)
+				) + unsentPeriod(found, before, period, deliveredId)
+		);
+		// The store has a delivered closure, so its total holds the period: nothing is left to apply.
+		const applied = !!slot && (slot.applied || !!slot.delivered);
+		const raised = runningTotals(
+			(total, period) => toMinor(totals[total], 4) + (applied ? 0 : toMinor(slot?.row[period], 4))
+		);
 		const registers = {
 			...bucket.registers,
 			[registerId]: {
@@ -437,21 +505,15 @@ export async function adoptCounters(
 					register.last_closure_number ?? 0,
 					counters.last_closure_number
 				),
-				perpetual_sales_total: fromMinor(sales, 4),
-				perpetual_refunds_total: fromMinor(refunds, 4),
 				counters_started_at: register.counters_started_at ?? counters.counters_started_at ?? null,
-				...(applied && register.closure_reservation
-					? {
-							closure_reservation: {
-								...register.closure_reservation,
-								row: {
-									...applied,
-									perpetual_sales_total: fromMinor(sales, 4),
-									perpetual_refunds_total: fromMinor(refunds, 4),
-								},
-							},
-						}
-					: {}),
+				// A cashier who counts blind gets no totals from the store: the register's stay.
+				...(!unanswered &&
+					counters.perpetual_sales_total != null && {
+						...totals,
+						...(slot && {
+							closure_reservation: { ...slot, applied, row: { ...slot.row, ...raised } },
+						}),
+					}),
 			},
 		};
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
@@ -546,12 +608,15 @@ export async function mintClosureNumber(
 		number = (register.last_closure_number ?? 0) + 1;
 		// A re-mint of a closure whose period was already applied to the register must not
 		// add it again: the register totals already carry it.
+		// So does a renumbered one (#4400), also when a later closure holds the reservation.
 		const applied =
 			closure &&
 			register.closure_reservation?.row.id === closure.id &&
 			register.closure_reservation.applied
 				? register.closure_reservation.row
-				: null;
+				: closure?.number_retried
+					? closure
+					: null;
 		const sales = closure
 			? toMinor(register.perpetual_sales_total ?? '0', 4) -
 				(applied ? toMinor(applied.period_sales_total, 4) : 0) +
@@ -672,9 +737,7 @@ export async function correctEarlierClosure(
 		const register = bucket.registers![registerId];
 		const reservation = register.closure_reservation;
 		const corrections = { ...register.closure_corrections };
-		const known = (row: DeepReadonly<ClosureRow>) =>
-			reservation?.row.id === row.id ? reservation.row : (corrections[row.id] ?? row);
-		const old = known(present);
+		const old = latestFigures(register, present);
 		const sales = toMinor(period_sales_total, 4) - toMinor(old.period_sales_total, 4);
 		const refunds = toMinor(period_refunds_total, 4) - toMinor(old.period_refunds_total, 4);
 		const adjust = (base: Partial<PerpetualTotals>) => ({
@@ -685,7 +748,7 @@ export async function correctEarlierClosure(
 			),
 		});
 		for (const row of rows) {
-			const base = closureFigures(known(row));
+			const base = closureFigures(latestFigures(register, row));
 			totals[row.id] = adjust(base);
 			corrections[row.id] = {
 				...base,
@@ -735,19 +798,15 @@ export async function advancePerpetual(
 					: {}),
 				perpetual_sales_total: fromMinor(
 					period.closureId && reservation
-						? Math.max(
-								toMinor(register.perpetual_sales_total ?? '0', 4),
-								toMinor(reservation.row.perpetual_sales_total, 4)
-							)
+						? toMinor(register.perpetual_sales_total ?? '0', 4) +
+								toMinor(reservation.row.period_sales_total, 4)
 						: toMinor(register.perpetual_sales_total ?? '0', 4) + toMinor(period.sales, 4),
 					4
 				),
 				perpetual_refunds_total: fromMinor(
 					period.closureId && reservation
-						? Math.max(
-								toMinor(register.perpetual_refunds_total ?? '0', 4),
-								toMinor(reservation.row.perpetual_refunds_total, 4)
-							)
+						? toMinor(register.perpetual_refunds_total ?? '0', 4) +
+								toMinor(reservation.row.period_refunds_total, 4)
 						: toMinor(register.perpetual_refunds_total ?? '0', 4) + toMinor(period.refunds, 4),
 					4
 				),
