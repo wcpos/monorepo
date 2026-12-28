@@ -33,6 +33,7 @@ import { OPEN_ORDER_STATUSES, useDocField, useRecordField } from '@wcpos/query';
 import {
 	isPushableOrderStatus,
 	NO_STORE,
+	POS_META_KEYS,
 	PROTECTED_ORDER_META_KEYS,
 	PUSHABLE_ORDER_STATUSES,
 	wooMetaCarrier,
@@ -364,16 +365,28 @@ export function EditOrderMetaForm({
 		// open copy (or a completion a pull adopted meanwhile) cannot reopen a sale another till
 		// completed, and its rollback restores the cashier alone. The identity is stamped onto the
 		// order's meta as it stands (the autosaved rows included), never onto a form snapshot.
+		// An order with no store keeps no `_pos_store` row for NO_STORE (the carrier's rule).
+		const storeId = Number(store_id) || NO_STORE;
+		const withoutNoStore = (
+			rows: ReturnType<typeof wooMetaCarrier.stampIdentity>,
+			id: number | string
+		) =>
+			id === NO_STORE && identity.storeId === null
+				? rows.filter((entry) => entry.key !== POS_META_KEYS.store)
+				: rows;
 		const patch = () => ({
 			...(statusChanged ? { status } : {}),
-			meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
-				// Without the capability, the cashier the record holds now, never the staged snapshot's.
-				userId: canReassignSales ? cashier_id : (identity.cashierId ?? ''),
-				storeId: Number(store_id) || NO_STORE,
-				// None chosen keeps the order's own, unless it moved to a store without registers.
-				registerId: register_id || (store_id !== base.store_id ? null : undefined),
-				tillId: identity.tillId,
-			}),
+			meta_data: withoutNoStore(
+				wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
+					// Without the capability, the cashier the record holds now, never the staged snapshot's.
+					userId: canReassignSales ? cashier_id : (identity.cashierId ?? ''),
+					storeId,
+					// None chosen keeps the order's own, unless it moved to a store without registers.
+					registerId: register_id || (store_id !== base.store_id ? null : undefined),
+					tillId: identity.tillId,
+				}),
+				storeId
+			),
 		});
 		let patched = false;
 		try {
@@ -389,12 +402,15 @@ export function EditOrderMetaForm({
 				// order never had) survives a plain restore, so it is cleared explicitly.
 				const reverted = await writeOrderFields(order, () => ({
 					...(statusChanged ? { status: previous.status } : {}),
-					meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
-						userId: identity.cashierId ?? '',
-						storeId: identity.storeId ?? NO_STORE,
-						registerId: identity.registerId ?? null,
-						tillId: identity.tillId,
-					}),
+					meta_data: withoutNoStore(
+						wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
+							userId: identity.cashierId ?? '',
+							storeId: identity.storeId ?? NO_STORE,
+							registerId: identity.registerId ?? null,
+							tillId: identity.tillId,
+						}),
+						identity.storeId ?? NO_STORE
+					),
 				}));
 				// The failed send may still land: a timed-out outcome is unknown and a queued
 				// mutation is retried. Open orders only reach the server on an explicit push,
