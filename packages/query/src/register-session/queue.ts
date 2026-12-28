@@ -1,6 +1,7 @@
 import { Subject } from 'rxjs';
 import { deepEqual } from 'rxdb/plugins/utils';
 
+import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import type {
@@ -43,6 +44,8 @@ import {
 	sessionJoined,
 } from './drawer-rules';
 import { retryMovement } from './session-store';
+
+const logger = getLogger(['wcpos', 'registerSession']);
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -136,7 +139,7 @@ export type SessionHttp = {
 		url: string,
 		options?: { params: Record<string, string | number> }
 	) => Promise<{ data: unknown; headers?: Record<string, unknown> }>;
-	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
+	post: (url: string, body: unknown) => Promise<{ data: unknown; status?: number }>;
 };
 type Deps = {
 	storeDB: RegisterStoreDatabase;
@@ -315,6 +318,12 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 	}
 }
 
+/** 201 for a new closure. On a 200 the store already had it, with the totals of that day (#4400). */
+function closureAnswer({ data, status }: Awaited<ReturnType<SessionHttp['post']>>) {
+	type Server = ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
+	return { server: data as Server, repeated: status === 200 };
+}
+
 async function drain(deps: Deps) {
 	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
 	async function fetchFloor(registerId: string) {
@@ -327,6 +336,13 @@ async function drain(deps: Deps) {
 	// A store that refuses the read gives no totals. One that cannot be reached is asked again.
 	function onReadError(error: unknown): undefined {
 		if (retryable(failureFacts(error).status)) throw error;
+	}
+	// The store already had this closure, so only its totals of now hold every period once (#4400).
+	async function totalsOfNow({ id: closureId, register_id }: ClosureDocument) {
+		await markReservationDelivered(userDB, siteUuid, register_id, closureId);
+		const floor = await fetchFloor(register_id).catch(onReadError);
+		if (!floor) logger.warn('Register totals could not be checked', { context: { closureId } });
+		return floor;
 	}
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
@@ -349,8 +365,7 @@ async function drain(deps: Deps) {
 				if (body?.code === 'wcpos_closure_exists' && body.data?.closure_id) {
 					const server_closure_id = body.data.closure_id;
 					await send(closure, endpoint, async () => {
-						await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
-						const floor = await fetchFloor(closure.register_id).catch(onReadError);
+						const floor = await totalsOfNow(closure);
 						await closure.incrementalPatch({
 							...synced,
 							sync_status: 'superseded',
@@ -731,7 +746,7 @@ async function drain(deps: Deps) {
 					printed_at,
 					breakdowns,
 				} = current;
-				const server = (
+				const { server, repeated } = closureAnswer(
 					await http.post('closures', {
 						id,
 						session_id,
@@ -752,7 +767,8 @@ async function drain(deps: Deps) {
 						printed_at,
 						breakdowns,
 					})
-				).data as ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
+				);
+				const floor = repeated ? await totalsOfNow(row) : readCounters(server.counters);
 				await row.incrementalPatch({
 					...synced,
 					server_number: server.number,
@@ -783,11 +799,8 @@ async function drain(deps: Deps) {
 					userDB,
 					siteUuid,
 					row.register_id,
-					readCounters(server.counters) ?? {
-						last_closure_number: server.number,
-						perpetual_sales_total: server.perpetual_sales_total,
-						perpetual_refunds_total: server.perpetual_refunds_total,
-					},
+					floor ??
+						({ ...(!repeated && server), last_closure_number: server.number } as RegisterCounters),
 					{ storeDB, delivered: current }
 				);
 			});

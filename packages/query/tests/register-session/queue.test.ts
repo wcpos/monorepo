@@ -2684,8 +2684,12 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			filed.set(body.id, body);
 			const [sent, held] = [totalsOf(body), totalsOf(store())];
 			if (String(sent) !== String(held)) mismatches.push({ sent, store: held });
+			const [perpetual_sales_total, perpetual_refunds_total] = held;
+			const data = { ...body, perpetual_sales_total, perpetual_refunds_total };
+			filed.set(body.id, data);
+			return { status: 201, data };
 		}
-		return { data: { ...filed.get(body.id), counters: store() } };
+		return { status: 200, data: filed.get(body.id) };
 	};
 	const refuse = (status: number, code: string) =>
 		Object.assign(new Error(code), { response: { status, data: { code } } });
@@ -3069,16 +3073,17 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			}
 		);
 
-		it('T22: only the two first sends read the register', async () => {
+		it('T22: only the two first sends and the resend read the register', async () => {
 			const [row] = await offline(first, second);
 			loseAnswer();
 			await drain();
 			expect(http.get.mock.calls).toEqual([['registers/register']]);
 			await drainAgain(row);
-			expect(http.get.mock.calls).toEqual([['registers/register'], ['registers/register']]);
-			const read = http.get.mock.invocationCallOrder[1];
-			expect(read).toBeGreaterThan(http.post.mock.invocationCallOrder[1]);
-			expect(read).toBeLessThan(http.post.mock.invocationCallOrder[2]);
+			expect(http.get.mock.calls).toEqual(Array(3).fill(['registers/register']));
+			for (const read of http.get.mock.invocationCallOrder.slice(1)) {
+				expect(read).toBeGreaterThan(http.post.mock.invocationCallOrder[1]);
+				expect(read).toBeLessThan(http.post.mock.invocationCallOrder[2]);
+			}
 			expect(sent()).toEqual([at130, at130, at140]);
 			expect(await till()).toEqual(at140);
 		});
@@ -3364,6 +3369,97 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(await till()).toEqual(at140);
 		await thirdIsRight();
 		expect(sent()).toEqual([at160, at140, at170, at140, at145]);
+	});
+
+	const unchecked = 'Register totals could not be checked';
+	const at180 = ['180.0000', '21.0000'];
+	const at185 = ['185.0000', '22.0000'];
+	/** 50 / 7, which the store has under another id, then `first`, filed before it: no answer yet. */
+	async function filedBeforeAnother() {
+		http.get.mockImplementation(answers);
+		const rows = await offline(['50', '7'], first);
+		http.post.mockRejectedValueOnce(refuse(422, 'refused'));
+		loseAnswer();
+		await drain();
+		expect(statuses(rows)).toEqual(['failed', 'pending']);
+		const other = { ...elsewhere, period_sales_total: '50', period_refunds_total: '7' };
+		filed.set(other.id, other);
+		await rows[0].getLatest().incrementalPatch(pending);
+		http.post.mockRejectedValueOnce(exists);
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded', 'pending']);
+		return rows;
+	}
+	async function thirdIsAt185() {
+		const [last] = await offline(third);
+		expect(printed(last)).toEqual(at185);
+		await drain();
+		expect(statuses([last])).toEqual(['synced']);
+		expect(sent().pop()).toEqual(at185);
+		expect(await till()).toEqual(at185);
+	}
+
+	it("T37: a repeated closure's answer holds an old total", async () => {
+		const rows = await filedBeforeAnother();
+		await drainAgain(rows[1]);
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		expect(await till()).toEqual(at180);
+		await thirdIsAt185();
+	});
+
+	it.each([401, 403])(
+		'T38: the store refuses the read after a repeated closure (%s)',
+		async (status) => {
+			const rows = await filedBeforeAnother();
+			http.get.mockRejectedValue(refuse(status, 'unavailable'));
+			await drainAgain(rows[1]);
+			expect(statuses(rows)).toEqual(['superseded', 'synced']);
+			expect(await till()).toEqual(at180);
+			expect(logger.warn).toHaveBeenCalledWith(unchecked, { context: { closureId: rows[1].id } });
+			await thirdIsAt185();
+		}
+	);
+
+	it.each([new Error('Network Error'), refuse(503, 'unavailable')])(
+		'T39: the store cannot be reached for the read after a repeated closure (%s)',
+		async (error) => {
+			const [row] = await offline(first);
+			http.get.mockImplementationOnce(answers);
+			loseAnswer();
+			await drain();
+			http.get.mockRejectedValueOnce(error).mockImplementation(answers);
+			await drainAgain(row);
+			expect(statuses([row])).toEqual(['pending']);
+			expect(await till()).toEqual(at130);
+			expect(logger.warn).not.toHaveBeenCalledWith(unchecked, expect.anything());
+			await drainAgain(row);
+			expect(statuses([row])).toEqual(['synced']);
+			expect(await till()).toEqual(at130);
+			expect(sent()).toEqual([at130, at130, at130]);
+		}
+	);
+
+	it('T40: the total is marked before the read, and the mark is used up', async () => {
+		const [row] = await offline(first);
+		http.get.mockImplementation(answers);
+		loseAnswer();
+		await drain();
+		let recorded: unknown[] = [];
+		http.get.mockImplementationOnce(async () => {
+			recorded = [(await register())?.retake_totals, row.getLatest().sync_status];
+			return answers();
+		});
+		await drainAgain(row);
+		expect(recorded).toEqual([true, 'pending']);
+		expect(statuses([row])).toEqual(['synced']);
+		expect(await till()).toEqual(at130);
+		const lower = {
+			last_closure_number: 0,
+			perpetual_sales_total: '50',
+			perpetual_refunds_total: '5',
+		};
+		await adoptCounters(userDB, 'site', 'register', lower, { storeDB: db });
+		expect(await till()).toEqual(at130);
 	});
 
 	it('T27: both closures go unanswered through renumbering', async () => {
