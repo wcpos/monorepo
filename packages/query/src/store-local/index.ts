@@ -13,6 +13,7 @@ export {
 } from './completion-journal';
 export {
 	observeOrdersAwaitingAnswer,
+	observeTakenOffline,
 	observeTenderGate,
 	readAwaitingAnswer,
 	readJournaledRecordIds,

@@ -9,6 +9,7 @@ import type { StoreDatabase } from '@wcpos/database';
 
 import {
 	observeOrdersAwaitingAnswer,
+	observeTakenOffline,
 	observeTenderGate,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
@@ -409,6 +410,43 @@ describe('the entry state and the reads over it', () => {
 		await refuseEntry(db, 'order', 'row-1', 'poster');
 		await refuseEntry(db, 'order', 'row-1', null);
 		expect(await readOrderCommands(db, 'order')).toEqual(before);
+	});
+
+	// Live, dev-pro 2026-12-28: a reconnect's push answer adopts a ledger without the offline leg;
+	// the tender counts what was taken offline until the store answers it, re-send included.
+	it.each<[string, (db: Db) => Promise<unknown>, string[]]>([
+		['deferred offline', deferred, ['row-1']],
+		['its re-send marked sent', resent, ['row-1']],
+		['its claim released with no answer', released, ['row-1']],
+		[
+			'refused',
+			async (db) => {
+				await resent(db);
+				await refuseEntry(db, 'order', 'row-1', 'resender');
+			},
+			[],
+		],
+		[
+			'settled by the answer',
+			async (db) => {
+				await resent(db);
+				await settleCommand(db, 'order', 'row-1');
+			},
+			[],
+		],
+		[
+			'an online record sent',
+			async (db) => {
+				await created(db);
+				await markSent(db, 'order', 'row-1', 'sha256:r1', 'poster');
+			},
+			[],
+		],
+	])('taken offline: %s', async (_name, build, ids) => {
+		const db = await open();
+		await build(db);
+		const rows = await firstValueFrom(observeTakenOffline(db, 'order'));
+		expect(rows.map(({ id }) => id)).toEqual(ids);
 	});
 
 	it.each<{

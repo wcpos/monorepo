@@ -34,6 +34,7 @@ import {
 } from '@wcpos/query';
 import {
 	observeStoredValueSales,
+	observeTakenOffline,
 	observeTenderGate,
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
@@ -138,6 +139,7 @@ import {
 	type TenderState,
 } from './tender-state';
 import { runsWholeOrder, type TenderFigures, tenderFigures } from './tender-figures';
+import { withTakenOffline } from '../payments/taken-offline';
 import {
 	buildTenderTiles,
 	deviceTransports,
@@ -342,11 +344,19 @@ export function useTenderFlow(
 	const leaveHost = useLeaveCheckoutHost(host);
 	const t = useT();
 
-	const { rows, paidMinor, balanceMinor } = React.useMemo(
-		() =>
-			readOrderPayments({ total: payload.total, meta_data: payload.meta_data }, { dp, methods }),
-		[payload.total, payload.meta_data, methods, dp]
-	);
+	// A payment taken offline counts until the store answers it (`withTakenOffline`).
+	const [takenOffline, setTakenOffline] = React.useState<PaymentRow[]>([]);
+	React.useEffect(() => {
+		const subscription = observeTakenOffline(storeDB, order.uuid).subscribe({
+			next: setTakenOffline,
+			error: () => undefined,
+		});
+		return () => subscription.unsubscribe();
+	}, [storeDB, order.uuid]);
+	const { rows, paidMinor, balanceMinor } = React.useMemo(() => {
+		const meta_data = withTakenOffline(payload.meta_data, takenOffline);
+		return readOrderPayments({ total: payload.total, meta_data }, { dp, methods });
+	}, [payload.total, payload.meta_data, takenOffline, methods, dp]);
 	const totalMinor = toMinor(payload.total, dp);
 	// Initialised from the checkout store rather than always from scratch: the store carries
 	// the method the URL seeded or the cashier picked before switching tabs, so the keypad

@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import cloneDeep from 'lodash/cloneDeep';
+import { firstValueFrom } from 'rxjs';
 
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { moneyCommandPoster, useDocField, useQueryRuntime } from '@wcpos/query';
@@ -11,7 +12,7 @@ import {
 	readOrderPayments,
 	samePaymentId,
 } from '@wcpos/order-math';
-import { readAwaitingAnswer } from '@wcpos/query/store-local';
+import { observeTakenOffline, readAwaitingAnswer } from '@wcpos/query/store-local';
 import type { EngineRecord } from '@wcpos/query';
 
 import { useStoreSession } from '../../../../../contexts/app-state';
@@ -26,6 +27,7 @@ import { useSaleContext } from '../hooks/use-sale-context';
 import { recordFailure, sayMoneyReport } from '../money-outcome';
 import { raisePaymentRefusal } from './payment-refusal-attention';
 import { awaitAwake, recordManualPayment } from './record-manual-payment';
+import { withTakenOffline } from './taken-offline';
 
 import type { RecordManualPaymentInput, RecordManualPaymentOutcome } from './record-manual-payment';
 
@@ -65,13 +67,15 @@ export function useRecordManualPayment(): (
 		async (order, method, input) => {
 			const { registerId, sessionId } = input.session;
 			const payload = order.getLatest?.().payload ?? order.payload;
+			// Taken offline, not answered yet: counted, ledger or not (`withTakenOffline`).
+			const takenOffline = await firstValueFrom(observeTakenOffline(storeDB, order.uuid));
 			const paymentOrder = {
 				uuid: order.uuid,
 				id: payload.id ?? null,
 				number: payload.number,
 				total: payload.total,
 				// RxDB serves object fields as Proxies; the ledger helpers need plain data.
-				meta_data: cloneDeep(payload.meta_data ?? []),
+				meta_data: cloneDeep([...(withTakenOffline(payload.meta_data, takenOffline) ?? [])]),
 			};
 			let provenanceError: unknown;
 			// A record is never approval-checked (the server re-checks the money): no approval.
@@ -88,12 +92,13 @@ export function useRecordManualPayment(): (
 				post,
 				journal: post.defer,
 				awaitWake: () => awaitAwake(requestStateManager),
-				// A sent record whose row the ledger lacks: an online one never answered, or an offline
-				// one deferred and not yet mirrored (a crash between the two). A deferred record already
-				// in the ledger is the earlier leg's: the next offline leg mints its own row.
+				// A sent online record whose row the ledger lacks, never answered. A record taken offline is
+				// counted above, ledger or not: the press is the next leg and mints its own row.
 				unansweredRecord: async () => {
 					const awaiting = await readAwaitingAnswer(storeDB, order.uuid);
-					const ledger = readLedger(order.getLatest().payload.meta_data ?? []);
+					const ledger = readLedger(
+						withTakenOffline(order.getLatest().payload.meta_data, takenOffline)
+					);
 					const sent = awaiting.find(
 						({ kind, row }) =>
 							kind === 'record' && !ledger.some((r) => !!row && samePaymentId(r.id, row.id))

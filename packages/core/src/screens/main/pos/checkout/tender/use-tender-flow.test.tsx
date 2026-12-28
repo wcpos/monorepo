@@ -2429,6 +2429,19 @@ describe('useTenderFlow', () => {
 		expect(result.current.figures.thisPaymentMinor).toBe(9295);
 		await act(async () => {});
 	});
+	// Live, dev-pro 2026-12-28: a reconnect's push answer adopts the store's ledger, which lacks the
+	// offline leg until its own send is answered; the pane and the plan keep counting it.
+	it('counts an offline record the store has not answered, though the ledger lacks it', () => {
+		mockDeferred$.next([payment({ id: 'offline-leg', recorded_offline: true })]);
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			expect(result.current.rows.map(({ id }) => id)).toEqual(['offline-leg']);
+			expect(result.current.figures.thisPaymentMinor).toBe(4295);
+		} finally {
+			mockDeferred$.next([]);
+		}
+	});
+
 	it('advances the plan only for a recorded leg and shows its actual ledger amount', async () => {
 		const { result, rerender } = renderHook(() => useTenderFlow(order, hostAtWidth()));
 		act(() =>
@@ -5760,6 +5773,8 @@ jest.mock('../hooks/use-sale-context', () => ({
 	}),
 }));
 
+// Offline records the store has not answered yet (query `observeTakenOffline`): none by default.
+const mockDeferred$ = new BehaviorSubject<PaymentRow[]>([]);
 // Journal storage is exercised against RxDB in the owner/journal suites.
 jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
@@ -5767,6 +5782,7 @@ jest.mock('@wcpos/query/store-local', () => ({
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),
 	retainCompletionAttempt: jest.fn(async () => {}),
+	observeTakenOffline: () => mockDeferred$,
 	observeTenderGate: () => mockGate$,
 	observeStoredValueSales: () => mockSales$,
 	readStoredValueSales: async () => mockSales$.value,

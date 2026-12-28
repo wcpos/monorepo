@@ -378,6 +378,25 @@ export async function dropRefused(storeDB: StoreLocalDatabase, orderUuid: string
 /** The store has not answered this offline record yet: the till marks its sale until it does. */
 export const isDeferred = (entry: Pick<MoneyCommandEntry, 'deferredAt'>) => !!entry.deferredAt;
 
+/**
+ * The order's payments taken offline that the store has not answered yet. A push answer adopts
+ * the store's ledger, which lacks them until their own send is answered: the tender counts these.
+ */
+export function observeTakenOffline(
+	storeDB: StoreLocalDatabase,
+	orderUuid: string
+): Observable<PaymentRow[]> {
+	return observeOrderCommands(storeDB, orderUuid).pipe(
+		map((entries) =>
+			entries.flatMap((entry) =>
+				entry.kind === 'record' && isDeferred(entry) && entry.body.payment
+					? [entry.body.payment as PaymentRow]
+					: []
+			)
+		)
+	);
+}
+
 /** The same answer: neither a new answer nor a re-date has replaced it. */
 export const sameAnswer = (a?: RevisionChain | null, b?: RevisionChain | null) =>
 	a?.answeredAt === b?.answeredAt && a?.answerRevision === b?.answerRevision;

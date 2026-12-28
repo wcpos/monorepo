@@ -34,7 +34,10 @@ jest.mock('uuid', () => ({ v4: () => 'payment-id' }));
 // What the journal says the store owes an answer; the journal itself is pinned in the query suites.
 let mockAwaiting: { kind: string; row: Record<string, unknown> | null }[] = [];
 const mockRecordAttention = jest.fn(async (..._args: unknown[]) => undefined);
+// The offline records the store has not answered yet (`observeTakenOffline`).
+let mockDeferred: Record<string, unknown>[] = [];
 jest.mock('@wcpos/query/store-local', () => ({
+	observeTakenOffline: () => jest.requireActual('rxjs').of(mockDeferred),
 	readAwaitingAnswer: async () => mockAwaiting,
 	recordPaymentAttention: (...args: unknown[]) => mockRecordAttention(...args),
 }));
@@ -156,6 +159,7 @@ beforeEach(() => {
 	});
 	lane = 'settles-later';
 	mockAwaiting = [];
+	mockDeferred = [];
 });
 
 // ADR 0040 Decided 1 rules 2-3 (replaces "refuses an offline row with CHECKOUT101"): the row is
@@ -466,6 +470,22 @@ it('replays the journaled unanswered record instead of minting a new row', async
 
 	expect(mockPost).toHaveBeenCalledTimes(1);
 	expect(mockPost.mock.calls[0][1].payment).toEqual(journaled);
+});
+
+// Live, dev-pro 2026-12-28 (order 391159): after a reconnect the push answer adopts the store's
+// ledger, which lacks the offline leg until its own send is answered. A press then is the next
+// leg: it mints its own row, never a silent re-send of the offline record the recovery is sending.
+it('a press mints its own row while an offline record awaits its answer', async () => {
+	lane = 'online';
+	const offline = { id: 'offline-row', method_id: 'pos_cash', amount: '25.00', status: 'captured' };
+	mockAwaiting = [{ kind: 'record', row: { ...offline, recorded_offline: true } }];
+	mockDeferred = [{ ...offline, recorded_offline: true }];
+	mockPost.mockImplementationOnce(answer({ status: 'pos-partial', balance: '35.00' }));
+	const { result } = renderHook(() => useRecordManualPayment());
+	await act(() => result.current(order, method, { session: gateSession(), lane, amount: 40 }));
+
+	expect(mockPost).toHaveBeenCalledTimes(1);
+	expect(mockPost.mock.calls[0][1].payment).toMatchObject({ id: 'payment-id', amount: '40.00' });
 });
 
 // Sentry POS-31A: the recovery settled the record before the retry; its row is in the ledger.
