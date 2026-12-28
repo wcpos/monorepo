@@ -33,6 +33,8 @@ export interface MoneyAnswer {
 	sentRevision?: string | null;
 	/** An offline record's own summary, with no revision sent (ADR 0040 Decided 1 rule 2). */
 	local?: true;
+	/** Applied only while this holds, decided inside the write (the re-mirror's journal check). */
+	when?: () => boolean;
 }
 
 /** pending → authorized → captured → voided; any live state → failed/voided; never backwards. */
@@ -124,6 +126,7 @@ export async function mirrorMoneyAnswer(manager: QueryRuntime, uuid: string, ans
 		scoped.resident,
 		'orders',
 		(payload, current) => {
+			if (answer.when && !answer.when()) return {};
 			const meta = (payload.meta_data ?? []) as MetaDataEntry[];
 			const rows = readLedger(meta);
 			const { payment, order } = answer;

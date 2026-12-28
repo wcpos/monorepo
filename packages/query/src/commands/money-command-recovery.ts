@@ -1,9 +1,15 @@
 import { firstValueFrom } from 'rxjs';
 
-import { type Post, type RecoveredOrder, recoverMoneyCommands } from './money-command';
+import {
+	type Post,
+	type RecoveredOrder,
+	recoverMoneyCommands,
+	remirrorTakenOffline,
+} from './money-command';
 import {
 	type MoneyCommandEntry,
 	nextClaimExpiry,
+	noteUnansweredOffline,
 	observeMoneyJournal,
 	owedResend,
 } from '../store-local/money-commands';
@@ -95,9 +101,17 @@ export function moneyCommandRecovery(input: {
 	// A command whose answers are lost after this session's first recovery, while the till stays
 	// online: no reconnect will come for it, and a pull may close its tender. The watch schedules
 	// its recovery; it emits the current journal on subscribe.
+	let remirrored = false;
 	const watch = () => {
 		journalWatch ??= observeMoneyJournal(storeDB).subscribe({
-			next: schedule,
+			next: (entries) => {
+				noteUnansweredOffline(entries); // the engine's `unansweredOfflinePayments` reader
+				// Once the snapshot holds the journal: a crash between an offline record's journal and
+				// its mirror, so the ledger counts it again (each write re-checks the snapshot).
+				if (!remirrored) void remirrorTakenOffline(runtime, storeDB).catch(() => undefined);
+				remirrored = true;
+				schedule(entries);
+			},
 			error: () => undefined,
 		});
 	};
@@ -135,6 +149,7 @@ export function moneyCommandRecovery(input: {
 			retry = undefined;
 			journalWatch?.unsubscribe();
 			journalWatch = undefined;
+			noteUnansweredOffline(null);
 		},
 		/** First mount and every same-session re-run: the watch re-arms from the journal (#2798 R9). */
 		resume() {
