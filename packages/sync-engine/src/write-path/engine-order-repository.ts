@@ -491,7 +491,9 @@ export class EngineOrderRepository {
 								Array.isArray(localMeta) ? localMeta : [],
 								Array.isArray(document.payload.meta_data) ? document.payload.meta_data : [],
 								// Promoted columns come from the early merge; deciding again could split meta from columns.
-								identitySources.get(document.uuid) ?? identitySourceFor(current, document)
+								identitySources.get(document.uuid) ?? identitySourceFor(current, document),
+								// Inside the write: the till's unanswered offline rows are decided with it.
+								document.uuid
 							),
 						},
 					});

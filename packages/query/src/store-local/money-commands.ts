@@ -378,6 +378,23 @@ export async function dropRefused(storeDB: StoreLocalDatabase, orderUuid: string
 /** The store has not answered this offline record yet: the till marks its sale until it does. */
 export const isDeferred = (entry: Pick<MoneyCommandEntry, 'deferredAt'>) => !!entry.deferredAt;
 
+/** Offline payment ids the journal holds unanswered, by order: kept by the store session's watch. */
+const unansweredOffline = new Map<string, Set<string>>();
+export function noteUnansweredOffline(entries: readonly MoneyCommandEntry[] | null) {
+	unansweredOffline.clear();
+	for (const { kind, body, orderUuid, deferredAt } of entries ?? []) {
+		const id = (body.payment as { id?: unknown } | undefined)?.id;
+		if (kind !== 'record' || !deferredAt || typeof id !== 'string') continue;
+		unansweredOffline.set(
+			orderUuid,
+			(unansweredOffline.get(orderUuid) ?? new Set()).add(id.toLowerCase())
+		);
+	}
+}
+/** The engine reads it synchronously, inside the write that adopts the store's copy. */
+export const readUnansweredOfflinePayments = (orderUuid: string): ReadonlySet<string> | null =>
+	unansweredOffline.get(orderUuid) ?? null;
+
 /** The same answer: neither a new answer nor a re-date has replaced it. */
 export const sameAnswer = (a?: RevisionChain | null, b?: RevisionChain | null) =>
 	a?.answeredAt === b?.answeredAt && a?.answerRevision === b?.answerRevision;

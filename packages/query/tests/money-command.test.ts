@@ -17,6 +17,7 @@ import {
 	moneyCommandPoster,
 	recoverMoneyCommands,
 	refusedCommand,
+	remirrorTakenOffline,
 	resendOpenCommands,
 	residentHoldsAnswer,
 	sendMoneyCommand,
@@ -1334,6 +1335,16 @@ function poster(over: Partial<Parameters<typeof moneyCommandPoster>[0]> = {}) {
 const restart = () => resendOpenCommands(runtime, storeDB, 'order', { post: store.post });
 const recover = () => recoverMoneyCommands(runtime, storeDB, { post: store.post });
 const chain = async () => (await readOrderCommands(storeDB, 'order')).chain;
+
+// A crash between an offline record's journal and its local mirror: at store-session start the
+// till's ledger gets the row again, once.
+it('a record journaled offline but never mirrored is mirrored again, once', async () => {
+	await poster().defer('orders/5/payments', { payment: cash() });
+	expect(await ledgerIds()).toEqual([]);
+	await remirrorTakenOffline(runtime, storeDB);
+	await remirrorTakenOffline(runtime, storeDB);
+	expect(await ledgerIds()).toEqual(['row-1']);
+});
 
 describe('moneyCommandPoster', () => {
 	it('a capture retried through a fresh poster re-sends the journaled command, never a new one', async () => {

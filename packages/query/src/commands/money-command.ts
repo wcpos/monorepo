@@ -1,4 +1,9 @@
-import { type OrderPaymentSummary, type PaymentRow, samePaymentId } from '@wcpos/order-math';
+import {
+	type OrderPaymentSummary,
+	type PaymentRow,
+	readLedger,
+	samePaymentId,
+} from '@wcpos/order-math';
 import {
 	isDefinitiveMoneyRefusal,
 	isMoneyAnswer,
@@ -673,6 +678,24 @@ async function retireSettledChains(runtime: QueryRuntime, storeDB: StoreLocalDat
 			adopted.revision !== chain.adoptedRevision
 		)
 			await retireChain(storeDB, orderUuid, chain.answeredAt);
+	}
+}
+
+/**
+ * A record journaled offline whose row the till's ledger lacks (a crash between the journal and the
+ * local mirror) is mirrored again as `recordOffline` mirrors it, so the ledger counts it.
+ */
+export async function remirrorTakenOffline(runtime: QueryRuntime, storeDB: StoreLocalDatabase) {
+	for (const [orderUuid, { entries }] of Object.entries(await readMoneyJournal(storeDB))) {
+		const resident = await findEngineResident(runtime, 'orders', orderUuid);
+		const payload = resident?.getLatest().toJSON().payload as { meta_data?: never } | undefined;
+		const ledger = readLedger(payload?.meta_data);
+		for (const { kind, body, deferredAt } of entries) {
+			const payment = body.payment as PaymentRow | undefined;
+			if (!resident || kind !== 'record' || !deferredAt || !payment) continue;
+			if (!ledger.some((row) => samePaymentId(row.id, payment.id)))
+				await mirrorMoneyAnswer(runtime, orderUuid, { payment, local: true });
+		}
 	}
 }
 
