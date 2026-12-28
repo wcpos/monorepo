@@ -1059,6 +1059,8 @@ describe('useTenderFlow', () => {
 		});
 		expect(result.current.busy).toBe(true);
 		expect(result.current.unansweredCommand).toBe(true);
+		// Before its claim is observed, this till's own Try again already says it is sending.
+		expect(result.current.commandSending).toBe(true);
 		expect(result.current.tiles).toEqual([]);
 		await act(async () => {
 			answer([]);

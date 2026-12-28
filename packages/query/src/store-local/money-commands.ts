@@ -1,4 +1,5 @@
-import { distinctUntilChanged, map } from 'rxjs/operators';
+import { concat, of, timer } from 'rxjs';
+import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
 import type { PaymentRow } from '@wcpos/order-math';
 
@@ -502,9 +503,16 @@ export function observeTenderGateSending(
 	orderUuid: string
 ): Observable<boolean> {
 	return observeOrderCommands(storeDB, orderUuid).pipe(
-		map((entries) => {
-			const open = entries.filter((entry) => phaseOf(entry) === 'unanswered');
-			return open.length > 0 && open.every((entry) => commandState(entry).kind === 'in-flight');
+		switchMap((entries) => {
+			const states = entries
+				.filter((entry) => phaseOf(entry) === 'unanswered')
+				.map((entry) => commandState(entry));
+			if (states.length === 0 || !states.every((state) => state.kind === 'in-flight'))
+				return of(false);
+			// The earliest lease lapsing ends "every one in flight", written or not: one timer,
+			// replaced by the next journal emission and cleared on unsubscribe.
+			const lapse = Math.min(...states.map((state) => ('lapsesAt' in state ? state.lapsesAt : 0)));
+			return concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
 		}),
 		distinctUntilChanged()
 	);

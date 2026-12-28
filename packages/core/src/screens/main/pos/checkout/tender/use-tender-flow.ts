@@ -297,7 +297,8 @@ export function useTenderFlow(
 	// 4346454764).
 	const [pressing, setPressing] = React.useState(false);
 	const unansweredCommand = gated && !pressing;
-	const commandSending = unansweredCommand && sending;
+	// This till's own Try again is sending from the press, before its claim reaches the journal.
+	const commandSending = unansweredCommand && (sending || running === 'retryCommand');
 	const actor = React.useMemo(
 		() => ({
 			id: String(wpCredentials.id ?? ''),

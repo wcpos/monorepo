@@ -619,6 +619,30 @@ describe('the entry state and the reads over it', () => {
 		expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(gate);
 		expect(await firstValueFrom(observeTenderGateSending(db, 'order'))).toBe(sending);
 	});
+
+	// CodeRabbit on #4406: a mounted checkout gets Try again back when the claim's lease lapses,
+	// even if nothing writes the journal; one timer for the earliest lapse, no polling.
+	it('gate sending turns false when the claim lapses with no journal write', async () => {
+		const db = await open();
+		await resent(db);
+		jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'queueMicrotask', 'setImmediate'] });
+		const seen: boolean[] = [];
+		const subscription = observeTenderGateSending(db, 'order').subscribe((value) =>
+			seen.push(value)
+		);
+		try {
+			await jest.advanceTimersByTimeAsync(0);
+			expect(seen).toEqual([true]);
+			await jest.advanceTimersByTimeAsync(CLAIM_LEASE_MS - 1);
+			expect(seen).toEqual([true]);
+			await jest.advanceTimersByTimeAsync(1);
+			expect(seen).toEqual([true, false]);
+			expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(true);
+		} finally {
+			subscription.unsubscribe();
+			jest.useRealTimers();
+		}
+	});
 });
 
 it('classifies a tender correction route by its leg (#3647)', () => {
