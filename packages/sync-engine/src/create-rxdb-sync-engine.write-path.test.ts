@@ -6636,3 +6636,179 @@ describe('telemetry redaction corpus', () => {
 		expect(offenders, offenders.join('\n')).toEqual([]);
 	});
 });
+
+describe('#4399: a removed tax ID never comes back in meta_data', () => {
+	const UUID_ROW = { key: '_woocommerce_pos_uuid', value: UUID_A };
+	const NOTE = { key: 'note', value: 'x' };
+	const TAX_ROWS = [
+		{ id: 9, key: '_billing_vat_number', value: 'DE222222222' },
+		{ id: 10, key: '_wcpos_tax_ids', value: '[{"type":"eu_vat","value":"DE222222222"}]' },
+		{ id: 11, key: '_wcpos_tax_ids_owned_keys', value: '["_billing_vat_number"]' },
+	];
+	const LISTED = ['_billing_vat_number'];
+	const SAVE = { tax_ids: [], meta_data: [UUID_ROW, NOTE, ...TAX_ROWS] };
+
+	/** A server-born order on an engine whose site lists `keys`; `site.keys` may change mid-test. */
+	async function withOrder(
+		input: { keys?: string[]; port?: boolean; offline?: boolean; loseFirstAnswer?: boolean },
+		run: (order: {
+			site: { keys: string[] };
+			clock: { nowMs: number };
+			connectivity: ReturnType<typeof scriptedConnectivity>;
+			update: (payload: Record<string, unknown>) => Promise<unknown>;
+			drain: () => ReturnType<RxdbSyncEngine['sync']>;
+			pushed: () => Record<string, unknown>[];
+			queued: () => Promise<Record<string, unknown>[]>;
+		}) => Promise<void>
+	): Promise<void> {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:tax-r1' });
+		const site = { keys: input.keys ?? LISTED };
+		const clock = { nowMs: 1_752_105_600_000 };
+		const connectivity = scriptedConnectivity(input.offline ? 'offline' : 'online');
+		let answersToLose = input.loseFirstAnswer ? 1 : 0;
+		const engine = engineWith({
+			fetch: async (url, init) => {
+				const response = await server.fetch(url, init as never);
+				if (url.includes('/push/') && answersToLose-- > 0) {
+					throw new TypeError('network dropped after server applied');
+				}
+				return response;
+			},
+			connectivity: connectivity.signal,
+			now: () => clock.nowMs,
+			ports: input.port === false ? {} : { taxIdMetaKeys: () => site.keys },
+		});
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:tax-r1' });
+			await run({
+				site,
+				clock,
+				connectivity,
+				update: (payload) =>
+					engine.write({ collection: 'orders', operation: 'update', recordId: UUID_A, payload }),
+				drain: () => engine.sync('write-drain'),
+				pushed: () => server.received.map((env) => env.payload as Record<string, unknown>),
+				queued: () => queueRows(engine),
+			});
+		} finally {
+			await engine.dispose();
+		}
+	}
+
+	it('E1: Save then Pay sends the empty tax_ids and no old row, both times', async () => {
+		await withOrder({}, async ({ update, drain, pushed }) => {
+			await update(SAVE);
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			await update({ status: 'completed', ...SAVE });
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(2);
+			for (const payload of pushed()) {
+				expect(payload.tax_ids).toEqual([]);
+				expect(payload.meta_data).toEqual([UUID_ROW, NOTE]);
+			}
+		});
+	});
+
+	it('E2: Reopen, which names no tax_ids, sends no old row', async () => {
+		await withOrder({}, async ({ update, drain, pushed }) => {
+			await update({ status: 'pos-open', meta_data: SAVE.meta_data });
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(1);
+			expect(pushed()[0].status).toBe('pos-open');
+			expect(pushed()[0].meta_data).toEqual([UUID_ROW, NOTE]);
+			expect(pushed()[0]).not.toHaveProperty('tax_ids');
+		});
+	});
+
+	it('E3: a write queued before the site had a list is filtered when it is first sent', async () => {
+		await withOrder(
+			{ keys: [], offline: true },
+			async ({ site, connectivity, update, drain, pushed }) => {
+				await update(SAVE);
+				site.keys = LISTED;
+				connectivity.set('online');
+				expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(pushed()).toHaveLength(1);
+				expect(pushed()[0].meta_data).toEqual([UUID_ROW, NOTE]);
+			}
+		);
+	});
+
+	it.each([
+		['E4: sent before the site had a list', [], SAVE.meta_data],
+		['E5: sent with the list present', LISTED, [UUID_ROW, NOTE]],
+	])('%s, a write whose answer was lost is re-sent unchanged', async (_name, keys, sent) => {
+		await withOrder(
+			{ keys, loseFirstAnswer: true },
+			async ({ site, clock, update, drain, pushed, queued }) => {
+				await update(SAVE);
+				expect(await drain()).toMatchObject({ failed: 1 });
+				site.keys = LISTED;
+				clock.nowMs += 120_000;
+				expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(pushed()).toHaveLength(2);
+				expect(pushed()[0].meta_data).toEqual(sent);
+				expect(pushed()[1]).toEqual(pushed()[0]);
+				expect(await queued()).toEqual([]);
+			}
+		);
+	});
+
+	it('E6: a removal folded with a later metadata edit sends no old row', async () => {
+		await withOrder({ offline: true }, async ({ connectivity, update, drain, pushed }) => {
+			await update({ tax_ids: [] });
+			await update({ meta_data: SAVE.meta_data });
+			connectivity.set('online');
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(1);
+			expect(pushed()[0].tax_ids).toEqual([]);
+			expect(pushed()[0].meta_data).toEqual([UUID_ROW, NOTE]);
+		});
+	});
+
+	it.each([
+		['E7: a changed number', 'DE111111111'],
+		['E8: an untouched number', 'DE222222222'],
+	])('%s travels in tax_ids alone', async (_name, value) => {
+		await withOrder({}, async ({ update, drain, pushed }) => {
+			const tax_ids = [{ type: 'eu_vat', value }];
+			await update({ tax_ids, meta_data: [UUID_ROW, ...TAX_ROWS] });
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(1);
+			expect(pushed()[0].tax_ids).toEqual(tax_ids);
+			expect(pushed()[0].meta_data).toEqual([UUID_ROW]);
+		});
+	});
+
+	it('E9: a host without the port sends every row as written', async () => {
+		await withOrder({ port: false }, async ({ update, drain, pushed }) => {
+			await update(SAVE);
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(1);
+			expect(pushed()[0].meta_data).toEqual(SAVE.meta_data);
+		});
+	});
+
+	it.each([
+		['Cashier', [{ id: 5, key: '_pos_user', value: '9' }]],
+		['Store', [{ id: 6, key: '_pos_store', value: '12' }]],
+		['Paid on', [{ key: '_wcpos_sale_day_request', value: '{"date":"2026-07-09"}' }]],
+		[
+			'Send',
+			[
+				{ id: 5, key: '_pos_user', value: '9' },
+				{ id: 6, key: '_pos_store', value: '12' },
+				{ id: 7, key: '_pos_register', value: 'till-2' },
+			],
+		],
+	])('E10: %s sends its own rows and no old tax row', async (_name, rows) => {
+		await withOrder({}, async ({ update, drain, pushed }) => {
+			await update({ meta_data: [UUID_ROW, ...rows, ...TAX_ROWS] });
+			expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(pushed()).toHaveLength(1);
+			expect(pushed()[0].meta_data).toEqual([UUID_ROW, ...rows]);
+		});
+	});
+});

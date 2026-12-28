@@ -161,8 +161,7 @@ function EditOrderFormFields({ order }: Props) {
 	const pushDocument = usePushDocument();
 	const { saveOrderFields } = useOrderRecord();
 	const t = useT();
-	const { isTaxIdKey, withoutTaxIds } = useTaxIdMeta('order');
-	const lock = { is: isTaxIdKey, where: t('common.change_under_tax_id') };
+	const lock = { is: useTaxIdMeta('orders'), where: t('common.change_under_tax_id') };
 	const [loading, setLoading] = React.useState(false);
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	const { format } = useCustomerNameFormat();
@@ -225,9 +224,7 @@ function EditOrderFormFields({ order }: Props) {
 		// #163 ruling R5: localPatch swallows storage failures, so the guard runs first.
 		before: () => !blockIfDegraded('save-order', { orderId: order.uuid }),
 		metaDraft: (rows) =>
-			withoutTaxIds(
-				rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? '')))
-			),
+			rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? ''))),
 	});
 
 	// Status is read, never written, until Update status: reactive values are right here.
@@ -281,15 +278,13 @@ function EditOrderFormFields({ order }: Props) {
 				// an order that already holds the pick writes (and pushes, and reports) nothing.
 				write: (payload) => {
 					replaced = valueOf(payload.meta_data);
-					return replaced === next
-						? {}
-						: { meta_data: withoutTaxIds(withMetaRow(payload.meta_data, key, next)) };
+					return replaced === next ? {} : { meta_data: withMetaRow(payload.meta_data, key, next) };
 				},
 				// Only while the order still holds the refused value: a newer assignment is left alone,
 				// and the empty change writes and pushes nothing.
 				revert: (payload) =>
 					valueOf(payload.meta_data) === next
-						? { meta_data: withoutTaxIds(withMetaRow(payload.meta_data, key, replaced)) }
+						? { meta_data: withMetaRow(payload.meta_data, key, replaced) }
 						: {},
 				success: field === 'cashier' ? t('orders.cashier_updated') : t('orders.store_updated'),
 				failure:
@@ -309,11 +304,11 @@ function EditOrderFormFields({ order }: Props) {
 				write: (payload) => {
 					from = wooMetaCarrier.readSaleDay(payload.meta_data)?.atGmt ?? '';
 					request = wooMetaCarrier.saleDayRequestRow(atGmt, reason, from);
-					return { meta_data: withoutTaxIds(withMetaRow(payload.meta_data, key, request)) };
+					return { meta_data: withMetaRow(payload.meta_data, key, request) };
 				},
 				revert: (payload) =>
 					payload.meta_data?.find((row) => row.key === key)?.value === request
-						? { meta_data: withoutTaxIds(withMetaRow(payload.meta_data, key, '')) }
+						? { meta_data: withMetaRow(payload.meta_data, key, '') }
 						: {},
 				applied: (payload) => {
 					const ack = wooMetaCarrier.readSaleDay(payload.meta_data);

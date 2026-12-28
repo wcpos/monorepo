@@ -359,17 +359,10 @@ beforeEach(() => {
 	mockPush.mockResolvedValue(order);
 	mockGuard.mockReturnValue(false);
 });
-it.each([true, false])('locks and omits the cart tax key only when listed: %s', async (listed) => {
+it.each([true, false])('locks the cart tax key only when listed: %s', (listed) => {
 	const vat = { id: 9, key: '_billing_vat_number', value: 'draft' };
-	const stored = { ...vat, value: 'stored' };
-	const note = { key: 'note', value: 'edited' };
 	mockTaxKeys = listed ? [vat.key] : [];
-	order.payload = { ...payload, meta_data: [stored] };
-	const formData = {
-		...payload,
-		cashier_id: '7',
-		meta_data: [vat, { ...note, value: 'before' }],
-	};
+	const formData = { ...payload, cashier_id: '7', meta_data: [vat] };
 	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
 	fireEvent.click(screen.getByTestId('order-meta-hidden-fields-toggle'));
 	const row = screen.getByTestId('order-meta-row-meta-0');
@@ -381,13 +374,6 @@ it.each([true, false])('locks and omits the cart tax key only when listed: %s', 
 		expect(screen.getByDisplayValue(vat.value)).toBeTruthy();
 		expect(screen.getByTestId('order-meta-remove-meta-0')).toBeTruthy();
 	}
-	fireEvent.change(screen.getByDisplayValue('before'), { target: { value: note.value } });
-	await waitFor(() =>
-		expect(mockPatch).toHaveBeenCalledWith({
-			document: order,
-			data: { meta_data: listed ? [note] : [vat, note] },
-		})
-	);
 });
 
 it('autosaves a note locally without confirmation, push, or a status write', async () => {
@@ -620,21 +606,18 @@ it('the status picker offers pushable statuses and shows a paid status read-only
 	expect(statusProps().disabled).toBe(true);
 });
 
-it.each([true, false])('Send and undo omit only listed tax IDs (listed %s)', async (listed) => {
+it('Send and undo write the listed tax ID row as held and leave it to the drain', async () => {
 	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
-	const custom = { key: 'custom', value: 'kept' };
-	mockTaxKeys = listed ? [vat.key] : [];
-	order.payload = { ...payload, meta_data: [...meta, custom, vat] };
+	mockTaxKeys = [vat.key];
+	order.payload = { ...payload, meta_data: [...meta, vat] };
 	mockPush.mockRejectedValueOnce(new Error('HTTP 403'));
 	const formData = { ...order.payload, cashier_id: '7' };
 	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
 	await stage({ cashier_id: '9' });
 	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
 	await confirm();
-	const [user, ...rest] = [...meta, custom, ...(listed ? [] : [vat])];
-	const writes = mockPatch.mock.calls.map(([input]) => input.data);
-	expect(writes.map((write) => Object.keys(write))).toEqual([['meta_data'], ['meta_data']]);
-	expect(writes).toEqual([
+	const [user, ...rest] = [...meta, vat];
+	expect(mockPatch.mock.calls.map(([input]) => input.data)).toEqual([
 		{ meta_data: [{ ...user, value: '9' }, ...rest] },
 		{ meta_data: [user, ...rest] },
 	]);

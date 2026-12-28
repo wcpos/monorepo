@@ -7,8 +7,7 @@ import type { ReadonlyEngineRecord } from '@wcpos/query';
 
 import { EditCustomerForm } from './form';
 
-let mockTaxKeys: string[] = [];
-jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => mockTaxKeys }));
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({ site: { uuid: 'site-1' } }),
 }));
@@ -137,7 +136,6 @@ const record = {
 } as unknown as ReadonlyEngineRecord<'customers'>;
 const renderForm = () => render(<EditCustomerForm customer={record} />);
 beforeEach(() => {
-	mockTaxKeys = [];
 	jest.clearAllMocks();
 	for (const key of Object.keys(formValues)) delete formValues[key];
 	Object.assign(formValues, {
@@ -378,51 +376,6 @@ it('queues the local edit without pushing the document again', async () => {
 	expect(mockLocalPatch).toHaveBeenCalledTimes(1);
 	expect(mockPushDocument).not.toHaveBeenCalled();
 });
-const vat = { id: 9, key: 'billing_vat_number', value: 'draft' };
-const privateVat = { ...vat, id: 10, key: '_billing_vat_number' };
-const note = { key: 'note', value: 'edited' };
-
-it.each([
-	{ keys: [privateVat.key], rows: [vat], sent: [] },
-	{ keys: [vat.key], rows: [vat, privateVat], sent: [] },
-	{ keys: [], rows: [vat], sent: [vat] },
-])('writes other customer fields with keys $keys and rows $rows', async ({ keys, rows, sent }) => {
-	mockTaxKeys = keys;
-	formValues.meta_data = [note, ...rows];
-	payload.meta_data = rows.map((row) => ({ ...row, value: 'stored' }));
-	renderForm();
-	await capturedChange({ 'meta_data.0.value': note.value });
-	expect(mockLocalPatch).toHaveBeenLastCalledWith({
-		document: record,
-		data: { meta_data: [note, ...sent] },
-	});
-});
-
-it('never tombstones a number that arrived from the store after opening', async () => {
-	mockTaxKeys = [privateVat.key];
-	formValues.meta_data = [note];
-	renderForm();
-	payload.meta_data = [{ id: 9, key: 'billing_vat_number', value: 'X' }];
-	await capturedChange({ 'meta_data.0.value': note.value });
-	expect(mockLocalPatch).toHaveBeenLastCalledWith({
-		document: record,
-		data: { meta_data: [note] },
-	});
-});
-
-it('sends the original row without a tombstone if the list arrives after opening', async () => {
-	formValues.meta_data = [note, vat];
-	payload.meta_data = [vat];
-	const view = renderForm();
-	mockTaxKeys = [privateVat.key];
-	view.rerender(<EditCustomerForm customer={record} />);
-	await capturedChange({ 'meta_data.0.value': note.value });
-	expect(mockLocalPatch).toHaveBeenLastCalledWith({
-		document: record,
-		data: { meta_data: [note, vat] },
-	});
-});
-
 it('writes the meta root without blank rows and tombstones a removed earlier write', async () => {
 	formValues.meta_data = [
 		{ key: 'colour', value: 'red' },

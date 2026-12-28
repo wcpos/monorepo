@@ -64,7 +64,7 @@ function Harness({
 	kind?: 'customer' | 'order' | 'cart';
 }) {
 	const t = useT();
-	const { isTaxIdKey } = useTaxIdMeta(kind === 'customer' ? 'customer' : 'order');
+	const isTaxIdKey = useTaxIdMeta(kind === 'customer' ? 'customers' : 'orders');
 	const where =
 		kind === 'cart' ? t('pos_cart.change_under_customer_tax_id') : t('common.change_under_tax_id');
 	const form = useForm({ defaultValues: { meta_data: meta } });

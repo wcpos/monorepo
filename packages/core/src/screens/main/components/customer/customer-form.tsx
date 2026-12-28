@@ -94,8 +94,7 @@ export function CustomerForm(props: CustomerFormProps) {
 	const { form, footer, renderLayout, onShippingLink } = props;
 	const newTaxIdRow = useNewTaxIdRow(form.control);
 	const t = useT();
-	const { isTaxIdKey } = useTaxIdMeta('customer');
-	const lockedMeta = { is: isTaxIdKey, where: t('common.change_under_tax_id') };
+	const lockedMeta = { is: useTaxIdMeta('customers'), where: t('common.change_under_tax_id') };
 	const editing = !!(form.getValues() as Record<string, unknown>).id;
 	const { focus, ...address } = useAddressFacts(form, 'customer');
 	// eslint-disable-next-line react-you-might-not-need-an-effect/no-pass-data-to-parent -- The writer's ref, not parent state.

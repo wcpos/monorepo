@@ -131,8 +131,7 @@ export function EditOrderMetaForm({
 	onUnsentChange?: (unsent: boolean) => void;
 }) {
 	const t = useT();
-	const { isTaxIdKey, withoutTaxIds } = useTaxIdMeta('order');
-	const lock = { is: isTaxIdKey, where: t('pos_cart.change_under_customer_tax_id') };
+	const lock = { is: useTaxIdMeta('orders'), where: t('pos_cart.change_under_customer_tax_id') };
 	const { writeOrderFields } = useOrderFieldsWrite();
 	const { close: closeDialog } = useDialog();
 	const pushDocument = usePushDocument();
@@ -188,9 +187,7 @@ export function EditOrderMetaForm({
 		// Autosave never writes the identity rows: the hand-over does, on Send, and the local
 		// patch keeps the stored ones.
 		metaDraft: (rows) =>
-			withoutTaxIds(
-				rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? '')))
-			),
+			rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? ''))),
 	});
 	React.useEffect(() => {
 		if (!flushRef) return;
@@ -371,7 +368,7 @@ export function EditOrderMetaForm({
 		// order's meta as it stands (the autosaved rows included), never onto a form snapshot.
 		const patch = () => ({
 			...(statusChanged ? { status } : {}),
-			meta_data: wooMetaCarrier.stampIdentity(withoutTaxIds(previous.meta_data ?? []), {
+			meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
 				// Without the capability, the cashier the record holds now, never the staged snapshot's.
 				userId: canReassignSales ? cashier_id : (identity.cashierId ?? ''),
 				storeId: Number(store_id) || NO_STORE,
@@ -394,7 +391,7 @@ export function EditOrderMetaForm({
 				// order never had) survives a plain restore, so it is cleared explicitly.
 				const reverted = await writeOrderFields(order, () => ({
 					...(statusChanged ? { status: previous.status } : {}),
-					meta_data: wooMetaCarrier.stampIdentity(withoutTaxIds(previous.meta_data ?? []), {
+					meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
 						userId: identity.cashierId ?? '',
 						storeId: identity.storeId ?? NO_STORE,
 						registerId: identity.registerId ?? null,

@@ -10,39 +10,36 @@ jest.mock('@wcpos/query/user-db', () => ({
 	taxIdMetaKeys: (uuid?: string) => (uuid === 'site-1' ? mockKeys : []),
 }));
 
-const number = { id: 9, key: '_billing_vat_number', value: 'old' };
-const note = { key: 'note', value: 'edited' };
+const number = '_billing_vat_number';
 beforeEach(() => {
 	mockSite = { uuid: 'site-1' };
-	mockKeys = [number.key];
+	mockKeys = [number];
 });
 
 it('keeps sending a key learned after opening until the next mount', () => {
 	mockKeys = [];
-	const { result, rerender, unmount } = renderHook(() => useTaxIdMeta('order'));
-	expect(result.current.isTaxIdKey(number.key)).toBe(false);
-	mockKeys = [number.key];
+	const { result, rerender, unmount } = renderHook(() => useTaxIdMeta('orders'));
+	expect(result.current(number)).toBe(false);
+	mockKeys = [number];
 	rerender();
-	expect(result.current.isTaxIdKey(number.key)).toBe(false);
-	expect(result.current.withoutTaxIds([number, note])).toEqual([number, note]);
+	expect(result.current(number)).toBe(false);
 	unmount();
-	const next = renderHook(() => useTaxIdMeta('order')).result.current;
-	expect(next.isTaxIdKey(number.key)).toBe(true);
-	expect(next.withoutTaxIds([number, note])).toEqual([note]);
+	const next = renderHook(() => useTaxIdMeta('orders')).result.current;
+	expect(next(number)).toBe(true);
 });
 
 it('matches orders exactly and ignores leading underscores on both sides for customers', () => {
-	mockKeys = [number.key, 'billing_cpf'];
-	const order = renderHook(() => useTaxIdMeta('order')).result.current;
-	const customer = renderHook(() => useTaxIdMeta('customer')).result.current;
-	expect(order.isTaxIdKey('billing_vat_number')).toBe(false);
-	expect(customer.isTaxIdKey('billing_vat_number')).toBe(true);
-	expect(customer.isTaxIdKey('__billing_cpf')).toBe(true);
-	expect(customer.isTaxIdKey('billingcpf')).toBe(false);
+	mockKeys = [number, 'billing_cpf'];
+	const order = renderHook(() => useTaxIdMeta('orders')).result.current;
+	const customer = renderHook(() => useTaxIdMeta('customers')).result.current;
+	expect(order('billing_vat_number')).toBe(false);
+	expect(customer('billing_vat_number')).toBe(true);
+	expect(customer('__billing_cpf')).toBe(true);
+	expect(customer('billingcpf')).toBe(false);
 });
 
 it('locks nothing without a site', () => {
 	mockSite = undefined;
-	const { result } = renderHook(() => useTaxIdMeta('customer'));
-	expect(result.current.withoutTaxIds([number])).toEqual([number]);
+	const { result } = renderHook(() => useTaxIdMeta('customers'));
+	expect(result.current(number)).toBe(false);
 });

@@ -1,7 +1,6 @@
 import type { UserDatabase } from '@wcpos/database';
 
 // A patch release cannot change the sites schema, so each list lives in a local document.
-// We also keep it in memory because a form fixes the keys it may delete when it opens.
 const lists = new Map<string, string[]>();
 const documentId = (siteUuid: string) => `tax-id-meta-keys:${siteUuid}`;
 

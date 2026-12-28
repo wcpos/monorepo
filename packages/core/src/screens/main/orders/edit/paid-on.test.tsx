@@ -20,7 +20,6 @@ import { EditOrderForm } from './form';
 const mockPush = jest.fn();
 const mockFlush = jest.fn();
 const mockLocalPatch = jest.fn();
-let mockTaxKeys: string[] = [];
 let mockCanReassign = true;
 let mockFeature = true;
 let mockPhone = false;
@@ -211,7 +210,7 @@ jest.mock('../../../../contexts/countries', () => ({
 	CountriesProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useAppState: () => ({ store: mockStore, site: { uuid: 'site-1' }, wpCredentials: {} }),
+	useAppState: () => ({ store: mockStore, site: {}, wpCredentials: {} }),
 	useStoreSession: () => ({ store: mockStore, site: {}, wpCredentials: {} }),
 }));
 jest.mock('../../../../hooks/use-local-date', () => ({
@@ -228,7 +227,6 @@ jest.mock('@wcpos/query', () => ({
 }));
 jest.mock('@wcpos/query/user-db', () => ({
 	...jest.requireActual('@wcpos/query/user-db'),
-	taxIdMetaKeys: () => mockTaxKeys,
 	observeCredentialStores: () => mockStores,
 }));
 jest.mock('@wcpos/query/record-readers', () => ({
@@ -369,7 +367,6 @@ beforeEach(() => {
 	});
 	jest.setSystemTime(new Date('2026-11-26T12:00:00Z'));
 	jest.clearAllMocks();
-	mockTaxKeys = [];
 	mockCanReassign = true;
 	mockFeature = true;
 	mockPhone = false;
@@ -779,30 +776,6 @@ it.each([false, true])(
 		expect(screen.getByText('Reports count the sale on this day.')).toBeTruthy();
 	}
 );
-it('omits the listed tax ID from the sale day request and its revert', async () => {
-	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
-	mockTaxKeys = [vat.key];
-	payload.meta_data = [...saleMeta(), vat];
-	mockPush
-		.mockImplementationOnce(async () => {
-			payload.meta_data = [...(payload.meta_data ?? []), vat];
-			throw new Error('HTTP 403');
-		})
-		.mockResolvedValueOnce(undefined);
-	mount();
-	open();
-	pick();
-	reason();
-	await move();
-	const key = '_wcpos_sale_day_request';
-	const value = '{"at_gmt":"2026-11-23T15:12:17Z","reason":"Card taken yesterday","from":""}';
-	expect(writes.map((write) => Object.keys(write))).toEqual([['meta_data'], ['meta_data']]);
-	expect(writes).toEqual([
-		{ meta_data: [...saleMeta(), { key, value }] },
-		{ meta_data: [...saleMeta(), { key, value: '' }] },
-	]);
-});
-
 it('clears this request through the ordinary write and pushes the revert on a thrown refusal', async () => {
 	const before = correction();
 	setCorrection(before);
