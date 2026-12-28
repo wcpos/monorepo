@@ -32,6 +32,7 @@ import {
 	closeSession,
 	findHeldCloses,
 	openSession,
+	pending,
 	readCurrentSession,
 	recordMovement,
 	requeueClose,
@@ -2921,6 +2922,173 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		await drain();
 		expect(sent()).toEqual([at130, at130]);
 		expect(await till()).toEqual(at130);
+	});
+
+	describe('reading the store before a first send', () => {
+		const at110 = ['110.0000', '10.0000'];
+		beforeEach(() => {
+			http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		});
+
+		it('T15: the first is put back after the second lost its answer', async () => {
+			const rows = await offline(first, second);
+			http.post.mockRejectedValueOnce(refuse(422, 'refused'));
+			loseAnswer();
+			await drain();
+			expect(statuses(rows)).toEqual(['failed', 'pending']);
+			await rows[0].getLatest().incrementalPatch(pending);
+			await drainAgain(rows[1]);
+			expect(sent()).toEqual([at130, at110, at140, at110]);
+			expect(statuses(rows)).toEqual(['synced', 'synced']);
+			expect(await till()).toEqual(at140);
+		});
+
+		it('T16: the second counts the renumbered first whose answer was lost', async () => {
+			const rows = await offline(first, second);
+			http.get.mockResolvedValueOnce({ data: { counters: store() } });
+			http.get.mockResolvedValueOnce({
+				data: { counters: { ...store(), last_closure_number: 5 } },
+			});
+			http.post.mockRejectedValueOnce(refuse(409, 'wcpos_closure_number_invalid'));
+			loseAnswer();
+			await drain();
+			expect(rows[0].getLatest()).toMatchObject({ number: 6, number_retried: true });
+			expect(statuses(rows)).toEqual(['pending', 'synced']);
+			await drainAgain(rows[0]);
+			expect(sent()).toEqual([at130, at130, at140, at130]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it('T17: correcting the first keeps the figure already sent for the second', async () => {
+			const [a, b] = await offline(first, second);
+			http.post.mockRejectedValueOnce(refuse(422, 'refused'));
+			loseAnswer();
+			await drain();
+			expect(statuses([a, b])).toEqual(['failed', 'pending']);
+			const session = (await db.register_sessions.findOne(a.session_id).exec())!;
+			const payment = {
+				id: 'cash',
+				session_id: session.id,
+				kind: 'cash',
+				method_id: 'cash',
+				status: 'captured',
+				amount: '35',
+				refunded_amount: '4',
+			};
+			const meta_data = [{ key: '_wcpos_payments', value: { schema: 1, payments: [payment] } }];
+			await writeClosure({
+				storeDB: db,
+				userDB,
+				siteUuid: 'site',
+				session: session.toJSON(true),
+				counted: '131',
+				otherTenders: {},
+				movements: [],
+				orders: [{ uuid: 'order', payload: { meta_data } }],
+				revise: true,
+			});
+			expect(printed(b)).toEqual(at110);
+			const engineDB = await createEngineDatabase(['orders', 'refunds']);
+			try {
+				await addWriteQueue(engineDB);
+				await engineDB.collections.orders.insert(
+					engineOrder({ uuid: 'order', id: 101, meta_data })
+				);
+				await b.getLatest().incrementalPatch({ sync_next_at: null });
+				await drainRegisterSessionQueue({
+					storeDB: db,
+					userDB,
+					siteUuid: 'site',
+					engine: createFakeEngine(engineDB),
+					scopeId: 'test-scope',
+					http,
+				});
+			} finally {
+				await engineDB.close();
+			}
+			const corrected = ['145.0000', '14.0000'];
+			expect(sent()).toEqual([at130, at110, corrected, at110]);
+			expect(statuses([a, b])).toEqual(['synced', 'synced']);
+			expect(await till()).toEqual(corrected);
+		});
+
+		it('T18: the till has never read the store', async () => {
+			await offline(first);
+			await drain();
+			expect(sent()).toEqual([at130]);
+			expect(await till()).toEqual(at130);
+		});
+
+		it('T19: a till updated from 2.0 recovers the first period', async () => {
+			await offline(first, second);
+			await adoptCounters(userDB, 'site', 'register', store());
+			expect(await till()).toEqual(at110);
+			await drain();
+			expect(sent()).toEqual([at130, at140]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it('T20: a network error and a 503 defer the read without counting a send', async () => {
+			const [row] = await offline(first);
+			http.get.mockRejectedValueOnce(new Error('Network Error'));
+			http.get.mockRejectedValueOnce(refuse(503, 'unavailable'));
+			const waiting = {
+				sync_status: 'pending',
+				sync_attempts: 0,
+				sync_next_at: expect.any(Number),
+			};
+			await drain();
+			expect(sent()).toEqual([]);
+			expect(row.getLatest()).toMatchObject(waiting);
+			await offline(second);
+			await drainAgain(row);
+			expect(sent()).toEqual([]);
+			expect(row.getLatest()).toMatchObject(waiting);
+			await drainAgain(row);
+			expect(sent()).toEqual([at130, at140]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it.each([403, 404, 200])(
+			'T21, known limit: without totals (%s) the till sends 30 / 4 where 130 / 14 is right',
+			async (status) => {
+				const rows = await offline(first);
+				if (status === 200) {
+					http.get.mockResolvedValue({ data: { counters: { last_closure_number: 0 } } });
+				} else http.get.mockRejectedValue(refuse(status, 'unavailable'));
+				await drain();
+				const local = ['30.0000', '4.0000'];
+				expect(sent()).toEqual([local]);
+				expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
+				expect(statuses(rows)).toEqual(['synced']);
+				expect(await till()).toEqual(at130);
+			}
+		);
+
+		it('T22: only the two first sends read the register', async () => {
+			const [row] = await offline(first, second);
+			loseAnswer();
+			await drain();
+			expect(http.get.mock.calls).toEqual([['registers/register']]);
+			await drainAgain(row);
+			expect(http.get.mock.calls).toEqual([['registers/register'], ['registers/register']]);
+			const read = http.get.mock.invocationCallOrder[1];
+			expect(read).toBeGreaterThan(http.post.mock.invocationCallOrder[1]);
+			expect(read).toBeLessThan(http.post.mock.invocationCallOrder[2]);
+			expect(sent()).toEqual([at130, at130, at140]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it('T23: a closure set aside during the read stays unsent', async () => {
+			const [row] = await offline(first);
+			http.get.mockImplementationOnce(async () => {
+				await row.getLatest().incrementalPatch({ sync_status: 'failed' });
+				return { data: { counters: store() } };
+			});
+			await drain();
+			expect(sent()).toEqual([]);
+			expect(row.getLatest()).toMatchObject({ sync_status: 'failed', sync_attempts: 0 });
+		});
 	});
 
 	it.each([

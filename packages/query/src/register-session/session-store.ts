@@ -790,7 +790,8 @@ export async function writeClosure({
 				existing,
 				...later,
 			]);
-			for (const pendingRow of later) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			for (const pendingRow of later)
+				if (!pendingRow.sync_attempts) await pendingRow.incrementalPatch(totals[pendingRow.id]);
 			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 				...previous,
 				...revision,

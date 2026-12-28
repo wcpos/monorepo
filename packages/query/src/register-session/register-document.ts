@@ -415,16 +415,26 @@ const runningTotals = (rule: (total: keyof PerpetualTotals, period: Period) => n
 	perpetual_sales_total: fromMinor(rule('perpetual_sales_total', 'period_sales_total'), 4),
 	perpetual_refunds_total: fromMinor(rule('perpetual_refunds_total', 'period_refunds_total'), 4),
 });
+/** Sent, no answer. A refused movement raises the attempts too, with nothing sent. */
+async function unansweredIds(rows: Closure[], db?: ReturnType<typeof registerCollections> | null) {
+	const failed = { selector: { sync_status: 'failed' as const } };
+	const refused = (await db?.cash_movements.find(failed).exec()) ?? [];
+	const pending = rows.filter((row) => row.sync_status === 'pending' && row.sync_attempts > 0);
+	return pending
+		.filter(({ movement_ids }) => !refused.some(({ id }) => movement_ids.includes(id)))
+		.map(({ id }) => id);
+}
 /**
  * The periods of the closures the store has not got, as the register's total holds them (#4400).
  * `rows`: every closure of the register here; a reservation not among them is another cashier's.
  */
-function unsentPeriod(register: Register, rows: readonly Closure[], key: Period, except?: string) {
+function unsentPeriod(register: Register, rows: readonly Closure[], key: Period, omit: string[]) {
 	const slot = register.closure_reservation;
 	const unsent = rows.filter((row) => ['pending', 'failed'].includes(row.sync_status));
 	if (slot && !rows.some(({ id }) => id === slot.row.id)) unsent.push(slot.row);
 	return unsent
-		.filter(({ id }) => id !== except && (id !== slot?.row.id || (slot.applied && !slot.delivered)))
+		.filter(({ id }) => !omit.includes(id))
+		.filter(({ id }) => id !== slot?.row.id || (slot.applied && !slot.delivered))
 		.reduce((sum, row) => sum + toMinor(latestFigures(register, row)[key], 4), 0);
 }
 /** The store's totals once it has this closure: the register's without the other unsent ones. */
@@ -439,12 +449,13 @@ export async function totalsToSend(
 	const rows = await registerCollections(storeDB)
 		.closures.find({ selector: { register_id } })
 		.exec();
+	const omit = [id, ...(await unansweredIds(rows, registerCollections(storeDB)))];
 	const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[register_id] ?? {};
 	const slot = register.closure_reservation;
 	const base = slot?.applied === false && slot.row.id === id ? slot.row : register;
 	if (base.perpetual_sales_total == null) return closure;
 	return runningTotals(
-		(total, period) => toMinor(base[total], 4) - unsentPeriod(register, rows, period, id)
+		(total, period) => toMinor(base[total], 4) - unsentPeriod(register, rows, period, omit)
 	);
 }
 export async function adoptCounters(
@@ -471,26 +482,16 @@ export async function adoptCounters(
 		const slot = register.closure_reservation;
 		const selector = { register_id: registerId };
 		const rows: Closure[] = (await store?.closures.find({ selector }).exec()) ?? [];
-		const failed = { selector: { sync_status: 'failed' as const } };
-		const refused = (await store?.cash_movements.find(failed).exec()) ?? [];
-		// Sent, no answer: the store's total may or may not hold it. A refused movement raises the
-		// attempts too, with nothing sent.
-		const unanswered = rows.some(
-			({ id, sync_status, sync_attempts, movement_ids }) =>
-				id !== deliveredId &&
-				sync_status === 'pending' &&
-				sync_attempts > 0 &&
-				!refused.some((movement) => movement_ids.includes(movement.id))
-		);
+		const unanswered = (await unansweredIds(rows, store)).some((id) => id !== deliveredId);
 		// The closures the store has not got sit on top of the adopted floor: take their periods
 		// out before the max and put them back after, without the one just delivered.
 		const before = rows.map((row) => (delivered && row.id === delivered.id ? delivered : row));
 		const totals = runningTotals(
 			(total, period) =>
 				Math.max(
-					toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period),
+					toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period, []),
 					toMinor(counters[total], 4)
-				) + unsentPeriod(found, before, period, deliveredId)
+				) + unsentPeriod(found, before, period, deliveredId === undefined ? [] : [deliveredId])
 		);
 		// The store has a delivered closure, so its total holds the period: nothing is left to apply.
 		const applied = !!slot && (slot.applied || !!slot.delivered);

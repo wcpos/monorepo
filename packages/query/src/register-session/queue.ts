@@ -212,6 +212,7 @@ export const sessionAlreadyOpen = new Subject<{
 	registerId: string;
 	countedFloat: string | null;
 }>();
+const retryable = (status?: number) => !status || status >= 500 || status === 408 || status === 429;
 const due = (row: { sync_status: string; sync_next_at?: number | null }) =>
 	row.sync_status === 'pending' && (!row.sync_next_at || row.sync_next_at <= Date.now());
 /**
@@ -316,6 +317,11 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 
 async function drain(deps: Deps) {
 	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
+	async function readFloor(registerId: string) {
+		const response = await http.get(`registers/${registerId}`);
+		const floor = readCounters((response?.data as { counters?: unknown })?.counters);
+		if (floor) await adoptCounters(userDB, siteUuid, registerId, floor, { storeDB });
+	}
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -346,9 +352,7 @@ async function drain(deps: Deps) {
 				if (body?.code === 'wcpos_closure_number_invalid' && !closure.getLatest().number_retried) {
 					// An answer: the store has not got it, so the next send is a first one (#4400).
 					await closure.incrementalPatch({ sync_attempts: 0 });
-					const response = await http.get(`registers/${closure.register_id}`);
-					const floor = readCounters((response.data as { counters?: unknown })?.counters);
-					if (floor) await adoptCounters(userDB, siteUuid, closure.register_id, floor, { storeDB });
+					await readFloor(closure.register_id);
 					const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
 						...closure.toJSON(),
 						number_retried: true,
@@ -391,7 +395,7 @@ async function drain(deps: Deps) {
 				return;
 			}
 			// 4xx is permanent except the two throttle codes, which the server asks us to retry.
-			const retry = !status || status >= 500 || status === 408 || status === 429;
+			const retry = retryable(status);
 			const refused = status === 409 && body?.code === 'wcpos_session_already_open';
 			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
 			const reason = errorCode ?? body?.message ?? message ?? String(status);
@@ -679,6 +683,13 @@ async function drain(deps: Deps) {
 		}
 		if (due(row) && rowsSynced) {
 			await send(row, 'closures', async () => {
+				if (!row.getLatest().sync_attempts) {
+					await readFloor(row.register_id).catch((error) => {
+						if (retryable(failureFacts(error).status)) throw error;
+					});
+					const latest = row.getLatest();
+					if (!due(latest) || closureHeld(latest)) return;
+				}
 				// Saved before the request, so an app killed during it finds the closure as sent. A later
 				// send repeats the totals: the store may have filed them (#4400).
 				const current = await row.incrementalModify(async (local) => {
