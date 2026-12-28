@@ -7502,19 +7502,35 @@ describe('offline payments the store has not answered, after its copy replaces t
 
 	// Kept from #4409: cancelling a payment the store has not answered needs the store; the journal
 	// is read when the cancel is confirmed.
-	it('cancelling a payment the store has not answered says it needs the store, read when confirmed', async () => {
-		const cash4 = offline('cash-4', '4.00');
-		mockPayload = { id: 42, total: '10.00', meta_data: withLedger([], [cash4]) };
-		mockConfirm.mockImplementationOnce(async () => {
-			jest.mocked(readAwaitingAnswer).mockResolvedValueOnce([{ kind: 'record', row: cash4 }]);
-			return true;
-		});
-		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
-		await act(async () => result.current.commands.cancelOnePayment('cash-4'));
-		expect(mockVoidPayments).not.toHaveBeenCalled();
-		expect(mockInfo).toHaveBeenCalledWith('pos_checkout.void_needs_connection', expect.anything());
-		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
-	});
+	// Observed on dev-pro 2026-12-28: online, "try again when you are online" was wrong advice.
+	it.each([
+		['online-website-available', 'pos_checkout.void_awaiting_answer'],
+		['offline', 'pos_checkout.void_needs_connection'],
+	])(
+		'cancelling a payment the store has not answered (%s) says %s, cancels nothing, read when confirmed',
+		async (status, said) => {
+			mockOnlineStatus = status;
+			const cash4 = offline('cash-4', '4.00');
+			mockPayload = { id: 42, total: '10.00', meta_data: withLedger([], [cash4]) };
+			mockConfirm.mockImplementationOnce(async () => {
+				jest.mocked(readAwaitingAnswer).mockResolvedValueOnce([{ kind: 'record', row: cash4 }]);
+				return true;
+			});
+			try {
+				const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+				await act(async () => result.current.commands.cancelOnePayment('cash-4'));
+				expect(mockVoidPayments).not.toHaveBeenCalled();
+				// The void reported false: the payment is not announced cancelled.
+				expect(mockInfo).toHaveBeenCalledWith(said, expect.objectContaining({ showToast: true }));
+				expect(mockInfo).not.toHaveBeenCalledWith(
+					'pos_checkout.payment_cancelled',
+					expect.anything()
+				);
+			} finally {
+				mockOnlineStatus = 'online-website-available';
+			}
+		}
+	);
 
 	// Greptile on #4414: a journal read that fails reports through the void's own failure path.
 	it('a cancel whose journal read fails tells the cashier and cancels nothing', async () => {
