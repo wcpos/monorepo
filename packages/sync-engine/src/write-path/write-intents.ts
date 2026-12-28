@@ -114,6 +114,18 @@ type MutationDoc = {
 	toJSON(): Record<string, unknown>;
 };
 
+/** Drop a dead letter's id from a resident's pending marker (#507 D); dirty only while ids remain. */
+export function withoutPendingId(mutationId: string) {
+	return (data: Record<string, unknown>): Record<string, unknown> => {
+		const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
+		const pendingMutationIds = (local.pendingMutationIds ?? []).filter((id) => id !== mutationId);
+		return {
+			...data,
+			local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
+		};
+	};
+}
+
 function collectionOf(db: RxDatabase, name: string): RxCollection {
 	const collection = db.collections[name];
 	if (!collection) throw new Error(`Engine scope database is missing collection "${name}"`);
@@ -173,8 +185,6 @@ function storablePayload(
 type RenewStage = 'before-enqueue' | 'before-dirty-mark';
 // Avoid burning the stale-placement budget while another local writer finishes its enqueue.
 const WRITER_ADMISSION_BACKOFF_MS = 20;
-/** Rebuilds of one recovery: each follows a later ack that narrowed its dead letter. */
-const REQUEUE_REBUILDS = 3;
 const queues = new WeakMap<object, RecordMutationQueue>();
 export function queueFor(
 	db: RxDatabase,
@@ -249,7 +259,8 @@ export async function enqueueWriteIntent(input: {
 	mintUuid: () => string;
 	now: () => string;
 	observe?: SyncObserver;
-	provenance?: { requeuedFrom: string; requeueCount: number };
+	/** `source`: the dead letter's payload a recovery was built from; it must not move before the append. */
+	provenance?: { requeuedFrom: string; requeueCount: number; source?: Record<string, unknown> };
 	/** False for a web follower whose cross-tab `_rev` cache cannot safely CAS an
 	 * existing queue row. It may only append a fresh mutation. Default true. */
 	canCoalesce?: boolean;
@@ -753,9 +764,14 @@ export async function enqueueWriteIntent(input: {
 				// the cashier just deleted. On mismatch, re-read and re-decide; the
 				// delete guard at the top of the loop then refuses.
 				const observedIds = placement.observedIds.join('|');
+				const source = input.provenance?.source;
 				const queued = await queue.enqueueWhen(
 					mutation,
 					(fresh) =>
+						(source === undefined ||
+							JSON.stringify(
+								fresh.find((item) => item.mutationId === input.provenance?.requeuedFrom)?.payload
+							) === JSON.stringify(source)) &&
 						fresh
 							.filter(
 								(item) =>
@@ -767,6 +783,9 @@ export async function enqueueWriteIntent(input: {
 							.sort()
 							.join('|') === observedIds
 				);
+				// A recovery's payload is layered from what it read: rebuild it, never re-decide.
+				if (queued === null && source)
+					throw Object.assign(new Error('write: recovery moved'), { code: 'rebuild' });
 				if (queued === null) continue;
 			} else {
 				await queue.enqueue(mutation);
@@ -1032,8 +1051,6 @@ export async function requeueRejectedMutation(input: {
 	mintUuid: () => string;
 	now: () => string;
 	observe?: SyncObserver;
-	/** Rebuilds so far: a dead letter narrowed mid-rebuild is rebuilt, a bounded number of times. */
-	attempt?: number;
 }): Promise<{ mutationId: string; recordId: string }> {
 	const snapshot = input.entry;
 	const queue = queueFor(input.db);
@@ -1044,9 +1061,8 @@ export async function requeueRejectedMutation(input: {
 	// remove, leaving two live rows for one dead letter. Everything below reads the
 	// FRESH row, not the caller's copy — `requeueCount` in particular, or a second
 	// recovery would re-report the count the first one already superseded.
-	const stored = await queue.stored(snapshot.mutationId);
-	const entry = stored?.mutation;
-	if (!stored || !entry || entry.status !== 'rejected') {
+	const entry = (await queue.all()).find((item) => item.mutationId === snapshot.mutationId);
+	if (!entry || entry.status !== 'rejected') {
 		throw new Error(
 			`requeue: dead letter "${snapshot.mutationId}" was already settled — refresh the list`
 		);
@@ -1128,22 +1144,22 @@ export async function requeueRejectedMutation(input: {
 		provenance: {
 			requeuedFrom: entry.mutationId,
 			requeueCount: (entry.requeueCount ?? 0) + 1,
+			source: entry.payload,
 		},
+	}).catch((error: { code?: string }) => {
+		if (error?.code === 'rebuild') return null;
+		throw error;
 	});
+	if (!receipt) return requeueRejectedMutation(input); // the dead letter moved: rebuild from it
 	// The replacement is durable; retire the dead letter — CONDITIONALLY, so two
 	// concurrent recoveries of one dead letter cannot both succeed. Exactly one
 	// wins the CAS; the loser unwinds the replacement it just enqueued (still
 	// pending — removePending refuses if a drain claimed it in the meantime, and
 	// cancelling an in-flight push would be worse than letting the server's
 	// born-twice guard absorb the duplicate) and refuses.
-	if (!(await queue.removeIfStatus(entry.mutationId, 'rejected', stored.rev))) {
-		await queue.removePending(receipt.mutationId);
-		// A later ack narrowed it (`settleSupersededDeadLetters`): the replacement carried
-		// fields that are the store's now, so rebuild from the fresh row.
-		const attempt = input.attempt ?? 1;
-		const fresh = await queue.stored(entry.mutationId);
-		if (fresh?.mutation.status === 'rejected' && attempt < REQUEUE_REBUILDS)
-			return requeueRejectedMutation({ ...input, attempt: attempt + 1 });
+	if (!(await queue.removeIfStatus(entry.mutationId, 'rejected'))) {
+		if (await queue.removePending(receipt.mutationId))
+			await doc.incrementalModify(withoutPendingId(receipt.mutationId));
 		throw new Error(
 			`requeue: dead letter "${entry.mutationId}" was settled by something else mid-rebuild — refresh the list`
 		);

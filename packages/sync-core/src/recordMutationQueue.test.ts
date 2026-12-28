@@ -467,27 +467,34 @@ describe('RecordMutationQueue — conditional (CAS) transitions (#507 P1-2)', ()
 		]);
 	});
 
-	it('narrowRejected retries when another window moves the still-rejected row between its read and write', async () => {
-		// Another window takes a resolution claim in the instant between the read and the write.
+	it('narrowRejected keeps retrying while other windows keep moving the still-rejected row', async () => {
+		// Five windows in a row take a resolution claim between the read and the write:
+		// each lost race is another writer's progress, so no attempt bound applies.
 		class Contended extends InMemoryRecordMutationStorage {
-			contended = false;
+			competing = 5;
 			async appendIfUnchanged(
 				m: Parameters<InMemoryRecordMutationStorage['appendIfUnchanged']>[0],
 				rev: string | null
 			) {
-				if (!this.contended) {
-					this.contended = true;
-					await this.append({ ...m, payload: { a: 1, b: 2 }, resolutionClaimBy: 'other-window' });
+				if (this.competing > 0) {
+					await this.append({
+						...m,
+						payload: { a: 1, b: 2 },
+						resolutionClaimBy: `w${this.competing}`,
+					});
+					this.competing -= 1;
 				}
 				return super.appendIfUnchanged(m, rev);
 			}
 		}
-		const q = new RecordMutationQueue(new Contended());
+		const storage = new Contended();
+		const q = new RecordMutationQueue(storage);
 		const row = await q.enqueue(mut({ mutationId: 'm-dead', payload: { a: 1, b: 2 } }));
 		await q.replace({ ...row, status: 'rejected' });
 		expect(await q.narrowRejected('m-dead', ['a'])).toBe(true);
+		expect(storage.competing).toBe(0);
 		expect((await q.all()).map((m) => [m.payload, m.resolutionClaimBy])).toEqual([
-			[{ b: 2 }, 'other-window'],
+			[{ b: 2 }, 'w1'],
 		]);
 	});
 

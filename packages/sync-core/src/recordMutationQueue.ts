@@ -164,9 +164,6 @@ export type RevisionToken = string;
 /** A stored row paired with the version token a conditional write must match. */
 export type StoredMutation = { readonly mutation: QueuedMutation; readonly rev: RevisionToken };
 
-/** Narrowing retries: each lost race is another window's single claim/release write. */
-const NARROW_ATTEMPTS = 3;
-
 /**
  * Storage port — an append-only set keyed by `mutationId`. RxDB (durable) or
  * memory (tests).
@@ -1054,19 +1051,15 @@ export class RecordMutationQueue {
 	 * would enqueue a rebuild and both would remove, leaving two live writes for
 	 * one recovery.
 	 */
-	async removeIfStatus(
-		mutationId: string,
-		status: QueuedMutation['status'],
-		/** Also refuse when the row moved since the caller read it at this revision. */
-		expectedRev?: RevisionToken
-	): Promise<boolean> {
+	async removeIfStatus(mutationId: string, status: QueuedMutation['status']): Promise<boolean> {
 		return this.transact(async () => {
-			const stored = await this.stored(mutationId);
+			const stored = (await this.storage.listStored()).find(
+				(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
+			);
 			if (
 				!stored ||
 				stored.mutation.status !== status ||
-				stored.mutation.supersededBy !== undefined ||
-				(expectedRev !== undefined && stored.rev !== expectedRev)
+				stored.mutation.supersededBy !== undefined
 			)
 				return false;
 			// Revision-checked: two concurrent resolutions of one dead letter (two
@@ -1087,8 +1080,12 @@ export class RecordMutationQueue {
 	 */
 	async narrowRejected(mutationId: string, keys: readonly string[]): Promise<boolean> {
 		return this.transact(async () => {
-			for (let attempt = 0; attempt < NARROW_ATTEMPTS; attempt += 1) {
-				const stored = await this.stored(mutationId);
+			// Unbounded on purpose: `appendIfUnchanged` is false only when another writer moved
+			// or removed the row (any other fault throws); the re-read exits once it is settled.
+			for (;;) {
+				const stored = (await this.storage.listStored()).find(
+					(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
+				);
 				if (
 					!stored ||
 					stored.mutation.status !== 'rejected' ||
@@ -1101,15 +1098,7 @@ export class RecordMutationQueue {
 				if (await this.storage.appendIfUnchanged({ ...stored.mutation, payload }, stored.rev))
 					return true;
 			}
-			return false;
 		});
-	}
-
-	/** A stored queue row with the revision a conditional write must match. */
-	async stored(mutationId: string): Promise<StoredMutation | undefined> {
-		return (await this.storage.listStored()).find(
-			(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
-		);
 	}
 
 	/**

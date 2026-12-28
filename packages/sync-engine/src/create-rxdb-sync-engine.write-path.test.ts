@@ -4247,7 +4247,15 @@ describe('#507 offline write flows through the public handle', () => {
 	it('#832 R7a: a dead letter narrowed DURING the rebuild is rebuilt from its narrowed fields', async () => {
 		const server = createFakeWriteServer();
 		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
-		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		const { fetch } = routedFetch(server, () => ({
+			number: '1042',
+			status: 'processing',
+			customer_note: 'FROM-PULL',
+			date_created_gmt: '2026-07-10T00:00:00',
+			date_modified_gmt: '2026-07-10T00:00:09',
+			meta_data: [{ id: 1, key: '_woocommerce_pos_uuid', value: UUID_A }],
+		}));
+		const engine = engineWith({ fetch });
 		try {
 			await engine.ready;
 			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
@@ -4288,6 +4296,64 @@ describe('#507 offline write flows through the public handle', () => {
 			const payload = rows[0].payload as Record<string, unknown>;
 			expect(payload.customer_note).not.toBe('BEFORE');
 			expect(payload).toMatchObject({ line_items: [{ product_id: 3, quantity: 2 }] });
+
+			// Once the recovery is acknowledged nothing marks the order dirty, so a pull applies.
+			expect(await engine.sync('write-drain')).toMatchObject({ status: 'ran', pushed: 1 });
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
+			await engine.require({
+				id: 'after-recovery',
+				collection: 'orders',
+				kind: 'targeted-records',
+				remoteIds: [42].map(remoteId),
+				forceRefresh: true,
+			}).ready;
+			expect((await orderJson(engine, UUID_A))?.payload).toMatchObject({
+				customer_note: 'FROM-PULL',
+			});
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it('#832: a recovery whose dead letter is settled after its replacement is queued leaves no pending marker behind', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 42, revision: 'sha256:server-r1' });
+		const engine = engineWith({ fetch: (url, init) => server.fetch(url, init as never) });
+		try {
+			await engine.ready;
+			await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:server-r1' });
+			const scope = engine.active();
+			if (!scope) throw new Error('no active scope');
+			const queue = queueFor(scope.database);
+			const stale = await queue.enqueue({
+				mutationId: 'refused-update',
+				collectionName: 'orders',
+				operation: 'update',
+				recordId: UUID_A,
+				origin: 'existing',
+				payload: { customer_note: 'BEFORE' },
+				baseRevision: 'sha256:server-r1',
+				queuedAt: '2026-01-05T00:00:00.000Z',
+			});
+			await queue.replace({ ...stale, status: 'rejected', rejectedStatus: 400 });
+			// A later ack settles the dead letter just before the recovery retires it.
+			const realRemove = queue.removeIfStatus.bind(queue);
+			queue.removeIfStatus = async (id, status) => {
+				await realRemove(id, status);
+				return realRemove(id, status);
+			};
+			await expect(engine.resolveConflict('refused-update', 'requeue-rebuilt')).rejects.toThrow(
+				/settled by something else/
+			);
+			queue.removeIfStatus = realRemove;
+			expect(await queueRows(engine)).toEqual([]);
+			expect((await orderJson(engine, UUID_A))?.local).toMatchObject({
+				dirty: false,
+				pendingMutationIds: [],
+			});
 		} finally {
 			await engine.dispose();
 		}
