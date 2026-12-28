@@ -215,8 +215,9 @@ jest.mock('../../../../hooks/use-order-status-label', () => ({
 	useOrderStatusLabel: () => ({ getLabel: (status: string) => status }),
 }));
 jest.mock('../../../../../../contexts/translations', () => ({ useT: () => mockT }));
+let mockStoreId = 2;
 jest.mock('../../../../../../contexts/app-state', () => ({
-	useStoreSession: () => ({ store: { id: 2 }, wpCredentials: { id: 7 } }),
+	useStoreSession: () => ({ store: { id: mockStoreId }, wpCredentials: { id: 7 } }),
 }));
 jest.mock('@wcpos/query', () => {
 	// pushFailureCode tests these with instanceof.
@@ -338,6 +339,7 @@ async function confirm() {
 beforeEach(() => {
 	jest.clearAllMocks();
 	mockCaps = allCaps(true);
+	mockStoreId = 2;
 	order.payload = payload;
 	mockPricesIncludeTax = false;
 	mockOnlineStatus = 'online-website-available';
@@ -602,6 +604,44 @@ it('a cashier-only hand-off writes and rolls back no status', async () => {
 	expect(rollback.data).toEqual({ meta_data: meta });
 });
 
+// Single-store (store id 0 = NO_STORE): the carrier's callers leave the `_pos_store` row out for
+// an order that has none, so the hand-off and its rollback never invent a `'0'` store.
+it('a single-store hand-off of an order with no store writes and rolls back no store row', async () => {
+	mockStoreId = 0;
+	mockPush.mockRejectedValueOnce(new Error('offline'));
+	const noStoreMeta = meta.filter((entry) => entry.key !== '_pos_store');
+	order.payload = { ...payload, meta_data: noStoreMeta };
+	const props = formProps({ ...payload, cashier_id: '7', meta_data: noStoreMeta });
+	render(
+		<EditOrderMetaForm
+			order={order as never}
+			{...props}
+			handOverData={{ ...props.handOverData, store_id: '' }}
+		/>
+	);
+	await stage({ cashier_id: '9' });
+	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
+	await confirm();
+	expect(mockPatch).toHaveBeenCalledTimes(2);
+	const [[handOff], [rollback]] = mockPatch.mock.calls as [
+		[{ data: { meta_data: { key: string; value: string }[] } }],
+		[{ data: { meta_data: { key: string; value: string }[] } }],
+	];
+	expect(handOff.data.meta_data.find((entry) => entry.key === '_pos_user')?.value).toBe('9');
+	expect(handOff.data.meta_data.some((entry) => entry.key === '_pos_store')).toBe(false);
+	expect(rollback.data).toEqual({ meta_data: noStoreMeta });
+});
+
+it('a single-store hand-off keeps the store an order already has', async () => {
+	mockStoreId = 0;
+	await save('completed');
+	await confirm();
+	expect(mockPatch).toHaveBeenCalledWith({
+		document: order,
+		data: expect.objectContaining({ status: 'completed', meta_data: meta }),
+	});
+});
+
 // The status edit is the cashier's, captured when the hand-off is staged: a pull adopting another
 // till's completion while it awaits confirmation is never read as one, so confirming sends no
 // status and cannot reopen the paid sale.
@@ -811,6 +851,40 @@ describe('the hand-over box', () => {
 		expect(stamped('_pos_user')).toBe('7');
 		expect(mockPatch.mock.calls[0][0].data).not.toHaveProperty('status');
 		expect(mockMove).toHaveBeenCalledWith('');
+	});
+
+	// A store the send added to an order with none is reset by the rollback, locally and on the
+	// rollback push: an omitted protected row survives the local write (`protectOrderMeta`).
+	it('a refused send that gave a store-less order a store rolls the store back to none', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		const noStoreMeta = meta.filter((entry) => entry.key !== '_pos_store');
+		order.payload = { ...payload, meta_data: noStoreMeta };
+		const pushedStores: unknown[] = [];
+		mockPush.mockImplementation((doc: typeof order) => {
+			pushedStores.push(doc.payload.meta_data.find((entry) => entry.key === '_pos_store')?.value);
+			return pushedStores.length === 1
+				? Promise.reject(new Error('refused'))
+				: Promise.resolve(doc);
+		});
+		const props = formProps({ ...payload, cashier_id: '7', meta_data: noStoreMeta });
+		render(
+			<EditOrderMetaForm
+				order={order as never}
+				{...props}
+				handOverData={{ ...props.handOverData, store_id: '' }}
+			/>
+		);
+		await choose('order-meta-store-select', '6');
+		await act(async () => fireEvent.click(send()));
+		await confirm();
+		await waitFor(() => expect(pushedStores).toHaveLength(2));
+		expect(pushedStores[0]).toBe('6');
+		expect(pushedStores[1]).toBe('0');
+		expect(wooMetaCarrier.readIdentity(order.payload.meta_data).storeId).toBe('0');
 	});
 
 	it("without the reassign capability the Cashier row shows the order's cashier as text, with no picker", () => {
