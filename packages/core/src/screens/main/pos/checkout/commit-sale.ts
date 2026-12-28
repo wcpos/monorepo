@@ -66,14 +66,15 @@ export interface StampedSale extends TenderCommitPayload {
 export const PRESS_REFRESH_TIMEOUT_MS = 3_000;
 
 /**
- * One step of a press's refresh, bounded by `PRESS_REFRESH_TIMEOUT_MS`: true when it answered in
- * time. A timeout or a failure (thrown, or settled after the bound) leaves the press as it was; the
- * money command's own pre-flight pushes and reads again, and reports a failure.
+ * One step of a press's refresh, by the refresh's one `deadline` (the read and the push share
+ * `PRESS_REFRESH_TIMEOUT_MS`): true when it answered in time. A timeout or a failure (thrown, or
+ * settled after it) leaves the press as it was; the money command's own pre-flight pushes and reads
+ * again, and reports a failure.
  */
-async function inTime(step: () => Promise<unknown>): Promise<boolean> {
+async function inTime(step: () => Promise<unknown>, deadline: number): Promise<boolean> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timedOut = new Promise<false>((resolve) => {
-		timer = setTimeout(() => resolve(false), PRESS_REFRESH_TIMEOUT_MS);
+		timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
 	});
 	const answered = (async () => (await step(), true))().catch(() => false);
 	const won = await Promise.race([answered, timedOut]);
@@ -124,6 +125,7 @@ export function commitSale<R>(
 		const record = (queue.order ?? order) as EngineRecord<'orders'>; // the record that receives the write
 		const retained = amounts.kind === 'retained-captures';
 		const id = Number(record.getLatest().payload.id);
+		const deadline = Date.now() + PRESS_REFRESH_TIMEOUT_MS;
 		// An online press reads its order from the store before the slot reads the balance, so a
 		// payment voided or recorded elsewhere meets the stale-balance refusal before money moves.
 		// Offline presses never wait; retained captures move no new money.
@@ -131,7 +133,7 @@ export function commitSale<R>(
 			reachable &&
 			!retained &&
 			id > 0 &&
-			(await inTime(() => ctx.runtime.engine.orderRevision.readopt(id)));
+			(await inTime(() => ctx.runtime.engine.orderRevision.readopt(id), deadline));
 		const storeCredit = await readStoreCreditFacts(ctx, record, reachable);
 		const balanceNow = () =>
 			retained
@@ -185,7 +187,7 @@ export function commitSale<R>(
 				if (
 					read &&
 					hasPendingLocalWork(record.getLatest()) &&
-					(await inTime(() => pushRecord(ctx.runtime, record))) &&
+					(await inTime(() => pushRecord(ctx.runtime, record), deadline)) &&
 					balanceNow() !== balanceMinor
 				)
 					return orderChanged(balanceMinor, balanceNow());

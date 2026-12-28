@@ -70,6 +70,7 @@ import { enqueueOrderMutation } from '../../hooks/order-mutation-queue';
 import { useLedgerView } from './use-ledger-view';
 import { type TenderFlow, useTenderFlow } from './use-tender-flow';
 import { isPaidSale } from '../../../orders/paid-sale';
+import { saleStillOpen } from '../payments/rounding-sweep';
 import { passThroughPoster } from '../../../../../services/terminal-payments/pass-through-poster.test-utils';
 import { createTestT } from '../../../../../../jest/translate';
 
@@ -141,6 +142,7 @@ beforeEach(() => {
 	// Each test is a new run: a payment id a test reuses is said again (`payment-rows`).
 	resetSaidRows();
 	mockWritten.length = 0;
+	jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
 	mockGate$.next(false);
 	for (const key of Object.keys(mockReaderPreferences)) delete mockReaderPreferences[key];
 	mockReadersInUse.clear();
@@ -520,6 +522,20 @@ const order = {
 	getLatest: () => ({ payload: mockPayload }),
 } as EngineRecord<'orders'>;
 const recorded = { kind: 'recorded', via: 'online', row: payment() } as const;
+/** The completion journal as a map, written and read through the store-local mocks. */
+function modelAttempts() {
+	const attempts = new Map<string, { source: 'manual'; at: string }>();
+	jest
+		.mocked(recordCompletionAttempt)
+		.mockImplementation(
+			async (_db, { orderUuid }) => void attempts.set(orderUuid, { source: 'manual', at: '' })
+		);
+	jest
+		.mocked(resolveCompletionAttempt)
+		.mockImplementation(async (_db, uuid) => void attempts.delete(uuid));
+	jest.mocked(pendingCompletions).mockImplementation(async () => Object.fromEntries(attempts));
+	return attempts;
+}
 /** The fee writes made, each as it resolved when it landed (`mockRecordingPatch`). */
 const feeWrites = (): Record<string, unknown>[] =>
 	mockWritten.filter((data) => data && 'fee_lines' in data);
@@ -4322,6 +4338,30 @@ describe('server tender', () => {
 			);
 		}
 	);
+	// Greptile 5075021385 on #4313: a completing press journals its sale's attempt before the
+	// terminal starts. A start refused (no reader) sent no payment: the attempt ends, so the sale is
+	// open to the next clean-up sweep. A leg that started may take money and keeps it.
+	it.each([
+		['refused at its start ends', true],
+		['whose leg started keeps', false],
+	])('a completing terminal press %s its sale attempt', async (_name, refused) => {
+		const attempts = modelAttempts();
+		// The provenance stamp lands, so a started leg gets as far as the reader.
+		mockLocalPatch.mockResolvedValue({ document: order });
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('terminal'));
+			if (refused)
+				act(() => result.current.commands.dispatch({ type: 'pick-reader', readerId: null }));
+			await act(async () => result.current.commands.takeTender());
+			expect(recordCompletionAttempt).toHaveBeenCalledTimes(1);
+			expect(mockBegin).toHaveBeenCalledTimes(refused ? 0 : 1);
+			expect(attempts.has(order.uuid)).toBe(!refused);
+			expect(await saleStillOpen(mockStoreDB as never, order)).toBe(refused);
+		} finally {
+			jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
+		}
+	});
 	it.each(['reader', 'order'] as const)('refuses Take without %s', async (missing) => {
 		if (missing === 'order') delete mockPayload.id;
 		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
@@ -7043,6 +7083,18 @@ describe('gateway capture mode (contract 1.2)', () => {
 		);
 	});
 
+	// Greptile 5075021385 on #4313: refused before its send, the press sent no payment.
+	it('a completing gateway press refused before its send ends its sale attempt', async () => {
+		const attempts = modelAttempts();
+		mockPayload.billing = { email: '', phone: '' };
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => result.current.commands.pickMethod('wcpos_email_invoice'));
+		await act(async () => result.current.commands.takeTender());
+		expect(mockManualPost).not.toHaveBeenCalled();
+		expect(recordCompletionAttempt).toHaveBeenCalled();
+		expect(attempts.size).toBe(0);
+	});
+
 	it('wcpos_fields_invalid lands under its component and clears when it is edited', async () => {
 		mockManualPost.mockRejectedValue(
 			Object.assign(new Error('invalid'), {
@@ -8065,6 +8117,32 @@ describe('cash rounding (#66, #84)', () => {
 		expect(fee.total).toBe('10.05');
 		expect(unround).toEqual({ fee_lines: [], total: '10.03' });
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
+	});
+
+	// Greptile 5075021385 on #4313: a completing cash press the store refuses took no money and its
+	// attempt ends; one the store never answered may have, and its journaled record keeps it.
+	it.each([
+		['refused by the store ends', 'refused', false],
+		['never answered keeps', 'unknown', true],
+	])('a completing cash press %s its sale attempt', async (_name, kind, kept) => {
+		const attempts = modelAttempts();
+		mockPayload = sale('10.00');
+		const row = payment({ amount: '10.00' });
+		mockRecordManualPayment.mockImplementationOnce(async () =>
+			kind === 'refused'
+				? { kind, reason: 'amount_exceeds_balance', row: { ...row, status: 'failed' }, order: null }
+				: { kind, row }
+		);
+		if (kept) jest.mocked(readAwaitingAnswer).mockResolvedValue([{ kind: 'record', row }]);
+		try {
+			const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+			act(() => result.current.commands.pickMethod('pos_cash'));
+			await act(async () => result.current.commands.takeTender());
+		} finally {
+			jest.mocked(readAwaitingAnswer).mockResolvedValue([]);
+		}
+		expect(recordCompletionAttempt).toHaveBeenCalled();
+		expect(attempts.has(order.uuid)).toBe(kept);
 	});
 
 	// Codex 4342982186 on #2832: a record whose answers were all lost stays journaled at its rounded

@@ -35,6 +35,7 @@ import {
 import {
 	observeStoredValueSales,
 	observeTenderGate,
+	readAwaitingAnswer,
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
@@ -1039,6 +1040,9 @@ export function useTenderFlow(
 		let answered = false;
 		// A gateway submit or a close the store did not answer stays journaled: it may have taken money.
 		let sentMoneyCommand = false;
+		// This press journaled its sale's completing attempt; its terminal leg started.
+		let attempted = false;
+		let legStarted = false;
 		const commitTender = async (sale: StampedSale, queue: OrderMutationContext) => {
 			// Shadows the render-time balance on purpose: nothing below reads the keypad's facts.
 			const { registerId, sessionId, amountMinor, balanceMinor, roundingMinor } = sale;
@@ -1094,6 +1098,7 @@ export function useTenderFlow(
 			// A cash due rounded to nothing completes here too, its fee in the same write.
 			if (balanceMinor === 0) {
 				await recordSaleAttempt(ctx, attempt);
+				attempted = sale.completing;
 				if (blockIfDegraded('process-payment', { orderId: order.uuid })) return;
 				// The close approves the sale the press commits: its rounding fee moves the stored
 				// total by the fee alone, so the approved total is the rounded one.
@@ -1157,6 +1162,7 @@ export function useTenderFlow(
 				return;
 			}
 			await recordSaleAttempt(ctx, attempt);
+			attempted = sale.completing;
 
 			if (method.capture.mode === 'device' || method.capture.mode === 'server') {
 				const started = await startTerminalLeg({
@@ -1186,6 +1192,7 @@ export function useTenderFlow(
 					});
 					return;
 				}
+				legStarted = true;
 				if (started.reader) void remember(started.reader);
 				splitting.legStarted();
 				return;
@@ -1361,6 +1368,12 @@ export function useTenderFlow(
 				{ ...orderContext, method: method?.id ?? null }
 			);
 		} finally {
+			// A completing press whose payment never went out ends its sale's attempt (refused before
+			// its send, at a terminal's start, or by the store), so it holds no rounding. One the store
+			// answered, a leg that started or a command still owed an answer keeps it (#4313).
+			if (attempted && !answered && !legStarted)
+				if ((await readAwaitingAnswer(storeDB, order.uuid).catch(() => null))?.length === 0)
+					await resolveCompletionAttempt(storeDB, order.uuid).catch(() => undefined);
 			setPressing(false);
 		}
 	}, [

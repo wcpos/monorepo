@@ -587,6 +587,29 @@ describe('an online press reads its order from the store first', () => {
 		}
 	});
 
+	// Greptile 5075021397 on #4313: the read and the push share one deadline. A read answered at
+	// 2.9 s leaves the push 0.1 s, so an unanswered push lets the press go on at 3 s, not 5.9 s.
+	it('a slow read leaves the push only what remains of the one bound', async () => {
+		jest.useFakeTimers();
+		try {
+			readopt.mockImplementation(
+				() =>
+					new Promise((resolve) => setTimeout(() => resolve(false), PRESS_REFRESH_TIMEOUT_MS - 100))
+			);
+			jest.mocked(pushRecord).mockReturnValue(new Promise(() => {}));
+			local = { dirty: true };
+			const outcome = commitSale(ctx, { ...request, amounts: entry }, write);
+			await jest.advanceTimersByTimeAsync(PRESS_REFRESH_TIMEOUT_MS - 1);
+			expect(pushRecord).toHaveBeenCalledTimes(1);
+			expect(write).not.toHaveBeenCalled();
+			await jest.advanceTimersByTimeAsync(1);
+			expect(write).toHaveBeenCalledTimes(1);
+			await expect(outcome).resolves.not.toHaveProperty('deny');
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
 	it('a read answered after the bound starts no push under the press', async () => {
 		jest.useFakeTimers();
 		try {
