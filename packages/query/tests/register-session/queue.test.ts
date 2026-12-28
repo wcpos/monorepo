@@ -3117,6 +3117,42 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(await till()).toEqual(at140);
 	});
 
+	it('T24: a delivered closure of another cashier is not counted again', async () => {
+		const [delivered] = await offline(first);
+		await readStore();
+		await drain();
+		expect(await till()).toEqual(at130);
+		await delivered.getLatest().remove();
+		await readStore();
+		expect(await till()).toEqual(at130);
+		const [row] = await offline(second);
+		expect(printed(row)).toEqual(at140);
+		await drain();
+		expect(sent()).toEqual([at130, at140]);
+		expect(await till()).toEqual(at140);
+	});
+
+	it('T25: a closure refused for its number is sent with the totals read after the refusal', async () => {
+		const [row] = await offline(first);
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		http.post.mockImplementationOnce(async () => {
+			filed.set('other-till', {
+				id: 'other-till',
+				number: 1,
+				period_sales_total: '20',
+				period_refunds_total: '0',
+			});
+			throw refuse(409, 'wcpos_closure_number_invalid');
+		});
+		await drain();
+		expect(statuses([row])).toEqual(['synced']);
+		expect(row.getLatest()).toMatchObject({ number: 2, number_retried: true });
+		const at150 = ['150.0000', '14.0000'];
+		expect(sent()).toEqual([at130, at150]);
+		expect(printed(row)).toEqual(at150);
+		expect(await till()).toEqual(at150);
+	});
+
 	it('marks the row synced before the totals, and sends again when they cannot be saved', async () => {
 		const [row] = await offline(first);
 		await readStore();
