@@ -2953,6 +2953,9 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			loseAnswer();
 			await drain();
 			expect(rows[0].getLatest()).toMatchObject({ number: 6, number_retried: true });
+			expect(statuses(rows)).toEqual(['pending', 'pending']);
+			expect(sent()).toEqual([at130, at130]);
+			await drain();
 			expect(statuses(rows)).toEqual(['pending', 'synced']);
 			await drainAgain(rows[0]);
 			expect(sent()).toEqual([at130, at130, at140, at130]);
