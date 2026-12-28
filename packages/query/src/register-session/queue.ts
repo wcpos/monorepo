@@ -321,9 +321,12 @@ async function drain(deps: Deps) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
 	}
-	async function readFloor(registerId: string) {
-		const floor = await fetchFloor(registerId);
-		if (floor) await adoptCounters(userDB, siteUuid, registerId, floor, { storeDB });
+	function adoptFloor(id: string, floor?: RegisterCounters | null, delivered?: ClosureDocument) {
+		if (floor) return adoptCounters(userDB, siteUuid, id, floor, { storeDB, delivered });
+	}
+	// A store that refuses the read gives no totals. One that cannot be reached is asked again.
+	function onReadError(error: unknown): undefined {
+		if (retryable(failureFacts(error).status)) throw error;
 	}
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
@@ -347,31 +350,22 @@ async function drain(deps: Deps) {
 					const server_closure_id = body.data.closure_id;
 					await send(closure, endpoint, async () => {
 						const delivered = closure.getLatest();
-						const floor = await fetchFloor(closure.register_id).catch((error) => {
-							if (retryable(failureFacts(error).status)) throw error;
-							return null;
-						});
+						const floor = await fetchFloor(closure.register_id).catch(onReadError);
 						await closure.incrementalPatch({
 							...synced,
 							sync_status: 'superseded',
 							server_closure_id,
 						});
 						// The store's totals hold this period under the other id (#4400).
-						if (floor) {
-							await adoptCounters(userDB, siteUuid, closure.register_id, floor, {
-								storeDB,
-								delivered,
-							});
-						} else {
-							await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
-						}
+						await adoptFloor(closure.register_id, floor, delivered);
+						await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
 					});
 					return;
 				}
 				if (body?.code === 'wcpos_closure_number_invalid' && !closure.getLatest().number_retried) {
 					// An answer: the store has not got it, so the next send is a first one (#4400).
 					await closure.incrementalPatch({ sync_attempts: 0 });
-					await readFloor(closure.register_id);
+					await adoptFloor(closure.register_id, await fetchFloor(closure.register_id));
 					const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
 						...closure.toJSON(),
 						number_retried: true,
@@ -703,9 +697,7 @@ async function drain(deps: Deps) {
 		if (due(row) && rowsSynced) {
 			await send(row, 'closures', async () => {
 				if (!row.getLatest().sync_attempts) {
-					await readFloor(row.register_id).catch((error) => {
-						if (retryable(failureFacts(error).status)) throw error;
-					});
+					await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
 					const latest = row.getLatest();
 					if (!due(latest) || closureHeld(latest)) return;
 				}
