@@ -613,7 +613,7 @@ describe('an online press reads its order from the store first', () => {
 		expect(write).toHaveBeenCalledTimes(1);
 	});
 
-	it('unsent changes, which the pull cannot apply over, are pushed before the balance is read', async () => {
+	it('unsent changes, which the pull cannot apply over, go once the press goes ahead; a balance their push moved refuses', async () => {
 		local = { dirty: true, pendingMutationIds: ['m1'] };
 		jest.mocked(pushRecord).mockImplementation(async () => {
 			// The push's answer is the store's document, with the void it holds.
@@ -629,6 +629,23 @@ describe('an online press reads its order from the store first', () => {
 			jest.mocked(pushRecord).mock.invocationCallOrder[0]
 		);
 		expect(write).not.toHaveBeenCalled();
+	});
+
+	// CodeRabbit pullrequestreview-6493349825 on #4313: a push releases the open cart's hold on its
+	// queued edits, so a press the guards or the session refuse requests none.
+	it.each([
+		['a guard', { bindingStatus: 'choose' as const }],
+		['the session', {}],
+	])('a press %s refuses pushes none of its unsent changes', async (_by, change) => {
+		local = { dirty: true, pendingMutationIds: ['m1'] };
+		if (!('bindingStatus' in change))
+			resolveSession.mockImplementationOnce(async () => {
+				openSession = null;
+				return { registerId: 'register', sessionId: 'session' };
+			});
+		await commitSale(ctx, { ...request, ...change, amounts: entry }, write).catch(() => null);
+		expect(write).not.toHaveBeenCalled();
+		expect(pushRecord).not.toHaveBeenCalled();
 	});
 
 	it('a push that fails lets the press go on to its own pre-flight', async () => {

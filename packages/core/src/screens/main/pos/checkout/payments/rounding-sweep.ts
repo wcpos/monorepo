@@ -15,11 +15,16 @@ import { parsePosData } from '../../hooks/utils';
 
 type Payload = EngineRecord<'orders'>['payload'];
 
-/** No paid sale, paid answer awaiting adoption or unanswered command: a sweep may amend (#4313). */
+/**
+ * The one answer to "may a sweep take rounding off now" (#4313), read in the order the money clears
+ * them: the sale's attempt (journaled before its command is sent, ended once the sale is finished or
+ * definitely refused), the commands owed an answer, the resident. Any still open: the store may hold
+ * the sale paid. The write re-checks paid itself.
+ */
 export async function saleStillOpen(storeDB: StoreLocalDatabase, order: EngineRecord<'orders'>) {
-	if (isPaidSale(order.getLatest().payload)) return false;
-	if ((await pendingCompletions(storeDB))[order.uuid]?.awaitingAdoption) return false;
-	return (await readAwaitingAnswer(storeDB, order.uuid)).length === 0;
+	if ((await pendingCompletions(storeDB))[order.uuid]) return false;
+	if ((await readAwaitingAnswer(storeDB, order.uuid)).length > 0) return false;
+	return !isPaidSale(order.getLatest().payload);
 }
 
 /**

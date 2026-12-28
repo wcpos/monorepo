@@ -1635,6 +1635,36 @@ it('a record refused on recovery on an order the store keeps open takes the dead
 	expect(ledgerWrites()).toEqual([{ fee_lines: [{ ...deadFee, name: null }], total: '10.00' }]);
 });
 
+// CodeRabbit pullrequestreview-6493349825 on #4313: Try again landed a void while a later command
+// went unanswered, so its fee was held. The recovery that answers that command runs the sweep.
+it('a command the recovery answers takes off the rounding of a leg with no live row', async () => {
+	mockFind.mockResolvedValue(openWithDeadFee());
+	mockRecover.mockResolvedValueOnce([
+		{
+			orderUuid: 'order',
+			answers: [{ kind: 'void', data: { payment: { id: 'b', status: 'voided' } } }],
+		},
+	]);
+	render(<SaleCompletionBridge />);
+	await waitFor(() => expect(mockRecordLedger).toHaveBeenCalledTimes(1));
+	expect(ledgerWrites()).toEqual([{ fee_lines: [{ ...deadFee, name: null }], total: '10.00' }]);
+});
+
+it('a command the recovery answers on a sale whose attempt is still open keeps its rounding', async () => {
+	await record();
+	mockFind.mockResolvedValue(openWithDeadFee());
+	mockRecover.mockResolvedValueOnce([
+		{
+			orderUuid: 'order',
+			answers: [{ kind: 'void', data: { payment: { id: 'b', status: 'voided' } } }],
+		},
+	]);
+	render(<SaleCompletionBridge />);
+	await waitFor(() => expect(mockRecover).toHaveBeenCalledTimes(1));
+	await drain();
+	expect(mockRecordLedger).not.toHaveBeenCalled();
+});
+
 // CodeRabbit 5043661746 on #4313: a session that stops while its recovery is out writes nothing
 // into the next session's order.
 it('a record refused on recovery after the session stopped writes nothing', async () => {

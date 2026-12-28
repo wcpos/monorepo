@@ -140,6 +140,7 @@ const mockStoreDB = {
 beforeEach(() => {
 	// Each test is a new run: a payment id a test reuses is said again (`payment-rows`).
 	resetSaidRows();
+	mockWritten.length = 0;
 	mockGate$.next(false);
 	for (const key of Object.keys(mockReaderPreferences)) delete mockReaderPreferences[key];
 	mockReadersInUse.clear();
@@ -414,8 +415,22 @@ jest.mock('@wcpos/query/record-readers', () => ({
 	...jest.requireActual('@wcpos/query/record-readers'),
 	readResidentOrder: async () => order,
 }));
+// Each write as it lands: a function of the order resolved on `mockPayload` at the write.
+const mockWritten: Record<string, unknown>[] = [];
+const mockRecordingPatch = (
+	arg: { data?: object; changes?: (payload: unknown) => object },
+	...rest: unknown[]
+) => {
+	mockWritten.push(
+		(typeof arg?.changes === 'function' ? arg.changes(mockPayload) : arg?.data) as Record<
+			string,
+			unknown
+		>
+	);
+	return mockLocalPatch(arg, ...rest);
+};
 jest.mock('../../../hooks/mutations/use-local-mutation', () => ({
-	useLocalMutation: () => ({ localPatch: mockLocalPatch }),
+	useLocalMutation: () => ({ localPatch: mockRecordingPatch }),
 }));
 jest.mock('../../../../../contexts/app-state', () => ({
 	useStoreSession: () => ({
@@ -505,11 +520,9 @@ const order = {
 	getLatest: () => ({ payload: mockPayload }),
 } as EngineRecord<'orders'>;
 const recorded = { kind: 'recorded', via: 'online', row: payment() } as const;
-/** The fee writes made, each resolved (a sweep's write is a function of the order) on `mockPayload`. */
+/** The fee writes made, each as it resolved when it landed (`mockRecordingPatch`). */
 const feeWrites = (): Record<string, unknown>[] =>
-	mockLocalPatch.mock.calls
-		.map(([arg]) => (typeof arg?.changes === 'function' ? arg.changes(mockPayload) : arg?.data))
-		.filter((data) => data && 'fee_lines' in data);
+	mockWritten.filter((data) => data && 'fee_lines' in data);
 
 function payment(overrides: Partial<PaymentRow> = {}): PaymentRow {
 	return {
@@ -3335,6 +3348,36 @@ describe('useTenderFlow', () => {
 				pending.mockImplementation(async () => ({}));
 			}
 			expect(awaitAdoption).toHaveBeenCalledWith(undefined, order.uuid);
+			expect(isPaidSale(mockPayload)).toBe(false);
+			expect(sweptFees()).toEqual([]);
+		});
+
+		// CodeRabbit 5043958296 on #4313: the store took the payment, its answer is settled out of
+		// the journal and the finish threw before anything marked it awaiting adoption. The sale's
+		// attempt, recorded before the record was sent, is still open: the store may hold it paid.
+		it('an outside void seen while a press the store accepted, whose finish threw, leaves the total alone', async () => {
+			const attempts = new Map<string, { source: 'manual'; at: string }>();
+			jest
+				.mocked(recordCompletionAttempt)
+				.mockImplementation(
+					async (_db, { orderUuid }) => void attempts.set(orderUuid, { source: 'manual', at: '' })
+				);
+			jest
+				.mocked(resolveCompletionAttempt)
+				.mockImplementation(async (_db, uuid) => void attempts.delete(uuid));
+			jest.mocked(pendingCompletions).mockImplementation(async () => Object.fromEntries(attempts));
+			mockCompleteOrderFlow.mockRejectedValueOnce(new Error('finish threw'));
+			try {
+				await pressOverVoidAndReplacement(() => ({
+					...recorded,
+					row: last,
+					order: { status: 'completed', balance: '0.00' },
+					notMirrored: { cause: new Error('mirror failed') },
+				}));
+			} finally {
+				jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
+			}
+			expect(attempts.has(order.uuid)).toBe(true);
 			expect(isPaidSale(mockPayload)).toBe(false);
 			expect(sweptFees()).toEqual([]);
 		});

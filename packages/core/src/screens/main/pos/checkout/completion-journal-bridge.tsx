@@ -269,9 +269,11 @@ export function SaleCompletionBridge(): null {
 			});
 			await resolveCompletionAttempt(storeDB, uuid);
 		};
-		/** A record refused on an order the store keeps open drops the rounding no live row holds (#4313). */
-		const sweepRefused = async (uuid: string, summary: { status: string } | null) => {
-			const order = !summary || isCompletingStatus(summary.status) ? null : await findOrder(uuid);
+		// Every order the recovery answered gets the till's sweep, so a fee Try again held comes off;
+		// a refusal the store reads paid or closed is left (#4313).
+		const sweepRecovered = async (uuid: string, refused?: RecoveredOrder['refused']) => {
+			const closed = refused && (!refused.summary || isCompletingStatus(refused.summary.status));
+			const order = closed ? null : await findOrder(uuid);
 			if (!order) return;
 			await enqueueOrderMutation(uuid, async () => {
 				if (!(await saleStillOpen(storeDB, order))) return;
@@ -311,11 +313,9 @@ export function SaleCompletionBridge(): null {
 			try {
 				const recovered = await current.recovery.recover();
 				for (const { orderUuid, refused, answers } of recovered) {
-					if (refused) {
-						await raiseRefusal(orderUuid, refused).catch(() => undefined);
-						await sweepRefused(orderUuid, refused.summary).catch(() => undefined);
-					}
+					if (refused) await raiseRefusal(orderUuid, refused).catch(() => undefined);
 					await sayRecoveredRows(orderUuid, answers).catch(() => undefined);
+					await sweepRecovered(orderUuid, refused).catch(() => undefined);
 				}
 				return new Map(
 					recovered
