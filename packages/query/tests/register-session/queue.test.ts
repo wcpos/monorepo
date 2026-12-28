@@ -2677,7 +2677,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		};
 	};
 	const register = async () => (await readRegister(userDB))!.sites.site.registers!.register;
-	const till = async () => totalsOf(await register());
+	const till = async () => totalsOf((await register()) ?? {});
 	const file = async (body: Body & { id: string }) => {
 		tillSales.push((await till())[0]);
 		if (!filed.has(body.id)) {
