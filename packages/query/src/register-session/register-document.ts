@@ -66,6 +66,8 @@ export interface RegisterDocument {
 					/** The session another till closed while this device held it live; cleared by the next open. */
 					closed_elsewhere?: { session_id: string; at: string };
 					closure_reservation?: ClosureReservation;
+					/** The total may hold a period twice: the next read of the store's replaces it. */
+					retake_totals?: boolean;
 					/** Keep each closure's latest figures so a stopped write cannot restore stale totals. */
 					closure_corrections?: Record<string, ClosureCorrection>;
 				}
@@ -489,7 +491,9 @@ export async function adoptCounters(
 		const totals = runningTotals(
 			(total, period) =>
 				Math.max(
-					toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period, []),
+					found.retake_totals
+						? 0
+						: toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period, []),
 					toMinor(counters[total], 4)
 				) + unsentPeriod(found, before, period, deliveredId === undefined ? [] : [deliveredId])
 		);
@@ -511,6 +515,7 @@ export async function adoptCounters(
 				...(!unanswered &&
 					counters.perpetual_sales_total != null && {
 						...totals,
+						retake_totals: false,
 						...(slot && {
 							closure_reservation: { ...slot, applied, row: { ...slot.row, ...raised } },
 						}),
@@ -530,7 +535,7 @@ function markDelivered<T extends { closure_reservation?: ClosureReservation }>(
 	if (!reservation || reservation.delivered || reservation.row.id !== closureId) return register;
 	return { ...register, closure_reservation: { ...reservation, delivered: true } };
 }
-/** The server has this closure (#3307): its period is in the counters, not on top of them. */
+/** The server's counters hold this period (#3307). The total may hold it twice, so it is marked. */
 export async function markReservationDelivered(
 	userDB: UserDatabase,
 	siteUuid: string,
@@ -542,8 +547,8 @@ export async function markReservationDelivered(
 	const updated = await doc.incrementalModify((data) => {
 		const bucket = data.sites[siteUuid];
 		const register = bucket?.registers?.[registerId];
-		const marked = register && markDelivered(register, closureId);
-		if (!marked || marked === register) return data;
+		if (!register) return data;
+		const marked = { ...markDelivered(register, closureId), retake_totals: true };
 		const registers = { ...bucket.registers, [registerId]: marked };
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
 	});

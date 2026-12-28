@@ -3238,6 +3238,134 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(mismatches.splice(0)).toEqual([{ sent: local, store: at140 }]);
 	});
 
+	const at160 = ['160.0000', '18.0000'];
+	const at170 = ['170.0000', '18.0000'];
+	const answers = async () => ({ data: { counters: store() } });
+	/** The next closure is right again: printed, sent and in the till's total. */
+	async function thirdIsRight() {
+		const [last] = await offline(third);
+		expect(printed(last)).toEqual(at145);
+		await drain();
+		expect(statuses([last])).toEqual(['synced']);
+		expect(sent().pop()).toEqual(at145);
+		expect(await till()).toEqual(at145);
+	}
+
+	it.each([401, 403])(
+		'T31: the read after the 409 is refused once (%s), the next one corrects the total',
+		async (status) => {
+			const [row] = await offline(first);
+			filed.set(elsewhere.id, elsewhere);
+			http.post.mockRejectedValueOnce(exists);
+			http.get
+				.mockImplementationOnce(answers)
+				.mockRejectedValueOnce(refuse(status, 'unavailable'))
+				.mockImplementation(answers);
+			await drain();
+			expect(statuses([row])).toEqual(['superseded']);
+			const [next] = await offline(second);
+			expect(printed(next)).toEqual(at170);
+			await drain();
+			expect(sent()).toEqual([at160, at140]);
+			await thirdIsRight();
+			expect(sent()).toEqual([at160, at140, at145]);
+		}
+	);
+
+	it('T32, known limit: while the read stays refused the second goes out at 170 / 18', async () => {
+		await offline(first);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		http.get.mockImplementationOnce(answers).mockRejectedValue(refuse(403, 'unavailable'));
+		await drain();
+		const [next] = await offline(second);
+		await drain();
+		expect(statuses([next])).toEqual(['synced']);
+		expect(sent()).toEqual([at160, at170]);
+		expect(mismatches.splice(0)).toEqual([{ sent: at170, store: at140 }]);
+		expect(await till()).toEqual(at140);
+		await thirdIsRight();
+	});
+
+	it('T33: the row cannot be saved after the 409', async () => {
+		const rows = await offline(first, second);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists).mockRejectedValueOnce(exists);
+		http.get.mockImplementation(answers);
+		let failures = 0;
+		db.closures.preSave((next) => {
+			if (next.sync_status !== 'superseded' || failures) return;
+			failures += 1;
+			throw new Error('row not saved');
+		}, false);
+		await drain();
+		expect(failures).toBe(1);
+		expect(statuses(rows)).toEqual(['pending', 'pending']);
+		await readStore();
+		await drainAgain(rows[0]);
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		expect(sent()).toEqual([at160, at160, at140]);
+		expect(await till()).toEqual(at140);
+		await thirdIsRight();
+	});
+
+	it('T34: the register screen reads the store during the answer', async () => {
+		const rows = await offline(first, second);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		http.get
+			.mockImplementationOnce(answers)
+			.mockImplementationOnce(async () => {
+				await readStore();
+				return answers();
+			})
+			.mockImplementation(answers);
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		expect(sent()).toEqual([at160, at140]);
+		expect(await till()).toEqual(at140);
+		await thirdIsRight();
+	});
+
+	it("T35: the next cashier's read corrects the total", async () => {
+		const rows = await offline(first);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		http.get
+			.mockImplementationOnce(answers)
+			.mockRejectedValueOnce(refuse(401, 'unavailable'))
+			.mockImplementation(answers);
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded']);
+		await rows[0].getLatest().remove();
+		await readStore();
+		expect(await till()).toEqual(at130);
+		const [next] = await offline(second);
+		expect(printed(next)).toEqual(at140);
+		await drain();
+		expect(sent()).toEqual([at160, at140]);
+		await thirdIsRight();
+	});
+
+	it('T36: the total is corrected once the other closure has its answer', async () => {
+		const rows = await offline(first, second);
+		filed.set(elsewhere.id, elsewhere);
+		http.get.mockImplementation(answers);
+		http.post.mockRejectedValueOnce(refuse(422, 'refused'));
+		loseAnswer();
+		await drain();
+		expect(statuses(rows)).toEqual(['failed', 'pending']);
+		await rows[0].getLatest().incrementalPatch(pending);
+		http.post.mockRejectedValueOnce(exists);
+		await drain();
+		expect(statuses(rows)).toEqual(['superseded', 'pending']);
+		await drainAgain(rows[1]);
+		expect(statuses(rows)).toEqual(['superseded', 'synced']);
+		expect(await till()).toEqual(at140);
+		await thirdIsRight();
+		expect(sent()).toEqual([at160, at140, at170, at140, at145]);
+	});
+
 	it('T27: both closures go unanswered through renumbering', async () => {
 		const rows = await offline(first, second);
 		http.get.mockImplementation(async () => ({ data: { counters: store() } }));

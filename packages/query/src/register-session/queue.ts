@@ -321,8 +321,8 @@ async function drain(deps: Deps) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
 	}
-	function adoptFloor(id: string, floor?: RegisterCounters | null, delivered?: ClosureDocument) {
-		if (floor) return adoptCounters(userDB, siteUuid, id, floor, { storeDB, delivered });
+	function adoptFloor(id: string, floor?: RegisterCounters | null) {
+		if (floor) return adoptCounters(userDB, siteUuid, id, floor, { storeDB });
 	}
 	// A store that refuses the read gives no totals. One that cannot be reached is asked again.
 	function onReadError(error: unknown): undefined {
@@ -349,7 +349,7 @@ async function drain(deps: Deps) {
 				if (body?.code === 'wcpos_closure_exists' && body.data?.closure_id) {
 					const server_closure_id = body.data.closure_id;
 					await send(closure, endpoint, async () => {
-						const delivered = closure.getLatest();
+						await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
 						const floor = await fetchFloor(closure.register_id).catch(onReadError);
 						await closure.incrementalPatch({
 							...synced,
@@ -357,8 +357,7 @@ async function drain(deps: Deps) {
 							server_closure_id,
 						});
 						// The store's totals hold this period under the other id (#4400).
-						await adoptFloor(closure.register_id, floor, delivered);
-						await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
+						await adoptFloor(closure.register_id, floor);
 					});
 					return;
 				}
