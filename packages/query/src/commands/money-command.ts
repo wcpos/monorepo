@@ -28,6 +28,7 @@ import {
 	phaseOf,
 	readMoneyJournal,
 	readOrderCommands,
+	recoveryActivity,
 	refuseEntry,
 	releaseClaim,
 	retireChain,
@@ -609,7 +610,12 @@ export async function recoverMoneyCommands(
 ): Promise<RecoveredOrder[]> {
 	const recovered: RecoveredOrder[] = [];
 	const scope = await activeScopeId(runtime);
-	for (const [orderUuid, { entries }] of Object.entries(await readMoneyJournal(storeDB))) {
+	const journal = Object.entries(await readMoneyJournal(storeDB));
+	// The orders this run has yet to attempt (`recoveryActivity`); it is the run a `due` owed.
+	const queued = new Set(journal.map(([orderUuid]) => orderUuid));
+	const publish = (owed: boolean) => recoveryActivity.next({ owed, orders: new Set(queued) });
+	publish(false);
+	for (const [orderUuid, { entries }] of journal) {
 		const sent = entries.filter((entry) => phaseOf(entry) !== 'unsent' && inScope(entry, scope));
 		if (sent.length === 0) {
 			// Only crash leftovers: nothing to re-send. Housekeeping never fails the run.
@@ -647,6 +653,8 @@ export async function recoverMoneyCommands(
 			if (refused || answers.length > 0)
 				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
+		queued.delete(orderUuid);
+		publish(recoveryActivity.value.owed);
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
 	await retireSettledChains(runtime, storeDB).catch(() => undefined);

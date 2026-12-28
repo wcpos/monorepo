@@ -495,9 +495,10 @@ export function observeTenderGate(
 
 /**
  * This process's money command recovery (one store session at a time): a run owed (`due` fired,
- * not started) or running re-sends a lapsed or released claim itself, so the gate reads it as sending.
+ * not started) re-sends every order, and the running run the orders it has yet to attempt, so the
+ * gate reads an order either covers as sending. An order the run has attempted is not covered.
  */
-export const recoveryActivity = new BehaviorSubject({ owed: false, running: false });
+export const recoveryActivity = new BehaviorSubject({ owed: false, orders: new Set<string>() });
 
 /**
  * The gate's commands are all still on their way: every unanswered one is in flight under a live
@@ -521,7 +522,7 @@ export function observeGateSending(
 				? of(false)
 				: concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
 			return combineLatest([claimed, recoveryActivity]).pipe(
-				map(([live, recovery]) => live || recovery.owed || recovery.running)
+				map(([live, recovery]) => live || recovery.owed || recovery.orders.has(orderUuid))
 			);
 		}),
 		distinctUntilChanged()

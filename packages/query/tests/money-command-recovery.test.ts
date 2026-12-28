@@ -21,6 +21,7 @@ import {
 	type MoneyCommandEntry,
 	observeGateSending,
 	observeTenderGate,
+	recoveryActivity,
 	refuseEntry,
 	releaseClaim,
 } from '../src/store-local/money-commands';
@@ -502,9 +503,12 @@ it("the gate keeps saying sending across a lapse this till's own recovery takes 
 	};
 	// Each run claims and posts; the post hangs until the test answers it.
 	const runs: (() => void)[] = [];
+	// As `recoverMoneyCommands` does: the run publishes the order it has yet to attempt, then passes it.
 	mockRecover.mockImplementation(async () => {
+		recoveryActivity.next({ owed: false, orders: new Set(['order']) });
 		await claimAndSend(`run-${runs.length + 1}`);
 		await new Promise<void>((resolve) => runs.push(resolve));
+		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set() });
 		return [];
 	});
 	const seen: boolean[] = [];

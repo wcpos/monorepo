@@ -113,13 +113,12 @@ export function moneyCommandRecovery(input: {
 			// client, and an old journal's command must not go out through the new store. Refused
 			// once the session is suspended, a send stays journaled for its own session's recovery.
 			const http = input.client();
-			recoveryActivity.next({ owed: false, running: true });
 			const recovered = await recoverMoneyCommands(runtime, storeDB, {
 				post: (url, body) =>
 					suspended
 						? Promise.reject(new Error('money_command_session_stopped'))
 						: http.post(url, body),
-			}).finally(() => recoveryActivity.next({ ...recoveryActivity.value, running: false }));
+			}).finally(() => recoveryActivity.next({ ...recoveryActivity.value, orders: new Set() }));
 			const entries = await firstValueFrom(observeMoneyJournal(storeDB)).catch(() => null);
 			retryPending = false;
 			schedule(entries);
@@ -135,7 +134,7 @@ export function moneyCommandRecovery(input: {
 		/** Effect cleanup: timers and the watch end, posts refuse; the ladder position is kept (#2836). */
 		suspend() {
 			suspended = true;
-			recoveryActivity.next({ owed: false, running: false });
+			recoveryActivity.next({ owed: false, orders: new Set() });
 			if (lapse !== undefined) clearTimeout(lapse);
 			lapse = undefined;
 			if (retry !== undefined) clearTimeout(retry);
