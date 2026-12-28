@@ -15,6 +15,16 @@ describe('classifyResolutionError', () => {
 		).toBe('held-elsewhere');
 	});
 
+	it('recognises a Send again refused because another change to the record is being sent', () => {
+		expect(
+			classifyResolutionError(
+				new Error(
+					'requeue: another change to orders/o-1 is being sent right now — try again in a moment'
+				)
+			)
+		).toBe('in-flight');
+	});
+
 	it('keeps anything else a real failure', () => {
 		expect(classifyResolutionError(new Error('storage fault'))).toBe('failed');
 	});
