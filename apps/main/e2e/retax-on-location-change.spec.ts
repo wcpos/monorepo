@@ -377,9 +377,12 @@ function expectServerIsTill(server: ServerOrder, till: Till, label: string) {
 liveTest.describe('#1875 re-tax on a tax-location change — till equals server (live store)', () => {
 	const created: SearchProbe[] = [];
 	liveTest.afterEach(async ({ request, storeAuthorization }, testInfo) => {
+		// Nothing to delete means nothing to authenticate: a skipped test (the quarantine gate, a
+		// free-store 403, the base-rate skip) never opened the app, so the page captured no
+		// credential and the lookup below would burn its whole 45 s budget before throwing.
+		if (created.length === 0) return;
 		const storeUrl = getStoreUrl(testInfo);
 		const authorization = await resolveProbeAuthorization(request, storeUrl, storeAuthorization);
-		if (created.length === 0) return;
 		for (const probe of created.splice(0)) {
 			await deleteSearchProbe({
 				request,
