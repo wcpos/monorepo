@@ -256,6 +256,7 @@ jest.mock('../../hooks/use-user-capabilities', () => ({
 	}),
 }));
 jest.mock('../../hooks/use-server-feature', () => ({ useServerFeature: () => mockFeature }));
+jest.mock('../../components/use-store-tax-ids', () => ({ useStoreTaxIds: () => {} }));
 jest.mock('../../components/use-record-autosave', () => ({
 	useRecordAutosave: () => ({ flush: mockFlush }),
 }));

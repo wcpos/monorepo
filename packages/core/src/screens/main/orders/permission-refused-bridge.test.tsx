@@ -87,6 +87,15 @@ it('a push with no refused key shows nothing', () => {
 
 it('another collection’s ack shows nothing', () => {
 	render(<PermissionRefusedBridge />);
-	emit(ack([{ code: 'wcpos_discount_not_permitted', kept: false }], 'customers'));
+	emit(ack([{ code: 'wcpos_discount_not_permitted', kept: false }], 'products'));
 	expect(warn).not.toHaveBeenCalled();
+});
+
+it('a tax ID the store kept on a customer is shown once, in the store’s words', () => {
+	const message =
+		'Another plugin saved the tax ID DE333333333 on this customer, so WCPOS left it as it is.';
+	render(<PermissionRefusedBridge />);
+	emit(ack([{ code: 'wcpos_tax_id_saved_elsewhere', kept: false, message }], 'customers'));
+	expect(warn).toHaveBeenCalledTimes(1);
+	expect(warn).toHaveBeenCalledWith(message, toast);
 });

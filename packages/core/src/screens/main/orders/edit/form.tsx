@@ -73,6 +73,7 @@ import {
 	metaDataSchema,
 } from '../../components/meta-data-form';
 import { useRecordAutosave } from '../../components/use-record-autosave';
+import { useStoreTaxIds } from '../../components/use-store-tax-ids';
 import { useCurrencyRow } from '../../components/order/order-rows';
 import { OrderStatusSelect } from '../../components/order/order-status-select';
 import { useFieldPresence } from '../../components/use-field-presence';
@@ -226,6 +227,7 @@ function EditOrderFormFields({ order }: Props) {
 		metaDraft: (rows) =>
 			rows.filter((row) => !PROTECTED_ORDER_META_KEYS.includes(String(row?.key ?? ''))),
 	});
+	useStoreTaxIds({ collection: 'orders', record: order, form, flush });
 
 	// Status is read, never written, until Update status: reactive values are right here.
 	const currentStatus = useRecordField(order, (record) => record.payload.status) ?? '';

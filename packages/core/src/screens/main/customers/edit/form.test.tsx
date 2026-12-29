@@ -1,12 +1,22 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 
 import type { ReadonlyEngineRecord } from '@wcpos/query';
 
 import { EditCustomerForm } from './form';
 
+let mockEngineListener: ((event: object) => void) | undefined;
+const mockRuntime = {
+	engine: {
+		events: (listener: (event: object) => void) => {
+			mockEngineListener = listener;
+			return () => undefined;
+		},
+	},
+};
+jest.mock('@wcpos/query', () => ({ useQueryRuntime: () => mockRuntime }));
 jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
 jest.mock('../../../../contexts/app-state', () => ({
 	useAppState: () => ({ site: { uuid: 'site-1' } }),
@@ -369,6 +379,23 @@ it('gives Sync the autosave flush and resets from the store copy', () => {
 	expect(mockBeforeSync).toBe(mockFlush);
 	mockOnSynced!();
 	expect(form.reset).toHaveBeenCalledWith(payload);
+});
+it('a tax ID the store refused gives way to the record’s, and the rest of the draft stays', async () => {
+	const stored = [{ type: 'eu_vat', value: 'DE333333333' }];
+	formValues.tax_ids = [{ type: 'eu_vat', value: 'DE111111111' }];
+	Object.assign(payload, { tax_ids: stored });
+	renderForm();
+	await act(async () =>
+		mockEngineListener!({
+			type: 'write-acknowledged',
+			collection: 'customers',
+			recordId: 'customer-42',
+			refused: [{ code: 'wcpos_tax_id_saved_elsewhere', kept: false }],
+		})
+	);
+	delete (payload as { tax_ids?: unknown }).tax_ids;
+	expect(form.reset).toHaveBeenCalledTimes(1);
+	expect(form.reset).toHaveBeenCalledWith({ ...formValues, tax_ids: stored });
 });
 it('queues the local edit without pushing the document again', async () => {
 	renderForm();
