@@ -35,6 +35,7 @@ import {
 import {
 	observeStoredValueSales,
 	observeTenderGate,
+	readAwaitingAnswer,
 	resolveCompletionAttempt,
 } from '@wcpos/query/store-local';
 import { RegisterSessionRequiredError } from '@wcpos/query/register-session';
@@ -1701,7 +1702,13 @@ export function useTenderFlow(
 	async function voidAndReport(paymentIds?: string[]) {
 		let outcome: Parameters<typeof voidReport>[0];
 		try {
+			// A payment the store has not answered yet is not the till's to cancel: read when confirmed.
+			const owed = (await readAwaitingAnswer(storeDB, order.uuid)).flatMap(({ row }) => row ?? []);
+			const named = owed.filter(
+				({ id }) => !paymentIds?.every((other) => !samePaymentId(other, id))
+			);
 			if (
+				named.length === 0 &&
 				rows.some(
 					(row) =>
 						(!paymentIds || paymentIds.includes(row.id)) &&
@@ -1717,7 +1724,10 @@ export function useTenderFlow(
 			}
 			// The poster journals the void as sent before it posts: this press, not unanswered.
 			setPressing(true);
-			outcome = await voidPayments(order, paymentIds);
+			outcome =
+				named.length > 0
+					? { kind: 'offline', paymentIds: named.map(({ id }) => id) }
+					: await voidPayments(order, paymentIds);
 			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
@@ -1726,7 +1736,10 @@ export function useTenderFlow(
 		}
 		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
 		if ('thrown' in outcome || outcome.kind === 'offline') return false;
-		return outcome.failed.length > 0 ? false : outcome.rows.length;
+		const { rows: voided } = outcome;
+		// A named payment the void did not match was not cancelled.
+		if (paymentIds?.some((id) => !voided.some((row) => samePaymentId(row.id, id)))) return false;
+		return outcome.failed.length > 0 ? false : voided.length;
 	}
 
 	const runCancelPayment = React.useCallback(async () => {

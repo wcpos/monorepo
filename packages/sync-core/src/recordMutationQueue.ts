@@ -1072,6 +1072,36 @@ export class RecordMutationQueue {
 	}
 
 	/**
+	 * Conditional narrowing (CAS) of a dead letter: drop `keys` from its payload
+	 * ONLY IF it is still 'rejected' and unmarked, revision-checked against the row
+	 * read inside this turn. A row a resolution discarded or re-sent meanwhile is
+	 * never resurrected, and a concurrent write to it is never overwritten: a row another
+	 * window moved is retried while still rejected, as no later drain could narrow it again.
+	 */
+	async narrowRejected(mutationId: string, keys: readonly string[]): Promise<boolean> {
+		return this.transact(async () => {
+			// Unbounded on purpose: `appendIfUnchanged` is false only when another writer moved
+			// or removed the row (any other fault throws); the re-read exits once it is settled.
+			for (;;) {
+				const stored = (await this.storage.listStored()).find(
+					(item) => !isInternalRow(item.mutation) && item.mutation.mutationId === mutationId
+				);
+				if (
+					!stored ||
+					stored.mutation.status !== 'rejected' ||
+					stored.mutation.supersededBy !== undefined
+				)
+					return false;
+				const payload = Object.fromEntries(
+					Object.entries(stored.mutation.payload ?? {}).filter(([key]) => !keys.includes(key))
+				);
+				if (await this.storage.appendIfUnchanged({ ...stored.mutation, payload }, stored.rev))
+					return true;
+			}
+		});
+	}
+
+	/**
 	 * DURABLE RESOLUTION CLAIM (CAS) — the cross-process half of resolution safety
 	 * (#1016/#1046 → task 43). Returns:
 	 *  - `claimed` — the caller holds it until `untilIso`;

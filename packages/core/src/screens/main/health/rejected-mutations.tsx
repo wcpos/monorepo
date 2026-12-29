@@ -120,6 +120,15 @@ export function RejectedMutationsPanel() {
 			}
 			// Clicking a change that is already resolved is not an error: say so, no row.
 			const kind = classifyResolutionError(error);
+			if (kind === 'in-flight') {
+				// Momentary: the order's other change is mid-push. Reload advice would be wrong.
+				Toast.show({
+					type: 'info',
+					text1: t('health.database.rejected.requeue_failed'),
+					text2: t('health.database.sync_skipped_busy'),
+				});
+				return;
+			}
 			if (kind !== 'failed') {
 				Toast.show({
 					type: 'info',
