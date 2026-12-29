@@ -360,8 +360,7 @@ async function drain(deps: Deps) {
 			row.sync_attempts > 0 ||
 			joined.every(({ id }) => contained.includes(id)) ||
 			closureIncomplete(row)?.final ||
-			!countRecorded(await sessions.findOne(row.session_id).exec()) ||
-			!deps.isOwnScope()
+			!countRecorded(await sessions.findOne(row.session_id).exec())
 		)
 			return false;
 		if (!closureHeld(row))
