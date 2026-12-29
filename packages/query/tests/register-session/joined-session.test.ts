@@ -2532,6 +2532,42 @@ describe('a join first learned by the close', () => {
 						engine.active = own;
 						await ends(1, ['12', '0'], ['12', '0']);
 					});
+
+					it('K19: B, already waiting when the join is found, keeps its tries and next try', async () => {
+						await closedOnTheWay();
+						// The answer to X's opening is lost, and B's close is sent before X is tried again.
+						store.loses = 'X';
+						await retryX();
+						await drain();
+						expect(await session('B')).toMatchObject({
+							status: 'closed',
+							server_status: 'closed',
+							sync_status: 'synced',
+							counted: { cash: '110' },
+						});
+						const incomplete = {
+							reason: 'missing',
+							order_ids: [3],
+							refund_ids: [],
+							ledger_row_ids: [],
+							tries: 3,
+							next_try_at: new Date(Date.now() + 3_600_000).toISOString(),
+							final: false,
+						};
+						await (await storeDB.closures.findOne('B').exec())!.incrementalModify((row) => ({
+							...row,
+							breakdowns: { ...row.breakdowns, incomplete },
+						}));
+						expect((await closure('B')).breakdowns).not.toHaveProperty('joined_session_ids');
+						expect((await session('X')).sync_error).not.toBe(SESSION_JOINED);
+						await retryX();
+						expect(await session('X')).toMatchObject({
+							sync_status: 'failed',
+							sync_error: SESSION_JOINED,
+						});
+						expect(bodies('closures')).toEqual([]);
+						expect((await closure('B')).breakdowns.incomplete).toEqual(incomplete);
+					});
 				});
 			});
 		});
