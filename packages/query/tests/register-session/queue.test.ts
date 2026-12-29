@@ -4109,6 +4109,25 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(await till()).toEqual(['150.0000', '14.0000']);
 			expect(await register()).toMatchObject({ last_closure_number: 7, retake_totals: false });
 		});
+
+		it.each([
+			['U17 a', 'site', 'other register'],
+			['U17 b', 'other site', 'register'],
+		])('%s: a closure delivered elsewhere voids no read of %s, %s', async (_, site, id) => {
+			const asked = closuresDelivered(site, id);
+			const { a } = await hangingRead(loseAnswer);
+			expect(statuses([a])).toEqual(['synced']);
+			const before = await register();
+			const read = {
+				last_closure_number: 5,
+				perpetual_sales_total: '200.0000',
+				perpetual_refunds_total: '20.0000',
+			};
+			await adoptCounters(userDB, site, id, read, { storeDB: db, asked });
+			const { sites } = (await readRegister(userDB))!;
+			expect(sites[site]?.registers?.[id]).toMatchObject({ ...read, totals_read: true });
+			expect(await register()).toEqual(before);
+		});
 	});
 });
 
