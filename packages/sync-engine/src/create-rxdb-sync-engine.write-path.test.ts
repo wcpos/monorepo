@@ -7232,5 +7232,51 @@ describe('#4399: a removed tax ID never comes back in meta_data', () => {
 				expect(pushed()[0].line_items).toEqual([{ ...line, meta_data: [size] }]);
 			});
 		});
+
+		it('M10: an edit that an older version queued with one is sent after the update, once', async () => {
+			const server = createFakeWriteServer();
+			server.seed(UUID_A, { id: 42, revision: 'sha256:null-r1' });
+			const fetch = withAckDocument(server, (document) => ({
+				...document,
+				meta_data: [UUID_ROW, NOTE],
+			}));
+			const connectivity = scriptedConnectivity('offline');
+			const engine = engineWith({ fetch, connectivity: connectivity.signal });
+			try {
+				await engine.ready;
+				await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:null-r1' });
+				await engine.write({
+					collection: 'orders',
+					operation: 'update',
+					recordId: UUID_A,
+					payload: { customer_note: 'Ring twice', meta_data: [UUID_ROW, NOTE] },
+				});
+				expect(server.received).toEqual([]);
+				// This version queues a clean edit; an older one froze the null into both copies.
+				const { recordMutations, orders } = engine.active()!.database.collections;
+				for (const collection of [recordMutations, orders]) {
+					const doc = await collection.findOne().exec();
+					await doc.incrementalModify((data: { payload: Record<string, unknown> }) => ({
+						...data,
+						payload: { ...data.payload, meta_data: [UUID_ROW, null, NOTE] },
+					}));
+				}
+				expect(await queueRows(engine)).toMatchObject([
+					{ payload: { meta_data: [UUID_ROW, null, NOTE] } },
+				]);
+
+				connectivity.set('online');
+				expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(server.received).toHaveLength(1);
+				const sent = server.received[0].payload!;
+				expect(sent.customer_note).toBe('Ring twice');
+				expect(sent.meta_data).toEqual([UUID_ROW, NOTE]);
+				expect(await queueRows(engine)).toEqual([]);
+				const stored = (await orderJson(engine, UUID_A))!.payload as Record<string, unknown>;
+				expect(stored.meta_data).toEqual([UUID_ROW, NOTE]);
+			} finally {
+				await engine.dispose();
+			}
+		});
 	});
 });
