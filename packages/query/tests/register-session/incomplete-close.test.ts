@@ -210,6 +210,17 @@ beforeEach(async () => {
 		if (url === 'sessions/s2') return { data: {} };
 		if (url === 'orders') return { data: [] };
 		if (url === 'refunds') return { data: [refund.payload] };
+		if (url.startsWith('registers/')) {
+			return {
+				data: {
+					counters: {
+						last_closure_number: 0,
+						perpetual_sales_total: '0.0000',
+						perpetual_refunds_total: '0.0000',
+					},
+				},
+			};
+		}
 		throw new Error(`Unexpected request: ${url}`);
 	});
 	http.post.mockReset().mockImplementation(async (url, body) => {
