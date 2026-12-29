@@ -2,7 +2,8 @@
  * What an order-conflict auto-recovery (#1204) OVERWRITES on the server.
  *
  * The first 409 carries the server's current document; the recovery re-pushes
- * the till's own payload over it (monorepo#1601). This names the fields where
+ * the till's own edits over it (monorepo#1601; since 2026-12-29 only the fields
+ * the till edited, the drain passes the body it sent). This names the fields where
  * the two disagreed — the other party's edit that the till just replaced — so
  * the frequency and shape of real lost updates become visible in the logs.
  * It is a diagnostic: nothing here changes what is pushed.

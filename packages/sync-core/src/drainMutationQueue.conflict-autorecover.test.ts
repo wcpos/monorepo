@@ -57,10 +57,12 @@ async function harness(mutation: RecordMutation) {
 }
 
 describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
-	it('warns when recovery overwrites clashing server fields', async () => {
+	// Amended 2026-12-29: the host's reconcile decides the retried body (orders: the store keeps
+	// what the till did not edit), and the warning names only what that body overwrote.
+	it('re-pushes the body reconcileConflict returns and warns only for what it overwrote', async () => {
 		const { queue, server, events, push } = await harness(
 			mut({
-				payload: { id: 900, status: 'completed', line_items: [{ id: 11, quantity: 1 }] },
+				payload: { id: 900, status: 'pending', line_items: [{ id: 11, quantity: 1 }] },
 			})
 		);
 		server.seed('order-A', { id: 900, revision: 'sha256:server-moved', collection: 'orders' });
@@ -87,9 +89,18 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			queue,
 			push,
 			autoRecoverConflict: () => true,
+			// The till never edited the status: the store keeps it.
+			reconcileConflict: async (row) => {
+				const { status: _store, ...payload } = row.payload;
+				return { ...row, payload };
+			},
 			observe: (event) => events.push(event),
 		});
 
+		expect(server.received.map((envelope) => envelope.payload)).toEqual([
+			{ id: 900, status: 'pending', line_items: [{ id: 11, quantity: 1 }] },
+			{ id: 900, line_items: [{ id: 11, quantity: 1 }] },
+		]);
 		expect(
 			events.filter((event) => event.type === 'queue.write.conflict-overwrote-server')
 		).toEqual([
@@ -101,8 +112,8 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 					recordId: 'order-A',
 					mutationId: 'm1',
 					baseRevision: 'sha256:server-moved',
-					overwrittenFields: ['line_items[12]', 'status'],
-					overwrittenCount: 2,
+					overwrittenFields: ['line_items[12]'],
+					overwrittenCount: 1,
 				},
 			},
 		]);

@@ -66,7 +66,13 @@ import {
 	settledStamp,
 } from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
-import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
+import { rebaseOnStore } from './order-conflict-rebase';
+import {
+	residentRevision,
+	type ResidentSync,
+	stampedSync,
+	withAdoptedFields,
+} from './order-revision';
 
 import type { SyncCollectionName } from '../collections/engine-collections';
 import type { EngineRequest } from '../transport/engine-transport';
@@ -617,9 +623,10 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							// engine's "no auto-resolution" invariant keeps its exactly-one
 							// carve-out HERE, at the wiring, so it is visible where the policy
 							// is chosen rather than buried in the collection-agnostic drain.
-							// Orders only: an open cart is single-writer in practice (the till
-							// owns it, the write plane is leader-serialized), so a 409 on it is
-							// server-side bookkeeping churn — not a competing edit. Every other
+							// Orders only: the till owns its cart and the write plane is
+							// leader-serialized, but a 409 can carry a store-side edit (orders
+							// 392327/392303: a wp-admin customer note), so `reconcileConflict`
+							// keeps the store's value for fields the till left alone. Every other
 							// collection keeps parking on the first conflict, and so does an order
 							// row whose re-push would reopen what the store closed meanwhile.
 							autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
@@ -633,17 +640,40 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 									?.findOne(mutation.recordId)
 									.exec();
 								const settle = stampSettler(mutation.collectionName);
+								let store: Record<string, unknown> | null = null;
+								try {
+									store = facet.documentFromServerPayload(current).payload as Record<
+										string,
+										unknown
+									>;
+								} catch {
+									// A 409 document the materializer cannot key still names what the till left alone.
+								}
+								let rebased: ReturnType<typeof rebaseOnStore> = null;
 								await doc?.incrementalModify((data: Record<string, unknown>) => {
 									const resident = (data.payload ?? {}) as Record<string, unknown>;
+									const sync = (data.sync ?? {}) as ResidentSync;
+									rebased =
+										mutation.operation === 'update'
+											? rebaseOnStore({
+													payload: (mutation.payload ?? {}) as Record<string, unknown>,
+													resident,
+													prints: sync.adopted?.fields,
+													store,
+												})
+											: null;
+									const base = rebased?.resident ?? resident;
 									return {
 										...data,
-										payload: facet.graftAckIdentity!(
-											settle ? settle(resident) : resident,
-											current,
-											{ serverLinesComplete: true, orderUuid: mutation.recordId }
-										),
+										payload: facet.graftAckIdentity!(settle ? settle(base) : base, current, {
+											serverLinesComplete: true,
+											orderUuid: mutation.recordId,
+										}),
+										...(rebased ? { sync: withAdoptedFields(sync, rebased.prints) } : {}),
 									};
 								});
+								const result = rebased as ReturnType<typeof rebaseOnStore>;
+								return result ? { ...mutation, payload: result.payload } : undefined;
 							},
 							refreshRevision: async (mutation) => {
 								const facet = writeFacetFor(mutation.collectionName);

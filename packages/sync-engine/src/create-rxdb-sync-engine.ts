@@ -642,9 +642,11 @@ export type RxdbSyncEngine = {
 	 * THE EXCEPTION (ruled 2026-08-14, #1204): an **orders** push that comes back
 	 * 409 stale-revision gets exactly ONE automatic re-anchor before it lands
 	 * here. The base revision is re-stamped from that 409's own `currentRevision`
-	 * — the reply's, not a fetch, and not the server `current` DOCUMENT, which is
-	 * never adopted over the local record — and the SAME local intent is pushed
-	 * again. Only a SECOND consecutive conflict parks the row, exactly as every
+	 * — the reply's, not a fetch — and the local intent is pushed again. Amended
+	 * 2026-12-29: the server `current` DOCUMENT keeps every field the till did not
+	 * edit since its last whole adoption (the re-push leaves them out and the
+	 * resident takes them, `order-conflict-rebase.ts`); the till's own edits are
+	 * pushed as before. Only a SECOND consecutive conflict parks the row, exactly as every
 	 * conflict did before. Nothing else changes: no other collection recovers
 	 * (products/variations/customers/coupons still park on the first 409), a
 	 * 'rejected' or 'needs-revision' row is untouched, and the save-time money

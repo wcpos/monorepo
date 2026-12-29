@@ -442,7 +442,9 @@ function ackBookkeeping(options: {
 					...(adopting && adoptionPatch ? adoptionPatch : identityPatch),
 					[remoteIdField]: remoteId,
 					remoteKey: remoteKeyFor(remoteId as string | null),
-					sync: wholeAdoption ? adoptedSync(stamped, Date.now()) : stamped,
+					sync: wholeAdoption
+						? adoptedSync(stamped, Date.now(), adoptionPatch?.payload as Record<string, unknown>)
+						: stamped,
 					local: { ...local, pendingMutationIds: pending, dirty: pending.length > 0 },
 				};
 			});

@@ -464,11 +464,13 @@ export async function drainMutationQueue(input: {
 	 *
 	 * WHAT IT DOES — and, as importantly, does NOT do. The base revision is
 	 * re-stamped from the 409's `currentRevision` and the SAME local intent is
-	 * pushed again. The server's `current` document is NOT adopted over the local
-	 * record: for a POS the local cart is the cashier's live sale, and discarding
-	 * it to take server truth would be a lost sale. After successful recovery the
-	 * first 409 document is compared with the payload and any overwritten fields
-	 * are logged. This diagnostic does not prevent or alter the re-push. The
+	 * pushed again. The server's `current` document is NOT adopted wholesale over
+	 * the local record: for a POS the local cart is the cashier's live sale, and
+	 * discarding it to take server truth would be a lost sale. Amended 2026-12-29:
+	 * `reconcileConflict` may return the body the retry sends (orders: the store
+	 * keeps every field the till did not edit). After successful recovery the
+	 * first 409 document is compared with the body actually sent and the fields
+	 * it overwrote are logged; the diagnostic does not alter the re-push. The
 	 * save-time money mirror (`order-money-divergence`, #1033) also
 	 * fires on the ack exactly as before — and a SECOND consecutive conflict
 	 * parks the row with the fresher server truth, byte-for-byte the pre-#1204
@@ -487,8 +489,15 @@ export async function drainMutationQueue(input: {
 	 * and dead-lettered the same way. Never asked when the 409 carried no document.
 	 */
 	refuseConflictRetry?: (mutation: RecordMutation, current: Record<string, unknown>) => boolean;
-	/** Reconcile server line identity before the automatic retry, without adopting values. */
-	reconcileConflict?: (mutation: RecordMutation, current: Record<string, unknown>) => Promise<void>;
+	/**
+	 * Reconcile the record with the 409's document before the automatic retry. A returned
+	 * mutation's payload is what the retry sends (the host's rule for the fields the store owns
+	 * now, #1204 as amended 2026-12-29); none re-sends the row as it is.
+	 */
+	reconcileConflict?: (
+		mutation: RecordMutation,
+		current: Record<string, unknown>
+	) => Promise<RecordMutation | void>;
 }): Promise<DrainResult> {
 	const emit = (event: SyncEvent): void => {
 		try {
@@ -1183,8 +1192,9 @@ export async function drainMutationQueue(input: {
 				const retried = await attempt(
 					reanchored,
 					async (row) => {
-						if (serverDocument) await input.reconcileConflict?.(row, serverDocument);
-						return input.prepareOutbound ? input.prepareOutbound(row) : row;
+						const next =
+							(serverDocument && (await input.reconcileConflict?.(row, serverDocument))) || row;
+						return input.prepareOutbound ? input.prepareOutbound(next) : next;
 					},
 					sent
 				);
@@ -1214,7 +1224,7 @@ export async function drainMutationQueue(input: {
 						serverDocument !== null &&
 						typeof serverDocument === 'object';
 					const paths = serverDocumentCompared
-						? diffConflictOverwrite(reanchored.payload, serverDocument)
+						? diffConflictOverwrite(sent.payload, serverDocument)
 						: [];
 					const fields = {
 						recordId: mutation.recordId,

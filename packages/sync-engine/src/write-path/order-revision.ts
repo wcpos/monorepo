@@ -11,14 +11,18 @@
 
 import { type OrderDocument, remoteIdOrNull } from '@wcpos/sync-core';
 
+import { type FieldPrints, fieldPrints } from './order-conflict-rebase';
+
 import type { EngineRequirement, RequirementHandle } from '../require-plane';
 import type { RxDatabase } from 'rxdb';
 
 type Fact = { revision: string; at: number };
+/** `fields`: prints of the adopted payload, the baseline an order 409 recovery reads (order-conflict-rebase). */
+type AdoptedFact = Fact & { fields?: FieldPrints };
 type WireSync = Partial<OrderDocument['sync']>;
 /** An order resident's `sync`: the wire's `SyncMetadata` plus the facts only this module writes. */
 export type ResidentSync = WireSync & {
-	adopted?: Fact;
+	adopted?: AdoptedFact;
 	stamped?: { at: number };
 };
 type Raw = { revision?: unknown; at?: unknown };
@@ -61,11 +65,21 @@ export function residentRevision(record: { sync?: unknown } | null | undefined):
 }
 
 /** A whole-document adoption: binds `adopted` to the revision `sync` carries (none: unchanged). */
-export function adoptedSync<S extends ResidentSync>(sync: S, at: number): S {
+export function adoptedSync<S extends ResidentSync>(
+	sync: S,
+	at: number,
+	payload?: Record<string, unknown>
+): S {
 	const { revision } = sync;
 	if (typeof revision !== 'string' || revision === '') return sync;
 	const { stamped: _answered, ...rest } = sync;
-	return { ...rest, adopted: { revision, at } } as S;
+	const fields = payload ? { fields: fieldPrints(payload) } : {};
+	return { ...rest, adopted: { revision, at, ...fields } } as S;
+}
+
+/** A 409 recovery took the store's value for some fields: they are the store's again. */
+export function withAdoptedFields<S extends ResidentSync>(sync: S, fields: FieldPrints): S {
+	return sync.adopted ? { ...sync, adopted: { ...sync.adopted, fields } } : sync;
 }
 
 /** A naked stamp: moves the revision and keeps the adoption. */

@@ -423,7 +423,10 @@ export class EngineOrderRepository {
 				pulled.filter((document) => !readopt(document))
 			),
 			...pulled.filter(readopt),
-		].map((document) => ({ ...document, sync: adoptedSync(document.sync, adoptedAt) }));
+		].map((document) => ({
+			...document,
+			sync: adoptedSync(document.sync, adoptedAt, document.payload),
+		}));
 		// A new order is inserted in bulk. An order already resident is written through its OWN
 		// incremental write, whose modifier reads the document CURRENT at the write — so a receipt
 		// count raised since the residency read above (a receipt printed, the previous-generation

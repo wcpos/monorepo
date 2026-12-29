@@ -186,7 +186,12 @@ it('an order pull stamps sync.adopted; under an equal stamp only a readopt refre
 			sync: { revision: string; adopted?: { revision: string; at: number } };
 		};
 	await repository.upsertMany([pulled('sha256:a', 'USD')]);
-	expect((await stored()).sync.adopted).toEqual({ revision: 'sha256:a', at: expect.any(Number) });
+	// `fields`: the adopted payload's prints, the baseline an order 409 recovery reads.
+	expect((await stored()).sync.adopted).toEqual({
+		revision: 'sha256:a',
+		at: expect.any(Number),
+		fields: expect.any(Object),
+	});
 	const write = vi.spyOn(collection.storageInstance, 'bulkWrite');
 	await repository.upsertMany([pulled('sha256:a', 'USD')]);
 	expect(write).not.toHaveBeenCalled(); // unchanged: no write, the adoption kept
