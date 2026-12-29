@@ -16,6 +16,10 @@ jest.mock('@wcpos/core/screens/main/rest/lazy', () => ({ loadRest: () => mockLoa
 	virtual: true,
 });
 
+// The screens' offline fallback (lazy-screen) is not under test; its icons pull uniwind (ESM).
+jest.mock('@wcpos/components/empty-state', () => ({ EmptyState: () => null }));
+jest.mock('@wcpos/core/contexts/translations', () => ({ useT: () => (key: string) => key }));
+
 beforeEach(() => {
 	mockMarkAsRead.mockClear();
 	mockLoad.mockReset();

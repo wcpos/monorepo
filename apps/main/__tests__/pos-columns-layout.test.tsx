@@ -21,6 +21,7 @@ let mockSegments: string[] = [];
 let mockSuspendedPane: 'products' | 'cart' | null = null;
 const mockPendingPane = new Promise<void>(() => {});
 const mockMarkInteractive = jest.fn();
+const mockWarmup = jest.fn();
 
 /**
  * `useUISettings` hands back a stable RxState container; `useDocField` is what subscribes a
@@ -65,6 +66,18 @@ jest.mock('expo-observe', () => {
 		ObserveInteractiveMarker: () => {
 			react.useEffect(() => {
 				mockMarkInteractive();
+			}, []);
+			return null;
+		},
+	};
+});
+// The background download of the other screens mounts with the marker (#4423).
+jest.mock('@wcpos/core/screens/main/rest/warmup-bridge', () => {
+	const react = jest.requireActual('react');
+	return {
+		RestWarmupBridge: () => {
+			react.useEffect(() => {
+				mockWarmup();
 			}, []);
 			return null;
 		},
@@ -277,6 +290,7 @@ beforeEach(() => {
 	mockSegments = [];
 	mockSuspendedPane = null;
 	mockMarkInteractive.mockClear();
+	mockWarmup.mockClear();
 });
 
 afterEach(() => {
@@ -461,6 +475,8 @@ describe('small POS columns interactive timing', () => {
 
 			expect(view!.root.findAllByProps({ testID: 'pane-fallback' }).length).toBeGreaterThan(0);
 			expect(mockMarkInteractive).not.toHaveBeenCalled();
+			// The background download never starts before the till's first render.
+			expect(mockWarmup).not.toHaveBeenCalled();
 
 			mockSuspendedPane = null;
 			await act(async () => {
@@ -468,6 +484,7 @@ describe('small POS columns interactive timing', () => {
 			});
 			expect(view!.root.findAllByProps({ testID: 'pane-fallback' })).toHaveLength(0);
 			expect(mockMarkInteractive).toHaveBeenCalledTimes(1);
+			expect(mockWarmup).toHaveBeenCalledTimes(1);
 		}
 	);
 });

@@ -715,6 +715,7 @@
 	"common.refresh_failed": "Couldn't refresh. The copy on this device is unchanged — check your connection and try again.",
 	"common.still_sending": "{title} still on its way to your store. It appears when the store confirms — don't enter it again.",
 	"common.reconnect_then_retry": "Reconnect to the internet, then try again.",
+	"common.screen_needs_connection": "This screen needs a connection the first time it opens.",
 	"common.try_again_now": "Try again now.",
 	"common.featured": "Featured",
 	"common.filter_bar": "Filter bar",

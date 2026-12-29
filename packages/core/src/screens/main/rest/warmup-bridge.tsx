@@ -12,7 +12,8 @@ const ignore = () => {};
 const WARMUP_IDLE_TIMEOUT_MS = 5000;
 
 /**
- * Downloads the non-POS screens' chunk (./lazy.ts) once the web till is up and online, so
+ * Downloads the non-POS screens' chunk (./lazy.ts) once the web till is up and online (it is
+ * mounted with the till's interactive marker, so after the till's first render), so
  * Orders, Store health and the rest still open if the connection drops later in the tab:
  * a loaded chunk's modules stay in memory for the life of the page. The date pickers follow
  * (the Orders date filter, the order screen's paid date). Reports' charts are left out: Reports

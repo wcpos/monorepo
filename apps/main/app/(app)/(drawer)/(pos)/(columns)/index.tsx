@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { ObserveInteractiveMarker } from 'expo-observe';
-
 import { EdgeSurface } from '@wcpos/components/edge-surface';
 import { useIsPhone } from '@wcpos/components/lib/device';
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
@@ -14,6 +12,7 @@ import { useTillLocation } from '@wcpos/core/screens/main/pos/use-till-location'
 
 import { POSPhoneTabBar } from '../../../../../components/pos-phone-tab-bar';
 import { POSProductsPane } from '../../../../../components/pos-products-pane';
+import { TillInteractiveMarker } from '../../../../../components/till-interactive-marker';
 
 /** The phone panes sit on the ground at the top: the container pads the status bar in its colour. */
 const TOP = ['top'] as const;
@@ -55,7 +54,7 @@ export default function ResizablePOSColumns() {
 						<ErrorBoundary FallbackComponent={FallbackScreen}>
 							{/* A resize or phone-width reload of /cart reaches this fallback; keep the same register bar as (tabs). */}
 							<POSProductsPane>
-								{activeTab === 'products' && <ObserveInteractiveMarker />}
+								{activeTab === 'products' && <TillInteractiveMarker />}
 							</POSProductsPane>
 						</ErrorBoundary>
 					</Suspense>
@@ -64,7 +63,7 @@ export default function ResizablePOSColumns() {
 					<Suspense>
 						<ErrorBoundary>
 							<OpenOrders />
-							{activeTab === 'cart' && <ObserveInteractiveMarker />}
+							{activeTab === 'cart' && <TillInteractiveMarker />}
 						</ErrorBoundary>
 					</Suspense>
 				</View>
@@ -80,7 +79,7 @@ export default function ResizablePOSColumns() {
 			<POSColumns />
 			{/* The logged-in entry screen: time-to-interactive is the till's mount, the
 			    moment after hydration the cashier first sees the register (lib/observe.ts). */}
-			<ObserveInteractiveMarker />
+			<TillInteractiveMarker />
 		</View>
 	);
 }

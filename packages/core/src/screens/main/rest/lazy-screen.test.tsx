@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 
 import { lazyRest } from './lazy-screen';
 
@@ -11,46 +11,29 @@ let mockOnline = false;
 jest.mock('@wcpos/core/screens/main/rest/lazy', () => ({ loadRest: () => mockLoadRest() }), {
 	virtual: true,
 });
+// The empty state's docs link reaches expo-linking (ESM).
+jest.mock('@wcpos/components/docs-link', () => ({ DocsLink: () => null }));
+jest.mock('../../../contexts/translations', () => ({
+	useT: () => jest.requireActual('../../../../jest/translate').createTestT(),
+}));
 
-class Boundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
-	state = { failed: false };
-
-	static getDerivedStateFromError() {
-		return { failed: true };
-	}
-
-	render() {
-		return this.state.failed ? <div data-testid="failed" /> : this.props.children;
-	}
-}
-
-it('loads again after a failed chunk once the boundary resets', async () => {
-	mockLoadRest.mockImplementation(() =>
-		mockOnline
-			? Promise.resolve({ OrdersScreen: () => <div data-testid="screen" /> })
-			: Promise.reject(new Error('chunk'))
-	);
-	const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+it('says the screen needs a connection until the chunk downloads, then shows it', async () => {
+	mockLoadRest.mockImplementation(() => {
+		if (mockOnline) return Promise.resolve({ OrdersScreen: () => <div data-testid="screen" /> });
+		const error = new Error('Loading module failed.');
+		error.name = 'AsyncRequireError';
+		return Promise.reject(error);
+	});
 	const Screen = lazyRest((rest) => rest.OrdersScreen);
-	const { rerender } = render(
-		<Boundary key="a">
-			<React.Suspense fallback={null}>
-				<Screen />
-			</React.Suspense>
-		</Boundary>
+	render(
+		<React.Suspense fallback={null}>
+			<Screen />
+		</React.Suspense>
 	);
-	try {
-		await screen.findByTestId('failed');
-		mockOnline = true;
-		rerender(
-			<Boundary key="b">
-				<React.Suspense fallback={null}>
-					<Screen />
-				</React.Suspense>
-			</Boundary>
-		);
-		await screen.findByTestId('screen');
-	} finally {
-		consoleError.mockRestore();
-	}
+	await screen.findByTestId('screen-needs-connection');
+	mockOnline = true;
+	await act(async () => {
+		window.dispatchEvent(new Event('online'));
+	});
+	await screen.findByTestId('screen');
 });
