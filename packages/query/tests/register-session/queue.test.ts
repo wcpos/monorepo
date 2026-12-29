@@ -4766,7 +4766,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 		refusesClose,
 	}: {
 		refuses?: string;
-		noAnswer?: { id: string; lost: 'request' | 'answer' };
+		/** Only the first open of it, or with `always` every one. */
+		noAnswer?: { id: string; lost: 'request' | 'answer'; always?: boolean };
 		/** The close of this session is refused until `takeClose`; the session stays at counting. */
 		refusesClose?: { id: string; status: number; code: string };
 	} = {}) {
@@ -4792,7 +4793,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 			const id = String(body.id);
 			if (id === refuses) throw refusal(400, 'rest_invalid_param');
 			const silent =
-				id === noAnswer?.id && steps().filter((step) => step === `open ${id}`).length === 1;
+				id === noAnswer?.id &&
+				(noAnswer.always || steps().filter((step) => step === `open ${id}`).length === 1);
 			if (silent && noAnswer?.lost === 'request') throw new Error('Network Error');
 			const busy = [...sessions.values()].find(
 				(other) =>
@@ -4843,9 +4845,10 @@ describe('sessions closed offline on one register (#4397)', () => {
 			requests.push({ step: `closure ${body.session_id}`, body });
 			return { data: body };
 		});
+		const takeOpen = () => (refuses = undefined);
 		const takeClose = () => (refusesClose = undefined);
 		const forget = (id: string) => sessions.delete(id);
-		return { requests, steps, receive, takeClose, forget };
+		return { requests, steps, receive, takeOpen, takeClose, forget };
 	}
 
 	/** Rounds of sending and refreshing, each after the wait a failed request asked for. */
@@ -5031,14 +5034,127 @@ describe('sessions closed offline on one register (#4397)', () => {
 		await closedOffline('s2', day(12));
 		const store = storeIsBack({ refuses: 's1' });
 		await settle();
-		expect(store.steps()).toEqual(['open s1', 'open s2', 'counting s2', 'closed s2']);
-		// A separate, older gap with its own issue: the refused session's closure stays pending for
-		// good, and the closure after it waits for its number.
-		expect(await unsent()).toEqual([
-			'session s1 failed',
-			'closure s1 pending',
-			'closure s2 pending',
-		]);
+		expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+		expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+	});
+
+	describe('the closure of a session the store refused to open (#4398)', () => {
+		/** The mark a close made offline writes. */
+		const incomplete = {
+			reason: 'no_answer',
+			order_ids: [],
+			refund_ids: [],
+			ledger_row_ids: [],
+			tries: 0,
+			next_try_at: null,
+			final: false,
+		};
+		async function hold(id: string) {
+			const closure = (await db.closures.findOne(id).exec())!;
+			await closure.incrementalPatch({ breakdowns: { ...closure.breakdowns, incomplete } });
+			return closure;
+		}
+
+		it('F2: held, as an offline close writes it: the second is sent, the first stays held', async () => {
+			await closedOffline('s1', day(11));
+			const first = await hold('s1');
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+			expect(first.getLatest().toJSON().breakdowns.incomplete).toEqual(incomplete);
+		});
+
+		it('F3: the second closure is held too: its own hold still counts', async () => {
+			await closedOffline('s1', day(11));
+			await hold('s1');
+			await closedOffline('s2', day(12));
+			await hold('s2');
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', 'open s2', 'counting s2', 'closed s2']);
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
+
+		it('F4: sent again once the store takes the first: it follows whole', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			store.takeOpen();
+			await requeueClose(db, 's1');
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2'), ...whole('s1')]);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('F5: the refused session has a cash movement: it fails, and the second is sent', async () => {
+			await closedOffline('s1', day(11));
+			const movement = await recordMovement(db, {
+				sessionId: 's1',
+				type: 'paid_in',
+				amount: '10',
+				reason: 'Change',
+				actor: 7,
+			});
+			const closure = (await db.closures.findOne('s1').exec())!;
+			await closure.incrementalPatch({ movement_ids: [movement.id] });
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				`movement ${movement.id} failed`,
+				'closure s1 pending',
+			]);
+		});
+
+		it('F6: two after it, the open of the second gets no answer: the third waits for the second', async () => {
+			for (const [index, id] of ['s1', 's2', 's3'].entries())
+				await closedOffline(id, day(11 + index));
+			const store = storeIsBack({ refuses: 's1', noAnswer: { id: 's2', lost: 'request' } });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', 'open s2', ...whole('s2'), ...whole('s3')]);
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+		});
+
+		it('F7: the store never answers the first: that is no refusal, and the second waits', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const noAnswer = { id: 's1', lost: 'request', always: true } as const;
+			const store = storeIsBack({ noAnswer });
+			await settle();
+			// One try in each round of `settle`.
+			expect(store.steps()).toEqual(Array(8).fill('open s1'));
+			expect(await unsent()).toEqual([
+				'session s1 pending',
+				'session s2 pending',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
+
+		it('F9: the store joined the first to another session: the second closure still waits', async () => {
+			await closedOffline('s1', day(11));
+			const first = (await db.register_sessions.findOne('s1').exec())!;
+			await first.incrementalPatch({ sync_status: 'failed', sync_error: SESSION_JOINED });
+			await closedOffline('s2', day(12));
+			const store = storeIsBack();
+			await settle();
+			expect(store.steps()).toEqual(['open s2', 'counting s2', 'closed s2']);
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
 	});
 
 	it.each([

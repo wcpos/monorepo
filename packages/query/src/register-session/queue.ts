@@ -677,6 +677,11 @@ async function drain(deps: Deps) {
 			session?.register_id
 		);
 	}
+	// A session the store refused to open never sends its closure, so no later one waits for it (#4398).
+	const failed = await sessions.find({ selector: { sync_status: 'failed' } }).exec();
+	const neverOpened = new Set(
+		failed.filter((row) => !row.server_status && !sessionJoined(row)).map(({ id }) => id)
+	);
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
@@ -686,7 +691,8 @@ async function drain(deps: Deps) {
 				(previous) =>
 					previous.register_id === row.register_id &&
 					previous.number < row.number &&
-					previous.getLatest().sync_status === 'pending'
+					previous.getLatest().sync_status === 'pending' &&
+					!neverOpened.has(previous.session_id)
 			)
 		)
 			continue;
