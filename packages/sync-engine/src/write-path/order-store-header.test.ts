@@ -11,12 +11,14 @@ import type { MetaDataEntry } from '@wcpos/sync-core';
 import { createFakeWriteServer } from '@wcpos/sync-core/testing';
 
 import { writeFacetFor } from '../collections/collection-descriptors';
+import { materializeLocalOnly } from '../materialization/record-materialization';
 import {
 	createEngineHarness,
 	memoryEngineStorage,
 	remoteId,
 	scriptedConnectivity,
 } from '../testing';
+import { EngineOrderRepository } from './engine-order-repository';
 import { storeHeader, withoutStoreHeader } from './order-store-header';
 import { tillAggregateFor } from './order-till-aggregate';
 
@@ -49,7 +51,7 @@ const acked = (): Order => ({
 	payment_method: '',
 	customer_id: 0,
 	customer_note: '',
-	billing: { first_name: 'Ann', phone: '0400 000 000', email: '' },
+	billing: { first_name: 'Ann', phone: '0400 000 000', address_1: '1 Old St', email: '' },
 	shipping: { first_name: 'Ann' },
 	line_items: [line(11, 1)],
 	meta_data: [uuidMeta],
@@ -149,7 +151,17 @@ async function tillWithAckedOrder() {
 	const whileFirstPushWaits = (save: () => Promise<void>) => {
 		duringPush = save;
 	};
-	return { h, stored, resident, paySave, reconnect, whileFirstPushWaits, atPush };
+	/** A checkout snapshot of the store's copy that withholds contact keys (adopted, r1b). */
+	const adoptSnapshot = async (order: Order) => {
+		const { storedDocument } = materializeLocalOnly({
+			...order,
+			_rxdb_revision: 'sha256:r1b',
+		} as never);
+		await new EngineOrderRepository(database.collections as never).upsertMany([storedDocument], {
+			source: 'snapshot',
+		});
+	};
+	return { h, stored, resident, paySave, reconnect, whileFirstPushWaits, atPush, adoptSnapshot };
 }
 
 describe("an order push leaves the store's note, customer and addresses alone", () => {
@@ -250,6 +262,30 @@ describe("an order push leaves the store's note, customer and addresses alone", 
 		expect(pushes).toHaveLength(2); // the failed re-push never reached the store
 		for (const body of pushes) expect(body).not.toHaveProperty('customer_note');
 		expect((await resident()).customer_note).toBe('Leave at door');
+	});
+
+	// Greptile on #4427: a snapshot that withholds contact keys leaves the till's own values for
+	// them; those keys go as before, and the keys the store did send are compared one by one.
+	it("after a snapshot withholding contact keys, the store's newer phone survives", async () => {
+		const { resident, paySave, reconnect, adoptSnapshot } = await tillWithAckedOrder();
+		await adoptSnapshot({
+			...acked(),
+			total: '5.50',
+			billing: { first_name: 'Ann', phone: '0400 000 000' },
+		});
+		expect((await resident()).billing).toMatchObject({ address_1: '1 Old St' });
+		await paySave((order) => {
+			order.line_items[0].quantity = 2;
+		});
+
+		const pushes = await reconnect({
+			...acked(),
+			billing: { ...acked().billing, phone: '0499 999 999' },
+		});
+
+		expect(pushes).toHaveLength(2);
+		// Only the key the snapshot withheld is sent, as before; the phone is left to the store.
+		for (const body of pushes) expect(body.billing).toEqual({ address_1: '1 Old St' });
 	});
 
 	it('pins current behaviour: line lists are sent as today, so a line added on the store is not kept', async () => {

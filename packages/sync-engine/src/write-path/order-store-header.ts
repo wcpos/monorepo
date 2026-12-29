@@ -32,22 +32,40 @@ export function storeHeader(document: Record<string, unknown>): StoreHeader {
 	);
 }
 
-/** The order update without the header fields it sends exactly as the store last had them. */
+/**
+ * The order update without the header fields it sends exactly as the store last had them. An
+ * address goes per key (wc/v3 sets only the address keys posted): a key the store's copy left out
+ * (withheld contact details, kept locally) is sent as before, so a retained value never makes the
+ * rest of the address read as edited.
+ */
 export function withoutStoreHeader(
 	payload: Record<string, unknown>,
 	header: StoreHeader | undefined
 ): Record<string, unknown> {
 	if (!header) return payload;
 	const recalculates = LINE_ARRAYS.some((name) => name in payload);
-	const unchanged = HEADER_FIELDS.filter(
-		(field) =>
-			field in payload &&
-			field in header &&
-			(recalculates || !ADDRESS_FIELDS.includes(field)) &&
-			canonical(payload[field]) === canonical(header[field])
-	);
-	if (unchanged.length === 0) return payload;
+	const same = (value: unknown, stored: unknown) => canonical(value) === canonical(stored);
 	const body = { ...payload };
-	for (const field of unchanged) delete body[field];
-	return body;
+	let left = false;
+	for (const field of HEADER_FIELDS) {
+		const value = payload[field];
+		const stored = header[field];
+		if (!(field in payload) || !(field in header)) continue;
+		if (!ADDRESS_FIELDS.includes(field)) {
+			if (same(value, stored)) left = delete body[field];
+			continue;
+		}
+		if (!recalculates || !isRecord(value) || !isRecord(stored)) continue;
+		const sent = Object.entries(value).filter(
+			([key, v]) => !(key in stored && same(v, stored[key]))
+		);
+		if (sent.length === Object.keys(value).length) continue;
+		left = true;
+		if (sent.length === 0) delete body[field];
+		else body[field] = Object.fromEntries(sent);
+	}
+	return left ? body : payload;
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
