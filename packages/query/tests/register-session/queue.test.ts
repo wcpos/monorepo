@@ -1621,7 +1621,7 @@ it('chains outbox attempts on one operation id the ledger can follow', async () 
 	expect(ids[0]).toHaveLength(32);
 });
 
-it('does not let a permanently failed close block a successor', async () => {
+it('holds a successor back while the store still has the refused close open', async () => {
 	const predecessor = await open();
 	await predecessor.incrementalPatch({ server_status: 'counting', status: 'counting' });
 	await closeSession(db, predecessor.id, { counted: { cash: '100' } });
@@ -1630,10 +1630,9 @@ it('does not let a permanently failed close block a successor', async () => {
 	await drain();
 	expect(predecessor.getLatest().sync_status).toBe('failed');
 	const successor = await open();
-	http.post.mockResolvedValueOnce({ data: successor.toJSON() });
 	await drain();
-	expect(successor.getLatest().sync_status).toBe('synced');
-	expect(http.post).toHaveBeenCalledTimes(2);
+	expect(successor.getLatest().sync_status).toBe('pending');
+	expect(http.post).toHaveBeenCalledTimes(1);
 });
 it('permanently fails a reversal with its refused target error', async () => {
 	const session = await open();
@@ -4701,6 +4700,17 @@ describe('sessions closed offline on one register (#4397)', () => {
 		]);
 	});
 
+	it.each([
+		['R12: two', ['s2', 's1']],
+		['R13: three', ['s3', 's2', 's1']],
+	])('%s closed offline, the older with the higher id: the older goes first', async (_, ids) => {
+		for (const [index, id] of ids.entries()) await closedOffline(id, day(11 + index));
+		const store = storeIsBack();
+		await settle();
+		expect(store.steps()).toEqual(ids.flatMap(whole));
+		expect(await unsent()).toEqual([]);
+	});
+
 	describe('a close the store refused holds the later sessions', () => {
 		const overLimit = { id: 's1', status: 403, code: 'wcpos_override_refused' };
 		const refusedFirst = ['open s1', 'counting s1', 'closed s1'];
@@ -4830,6 +4840,22 @@ describe('sessions closed offline on one register (#4397)', () => {
 			expect(other).toMatchObject({ server_status: 'open' });
 			await settle();
 			expect(store.steps()).toEqual(['open s1']);
+		});
+
+		it('S9: the closure of the first is marked failed on the device: the second still waits', async () => {
+			await closedOffline('s1', day(11));
+			// As it is when a cash movement it names was refused for good.
+			const closure = (await db.closures.findOne('s1').exec())!;
+			await closure.incrementalPatch({ sync_status: 'failed' });
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refusesClose: overLimit });
+			await settle();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.takeClose();
+			await approvedAndClosedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([...refusedFirst, 'closed s1', 'closure s1', ...whole('s2')]);
+			expect(await unsent()).toEqual([]);
 		});
 	});
 });
