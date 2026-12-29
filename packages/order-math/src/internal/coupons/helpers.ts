@@ -11,6 +11,7 @@ import type { TaxStatus } from '../../retax-line';
 
 export interface CouponLineItem {
 	product_id: number;
+	variation_id?: number | null;
 	quantity: number;
 	price: number;
 	subtotal: string;
@@ -44,52 +45,40 @@ export function isProductOnSale(
 }
 
 /**
- * Filters line items to those eligible for a given coupon based on its restrictions.
- * Mirrors the WooCommerce coupon product/category restriction logic.
+ * Filters line items to those a coupon discounts, by WooCommerce's rules:
+ * either list (products or categories) covers a line, but each list that is set must
+ * find a line among all the items given, or none is eligible. Exclusions win over both
+ * lists. A variation counts by its own id or its parent's.
  */
 export function getEligibleItems(
 	items: CouponLineItem[],
 	restrictions: CouponRestrictions
 ): CouponLineItem[] {
-	return items.filter((item) => {
-		// Product ID inclusion filter
-		if (
-			restrictions.product_ids.length > 0 &&
-			!restrictions.product_ids.includes(item.product_id)
-		) {
-			return false;
-		}
+	const { product_ids, product_categories } = restrictions;
+	const isListed = (item: CouponLineItem, ids: number[]) =>
+		ids.includes(item.product_id) || (item.variation_id != null && ids.includes(item.variation_id));
+	const isInCategory = (item: CouponLineItem, ids: number[]) =>
+		item.categories.some(({ id }) => ids.includes(id));
+	const isExcludedSale = (item: CouponLineItem) => restrictions.exclude_sale_items && item.on_sale;
 
-		// Product ID exclusion filter
-		if (restrictions.excluded_product_ids.includes(item.product_id)) {
-			return false;
-		}
+	if (product_ids.length > 0 && !items.some((item) => isListed(item, product_ids))) {
+		return [];
+	}
+	if (
+		product_categories.length > 0 &&
+		!items.some((item) => isInCategory(item, product_categories) && !isExcludedSale(item))
+	) {
+		return [];
+	}
 
-		// Category inclusion filter
-		if (restrictions.product_categories.length > 0) {
-			const itemCategoryIds = item.categories.map((c) => c.id);
-			if (!restrictions.product_categories.some((catId) => itemCategoryIds.includes(catId))) {
-				return false;
-			}
-		}
-
-		// Category exclusion filter
-		if (restrictions.excluded_product_categories.length > 0) {
-			const itemCategoryIds = item.categories.map((c) => c.id);
-			if (
-				restrictions.excluded_product_categories.some((catId) => itemCategoryIds.includes(catId))
-			) {
-				return false;
-			}
-		}
-
-		// Exclude sale items
-		if (restrictions.exclude_sale_items && item.on_sale) {
-			return false;
-		}
-
-		return true;
-	});
+	const coversAll = product_ids.length === 0 && product_categories.length === 0;
+	return items.filter(
+		(item) =>
+			(coversAll || isListed(item, product_ids) || isInCategory(item, product_categories)) &&
+			!isListed(item, restrictions.excluded_product_ids) &&
+			!isInCategory(item, restrictions.excluded_product_categories) &&
+			!isExcludedSale(item)
+	);
 }
 
 /**

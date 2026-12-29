@@ -62,6 +62,7 @@ export function couponValidationContext(args: {
 		const qty = item.quantity || 1;
 		return {
 			product_id: item.product_id!,
+			variation_id: item.variation_id,
 			quantity: qty,
 			price: parseFloat(item.total || '0') / qty,
 			subtotal: item.subtotal || '0',
