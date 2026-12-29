@@ -22,7 +22,7 @@ export function useStoreTaxIds<T extends FieldValues>({
 	form: UseFormReturn<T>;
 	flush: () => Promise<boolean>;
 }) {
-	const { engine } = useQueryRuntime();
+	const runtime = useQueryRuntime();
 	const { uuid } = record;
 	const owed = React.useRef(false);
 	// A newer revision of the record must not resubscribe: that would drop a reset in progress.
@@ -45,7 +45,7 @@ export function useStoreTaxIds<T extends FieldValues>({
 			void current.flush();
 			current.form.reset({ ...current.form.getValues(), tax_ids: payload.tax_ids ?? [] } as T);
 		};
-		const unsubscribe = engine.events((event) => {
+		const unsubscribe = runtime.engine.events((event) => {
 			if (event.type !== 'write-acknowledged') return;
 			if (event.collection !== collection || event.recordId !== uuid) return;
 			if (event.refused?.some(({ code }) => code === TAX_ID_SAVED_ELSEWHERE)) owed.current = true;
@@ -55,5 +55,5 @@ export function useStoreTaxIds<T extends FieldValues>({
 			active = false;
 			unsubscribe();
 		};
-	}, [engine, collection, uuid]);
+	}, [runtime, collection, uuid]);
 }
