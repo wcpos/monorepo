@@ -29,6 +29,7 @@ describe('applyEmbeddedBootPayload', () => {
 	it('leaves credential links unpatched when there is no store to select', async () => {
 		const credentials = { uuid: 'cred-1', patch: jest.fn() };
 		const userDB = {
+			upsertLocal: jest.fn(),
 			sites: {
 				...documentLookup(null),
 				schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
@@ -73,6 +74,7 @@ describe('applyEmbeddedBootPayload', () => {
 		};
 		const bulkInsert = jest.fn(async () => undefined);
 		const userDB = {
+			upsertLocal: jest.fn(),
 			sites: {
 				schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
 				findOne: jest
@@ -159,6 +161,7 @@ describe('PROCESS_INITIAL_PROPS display advertisement', () => {
 		const siteDoc = { uuid: 'site-1' };
 		const wpCredentialsDoc = { uuid: 'credentials-1', patch: jest.fn(async () => undefined) };
 		const userDB = {
+			upsertLocal: jest.fn(),
 			sites: {
 				schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
 				findOne: jest
@@ -232,6 +235,7 @@ it('merges the embedded credential, so a failure before the stores patch keeps i
 		appState: { get: jest.fn(async () => null), set: jest.fn() },
 		user: { uuid: 'user-1' },
 		userDB: {
+			upsertLocal: jest.fn(),
 			sites: {
 				...documentLookup(null),
 				schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
@@ -286,6 +290,7 @@ it('does not link an embedded store rejected by schema validation', async () => 
 		const bulkInsert = jest.spyOn(db.stores, 'bulkInsert');
 		const applied = await applyEmbeddedBootPayload(
 			{
+				upsertLocal: jest.fn(),
 				sites: {
 					...documentLookup(null),
 					schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },

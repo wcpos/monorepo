@@ -68,6 +68,7 @@ beforeEach(async () => {
 	db = await createRxDatabase({
 		name: `site_writes_${Date.now()}_${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateZSchemaStorage({ storage: getRxStorageMemory() }),
+		localDocuments: true,
 		ignoreDuplicate: true,
 	});
 	await db.addCollections({

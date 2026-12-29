@@ -305,7 +305,9 @@ export function clearFailure(failure: GatewayRefused | { thrown: unknown }, t: T
  * payment the run holds (a failed void, then a leg kept for a refund), or none.
  */
 export function voidReport(
-	outcome: VoidPaymentsOutcome | { thrown: unknown },
+	// `unanswered`: refused before any send because the store has not answered these payments
+	// yet, while the till is online (offline, the same refusal reads as `offline`).
+	outcome: VoidPaymentsOutcome | { kind: 'unanswered'; paymentIds: string[] } | { thrown: unknown },
 	t: T
 ): MoneyReport[] {
 	// `voidPayments` reports every send failure itself; what escapes it is a store answer
@@ -321,11 +323,15 @@ export function voidReport(
 		];
 	// Nothing reached the store: no leg was voided and none was refused, so the cashier is
 	// told the cancel needs a connection, never to refund by hand (the legs are still held).
-	if (outcome.kind === 'offline')
+	// Online, "try again when you are online" is wrong: the store just has not answered yet.
+	if (outcome.kind === 'offline' || outcome.kind === 'unanswered')
 		return [
 			{
 				level: 'info',
-				message: t('pos_checkout.void_needs_connection'),
+				message:
+					outcome.kind === 'offline'
+						? t('pos_checkout.void_needs_connection')
+						: t('pos_checkout.void_awaiting_answer'),
 				context: { paymentId: outcome.paymentIds.join(', ') },
 			},
 		];

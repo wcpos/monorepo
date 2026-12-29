@@ -254,6 +254,8 @@ export type EngineStringStore = {
 export type RxdbSyncEnginePorts = {
 	getInstanceId?: () => string | undefined | Promise<string | undefined>;
 	site: { syncBaseUrl: string; wpJsonRoot: string; wcposVersion?: () => string | undefined };
+	/** The store's tax ID meta keys, read as a write is first sent; absent or empty sends every row. */
+	taxIdMetaKeys?: () => readonly string[];
 	/** Optional host lifecycle barrier. Initial database creation waits for this
 	 * while the engine handle itself remains synchronously constructible. */
 	databaseOpenBarrier?: Promise<void>;
@@ -1701,6 +1703,7 @@ export function createRxdbSyncEngine(
 		emitWriteEvent: emitEngineEvent,
 		onActivityChange: changeCollectionActivity,
 		barcodeSelectorsFor,
+		taxIdMetaKeys: ports.taxIdMetaKeys,
 		persistOrderRepull: async ({ database, remoteIds, nowMs: repullNowMs }) => {
 			const repull = {
 				remoteIds,

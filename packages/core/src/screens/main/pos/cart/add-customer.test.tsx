@@ -57,8 +57,9 @@ jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
 
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useAppState: () => ({ store: null }),
+	useAppState: () => ({ store: null, site: { uuid: 'site-1' } }),
 	useStoreSession: () => ({ storeDB: mockStoreDB }),
 }));
 
