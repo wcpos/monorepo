@@ -46,6 +46,7 @@ type Binding = {
 	 */
 	retrying: false | 'none' | 'failed';
 };
+type StoreDB = ReturnType<typeof useStoreSession>['storeDB'];
 type Directory = {
 	value: Binding;
 	request?: Promise<void>;
@@ -183,6 +184,7 @@ function loadDirectory(
 async function adoptFromServer(
 	http: Pick<ReturnType<typeof useRestHttpClient>, 'get'>,
 	userDB: Parameters<typeof adoptCounters>[0],
+	storeDB: StoreDB,
 	siteUuid: string,
 	registerId: string
 ): Promise<void> {
@@ -202,7 +204,7 @@ async function adoptFromServer(
 	}
 	if (!counters) return;
 	try {
-		await adoptCounters(userDB, siteUuid, registerId, counters);
+		await adoptCounters(userDB, siteUuid, registerId, counters, { storeDB });
 	} catch (error) {
 		logger.info(
 			"Register counters from the store could not be saved on this device; using this device's counters",
@@ -215,13 +217,14 @@ async function syncBinding(
 	entry: Directory,
 	http: Pick<ReturnType<typeof useRestHttpClient>, 'get'>,
 	userDB: Parameters<typeof adoptCounters>[0],
+	storeDB: StoreDB,
 	siteUuid: string,
 	storeId: number | undefined,
 	online: boolean,
 	/** False once the session moved on (a store switch): a late answer then writes nothing (#2001). */
 	isCurrent: () => boolean = () => true
 ): Promise<void> {
-	const adoptServerCounters = (id: string) => adoptFromServer(http, userDB, siteUuid, id);
+	const adoptServerCounters = (id: string) => adoptFromServer(http, userDB, storeDB, siteUuid, id);
 	// Before the first await: a reader's effect may have started the list request already, and
 	// its answer reads this at arrival time.
 	entry.cache = { userDB, siteUuid };
@@ -271,7 +274,7 @@ async function syncBinding(
 }
 
 export function useRegisterBindingSession(): void {
-	const { userDB, site, store } = useStoreSession();
+	const { userDB, storeDB, site, store } = useStoreSession();
 	const http = useRestHttpClient();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const entry = directory(site.uuid!, store.id);
@@ -279,13 +282,20 @@ export function useRegisterBindingSession(): void {
 	React.useEffect(() => {
 		let current = true;
 		// A failed list request leaves the pointer/status unchanged; no retries.
-		void syncBinding(entry, http, userDB, site.uuid!, store.id, online, () => current).catch(
-			() => {}
-		);
+		void syncBinding(
+			entry,
+			http,
+			userDB,
+			storeDB,
+			site.uuid!,
+			store.id,
+			online,
+			() => current
+		).catch(() => {});
 		return () => {
 			current = false;
 		};
-	}, [entry, http, online, site.uuid, store.id, userDB]);
+	}, [entry, http, online, site.uuid, store.id, storeDB, userDB]);
 }
 
 /** Read another store's directory without changing the physical till binding. */
@@ -334,7 +344,7 @@ export function useRegisterDirectory(storeId: number | undefined, { fresh = fals
 }
 
 export function useRegisterBinding() {
-	const { userDB, site, store } = useStoreSession();
+	const { userDB, storeDB, site, store } = useStoreSession();
 	const actor = useRegisterActor();
 	const online = useOnlineStatus().status === 'online-website-available';
 	const http = useRestHttpClient();
@@ -345,7 +355,7 @@ export function useRegisterBinding() {
 			const register = entry.value.registers.find((row) => row.id === id);
 			if (!register) return;
 			const adoptServerCounters = (registerId: string) =>
-				adoptFromServer(http, userDB, site.uuid!, registerId);
+				adoptFromServer(http, userDB, storeDB, site.uuid!, registerId);
 			const previousRegisterId = entry.value.registerId;
 			await adoptServerCounters(id);
 			await bindRegister(userDB, site.uuid!, register, store.id);
@@ -359,7 +369,7 @@ export function useRegisterBinding() {
 					previousRegisterId,
 				});
 		},
-		[actor, entry, http, site.uuid, store.id, userDB]
+		[actor, entry, http, site.uuid, store.id, storeDB, userDB]
 	);
 	const retry = React.useCallback(() => {
 		// Looked up inside the callback: the React compiler refuses a mutation of a render-scope
@@ -371,14 +381,14 @@ export function useRegisterBinding() {
 		// The sync republishes `unknown` and clears `failed` before the request answers; the
 		// flag keeps the gate card up for that whole stretch instead of flashing the cart.
 		publish(current, { retrying: current.value.failed ? 'failed' : 'none' });
-		current.retry = syncBinding(current, http, userDB, site.uuid!, store.id, online)
+		current.retry = syncBinding(current, http, userDB, storeDB, site.uuid!, store.id, online)
 			.catch(() => {})
 			.finally(() => {
 				current.retry = undefined;
 				publish(current, { retrying: false });
 			});
 		return current.retry;
-	}, [http, online, site.uuid, store.id, userDB]);
+	}, [http, online, site.uuid, store.id, storeDB, userDB]);
 	const refresh = React.useCallback(
 		() => refreshDirectory(directory(site.uuid!, store.id), http, store.id),
 		[http, site.uuid, store.id]

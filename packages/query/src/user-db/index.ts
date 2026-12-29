@@ -35,6 +35,7 @@ export {
 	type PreparedStorePayload,
 	type ServerStorePayload,
 } from './stores';
+export { taxIdMetaKeys } from './tax-id-meta-keys';
 export { getTillSettingLockPatch } from './till-setting-locks';
 export { MAX_QUICK_DISCOUNTS } from './till-settings-wire';
 export type { StoreTillSettings, TillSettingLocks } from './till-settings-wire';

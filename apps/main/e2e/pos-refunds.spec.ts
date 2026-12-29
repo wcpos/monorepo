@@ -26,6 +26,7 @@ import {
 	readOrder,
 	stampRunLabel,
 } from './order-lifecycle';
+import { skipFirstUnauthorized } from './settled-answer';
 
 /** The refunds sub-route of any order, in both permalink spellings. */
 function isOrderRefundsUrl(url: URL): boolean {
@@ -495,8 +496,10 @@ liveTest.describe('POS refunds (Pro) - real refund (live store)', () => {
 			await fillKeypadField(page, 'refund-custom-amount', refundAmount);
 
 			const refunded = page.waitForResponse(
-				(response) =>
-					isOrderRefundsUrl(new URL(response.url())) && response.request().method() === 'POST',
+				skipFirstUnauthorized(
+					(response) =>
+						isOrderRefundsUrl(new URL(response.url())) && response.request().method() === 'POST'
+				),
 				{ timeout: 90_000 }
 			);
 			refunded.catch(() => {});

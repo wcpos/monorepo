@@ -1581,11 +1581,15 @@ describe('a join first learned by the close', () => {
 					expect(closure_reservation!.row).toMatchObject({ id, ...totals(sales, refunds) });
 					expect(await closure(id)).toMatchObject(totals(sales, refunds));
 				}
-				/** One drain that dies at its first write of this closure row. */
-				async function stopWriting(id: string) {
+				/** One drain that dies as it saves B's corrected totals or X's end, or at the row's first save. */
+				async function stopWriting(id: string, first = false) {
 					let stopped = false;
 					storeDB.closures.preSave((next) => {
-						if (stopped || next.id !== id) return;
+						const meant =
+							id === 'B'
+								? next.perpetual_sales_total === '35.0000'
+								: next.sync_status === 'superseded';
+						if (stopped || next.id !== id || !(first || meant)) return;
 						stopped = true;
 						throw new Error('disk');
 					}, false);
@@ -1641,15 +1645,31 @@ describe('a join first learned by the close', () => {
 						});
 					await drain();
 					await superseded();
+					// Tried before, so it may have been sent: its totals wait for the retry, which works them out.
 					expect(await closure('B')).toMatchObject({
 						sync_status: 'failed',
-						...totals('35.0000', '4.0000'),
+						sync_attempts: 6,
+						...totals('65.0000', '8.0000'),
 					});
-					await agree('B', '35.0000', '4.0000');
+					const { closure_reservation, ...held } = await register();
+					expect(held).toMatchObject(totals('35.0000', '4.0000'));
+					expect(closure_reservation!.row).toMatchObject(totals('35.0000', '4.0000'));
 					expect(sentTotals()).toEqual([]);
 					await requeueClose(storeDB, 'B');
 					await cycles();
 					expect(sentTotals()).toEqual([sentB]);
+				});
+
+				it('T3b: B’s closure, set aside and never sent, is corrected', async () => {
+					await soldOffline();
+					await mintedFirst();
+					await refreshSessions({ registerId: 'register', http, storeDB });
+					await setAsideSession(storeDB, 'B', { userDB, siteUuid: 'site' });
+					await drain();
+					await superseded();
+					expect(await closure('B')).toMatchObject({ sync_status: 'failed', sync_attempts: 0 });
+					await agree('B', '35.0000', '4.0000');
+					expect(sentTotals()).toEqual([]);
 				});
 
 				it('T4a: a stop before X is saved takes its period out once', async () => {
@@ -1686,6 +1706,22 @@ describe('a join first learned by the close', () => {
 						expect(sentTotals()).toEqual([sentB]);
 					}
 				);
+
+				it('T4d: a stop at B’s first save, before the correction, takes nothing out', async () => {
+					await soldOffline();
+					await mintedFirst();
+					await stopWriting('B', true);
+					await agree('B', '65.0000', '8.0000');
+					// The stop left X's cash pending: one drain refuses it again, the next has the proof.
+					await drain();
+					expect((await closure('X')).sync_status).toBe('pending');
+					await agree('B', '65.0000', '8.0000');
+					await drain();
+					await superseded();
+					await agree('B', '35.0000', '4.0000');
+					await cycles();
+					expect(sentTotals()).toEqual([sentB]);
+				});
 
 				it('T5: two closures given up for one session both come out once', async () => {
 					await sell(1, 'A', '10');
@@ -1815,6 +1851,162 @@ describe('a join first learned by the close', () => {
 					expect((await closure('B')).receipt_snapshot).toBeUndefined();
 					await agree('B', '35.0000', '4.0000');
 				});
+
+				/** The store's counters, with P: a closure of the other till this one has not read. */
+				const countersWithP = () =>
+					adoptCounters(
+						userDB,
+						'site',
+						'register',
+						{ last_closure_number: 1, ...totals('100.0000', '10.0000') },
+						{ storeDB }
+					);
+				async function closeB() {
+					await sell(3, 'B', '5');
+					await closeHere('B');
+					await cycles();
+				}
+				const sentOnP = [
+					['B', '135.0000', '14.0000'],
+					['G', '136.0000', '14.0000'],
+				];
+
+				it.each([
+					['J1', 'after'],
+					['J2', 'before'],
+				])('%s: counters read %s B is numbered, then X given up', async (_, when) => {
+					await soldOffline();
+					if (when === 'before') {
+						await countersWithP();
+						await mintedFirst(['X'], '165.0000', '18.0000');
+					} else {
+						await mintedFirst();
+						await countersWithP();
+					}
+					expect(await register()).toMatchObject(totals('165.0000', '18.0000'));
+					await drain();
+					await superseded();
+					await cycles();
+					await closeG();
+					expect(sentTotals()).toEqual(sentOnP);
+				});
+
+				it('J3: a stop before X’s period reaches the register, then counters read', async () => {
+					storeDB.closures.postInsert(({ id }) => {
+						if (id === 'X') jest.spyOn(userDB, 'getLocal').mockRejectedValueOnce(new Error('disk'));
+					}, false);
+					await expect(soldOffline()).rejects.toThrow('disk');
+					expect((await register()).closure_reservation!.applied).toBe(false);
+					joinedSessions.next(new Map());
+					await countersWithP();
+					expect(await register()).toMatchObject(totals('100.0000', '10.0000'));
+					online(['X']);
+					await drain();
+					await superseded();
+					expect(await register()).toMatchObject(totals('100.0000', '10.0000'));
+					// The next cycle finishes the reservation before it sends.
+					const { row } = (await register()).closure_reservation!;
+					await recoverClosureReservation({ storeDB, userDB, siteUuid: 'site' }, row);
+					await cycles();
+					await closeB();
+					await closeG();
+					expect(sentTotals()).toEqual(sentOnP);
+				});
+
+				it('J4: a stop once X is known joined, X2 closed offline, then counters read', async () => {
+					await soldOffline();
+					online(['X']);
+					http.get.mockRejectedValueOnce(new Error('offline'));
+					await expect(drain()).rejects.toThrow('offline');
+					expect((await session('X')).sync_error).toBe(SESSION_JOINED);
+					expect((await closure('X')).sync_status).toBe('pending');
+					await sell(4, 'X2', '10', '1');
+					await closedOffline('X2');
+					expect(await closure('X2')).toMatchObject({ number: 2, ...totals('40.0000', '5.0000') });
+					await countersWithP();
+					online(['X', 'X2']);
+					await cycles();
+					await superseded();
+					expect((await closure('X2')).sync_status).toBe('superseded');
+					await closeB();
+					await closeG();
+					expect(sentTotals()).toEqual([
+						['B', '145.0000', '15.0000'],
+						['G', '146.0000', '15.0000'],
+					]);
+				});
+
+				it('J6: a stop before X is marked, and counters read before the next drain', async () => {
+					await soldOffline();
+					await mintedFirst();
+					await stopWriting('X');
+					await agree('B', '35.0000', '4.0000');
+					await countersWithP();
+					await drain();
+					await superseded();
+					await cycles();
+					await closeG();
+					expect(sentTotals()).toEqual(sentOnP);
+				});
+
+				it.each([
+					['J7', 'not answered', 'pending', new Error('Network Error')],
+					['J8', 'refused', 'failed', { response: { status: 422, data: { code: 'refused' } } }],
+				])(
+					'%s: B, sent and %s before X is given up, keeps its totals',
+					async (_, _answer, status, answer) => {
+						await soldOffline();
+						// The store has no session X, so its held close is finished and fails with its cash.
+						const missing = { status: 404, data: { code: 'wcpos_session_not_found' } };
+						http.get.mockRejectedValue({ response: missing });
+						await closeHere('X');
+						online([]);
+						await cycles(6);
+						expect(await closure('X')).toMatchObject({ sync_status: 'failed', sync_attempts: 6 });
+
+						// The store joins X to B and has its cash.
+						online(['X']);
+						const get = http.get.getMockImplementation()!;
+						const joinedCash = async (url: string) => {
+							const { data } = await get(url);
+							const movements = [answered({ id: 'in-X', session_id: 'X' })];
+							return { data: url === 'sessions/B' ? { ...data, movements } : data };
+						};
+						http.get.mockImplementation(joinedCash);
+						const post = http.post.getMockImplementation()!;
+						http.post.mockImplementation(async (url: string, body: Body) => {
+							const reply = await post(url, body);
+							if (url === 'closures' && bodies('closures').length === 1) throw answer;
+							return reply;
+						});
+						await sell(3, 'B', '5');
+						await closeHere('B');
+						expect(await closure('B')).toMatchObject(totals('65.0000', '8.0000'));
+						await drain();
+						const kept = { sync_attempts: 1, ...totals('35.0000', '4.0000') };
+						expect(sentTotals()).toEqual([sentB]);
+						expect(await closure('B')).toMatchObject({ sync_status: status, ...kept });
+
+						// G is numbered before X is given up, so the register's reservation is no longer B's.
+						http.get.mockRejectedValue(new Error('offline'));
+						await openHere('G');
+						await sell(9, 'G', '1');
+						await closeHere('G', '101');
+						http.get.mockImplementation(joinedCash);
+						// G's session goes first: X's, closed and unsent too, would wait for it.
+						await drain();
+						await requeueClose(storeDB, 'X');
+						await drain();
+						await superseded();
+						expect(await closure('B')).toMatchObject({ sync_status: status, ...kept });
+						expect(sentTotals()).toEqual([sentB]);
+
+						if (status === 'failed') await requeueClose(storeDB, 'B');
+						await cycles();
+						expect(sentTotals()).toEqual([sentB, sentB, sentG]);
+						expect(bodies('closures')[1]).toEqual(bodies('closures')[0]);
+					}
+				);
 
 				it('a register with no totals here does not stop the outbox', async () => {
 					await soldOffline();

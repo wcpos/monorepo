@@ -330,6 +330,7 @@ export function TermLevelGrid({
 								className="flex-1"
 								style={air.scroller}
 								testID="browse-level-scroller"
+								keyboardShouldPersistTaps="handled"
 								data={rows}
 								keyExtractor={(_, rowIndex) => String(rowIndex)}
 								CellRendererComponentStyle={frontRow}

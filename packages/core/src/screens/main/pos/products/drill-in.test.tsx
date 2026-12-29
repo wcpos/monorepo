@@ -21,14 +21,20 @@ jest.mock('./deal-stack', () => ({
 }));
 // Every pane instance mounted, so a test can tell a reused pane from a fresh one.
 const mockPaneMounts: string[] = [];
+// The sort of the query state the pane stands in, read with the real hook.
+const mockPaneSort: { value: unknown } = { value: undefined };
 jest.mock('./variations-pane', () => {
 	const ReactActual = jest.requireActual('react') as typeof React;
+	const { useQueryState } = jest.requireActual(
+		'../../../../query'
+	) as typeof import('../../../../query');
 	return {
 		VariationsPane: ({ back, parent }: { back?: () => void; parent: { uuid: string } }) => {
 			ReactActual.useEffect(() => {
 				mockPaneMounts.push(parent.uuid);
 				// Mount-only on purpose: a re-render with a new parent is the reuse under test.
 			}, []);
+			mockPaneSort.value = useQueryState<'variations'>().sort;
 			return <button data-testid="variations" data-tiles={!!back} onClick={back} />;
 		},
 	};
@@ -123,6 +129,10 @@ it('as tiles, keeps the breadcrumb a row above the grid, fading with the deal, a
 	expect(fades.compareDocumentPosition(pane) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	fireEvent.click(pane);
 	expect(back).toHaveBeenCalled();
+});
+it('asks for the variations in the store’s own order', () => {
+	render(<Browser />);
+	expect(mockPaneSort.value).toEqual({ field: 'menu_order', direction: 'asc' });
 });
 it('Escape returns to products', () => {
 	render(<Browser />);

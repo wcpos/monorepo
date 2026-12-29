@@ -51,6 +51,7 @@ import {
 } from './order-lifecycle';
 import { resolveProbeAuthorization, type StoreAuthorization } from './probe-credential';
 import { mintSearchProbeToken, probeGet } from './search-probe';
+import { skipFirstUnauthorized } from './settled-answer';
 
 const PUSH_CUSTOMERS = '/wcpos/v2/push/customers';
 const PUSH_ORDERS = '/wcpos/v2/push/orders';
@@ -109,13 +110,13 @@ liveTest.describe('Cart: new customer while the store is unreachable (#1523)', (
 			// Armed before the store comes back, so the drain's first retry cannot slip past.
 			// An aborted push has no response, so only the accepted one matches.
 			const customerAck = page.waitForResponse(
-				(response) => {
+				skipFirstUnauthorized((response) => {
 					if (response.request().method() !== 'POST') return false;
 					if (wcposRestRoute(response.url()) !== PUSH_CUSTOMERS) return false;
 					const payload = pushedPayload(response);
 					const billing = payload?.billing as { email?: unknown } | undefined;
 					return payload?.email === email || billing?.email === email;
-				},
+				}),
 				{ timeout: 120_000 }
 			);
 			// An unhandled rejection takes down the whole worker process (#997).
@@ -274,13 +275,13 @@ liveTest.describe('Cart: new customer while the store is unreachable (#1523)', (
 
 				// Armed before the customer push is let through. Retries back off at most 60 s.
 				const customerAck = page.waitForResponse(
-					(response) => {
+					skipFirstUnauthorized((response) => {
 						if (response.request().method() !== 'POST') return false;
 						if (wcposRestRoute(response.url()) !== PUSH_CUSTOMERS) return false;
 						const payload = pushedPayload(response);
 						const billing = payload?.billing as { email?: unknown } | undefined;
 						return payload?.email === email || billing?.email === email;
-					},
+					}),
 					{ timeout: 150_000 }
 				);
 				// An unhandled rejection takes down the whole worker process (#997).

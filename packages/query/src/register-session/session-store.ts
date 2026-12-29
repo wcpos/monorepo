@@ -2,6 +2,7 @@ import { tz } from '@date-fns/tz';
 import { format } from 'date-fns/format';
 import { parseISO } from 'date-fns/parseISO';
 import { firstValueFrom } from 'rxjs';
+import { deepEqual } from 'rxdb/plugins/utils';
 
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import {
@@ -296,11 +297,12 @@ export async function retryMovement(storeDB: RegisterStoreDatabase, movementId: 
 		});
 	}
 	// A closure dead-lettered by this movement's refusal is never looked at again (the outbox
-	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it;
-	// it still waits for the movement to sync before it sends. Found by the ids it names: a joined
-	// till's movement sits in the closure of the session it joined.
+	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it, a
+	// pending one too: its attempts came from the refusal, not from a send (#4400). It still waits
+	// for the movement to sync before it sends. Found by the ids it names: a joined till's movement
+	// sits in the closure of the session it joined.
 	const closures = await registerCollections(storeDB)
-		.closures.find({ selector: { sync_status: 'failed' } })
+		.closures.find({ selector: { sync_status: { $in: ['pending', 'failed'] } } })
 		.exec();
 	await Promise.all(
 		closures
@@ -839,12 +841,15 @@ async function correctPeriod(
 		closure,
 		...later,
 	]);
-	// The receipt snapshot holds the old totals.
+	// One already sent keeps its totals: the store may have filed them (#4400).
 	for (const row of later)
-		await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
-			...current,
-			...totals[row.id],
-		}));
+		await row.incrementalModify((current) => {
+			const corrected = { ...current, ...totals[row.id] };
+			if (current.sync_attempts || deepEqual(corrected, current)) return current;
+			// The receipt snapshot holds the old totals.
+			delete corrected.receipt_snapshot;
+			return corrected;
+		});
 	return totals[id];
 }
 

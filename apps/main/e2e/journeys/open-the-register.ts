@@ -16,6 +16,7 @@
 import { expect, type Page, test, type TestInfo } from '@playwright/test';
 
 import { decimalPlaces, digitsOf } from '../checkout-shared';
+import { skipFirstUnauthorized } from '../settled-answer';
 import {
 	cashInput,
 	CLOSE_PUSH_TIMEOUT_MS,
@@ -109,9 +110,11 @@ export function holdForPush(
 	timeout = REGISTER_PUSH_TIMEOUT_MS
 ): () => Promise<void> {
 	const response = page.waitForResponse(
-		(candidate) =>
-			candidate.request().method() === 'POST' &&
-			pathPattern.test(wirePath(new URL(candidate.url()))),
+		skipFirstUnauthorized(
+			(candidate) =>
+				candidate.request().method() === 'POST' &&
+				pathPattern.test(wirePath(new URL(candidate.url())))
+		),
 		{ timeout }
 	);
 	// Settled here so a walk that throws before awaiting leaves no unhandled rejection.

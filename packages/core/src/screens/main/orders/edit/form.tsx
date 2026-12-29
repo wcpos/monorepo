@@ -86,6 +86,7 @@ import { useCustomerNameFormat } from '../../hooks/use-customer-name-format';
 import { useGuestCustomer } from '../../hooks/use-guest-customer';
 import { useServerFeature } from '../../hooks/use-server-feature';
 import { useStorageMoneyPathGuard } from '../../hooks/use-storage-health';
+import { useTaxIdMeta } from '../../hooks/use-tax-id-meta';
 import { useUserCapabilities } from '../../hooks/use-user-capabilities';
 import { PaidOn } from './paid-on';
 
@@ -160,6 +161,7 @@ function EditOrderFormFields({ order }: Props) {
 	const pushDocument = usePushDocument();
 	const { saveOrderFields } = useOrderRecord();
 	const t = useT();
+	const lock = { is: useTaxIdMeta('orders'), where: t('common.change_under_tax_id') };
 	const [loading, setLoading] = React.useState(false);
 	const { storageDegraded, blockIfDegraded } = useStorageMoneyPathGuard();
 	const { format } = useCustomerNameFormat();
@@ -687,7 +689,7 @@ function EditOrderFormFields({ order }: Props) {
 							/>
 						</PropertyRow>
 					)}
-					<MetaDataForm testID="order" hiddenKeys={PROTECTED_ORDER_META_KEYS} />
+					<MetaDataForm testID="order" hiddenKeys={PROTECTED_ORDER_META_KEYS} locked={lock} />
 					<PropertyAddRow>
 						{offered.map((name) => (
 							<PropertyAdd

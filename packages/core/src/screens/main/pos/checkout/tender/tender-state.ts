@@ -281,8 +281,10 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				entryMinor:
 					state.view === 'amount'
 						? planLegs(action.plan, [], action.balanceMinor).thisPaymentMinor
-						: state.entryMinor,
-				entryDirty: state.view !== 'amount' && state.entryDirty,
+						: state.entryMode === 'percent'
+							? 0 // Never read as money (#4335).
+							: state.entryMinor,
+				entryDirty: state.view !== 'amount' && state.entryMode === 'money' && state.entryDirty,
 			};
 		case 'clear-plan':
 		case 'arm-custom':

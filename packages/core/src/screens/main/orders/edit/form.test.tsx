@@ -192,8 +192,10 @@ jest.mock('../../components/customer/address-rows', () => ({
 }));
 const storeData = { tax_based_on: 'shipping', calc_taxes: 'yes' };
 const mockStore = { get: () => storeData, $: new BehaviorSubject(storeData) };
+let mockTaxKeys: string[] = [];
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => mockTaxKeys }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useAppState: () => ({ store: mockStore }),
+	useAppState: () => ({ store: mockStore, site: { uuid: 'site-1' } }),
 	useStoreSession: () => ({ store: null, wpCredentials: {} }),
 }));
 jest.mock('../../components/cashier-select', () => ({ CashierSelect: () => null }));
@@ -327,6 +329,7 @@ async function degradeStorage(databaseName: string) {
 }
 
 beforeEach(() => {
+	mockTaxKeys = [];
 	storeData.calc_taxes = 'yes';
 	jest.clearAllMocks();
 	mockLocalPatch.mockReset().mockResolvedValue({ changes: {}, document: order });
@@ -559,6 +562,31 @@ describe('EditOrderForm autosave', () => {
 		expect(await editField('billing.city', 'Madrid')).toBe(false);
 		expect(mockLocalPatch).not.toHaveBeenCalled();
 		expect(mockMarkSaved).not.toHaveBeenCalled();
+	});
+
+	it('locks only the listed order key and points to Tax ID', () => {
+		mockTaxKeys = ['_billing_vat_number'];
+		render(<EditOrderForm order={order} />);
+		const { locked } = mockMetaDataForm.mock.calls.at(-1)![0];
+		expect([locked.is(mockTaxKeys[0]), locked.is('billing_vat_number'), locked.where]).toEqual([
+			true,
+			false,
+			'common.change_under_tax_id',
+		]);
+	});
+
+	it('writes the listed tax ID row as it holds it and leaves it to the drain', async () => {
+		const vat = { id: 9, key: '_billing_vat_number', value: 'draft' };
+		const note = { key: 'note', value: 'edited' };
+		mockTaxKeys = [vat.key];
+		orderPayload.meta_data = [{ ...vat, value: 'stored' }];
+		draft.meta_data = [vat, note];
+		render(<EditOrderForm order={order} />);
+		await editField('meta_data.1.value', note.value);
+		expect(mockLocalPatch).toHaveBeenCalledWith(
+			{ document: order, data: { meta_data: [vat, note] } },
+			{ stampTill: false }
+		);
 	});
 
 	it('writes meta_data without protected keys or blank rows', async () => {

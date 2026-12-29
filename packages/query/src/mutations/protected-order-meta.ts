@@ -9,5 +9,5 @@ export function protectOrderMeta(
 	if (!Array.isArray(changes.meta_data)) return changes;
 	const meta: MetaDataEntry[] = [...changes.meta_data];
 	const previous: MetaDataEntry[] = Array.isArray(current.meta_data) ? current.meta_data : [];
-	return { ...changes, meta_data: mergeProtectedOrderMeta(previous, meta, 'mutation') };
+	return { ...changes, meta_data: mergeProtectedOrderMeta(previous, meta, 'mutation', null) };
 }

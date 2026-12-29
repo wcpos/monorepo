@@ -1,0 +1,27 @@
+appId: com.wcpos.main.dev
+---
+# After a tile tap the open keyboard can cover the cart tab (#4374). Android drops the covered tab
+# from the hierarchy. iOS sometimes drops it and sometimes still reports it as visible, so a second
+# block checks for the system keyboard's Return key. On iPad the keyboard can cover checkout too.
+- runFlow:
+    when:
+      true: "${typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'phone'}"
+      visible:
+        id: "search-products"
+      notVisible:
+        id: "pos-tab-cart"
+    commands:
+      - evalScript: "${console.log('WCPOS_E2E keyboard covering the tab bar after the add, dismissing')}"
+      - pressKey: Enter
+- runFlow:
+    when:
+      platform: iOS
+      visible:
+        id: "Return"
+    commands:
+      - evalScript: "${console.log('WCPOS_E2E iOS keyboard open after the add, dismissing')}"
+      - pressKey: Enter
+      - extendedWaitUntil:
+          notVisible:
+            id: "Return"
+          timeout: 5000

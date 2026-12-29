@@ -191,6 +191,41 @@ it('an offline row goes through post.defer with provenance, local mirror asserts
 	expect(mockLoggerError).not.toHaveBeenCalled();
 });
 
+// An earlier offline leg the store has not answered stays in the till's ledger when the store's
+// copy replaces it (sync-engine `keepUnansweredOfflineRows`), so the completing offline press
+// derives the paid status over both legs: $40 + $60 of $100.
+it('an offline press completing after an unanswered offline leg completes the sale', async () => {
+	const { mergeProtectedOrderMeta } =
+		jest.requireActual<typeof import('@wcpos/sync-engine')>('@wcpos/sync-engine');
+	const { readUnansweredOfflineWith } = jest.requireActual<
+		typeof import('@wcpos/sync-engine/testing')
+	>('@wcpos/sync-engine/testing');
+	const earlier = {
+		...row,
+		id: 'offline-40',
+		amount: '40.00',
+		status: 'captured',
+		recorded_offline: true,
+	};
+	readUnansweredOfflineWith((uuid) => (uuid === order.uuid ? new Set(['offline-40']) : null));
+	order.payload.meta_data = mergeProtectedOrderMeta(
+		withLedger(order.payload.meta_data, [earlier as PaymentRow]) as never,
+		withLedger(order.payload.meta_data, []) as never,
+		'server',
+		order.uuid
+	) as never;
+	readUnansweredOfflineWith(undefined);
+	const { result } = renderHook(() => useRecordManualPayment());
+
+	await act(() => result.current(order, method, { session: gateSession(), lane, amount: 60 }));
+
+	expect(mockPatchEngineResident).toHaveBeenCalledWith(
+		expect.objectContaining({
+			changes: expect.objectContaining({ order: { status: 'completed' }, local: true }),
+		})
+	);
+});
+
 it('offline completion stamps meta without a push', async () => {
 	const { result } = renderHook(() => useRecordManualPayment());
 

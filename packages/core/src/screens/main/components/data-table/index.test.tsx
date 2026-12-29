@@ -326,6 +326,15 @@ it('pages through the actions on a full read, and holds while the handle’s dem
 	expect(extendLimit).toHaveBeenCalledTimes(1);
 });
 
+// #4374: a cell that saves on blur needs `never`; the list's own default is the first-tap one.
+it('hands keyboardShouldPersistTaps to its list, and nothing when it is given nothing', () => {
+	const { unmount } = renderTable({ keyboardShouldPersistTaps: 'never' });
+	expect(screen.getByTestId('list').dataset.taps).toBe('never');
+	unmount();
+	renderTable();
+	expect(screen.getByTestId('list').dataset.taps).toBeUndefined();
+});
+
 it('publishes only the filter action to the cells', () => {
 	let meta: Record<string, unknown> | undefined;
 	renderTable({

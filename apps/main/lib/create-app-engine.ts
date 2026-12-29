@@ -34,6 +34,8 @@ import { markStorageTerminallyFailed } from '@wcpos/database/plugins/wrapped-err
 import { reportNetworkResponse } from '@wcpos/hooks';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { readOfflineManualLeg } from '@wcpos/order-math';
+import { readUnansweredOfflinePayments } from '@wcpos/query/store-local';
+import { taxIdMetaKeys } from '@wcpos/query/user-db';
 import {
 	composeObservers,
 	DRAINABLE_SCOPE_DATABASE_GENERATION,
@@ -114,7 +116,7 @@ export interface CreateAppSyncEngineOptions {
 	 * at request time, mirroring credentials. This keeps latest/ref access out of
 	 * React render scope and lets version changes apply without recreating the engine.
 	 */
-	siteDocument?: { getLatest: () => { wcpos_version?: string } };
+	siteDocument?: { uuid?: string; getLatest: () => { wcpos_version?: string } };
 	/** The site's transport profile, `use_rest_route_param` pre-resolved (no `wp_api_url` downstream). */
 	transport: SiteTransport;
 	/** Whether the server accepts a bare token in query-param auth. */
@@ -641,6 +643,7 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 				...site,
 				wcposVersion: () => options.siteDocument?.getLatest().wcpos_version,
 			},
+			taxIdMetaKeys: () => taxIdMetaKeys(options.siteDocument?.uuid),
 			storage: defaultConfig.storage,
 			getInstanceId,
 			fetcher,
@@ -674,6 +677,7 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 			pullsPaused: getPullsPaused,
 			storeCalculatedCouponTypes: getStoreCalculatedCouponTypes,
 			offlineManualLeg: (order) => readOfflineManualLeg(order.meta_data as never),
+			unansweredOfflinePayments: readUnansweredOfflinePayments,
 			onHostVisibilityChange,
 			diagnostics: composeObservers(
 				appMetricsObserver,

@@ -215,8 +215,12 @@ jest.mock('../../../../hooks/use-order-status-label', () => ({
 	useOrderStatusLabel: () => ({ getLabel: (status: string) => status }),
 }));
 jest.mock('../../../../../../contexts/translations', () => ({ useT: () => mockT }));
+let mockTaxKeys: string[] = [];
+let mockStoreId = 2;
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => mockTaxKeys }));
 jest.mock('../../../../../../contexts/app-state', () => ({
-	useStoreSession: () => ({ store: { id: 2 }, wpCredentials: { id: 7 } }),
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
+	useStoreSession: () => ({ store: { id: mockStoreId }, wpCredentials: { id: 7 } }),
 }));
 jest.mock('@wcpos/query', () => {
 	// pushFailureCode tests these with instanceof.
@@ -336,8 +340,10 @@ async function confirm() {
 	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send-confirm')));
 }
 beforeEach(() => {
+	mockTaxKeys = [];
 	jest.clearAllMocks();
 	mockCaps = allCaps(true);
+	mockStoreId = 2;
 	order.payload = payload;
 	mockPricesIncludeTax = false;
 	mockOnlineStatus = 'online-website-available';
@@ -355,6 +361,23 @@ beforeEach(() => {
 	mockPush.mockResolvedValue(order);
 	mockGuard.mockReturnValue(false);
 });
+it.each([true, false])('locks the cart tax key only when listed: %s', (listed) => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'draft' };
+	mockTaxKeys = listed ? [vat.key] : [];
+	const formData = { ...payload, cashier_id: '7', meta_data: [vat] };
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	fireEvent.click(screen.getByTestId('order-meta-hidden-fields-toggle'));
+	const row = screen.getByTestId('order-meta-row-meta-0');
+	if (listed) {
+		expect(row.textContent).toBe(vat.key + 'pos_cart.change_under_customer_tax_id');
+		expect(row.querySelector('input')).toBeNull();
+		expect(screen.queryByTestId('order-meta-remove-meta-0')).toBeNull();
+	} else {
+		expect(screen.getByDisplayValue(vat.value)).toBeTruthy();
+		expect(screen.getByTestId('order-meta-remove-meta-0')).toBeTruthy();
+	}
+});
+
 it('autosaves a note locally without confirmation, push, or a status write', async () => {
 	render(
 		<EditOrderMetaForm order={order as never} {...formProps({ ...payload, cashier_id: '7' })} />
@@ -585,6 +608,23 @@ it('the status picker offers pushable statuses and shows a paid status read-only
 	expect(statusProps().disabled).toBe(true);
 });
 
+it('Send and undo write the listed tax ID row as held and leave it to the drain', async () => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
+	mockTaxKeys = [vat.key];
+	order.payload = { ...payload, meta_data: [...meta, vat] };
+	mockPush.mockRejectedValueOnce(new Error('HTTP 403'));
+	const formData = { ...order.payload, cashier_id: '7' };
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	await stage({ cashier_id: '9' });
+	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
+	await confirm();
+	const [user, ...rest] = [...meta, vat];
+	expect(mockPatch.mock.calls.map(([input]) => input.data)).toEqual([
+		{ meta_data: [{ ...user, value: '9' }, ...rest] },
+		{ meta_data: [user, ...rest] },
+	]);
+});
+
 // Status is an intent, never an echo (ADR 0040): a hand-off that changes only the cashier pushes
 // no status, so a stale `pos-open` copy cannot reopen a sale another till completed, and its
 // rollback restores the cashier alone.
@@ -600,6 +640,44 @@ it('a cashier-only hand-off writes and rolls back no status', async () => {
 	expect(handOff.data).not.toHaveProperty('status');
 	expect(rollback.data).not.toHaveProperty('status');
 	expect(rollback.data).toEqual({ meta_data: meta });
+});
+
+// Single-store (store id 0 = NO_STORE): the carrier's callers leave the `_pos_store` row out for
+// an order that has none, so the hand-off and its rollback never invent a `'0'` store.
+it('a single-store hand-off of an order with no store writes and rolls back no store row', async () => {
+	mockStoreId = 0;
+	mockPush.mockRejectedValueOnce(new Error('offline'));
+	const noStoreMeta = meta.filter((entry) => entry.key !== '_pos_store');
+	order.payload = { ...payload, meta_data: noStoreMeta };
+	const props = formProps({ ...payload, cashier_id: '7', meta_data: noStoreMeta });
+	render(
+		<EditOrderMetaForm
+			order={order as never}
+			{...props}
+			handOverData={{ ...props.handOverData, store_id: '' }}
+		/>
+	);
+	await stage({ cashier_id: '9' });
+	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
+	await confirm();
+	expect(mockPatch).toHaveBeenCalledTimes(2);
+	const [[handOff], [rollback]] = mockPatch.mock.calls as [
+		[{ data: { meta_data: { key: string; value: string }[] } }],
+		[{ data: { meta_data: { key: string; value: string }[] } }],
+	];
+	expect(handOff.data.meta_data.find((entry) => entry.key === '_pos_user')?.value).toBe('9');
+	expect(handOff.data.meta_data.some((entry) => entry.key === '_pos_store')).toBe(false);
+	expect(rollback.data).toEqual({ meta_data: noStoreMeta });
+});
+
+it('a single-store hand-off keeps the store an order already has', async () => {
+	mockStoreId = 0;
+	await save('completed');
+	await confirm();
+	expect(mockPatch).toHaveBeenCalledWith({
+		document: order,
+		data: expect.objectContaining({ status: 'completed', meta_data: meta }),
+	});
 });
 
 // The status edit is the cashier's, captured when the hand-off is staged: a pull adopting another
@@ -811,6 +889,109 @@ describe('the hand-over box', () => {
 		expect(stamped('_pos_user')).toBe('7');
 		expect(mockPatch.mock.calls[0][0].data).not.toHaveProperty('status');
 		expect(mockMove).toHaveBeenCalledWith('');
+	});
+
+	// A store the send added to an order with none is reset by the rollback, locally and on the
+	// rollback push: an omitted protected row survives the local write (`protectOrderMeta`).
+	it('a refused send that gave a store-less order a store rolls the store back to none', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		const noStoreMeta = meta.filter((entry) => entry.key !== '_pos_store');
+		order.payload = { ...payload, meta_data: noStoreMeta };
+		const pushedStores: unknown[] = [];
+		mockPush.mockImplementation((doc: typeof order) => {
+			pushedStores.push(doc.payload.meta_data.find((entry) => entry.key === '_pos_store')?.value);
+			return pushedStores.length === 1
+				? Promise.reject(new Error('refused'))
+				: Promise.resolve(doc);
+		});
+		const props = formProps({ ...payload, cashier_id: '7', meta_data: noStoreMeta });
+		render(
+			<EditOrderMetaForm
+				order={order as never}
+				{...props}
+				handOverData={{ ...props.handOverData, store_id: '' }}
+			/>
+		);
+		await choose('order-meta-store-select', '6');
+		await act(async () => fireEvent.click(send()));
+		await confirm();
+		await waitFor(() => expect(pushedStores).toHaveLength(2));
+		expect(pushedStores[0]).toBe('6');
+		expect(pushedStores[1]).toBe('0');
+		expect(wooMetaCarrier.readIdentity(order.payload.meta_data).storeId).toBe('0');
+	});
+
+	// The rollback moves the order's own store back under a form still holding the staged one: the
+	// one-register auto-pick for the staged store must not land B's register on store A.
+	it('a refused send to another store returns the store and register to the order and disables Send', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		mockPush.mockRejectedValueOnce(new Error('refused'));
+		const sheet = { rerender: () => {} };
+		const props = formProps({ ...payload, cashier_id: '7' });
+		// As the sheet: the hand-over follows the order's payload after every local write.
+		function Sheet() {
+			const [, rerender] = React.useReducer((count: number) => count + 1, 0);
+			React.useEffect(() => {
+				sheet.rerender = rerender;
+			}, []);
+			const identity = wooMetaCarrier.readIdentity(order.payload.meta_data);
+			const handOverData = {
+				status: order.payload.status,
+				cashier_id: identity.cashierId ?? '',
+				store_id: identity.storeId ?? '',
+				register_id: identity.registerId ?? '',
+			};
+			return <EditOrderMetaForm order={order as never} {...props} handOverData={handOverData} />;
+		}
+		const write = mockPatch.getMockImplementation()!;
+		mockPatch.mockImplementation(async (input) => {
+			const result = await write(input);
+			sheet.rerender();
+			// The push answers after the cart has rendered the hand-off, as a network push does.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			return result;
+		});
+		render(<Sheet />);
+		await choose('order-meta-store-select', '6');
+		expect(selectProps('order-meta-register-select')!.value).toBe('r6');
+		await act(async () => fireEvent.click(send()));
+		await confirm();
+		expect(mockPatch).toHaveBeenCalledTimes(2);
+		expect(selectProps('order-meta-store-select')!.value).toBe('2');
+		expect(selectProps('order-meta-register-select')!.value).toBe('register');
+		expect(send().disabled).toBe(true);
+		expect(screen.getByTestId('order-meta-hand-over-summary').textContent).toBe(
+			'pos_cart.stays_in_this_cart'
+		);
+	});
+
+	it('a staged register that is not one of the target store’s own cannot be sent', async () => {
+		mockStores = [
+			{ id: 2, name: 'Main' },
+			{ id: 6, name: 'Kiosk' },
+		];
+		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+		const props = formProps({ ...payload, cashier_id: '7' });
+		const view = render(<EditOrderMetaForm order={order as never} {...props} />);
+		await choose('order-meta-store-select', '6');
+		expect(send().disabled).toBe(false);
+		mockDirectories = {
+			...mockDirectories,
+			'6': [
+				{ id: 'r7', name: 'Kiosk 2' },
+				{ id: 'r8', name: 'Kiosk 3' },
+			],
+		};
+		view.rerender(<EditOrderMetaForm order={order as never} {...props} />);
+		expect(send().disabled).toBe(true);
 	});
 
 	it("without the reassign capability the Cashier row shows the order's cashier as text, with no picker", () => {

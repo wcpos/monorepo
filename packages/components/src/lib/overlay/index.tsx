@@ -892,7 +892,7 @@ export function AnchoredOverlay({
 						}
 					>
 						{list ? (
-							<ScrollView>
+							<ScrollView keyboardShouldPersistTaps="handled">
 								<View role={list} className="gap-2">
 									{children}
 								</View>

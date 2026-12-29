@@ -50,6 +50,15 @@ test('checks every literal alternative and reports only the missing one', (t) =>
 	assert.equal(missing.stderr, '✖ Maestro flows reference testIDs missing from source:\n  - y\n');
 });
 
+test('skips the iOS Return key and still reports a missing id with the same prefix', (t) => {
+	const result = check(t, 'id: "Return"\nid: "Return-button"', '');
+	assert.equal(result.status, 1);
+	assert.equal(
+		result.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n  - Return-button\n'
+	);
+});
+
 test('collects ternary results assigned to a testID variable, not its condition', (t) => {
 	// pos/products/tiles/product-tile.tsx names its testID this way; flow 10 waits on it.
 	const source = `const testID = onDrill === 'yes' ? 'variable-product-tile' : 'product-tile';

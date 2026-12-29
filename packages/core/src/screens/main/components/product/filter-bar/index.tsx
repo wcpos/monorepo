@@ -43,7 +43,8 @@ export function FilterBar() {
 	 *
 	 */
 	return (
-		<ChipRow>
+		// Table cells save on blur, so the first tap closes the keyboard and saves the edit (#4374).
+		<ChipRow keyboardShouldPersistTaps="never">
 			<StockStatusPill />
 			<FeaturedPill />
 			<OnSalePill />

@@ -33,6 +33,7 @@ import { OPEN_ORDER_STATUSES, useDocField, useRecordField } from '@wcpos/query';
 import {
 	isPushableOrderStatus,
 	NO_STORE,
+	POS_META_KEYS,
 	PROTECTED_ORDER_META_KEYS,
 	PUSHABLE_ORDER_STATUSES,
 	wooMetaCarrier,
@@ -55,6 +56,7 @@ import { useCashierLabel } from '../../../../hooks/use-cashier-label';
 import { useOrderStatusLabel } from '../../../../hooks/use-order-status-label';
 import { storeListResource } from '../../../../hooks/store-list-resource';
 import { useStorageMoneyPathGuard } from '../../../../hooks/use-storage-health';
+import { useTaxIdMeta } from '../../../../hooks/use-tax-id-meta';
 import { useUserCapabilities } from '../../../../hooks/use-user-capabilities';
 import { useCurrentOrderActions } from '../../../contexts/current-order';
 import { FormErrors } from '../../../../components/form-errors';
@@ -130,6 +132,7 @@ export function EditOrderMetaForm({
 	onUnsentChange?: (unsent: boolean) => void;
 }) {
 	const t = useT();
+	const lock = { is: useTaxIdMeta('orders'), where: t('pos_cart.change_under_customer_tax_id') };
 	const { writeOrderFields } = useOrderFieldsWrite();
 	const { close: closeDialog } = useDialog();
 	const pushDocument = usePushDocument();
@@ -288,12 +291,18 @@ export function EditOrderMetaForm({
 	const onlyRegister =
 		storeChanged && targetLoaded && target.registers.length === 1 ? target.registers[0].id : '';
 	React.useEffect(() => {
+		// Only into the empty register a store pick leaves: a rollback re-binds the order's own store
+		// and register under a render that still holds the staged store, and must keep its register.
 		// eslint-disable-next-line react-you-might-not-need-an-effect/no-event-handler -- The store's directory answers asynchronously, after the pick.
-		if (onlyRegister) handOverForm.setValue('register_id', onlyRegister);
-	}, [onlyRegister, handOverForm]);
+		if (onlyRegister && !registerId) handOverForm.setValue('register_id', onlyRegister);
+	}, [onlyRegister, registerId, handOverForm]);
 	const blocked =
 		// Another store: wait for its registers; with some, one is chosen before the order can go.
 		(storeChanged && (!targetLoaded || (target.registers.length > 0 && !registerId))) ||
+		// A changed register is always one of the target store's own.
+		(changed('register') &&
+			!!effectiveRegisterId &&
+			!target.registers.some((row) => row.id === effectiveRegisterId)) ||
 		// The confirm names the new cashier: never "Hand this order to ?".
 		(changed('cashier') && !cashierLabel);
 	// The confirm names where the order goes: a cashier, else the place, else just the store.
@@ -364,16 +373,26 @@ export function EditOrderMetaForm({
 		// open copy (or a completion a pull adopted meanwhile) cannot reopen a sale another till
 		// completed, and its rollback restores the cashier alone. The identity is stamped onto the
 		// order's meta as it stands (the autosaved rows included), never onto a form snapshot.
+		// An order with no store keeps no `_pos_store` row for NO_STORE (the carrier's rule), on the
+		// send and its rollback. A send that ADDED a store is rolled back to NO_STORE as a value: an
+		// omitted protected row would survive the local write and the revert push.
+		const storeId = Number(store_id) || NO_STORE;
+		const withoutNoStore = (rows: ReturnType<typeof wooMetaCarrier.stampIdentity>) =>
+			storeId === NO_STORE && identity.storeId === null
+				? rows.filter((entry) => entry.key !== POS_META_KEYS.store)
+				: rows;
 		const patch = () => ({
 			...(statusChanged ? { status } : {}),
-			meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
-				// Without the capability, the cashier the record holds now, never the staged snapshot's.
-				userId: canReassignSales ? cashier_id : (identity.cashierId ?? ''),
-				storeId: Number(store_id) || NO_STORE,
-				// None chosen keeps the order's own, unless it moved to a store without registers.
-				registerId: register_id || (store_id !== base.store_id ? null : undefined),
-				tillId: identity.tillId,
-			}),
+			meta_data: withoutNoStore(
+				wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
+					// Without the capability, the cashier the record holds now, never the staged snapshot's.
+					userId: canReassignSales ? cashier_id : (identity.cashierId ?? ''),
+					storeId,
+					// None chosen keeps the order's own, unless it moved to a store without registers.
+					registerId: register_id || (store_id !== base.store_id ? null : undefined),
+					tillId: identity.tillId,
+				})
+			),
 		});
 		let patched = false;
 		try {
@@ -389,12 +408,14 @@ export function EditOrderMetaForm({
 				// order never had) survives a plain restore, so it is cleared explicitly.
 				const reverted = await writeOrderFields(order, () => ({
 					...(statusChanged ? { status: previous.status } : {}),
-					meta_data: wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
-						userId: identity.cashierId ?? '',
-						storeId: identity.storeId ?? NO_STORE,
-						registerId: identity.registerId ?? null,
-						tillId: identity.tillId,
-					}),
+					meta_data: withoutNoStore(
+						wooMetaCarrier.stampIdentity(previous.meta_data ?? [], {
+							userId: identity.cashierId ?? '',
+							storeId: identity.storeId ?? NO_STORE,
+							registerId: identity.registerId ?? null,
+							tillId: identity.tillId,
+						})
+					),
 				}));
 				// The failed send may still land: a timed-out outcome is unknown and a queued
 				// mutation is retried. Open orders only reach the server on an explicit push,
@@ -651,7 +672,7 @@ export function EditOrderMetaForm({
 							}
 						/>
 					)}
-					<MetaDataForm testID="order-meta" hiddenKeys={PROTECTED_ORDER_META_KEYS} />
+					<MetaDataForm testID="order-meta" hiddenKeys={PROTECTED_ORDER_META_KEYS} locked={lock} />
 					<PropertyAddRow>
 						{!currencyRow.shown && (
 							<PropertyAdd

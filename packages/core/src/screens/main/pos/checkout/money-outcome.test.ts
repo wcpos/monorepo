@@ -890,6 +890,18 @@ describe("voidReport (V): what a cancel's void says beyond each voided row", () 
 			],
 		],
 		[
+			// from use-tender-flow.test "cancelling a payment the store has not answered (online-website-available) …"
+			'unanswered while online → info "not answered yet", no code',
+			{ kind: 'unanswered', paymentIds: ['a'] },
+			[
+				[
+					'info',
+					'pos_checkout.void_awaiting_answer',
+					{ showToast: true, context: { ...base, paymentId: 'a' } },
+				],
+			],
+		],
+		[
 			// from use-tender-flow.test "stays put when a provider reports a failed void"
 			'every failure refused by the store → PAYMENT221 "void-refused", naming each',
 			voided([refusedLeg, { ...refusedLeg, paymentId: 'c' }]),
