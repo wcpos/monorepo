@@ -67,6 +67,7 @@ import {
 } from './offline-coupon-claim';
 import { fetchOrderServerRevision } from './order-server-revision';
 import { residentRevision, type ResidentSync, stampedSync } from './order-revision';
+import { withoutStoreHeader } from './order-store-header';
 
 import type { SyncCollectionName } from '../collections/engine-collections';
 import type { EngineRequest } from '../transport/engine-transport';
@@ -146,6 +147,23 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 		{ serverLinesComplete: true, orderUuid: mutation.recordId }
 	);
 	return grafted === payload ? mutation : { ...mutation, payload: grafted };
+}
+
+/**
+ * Every order update, first or queued, conflicted or not: the note, customer and addresses it
+ * sends exactly as the store last had them are left out (order-store-header). Persisted with the
+ * claim like the other preparations, so a retry is byte-identical.
+ */
+async function withStoreHeaderLeftAlone<T extends QueuedMutation>(
+	database: RxDatabase,
+	mutation: T
+): Promise<T> {
+	if (mutation.collectionName !== 'orders' || mutation.operation !== 'update') return mutation;
+	const resident = await database.collections.orders?.findOne(mutation.recordId).exec();
+	const sync = (resident?.toJSON() as { sync?: ResidentSync } | undefined)?.sync;
+	const payload = (mutation.payload ?? {}) as Record<string, unknown>;
+	const body = withoutStoreHeader(payload, sync?.adopted?.header);
+	return body === payload ? mutation : { ...mutation, payload: body };
 }
 
 /**
@@ -617,9 +635,10 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							// engine's "no auto-resolution" invariant keeps its exactly-one
 							// carve-out HERE, at the wiring, so it is visible where the policy
 							// is chosen rather than buried in the collection-agnostic drain.
-							// Orders only: an open cart is single-writer in practice (the till
-							// owns it, the write plane is leader-serialized), so a 409 on it is
-							// server-side bookkeeping churn — not a competing edit. Every other
+							// Orders only: the till owns its cart and the write plane is
+							// leader-serialized; a store-side edit to the note, customer or
+							// addresses is left standing by every order push
+							// (`withStoreHeaderLeftAlone`, 2026-12-29), the re-push included. Every other
 							// collection keeps parking on the first conflict, and so does an order
 							// row whose re-push would reopen what the store closed meanwhile.
 							autoRecoverConflict: (mutation) => mutation.collectionName === 'orders',
@@ -681,7 +700,11 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 							prepareOutbound: async (mutation) =>
 								withGraftedLineIdentity(
 									database,
-									await withOfflineCouponClaim(database, mutation, deps.offlineManualLeg)
+									await withOfflineCouponClaim(
+										database,
+										await withStoreHeaderLeftAlone(database, mutation),
+										deps.offlineManualLeg
+									)
 								),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);

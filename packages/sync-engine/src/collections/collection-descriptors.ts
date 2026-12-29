@@ -74,6 +74,7 @@ import { preserveEquivalentLocalPrecision } from '../write-path/order-money-dive
 import { type WooTaxRatePayload } from './tax-rate-schema';
 import { removeRefundChildren } from '../write-path/refund-children';
 import { adoptedSync, type ResidentSync, stampedSync } from '../write-path/order-revision';
+import { storeHeader } from '../write-path/order-store-header';
 
 import type { RxDatabase } from 'rxdb';
 import type { WooReferencePayload } from './reference-collection-schema';
@@ -442,7 +443,13 @@ function ackBookkeeping(options: {
 					...(adopting && adoptionPatch ? adoptionPatch : identityPatch),
 					[remoteIdField]: remoteId,
 					remoteKey: remoteKeyFor(remoteId as string | null),
-					sync: wholeAdoption ? adoptedSync(stamped, Date.now()) : stamped,
+					sync: wholeAdoption
+						? adoptedSync(
+								stamped,
+								Date.now(),
+								storeHeader((ackDocumentPatch?.payload ?? {}) as never)
+							)
+						: stamped,
 					local: { ...local, pendingMutationIds: pending, dirty: pending.length > 0 },
 				};
 			});
