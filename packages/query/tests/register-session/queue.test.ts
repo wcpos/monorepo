@@ -4877,5 +4877,30 @@ describe('sessions closed offline on one register (#4397)', () => {
 			expect(store.steps()).toEqual(['counting s1', 'closed s1', ...whole('s2'), 'closure s1']);
 			expect(await unsent()).toEqual([]);
 		});
+
+		it('S11: the first is put back to selling after the refusal: the second still waits', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refusesClose: overLimit });
+			await settle();
+			expect(store.steps()).toEqual(refusedFirst);
+			await backToSelling(db, 's1');
+			await settle();
+			// This `open s1` is the status change back to open, not a second opening.
+			expect(store.steps()).toEqual([...refusedFirst, 'open s1']);
+			store.takeClose();
+			await startCounting(db, 's1');
+			await closedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([
+				...refusedFirst,
+				'open s1',
+				'counting s1',
+				'closed s1',
+				'closure s1',
+				...whole('s2'),
+			]);
+			expect(await unsent()).toEqual([]);
+		});
 	});
 });
