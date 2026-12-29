@@ -1,0 +1,30 @@
+import * as React from 'react';
+import { Platform } from 'react-native';
+
+import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
+
+import { loadRest } from './lazy';
+
+// The longest the download waits for the browser to go idle; Safari has no idle callback.
+const WARMUP_IDLE_TIMEOUT_MS = 5000;
+
+/**
+ * Downloads the non-POS screens' chunk (./lazy.ts) once the web till is up and online, so
+ * Orders, Store health and the rest still open if the connection drops later in the tab:
+ * a loaded chunk's modules stay in memory for the life of the page. Native bundles have
+ * no chunks. A failed download is dropped: the screen fetches it again when opened.
+ */
+export function RestWarmupBridge() {
+	const online = useOnlineStatus().status !== 'offline';
+	React.useEffect(() => {
+		if (Platform.OS !== 'web' || !online) return;
+		const warm = () => void loadRest().catch(() => {});
+		if (typeof requestIdleCallback === 'function') {
+			const id = requestIdleCallback(warm, { timeout: WARMUP_IDLE_TIMEOUT_MS });
+			return () => cancelIdleCallback(id);
+		}
+		const id = setTimeout(warm, WARMUP_IDLE_TIMEOUT_MS);
+		return () => clearTimeout(id);
+	}, [online]);
+	return null;
+}
