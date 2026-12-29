@@ -91,8 +91,8 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       self: ${{ steps.plan.outputs.self }}
       reason: ${{ steps.plan.outputs.reason }}
-      # `main`, `next`, or EMPTY when the run belongs to neither trunk. Every
-      # lane-dependent value below reads this one output; nothing else may
+      # `main` (also for a PR into `2.0.x`), `next`, or EMPTY when the run has
+      # no store. Every lane-dependent value below reads this one output; nothing else may
       # look at base_ref / ref_name to pick a store.
       lane: ${{ steps.lane.outputs.lane }}
     steps:
@@ -123,6 +123,8 @@ jobs:
       # (the quick-discount coupon line, a 2.0.0 server feature) was read as a
       # plugin bug (roadmap#277). A run that belongs to neither trunk has NO
       # store; the e2e job refuses it before spending a runner on it.
+      # One exception: a PR into `2.0.x` uses main's stores. Those run the plugin's
+      # `main` branch, which can be a newer minor than the 2.0.x app.
       #
       # `inputs.lane` wins when a human dispatches: base_ref is empty and
       # ref_name is the feature branch, so `auto` cannot see the lane of a
@@ -143,6 +145,7 @@ jobs:
                 main|next) lane="$ref" ;;
                 *) lane="" ;;
               esac
+              if [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" = "2.0.x" ]; then lane=main; fi
               ;;
           esac
           echo "lane=${lane:-<unresolved>} (event=$EVENT_NAME base_ref=${BASE_REF:-} ref_name=$REF_NAME input=${INPUT_LANE:-auto})"
@@ -479,7 +482,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          echo "::error::No E2E lane for this run (event=$EVENT_NAME base_ref=${BASE_REF:-<none>} ref_name=$REF_NAME). Web E2E runs only for main or next: retarget the PR at a trunk, or dispatch with the 'lane' input set. Refusing to guess a store."
+          echo "::error::No E2E lane for this run (event=$EVENT_NAME base_ref=${BASE_REF:-<none>} ref_name=$REF_NAME). Web E2E runs only for main, next, or a PR into 2.0.x: retarget the PR at one of those, or dispatch with the 'lane' input set. Refusing to guess a store."
           exit 1
 
       # A next-lane shard may touch dev-next only after e2e-setup's queue step

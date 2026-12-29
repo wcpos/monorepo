@@ -3653,6 +3653,30 @@ test('the E2E lane is resolved once and a run outside both trunks gets no store'
 		laneFor({ EVENT_NAME: 'workflow_dispatch', REF_NAME: 'feat/anything', INPUT_LANE: 'auto' }),
 		''
 	);
+	// A PR into the 2.0.x patch line uses main's stores. Only that exact base, and
+	// only for a PR: a push or dispatch on 2.0.x still has no store.
+	const patchLine = [
+		// EVENT_NAME, BASE_REF, REF_NAME, INPUT_LANE, lane
+		['pull_request', '2.0.x', '12/merge', '', 'main'],
+		['pull_request', '2.0.x', '12/merge', 'next', 'next'],
+		['push', '', '2.0.x', '', ''],
+		['workflow_dispatch', '', '2.0.x', '', ''],
+		['workflow_dispatch', '', '2.0.x', 'auto', ''],
+		['pull_request', 'fix/2.0.x-foo', '12/merge', '', ''],
+		['pull_request', '1.11.x', '12/merge', '', ''],
+		['pull_request', '2.0.xy', '12/merge', '', ''],
+		['pull_request', '2a0ax', '12/merge', '', ''],
+	];
+	assert.deepEqual(
+		patchLine.map(([EVENT_NAME, BASE_REF, REF_NAME, INPUT_LANE]) => [
+			EVENT_NAME,
+			BASE_REF,
+			REF_NAME,
+			INPUT_LANE,
+			laneFor({ EVENT_NAME, BASE_REF, REF_NAME, INPUT_LANE }),
+		]),
+		patchLine
+	);
 
 	// The refusal is the e2e job's FIRST step, before checkout or setup.
 	const refuse = workflow.jobs.e2e.steps[0];
