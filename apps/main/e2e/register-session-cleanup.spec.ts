@@ -6,6 +6,7 @@ import {
 	type SessionResponse,
 	type SessionTransport,
 } from './register-session-cleanup';
+import { NATIVE_REGISTER_NAMES } from './suite-register';
 
 import type { APIRequestContext } from '@playwright/test';
 
@@ -18,6 +19,8 @@ const NOW = Date.parse('2026-11-09T15:00:00Z');
 const CASHIER_ID = 7;
 const STALE = '2026-11-09 09:36:00';
 const FRESH = '2026-11-09 14:30:00';
+const THREE_HOURS_OLD = '2026-11-09 12:00:00';
+const DAY_AND_HOUR_OLD = '2026-11-08 14:00:00';
 
 type Call = { method: 'GET' | 'POST'; route: string; body?: unknown };
 
@@ -144,6 +147,41 @@ test.describe('register-session-cleanup', () => {
 		}
 		expect(warnings).toEqual([]);
 		expect(store.calls.filter((call) => call.route.startsWith('wcpos/v2/registers/'))).toEqual([]);
+	});
+
+	/** Clean up one E2E session opened at `openedAt` on a register the store names `name` (null: a 404). */
+	async function cleanOne(name: string | null, openedAt: string) {
+		const store = mockStore([session('s', { opened_at_gmt: openedAt })], (call) =>
+			call.route === 'wcpos/v2/registers/reg-s' && name !== null
+				? { status: 200, body: { id: 'reg-s', name } }
+				: undefined
+		);
+		const result = await closeOpenRegisterSessions(store.transport, ['e2e-cashier-1'], NOW);
+		return { closed: result.closed, failed: result.failed, posts: store.posts().length };
+	}
+
+	for (const name of NATIVE_REGISTER_NAMES) {
+		test(`a session on "${name}" is left open until it is a day old`, async () => {
+			const leftOpen = { closed: [], failed: [], posts: 0 };
+			expect(await cleanOne(name, FRESH)).toEqual(leftOpen);
+			expect(await cleanOne(name, THREE_HOURS_OLD)).toEqual(leftOpen);
+			expect(await cleanOne(name, DAY_AND_HOUR_OLD)).toEqual({
+				closed: ['s'],
+				failed: [],
+				posts: 2,
+			});
+		});
+	}
+
+	test('a young session on a register that is neither the suite’s nor a native one is closed', async () => {
+		expect((await cleanOne('Climb Register', FRESH)).closed).toEqual(['s']);
+	});
+
+	test('the two-hour floor holds on "Register" and on a register whose name cannot be read', async () => {
+		for (const name of ['Register', null]) {
+			expect((await cleanOne(name, FRESH)).closed).toEqual([]);
+			expect((await cleanOne(name, THREE_HOURS_OLD)).closed).toEqual(['s']);
+		}
 	});
 
 	test('a 404 sessions route (older plugin) is skipped with the reason', async () => {
