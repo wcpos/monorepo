@@ -2491,7 +2491,8 @@ describe('a join first learned by the close', () => {
 						}
 					);
 
-					it('K17: B’s close is refused when the join is found', async () => {
+					/** B is closed here before X's opening is tried again, and the store refuses its close. */
+					async function closeRefused(status: number, code: string) {
 						await closedOnTheWay();
 						const closeHereFirst = store.onTheWay.X;
 						store.onTheWay = {};
@@ -2499,12 +2500,16 @@ describe('a join first learned by the close', () => {
 						const post = http.post.getMockImplementation()!;
 						http.post.mockImplementation(async (url: string, body: Body) => {
 							if (url !== 'sessions/B/status') return post(url, body);
-							throw { response: { status: 422, data: { code: 'refused' } } };
+							throw { response: { status, data: { code } } };
 						});
 						await drain();
 						http.post.mockImplementation(post);
 						expect(await session('B')).toMatchObject({ status: 'closed', sync_status: 'failed' });
 						expect(store.joined).toEqual([]);
+					}
+
+					it('K17: the store no longer has B when the join is found', async () => {
+						await closeRefused(404, 'wcpos_session_not_found');
 						await retryX();
 						expect(store.joined).toEqual(['X']);
 						await superseded();
@@ -2513,6 +2518,33 @@ describe('a join first learned by the close', () => {
 						expect(bodies('closures')).toEqual([]);
 						await requeueClose(storeDB, 'B');
 						await ends(2, ['35', '4'], ['35', '4']);
+					});
+
+					it('K17b: B’s close is refused and X waits for it, then all three are sent once', async () => {
+						await closeRefused(422, 'refused');
+						await retryX();
+						await cycles(4);
+						expect(store.joined).toEqual([]);
+						expect(sentInFull()).toEqual([]);
+						expect((await closure('X')).sync_status).toBe('pending');
+						expect((await closure('B')).sync_status).toBe('pending');
+						expect(closureIncomplete(await closure('B'))).toBeNull();
+						expect(await register()).toMatchObject(totals('35.0000', '4.0000'));
+						await requeueClose(storeDB, 'B');
+						await cycles(4);
+						const sentOnce = [
+							['X', 1, ...both(['30', '4']), ...both(['30', '4'])],
+							['B', 2, ...both(['5', '0']), ...both(['35', '4'])],
+						];
+						expect(sentInFull()).toEqual(sentOnce);
+						expect(store.joined).toEqual([]);
+						expect((await closure('X')).sync_status).toBe('synced');
+						expect((await closure('B')).sync_status).toBe('synced');
+						expect(await register()).toMatchObject(totals('35.0000', '4.0000'));
+						await closeG();
+						const next = ['G', 3, ...both(['1', '0']), ...both(['36', '4'])];
+						expect(sentInFull()).toEqual([...sentOnce, next]);
+						expect(await register()).toMatchObject(totals('36.0000', '4.0000'));
 					});
 
 					it('K18: B is held though the till has switched to another store', async () => {
