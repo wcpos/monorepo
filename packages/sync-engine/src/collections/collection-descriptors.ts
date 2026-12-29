@@ -73,7 +73,13 @@ import { graftServerLineIdentity } from '../write-path/graft-server-line-identit
 import { preserveEquivalentLocalPrecision } from '../write-path/order-money-divergence';
 import { type WooTaxRatePayload } from './tax-rate-schema';
 import { removeRefundChildren } from '../write-path/refund-children';
-import { adoptedSync, type ResidentSync, stampedSync } from '../write-path/order-revision';
+import {
+	adoptedSync,
+	type ResidentSync,
+	sentSync,
+	stampedSync,
+} from '../write-path/order-revision';
+import { storeHeader } from '../write-path/order-store-header';
 
 import type { RxDatabase } from 'rxdb';
 import type { WooReferencePayload } from './reference-collection-schema';
@@ -195,6 +201,8 @@ export type WriteAck = {
 	 * server-owned meta, never one await ahead of it.
 	 */
 	prepareResident?: (payload: Record<string, unknown>) => Record<string, unknown>;
+	/** The body this push sent: an order update's header keys advance the baseline (order-store-header). */
+	sent?: Record<string, unknown>;
 };
 
 /**
@@ -442,7 +450,15 @@ function ackBookkeeping(options: {
 					...(adopting && adoptionPatch ? adoptionPatch : identityPatch),
 					[remoteIdField]: remoteId,
 					remoteKey: remoteKeyFor(remoteId as string | null),
-					sync: wholeAdoption ? adoptedSync(stamped, Date.now()) : stamped,
+					sync: wholeAdoption
+						? adoptedSync(
+								stamped,
+								Date.now(),
+								storeHeader((ackDocumentPatch?.payload ?? {}) as never)
+							)
+						: collection === 'orders' && ack.mutation.operation === 'update'
+							? sentSync(stamped, ack.sent)
+							: stamped,
 					local: { ...local, pendingMutationIds: pending, dirty: pending.length > 0 },
 				};
 			});

@@ -55,7 +55,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * different routes through RxDB storage, and a re-ordered key would read as
  * "the lines moved" and silence the cashier's alarm for no reason.
  */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
 	if (isRecord(value)) {
 		return `{${Object.keys(value)

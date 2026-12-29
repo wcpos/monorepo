@@ -55,19 +55,24 @@ function NoListFooter() {
 // The pane re-renders for the answer alone; the footer and the grid read `active` themselves.
 const ANSWER_ONLY: SnapshotFields = [];
 
+// A plugin can leave junk where a list belongs. Junk takes no part in the order.
+function entries<T>(list: T[] | null | undefined): T[] {
+	return Array.isArray(list) ? list.filter((entry) => entry !== null && entry !== undefined) : [];
+}
+
 // The engine breaks menu_order ties by id, and variations nobody dragged all tie at 0: the
 // order the merchant gave the parent's options decides those, then the name.
-function inStoreOrder(hits: Hit[], sortField: string, attributes: Attribute[] = []) {
+function inStoreOrder(hits: Hit[], sortField: string, attributes: Attribute[] | undefined) {
 	if (sortField !== 'menu_order') return hits;
-	const position = ({ record }: Hit, { id, name, options = [] }: Attribute) => {
-		const own = record.payload.attributes?.find((each) =>
+	const position = ({ record }: Hit, { id, name, options }: Attribute) => {
+		const own = entries(record.payload.attributes).find((each) =>
 			isSameAttribute(each, id ?? 0, name ?? '')
 		);
-		return options.indexOf(own?.option ?? '');
+		return entries(options).indexOf(own?.option ?? '');
 	};
 	return [...hits].sort((a, b) => {
 		const byMenu = (a.record.payload.menu_order ?? 0) - (b.record.payload.menu_order ?? 0);
-		const byOption = attributes.map((attribute) => position(a, attribute) - position(b, attribute));
+		const byOption = entries(attributes).map((each) => position(a, each) - position(b, each));
 		const byName = (a.record.payload.name ?? '').localeCompare(b.record.payload.name ?? '');
 		return byMenu || byOption.find((difference) => difference !== 0) || byName;
 	});

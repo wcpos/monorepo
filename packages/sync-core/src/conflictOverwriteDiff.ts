@@ -26,6 +26,12 @@
  *    (`42` and `"42"`: the bare wc/v3 409 body stringifies some ids).
  *  - a server-only row in a nested `meta_data` (a line's meta) is not reported,
  *    for the same merge-by-key reason as the skipped top-level `meta_data`.
+ *  - a line's `image` is never compared: the store drops it from every order push
+ *    (`Order_Write_Payload::sanitize_order_wc_payload`), so a re-push cannot
+ *    overwrite it. Its bare 409 read spells an imageless id `''` where the till's
+ *    cast copy holds `0`, which named `line_items[N].image.id` on every recovery.
+ *  - the caller passes what was ON THE WIRE: a field the push adapter strips never
+ *    reached the store either.
  *  - total over any JSON-ish input: a malformed shape yields paths, never a throw.
  */
 const MAX_DEPTH = 6;
@@ -52,6 +58,8 @@ const SKIPPED_TOP_LEVEL = new Set([
 	'meta_data',
 	'_rxdb_digest',
 ]);
+/** Line fields the store drops from every order push before it writes. */
+const STORE_DROPPED_LINE_FIELD = /^line_items\[[^\]]+\]\.image$/;
 type ObjectValue = Record<string, unknown>;
 const objectValue = (value: unknown): value is ObjectValue =>
 	value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -103,7 +111,7 @@ function moneyEqual(left: unknown, right: unknown, path: string): boolean {
 export function diffConflictOverwrite(pushed: ObjectValue, server: ObjectValue): string[] {
 	const paths: string[] = [];
 	const compare = (left: unknown, right: unknown, path: string, depth: number): void => {
-		if (depth > MAX_DEPTH || Object.is(left, right)) return;
+		if (depth > MAX_DEPTH || Object.is(left, right) || STORE_DROPPED_LINE_FIELD.test(path)) return;
 		if (moneyEqual(left, right, path) || idEqual(left, right, path)) return;
 		if (Array.isArray(left) && Array.isArray(right)) {
 			if (depth === MAX_DEPTH) return;
