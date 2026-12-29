@@ -9,6 +9,7 @@ import {
 } from '@wcpos/order-math';
 import { POS_META_KEYS, wooMetaCarrier } from '@wcpos/sync-core';
 import type { EngineRecord } from '@wcpos/query';
+import type { PayloadChanges } from '@wcpos/query/mutations';
 import type { StoreLocalDatabase } from '@wcpos/query/store-local';
 
 import { sweepDeadRounding } from './rounding-sweep';
@@ -17,7 +18,6 @@ import type { useT } from '../../../../../contexts/translations';
 
 type OrderPayload = EngineRecord<'orders'>['payload'];
 type FeeLines = NonNullable<OrderPayload['fee_lines']>;
-type FeeChanges = { fee_lines: FeeLines; total: string };
 
 // A fee edit moves the stored total by the fee money alone (the rounding fee has no tax) and
 // recomputes nothing: the store may own the order's money (ADR 0032).
@@ -47,8 +47,8 @@ export function roundingFee(press: {
 	rounding: PaymentRounding | undefined;
 	cartConfig: CartConfig;
 	t: ReturnType<typeof useT>;
-	/** Writes fee changes to `target`; a falsy answer is a failed write. */
-	write: (changes: FeeChanges) => Promise<unknown>;
+	/** Writes fee changes, resolved on `target` as it is at the write; falsy is a failed write. */
+	write: (resolve: PayloadChanges) => Promise<unknown>;
 }) {
 	const { storeDB, target, dp, roundingMinor } = press;
 	const fee = (latest: OrderPayload, paymentRef: string | null) =>
@@ -74,8 +74,8 @@ export function roundingFee(press: {
 			);
 			return [...fees, added.line] as FeeLines;
 		});
-	const patch = async (data: FeeChanges) => {
-		if (!(await press.write(data))) throw new Error('rounding_fee_failed');
+	const patch = async (resolve: PayloadChanges) => {
+		if (!(await press.write(resolve))) throw new Error('rounding_fee_failed');
 	};
 	return {
 		/** A zero-balance close's changes: its fee (a null ref, which stays) rides the close's write. */
@@ -86,7 +86,8 @@ export function roundingFee(press: {
 			send: () => Promise<O>
 		): Promise<O> {
 			// The id is also minted for picked units; only a rounded leg carries a fee.
-			if (roundingMinor !== 0 && paymentId) await patch(fee(target.getLatest().payload, paymentId));
+			if (roundingMinor !== 0 && paymentId)
+				await patch((now) => fee(now as OrderPayload, paymentId));
 			// A leg that did not land takes its rounding with it: the next tender may be a card.
 			const unround = () => sweepDeadRounding(storeDB, target, dp, patch);
 			const outcome = await send().catch(async (error: unknown) => {

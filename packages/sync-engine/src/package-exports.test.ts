@@ -99,6 +99,8 @@ describe('package exports', () => {
 			'memoryStringStore',
 			'orderBrowserQueryKey',
 			'productBrowseWindowQueryKeyFromDimensions',
+			// Core's checkout suites stand in for the engine's `unansweredOfflinePayments` port.
+			'readUnansweredOfflineWith',
 			'refundBrowserQueryKey',
 			'remoteId',
 			'schedulerTaskStateKey',

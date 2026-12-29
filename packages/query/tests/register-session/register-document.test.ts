@@ -26,6 +26,7 @@ import {
 	readRegister,
 	recordCarriedFrom,
 	recordLiveSession,
+	type RegisterDocument,
 	remintRegister,
 	reviseClosureReservation,
 	settleRegister,
@@ -305,6 +306,73 @@ describe('#3307: an applied reservation and the server floor', () => {
 		expect((await bucket()).closure_reservation).toMatchObject({ applied: true, delivered: true });
 		expect(await mintClosureNumber(db, 'site', 'a', closure('c2', '5'))).toBe(2);
 		expect((await bucket()).closure_reservation?.row.perpetual_sales_total).toBe('15.0000');
+	});
+});
+describe('#4400: a store read around one closure', () => {
+	const closure = {
+		id: 'c1',
+		period_sales_total: '30',
+		period_refunds_total: '4',
+	} as Parameters<typeof mintClosureNumber>[3] & object;
+	const store = (sales: string, refunds: string) => ({
+		last_closure_number: 3,
+		perpetual_sales_total: sales,
+		perpetual_refunds_total: refunds,
+	});
+	const period = { sales: '30', refunds: '4', closureId: 'c1' };
+	const bucket = async () => (await readRegister(db))!.sites.site.registers!.a;
+	const total = async () => {
+		const register = await bucket();
+		return [register.perpetual_sales_total, register.perpetual_refunds_total];
+	};
+	beforeEach(async () => {
+		await remintRegister(db);
+	});
+
+	it('keeps the period when the totals are read between numbering and applying (T7)', async () => {
+		await mintClosureNumber(db, 'site', 'a', closure);
+		await adoptCounters(db, 'site', 'a', store('100', '10'));
+		// The total has no period yet; the reservation shows what it becomes with it.
+		expect(await total()).toEqual(['100.0000', '10.0000']);
+		expect((await bucket()).closure_reservation).toMatchObject({
+			applied: false,
+			row: { perpetual_sales_total: '130.0000', perpetual_refunds_total: '14.0000' },
+		});
+		await advancePerpetual(db, 'site', 'a', period);
+		await advancePerpetual(db, 'site', 'a', period);
+		expect(await total()).toEqual(['130.0000', '14.0000']);
+	});
+
+	it('T30: a till updated from 2.0 between numbering and applying', async () => {
+		await adoptCounters(db, 'site', 'a', store('100', '10'));
+		await mintClosureNumber(db, 'site', 'a', closure);
+		expect((await bucket()).closure_reservation).toMatchObject({
+			applied: false,
+			row: { perpetual_sales_total: '130.0000', perpetual_refunds_total: '14.0000' },
+		});
+		const doc = await db.getLocal<RegisterDocument>('register');
+		await doc!.incrementalModify((data) => {
+			const register = data.sites.site.registers!.a;
+			register.perpetual_sales_total = '120.0000';
+			register.perpetual_refunds_total = '10.0000';
+			return data;
+		});
+		await advancePerpetual(db, 'site', 'a', period);
+		expect(await total()).toEqual(['150.0000', '14.0000']);
+	});
+
+	it('does not apply a period that the store already has', async () => {
+		await mintClosureNumber(db, 'site', 'a', closure);
+		await adoptCounters(db, 'site', 'a', store('130', '14'), { deliveredClosureId: 'c1' });
+		await advancePerpetual(db, 'site', 'a', period);
+		expect(await total()).toEqual(['130.0000', '14.0000']);
+	});
+
+	it('only ever raises the total when nothing is unsent (T10)', async () => {
+		await adoptCounters(db, 'site', 'a', store('100', '10'));
+		expect(await total()).toEqual(['100.0000', '10.0000']);
+		await adoptCounters(db, 'site', 'a', store('50', '5'));
+		expect(await total()).toEqual(['100.0000', '10.0000']);
 	});
 });
 it('readCounters refuses payloads that cannot serve as a floor', () => {

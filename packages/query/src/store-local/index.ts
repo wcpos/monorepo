@@ -17,6 +17,7 @@ export {
 	observeTenderGate,
 	readAwaitingAnswer,
 	readJournaledRecordIds,
+	readUnansweredOfflinePayments,
 } from './money-commands';
 export {
 	observePaymentAttention,

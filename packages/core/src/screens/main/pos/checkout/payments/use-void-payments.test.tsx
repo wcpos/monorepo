@@ -105,12 +105,17 @@ describe('the rounding fee of a voided cash leg (#66, #84)', () => {
 		},
 		getLatest: () => ({ payload }),
 	} as unknown as EngineRecord<'orders'>;
+	// What each patch wrote, a resolver resolved on the order as it is at the write.
+	let written: Record<string, unknown>[] = [];
 	const apply = async ({ data, changes }: { data?: object; changes?: object }) => {
-		payload = { ...payload, ...(data ?? changes) };
+		const patch = typeof changes === 'function' ? changes(payload) : (data ?? changes);
+		written.push(patch);
+		payload = { ...payload, ...patch };
 		return {};
 	};
 	beforeEach(() => {
 		jest.clearAllMocks();
+		written = [];
 		payload = { id: 42, total: '12.06', fee_lines: fees, meta_data: ledger('captured') };
 		mockLocalPatch.mockImplementation(apply);
 		// The mirror upserts the answered row onto the latest ledger.
@@ -127,7 +132,7 @@ describe('the rounding fee of a voided cash leg (#66, #84)', () => {
 		mockStatus = 'offline';
 		resetOrderMutationQueues();
 	});
-	const sweep = () => mockLocalPatch.mock.calls.map(([{ data }]) => data).find((d) => d.fee_lines);
+	const sweep = () => written.find((d) => d.fee_lines);
 
 	// ADR 0040 PR A: an offline void is not sent, so the leg and its fee both stay.
 	it('offline: nothing is voided, so the fee stays with its leg', async () => {

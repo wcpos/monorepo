@@ -8,7 +8,7 @@ import { firstValueFrom } from 'rxjs';
 
 import type { StoreDatabase } from '@wcpos/database';
 
-import { recoverMoneyCommands } from '../src/commands/money-command';
+import { recoverMoneyCommands, remirrorTakenOffline } from '../src/commands/money-command';
 import {
 	moneyCommandRecovery,
 	RECOVERY_RETRY_DELAYS_MS,
@@ -32,6 +32,7 @@ import type { RxDatabase } from 'rxdb';
 jest.mock('../src/commands/money-command', () => ({
 	...jest.requireActual('../src/commands/money-command'),
 	recoverMoneyCommands: jest.fn(),
+	remirrorTakenOffline: jest.fn(async () => {}),
 }));
 addRxPlugin(RxDBLocalDocumentsPlugin);
 
@@ -466,6 +467,23 @@ it.each<[string, DeferredRow]>([
 
 // Codex 4333265115 on #2798: offline nothing can be sent, so a step that comes due fires nothing;
 // the reconnect re-runs the recovery. The ladder stays on its step.
+// A crash between an offline record's journal and its mirror: the session re-mirrors once, when the
+// journal snapshot the mirror re-checks inside its write has its first emission.
+it('re-mirrors payments taken offline once, on the session journal watch first emission', async () => {
+	const remirror = jest.mocked(remirrorTakenOffline);
+	remirror.mockClear();
+	const { recovery } = session();
+	recovery.resume();
+	await until(() => remirror.mock.calls.length === 1);
+	await claimRoute(storeDB, closeRoute('order'), 'p', command('order', 'close-1'));
+	await drain();
+	recovery.suspend();
+	recovery.resume();
+	await drain();
+	expect(remirror).toHaveBeenCalledTimes(1);
+	expect(remirror).toHaveBeenCalledWith(runtime, storeDB);
+});
+
 it('offline, a ladder step that comes due fires nothing and does not advance the ladder', async () => {
 	await journalUnanswered('order', 'tender');
 	mockRecover.mockResolvedValueOnce([]).mockImplementation(journalAnswered);
