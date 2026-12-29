@@ -4857,5 +4857,25 @@ describe('sessions closed offline on one register (#4397)', () => {
 			expect(store.steps()).toEqual([...refusedFirst, 'closed s1', 'closure s1', ...whole('s2')]);
 			expect(await unsent()).toEqual([]);
 		});
+
+		it('S10: the first is closed with no closure written, and the clock was set back: the second still waits', async () => {
+			const first = await openedOffline('s1', day(11));
+			await startCounting(db, 's1');
+			// No closure: the app stopped between the close and its closure.
+			await closeSession(db, 's1', { counted: { cash: '100' } });
+			await first.getLatest().incrementalPatch({ server_status: 'open' });
+			await closedOffline('s2', day(10));
+			const store = storeIsBack();
+			const { register_id, business_day, counted_float } = first;
+			store.receive({ id: 's1', register_id, business_day, counted_float, opened_at: day(11) });
+			await settle();
+			expect(store.steps()).toEqual([]);
+			// The app writes the missing closure at its next start.
+			await seedClosure('s1');
+			await settle();
+			// The missing closure was written last, so it has the later number and leaves last.
+			expect(store.steps()).toEqual(['counting s1', 'closed s1', ...whole('s2'), 'closure s1']);
+			expect(await unsent()).toEqual([]);
+		});
 	});
 });
