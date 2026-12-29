@@ -205,6 +205,21 @@ jest.mock('@wcpos/core/screens/main/components/search-meta-keys-bridge', () => (
 jest.mock('@wcpos/core/screens/main/components/search-warmup-bridge', () => ({
 	SearchWarmupBridge: mockNull,
 }));
+/** The background download of the screens outside the POS: mounts and unmounts counted. */
+const mockWarmup = { mounts: 0, unmounts: 0 };
+jest.mock('@wcpos/core/screens/main/rest/warmup-bridge', () => {
+	const ReactActual = jest.requireActual<typeof import('react')>('react');
+	function RestWarmupBridge() {
+		ReactActual.useEffect(() => {
+			mockWarmup.mounts += 1;
+			return () => {
+				mockWarmup.unmounts += 1;
+			};
+		}, []);
+		return null;
+	}
+	return { RestWarmupBridge };
+});
 jest.mock('@wcpos/core/screens/main/components/money-owner-hint-bridge', () => ({
 	MoneyOwnerHintBridge: mockNull,
 }));
@@ -306,6 +321,8 @@ const recovers = () => mockRecoveries.map((recovery) => recovery.recover.mock.ca
 let view: ReactTestRenderer;
 beforeEach(async () => {
 	mockRecoveries.length = 0;
+	mockWarmup.mounts = 0;
+	mockWarmup.unmounts = 0;
 	mockOnline.set('offline');
 	mockScreenThrows.set(false);
 	mockSession.set({ ...mockSession.get(), store: { id: 1 }, storeDB: storeDB('store-1') });
@@ -334,6 +351,8 @@ describe('money-command recovery behind the error screen', () => {
 		// The screen-level boundary caught it, below the session's bridges.
 		expect(shown('hydration-boundary')).toHaveLength(0);
 		expect(shown('error-boundary-screen')).toHaveLength(1);
+		// The background download of the other screens is not cancelled by it either.
+		expect(mockWarmup).toEqual({ mounts: 1, unmounts: 0 });
 	});
 
 	it('offers the cashier only Try again, as main does: no reset for a network failure', () => {
