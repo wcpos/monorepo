@@ -709,21 +709,33 @@ async function drain(deps: Deps) {
 			});
 		}
 		if (due(row) && rowsSynced) {
-			await send(row, 'closures', async () => {
+			/** Has the store got it? It answers with the closure as it was filed, or not at all (#4401). */
+			const ask = async (tried: number) => {
+				const current = await row.incrementalPatch({ sync_attempts: tried + 1 });
+				try {
+					const { server } = closureAnswer(await http.post('closures', { id: row.id }));
+					return { current, server, repeated: true };
+				} catch (error) {
+					const { status, errorCode } = failureFacts(error);
+					if (status !== 404 || errorCode !== 'wcpos_closure_not_found') throw error;
+					await row.incrementalPatch({ sync_attempts: 0 });
+				}
+			};
+			const firstSend = async (tried: number) => {
 				if (!row.getLatest().sync_attempts) {
 					await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
 					const latest = row.getLatest();
 					if (!due(latest) || closureHeld(latest)) return;
 				}
-				// Saved before the request, so an app killed during it finds the closure as sent. A later
-				// send repeats the totals: the store may have filed them (#4400).
+				// Saved before the request, so an app killed during it finds the closure as sent and asks
+				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
 					if (!local.sync_attempts) {
 						const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
 						if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
 						Object.assign(local, totals);
 					}
-					local.sync_attempts += 1;
+					local.sync_attempts = Math.max(tried, local.sync_attempts) + 1;
 					return local;
 				});
 				const {
@@ -746,7 +758,7 @@ async function drain(deps: Deps) {
 					printed_at,
 					breakdowns,
 				} = current;
-				const { server, repeated } = closureAnswer(
+				const answer = closureAnswer(
 					await http.post('closures', {
 						id,
 						session_id,
@@ -768,6 +780,13 @@ async function drain(deps: Deps) {
 						breakdowns,
 					})
 				);
+				return { current, ...answer };
+			};
+			await send(row, 'closures', async () => {
+				const tried = row.getLatest().sync_attempts;
+				const answer = (tried && (await ask(tried))) || (await firstSend(tried));
+				if (!answer) return;
+				const { current, server, repeated } = answer;
 				const floor = repeated ? await totalsOfNow(row) : readCounters(server.counters);
 				await row.incrementalPatch({
 					...synced,
