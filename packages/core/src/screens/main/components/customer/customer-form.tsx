@@ -26,6 +26,7 @@ import { billingAddressSchema, shippingAddressSchema } from './address';
 import { TaxIdsForm, taxIdsFormSchema, useNewTaxIdRow } from './tax-ids-form';
 import { CountriesProvider } from '../../../../contexts/countries';
 import { useT } from '../../../../contexts/translations';
+import { useTaxIdMeta } from '../../hooks/use-tax-id-meta';
 import { FormErrors } from '../form-errors';
 import { META_DATA_DEFAULT_ROW, MetaDataForm, metaDataSchema } from '../meta-data-form';
 import { useFieldPresence } from '../use-field-presence';
@@ -93,6 +94,7 @@ export function CustomerForm(props: CustomerFormProps) {
 	const { form, footer, renderLayout, onShippingLink } = props;
 	const newTaxIdRow = useNewTaxIdRow(form.control);
 	const t = useT();
+	const lockedMeta = { is: useTaxIdMeta('customers'), where: t('common.change_under_tax_id') };
 	const editing = !!(form.getValues() as Record<string, unknown>).id;
 	const { focus, ...address } = useAddressFacts(form, 'customer');
 	// eslint-disable-next-line react-you-might-not-need-an-effect/no-pass-data-to-parent -- The writer's ref, not parent state.
@@ -174,7 +176,7 @@ export function CustomerForm(props: CustomerFormProps) {
 						{has('password') &&
 							textRow('password', labels.password, { verb: removeVerb('password') })}
 						<TaxIdsForm testID="customer" />
-						<MetaDataForm testID="customer" />
+						<MetaDataForm testID="customer" locked={lockedMeta} />
 						<PropertyAddRow>
 							{offered.map((name) => (
 								<PropertyAdd

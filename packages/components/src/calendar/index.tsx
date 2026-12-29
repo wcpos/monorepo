@@ -2,9 +2,9 @@ import * as React from 'react';
 
 import { retryableLazy } from '../lib/retryable-lazy';
 export type { DateRange } from './calendar-impl';
-const CalendarImpl = retryableLazy(() =>
-	import('./calendar-impl').then((m) => ({ default: m.Calendar }))
-);
+// Exported so the web till can download the date pickers before it goes offline.
+export const loadCalendar = () => import('./calendar-impl');
+const CalendarImpl = retryableLazy(() => loadCalendar().then((m) => ({ default: m.Calendar })));
 export function Calendar(props: React.ComponentProps<typeof CalendarImpl>) {
 	return (
 		<React.Suspense fallback={null}>
@@ -14,7 +14,7 @@ export function Calendar(props: React.ComponentProps<typeof CalendarImpl>) {
 }
 
 const DayCalendarImpl = retryableLazy(() =>
-	import('./calendar-impl').then((m) => ({ default: m.DayCalendar }))
+	loadCalendar().then((m) => ({ default: m.DayCalendar }))
 );
 export function DayCalendar(props: React.ComponentProps<typeof DayCalendarImpl>) {
 	return (

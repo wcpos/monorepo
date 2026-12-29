@@ -1213,8 +1213,15 @@ export async function drainMutationQueue(input: {
 						reanchored.operation !== 'delete' &&
 						serverDocument !== null &&
 						typeof serverDocument === 'object';
+					// Judged against the re-push as it went on the wire (`onWire`'s rule): the
+					// adapter strips the server-owned fields a paid row still holds, and a field
+					// that never reached the store cannot have overwritten it.
+					const repushed = sent.payload ?? {};
 					const paths = serverDocumentCompared
-						? diffConflictOverwrite(reanchored.payload, serverDocument)
+						? diffConflictOverwrite(
+								sent.collectionName === 'orders' ? toOrderWirePayload(repushed) : repushed,
+								serverDocument
+							)
 						: [];
 					const fields = {
 						recordId: mutation.recordId,
