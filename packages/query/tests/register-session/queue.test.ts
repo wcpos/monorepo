@@ -36,6 +36,7 @@ import {
 	openSession,
 	pending,
 	readCurrentSession,
+	recordApproval,
 	recordMovement,
 	requeueClose,
 	retryMovement,
@@ -4422,7 +4423,13 @@ describe('sessions closed offline on one register (#4397)', () => {
 	function storeIsBack({
 		refuses,
 		noAnswer,
-	}: { refuses?: string; noAnswer?: { id: string; lost: 'request' | 'answer' } } = {}) {
+		refusesClose,
+	}: {
+		refuses?: string;
+		noAnswer?: { id: string; lost: 'request' | 'answer' };
+		/** The close of this session is refused until `takeClose`; the session stays at counting. */
+		refusesClose?: { id: string; status: number; code: string };
+	} = {}) {
 		const requests: Request[] = [];
 		const sessions = new Map<string, ServerSession>();
 		const cash: ServerMovementRow[] = [];
@@ -4458,6 +4465,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 		}
 		function move(id: string, { status, at, counted }: Record<string, unknown>) {
 			const session = sessionById(id);
+			if (status === 'closed' && id === refusesClose?.id)
+				throw refusal(refusesClose.status, refusesClose.code);
 			session.status = String(status);
 			if (status === 'counting') session.counting_started_at_gmt = at;
 			if (status === 'closed') Object.assign(session, { closed_at_gmt: at, counted });
@@ -4494,7 +4503,9 @@ describe('sessions closed offline on one register (#4397)', () => {
 			requests.push({ step: `closure ${body.session_id}`, body });
 			return { data: body };
 		});
-		return { requests, steps, receive };
+		const takeClose = () => (refusesClose = undefined);
+		const forget = (id: string) => sessions.delete(id);
+		return { requests, steps, receive, takeClose, forget };
 	}
 
 	/** Rounds of sending and refreshing, each after the wait a failed request asked for. */
@@ -4688,5 +4699,137 @@ describe('sessions closed offline on one register (#4397)', () => {
 			'closure s1 pending',
 			'closure s2 pending',
 		]);
+	});
+
+	describe('a close the store refused holds the later sessions', () => {
+		const overLimit = { id: 's1', status: 403, code: 'wcpos_override_refused' };
+		const refusedFirst = ['open s1', 'counting s1', 'closed s1'];
+		/** Closed again as `closeRegister` does it: held first, then sent. Its closure is written. */
+		async function closedAgain(id: string) {
+			const closed = await closeSession(db, id, { counted: { cash: '100' } });
+			await requeueClose(db, id, closed.toMutableJSON());
+		}
+		async function approvedAndClosedAgain(id: string) {
+			await recordApproval(db, id, { approvedBy: 1, approvedCounted: { cash: '100' } });
+			await closedAgain(id);
+		}
+
+		it.each([
+			['S1: two', ['s1', 's2']],
+			['S2: three', ['s1', 's2', 's3']],
+		])('%s closed offline, the first over the limit: the rest wait for it', async (_, ids) => {
+			for (const [index, id] of ids.entries()) await closedOffline(id, day(11 + index));
+			const store = storeIsBack({ refusesClose: overLimit });
+			await settle();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.takeClose();
+			await approvedAndClosedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([
+				...refusedFirst,
+				'closed s1',
+				'closure s1',
+				...ids.slice(1).flatMap(whole),
+			]);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('S3: the cashier may not close the first: the second waits until it is sent again', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refusesClose: { ...overLimit, code: 'rest_forbidden' } });
+			// Two rounds with no refresh between them: the first session is still marked failed.
+			await drain();
+			await drain();
+			expect(store.steps()).toEqual(refusedFirst);
+			await settle();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.takeClose();
+			await closedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([...refusedFirst, 'closed s1', 'closure s1', ...whole('s2')]);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('S4: the first was opened online: the second waits for it too', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const first = (await db.register_sessions.findOne('s1').exec())!;
+			await first.incrementalPatch({ server_status: 'open' });
+			const store = storeIsBack({ refusesClose: overLimit });
+			const { register_id, business_day, counted_float } = first;
+			store.receive({ id: 's1', register_id, business_day, counted_float, opened_at: day(11) });
+			await settle();
+			expect(store.steps()).toEqual(['counting s1', 'closed s1']);
+			store.takeClose();
+			await approvedAndClosedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([
+				'counting s1',
+				'closed s1',
+				'closed s1',
+				'closure s1',
+				...whole('s2'),
+			]);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('S5: the second is still open: it waits, then opens and stays open', async () => {
+			await closedOffline('s1', day(11));
+			const live = await openedOffline('live', day(12));
+			const store = storeIsBack({ refusesClose: overLimit });
+			await settle();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.takeClose();
+			await approvedAndClosedAgain('s1');
+			await settle();
+			expect(store.steps()).toEqual([...refusedFirst, 'closed s1', 'closure s1', 'open live']);
+			expect(await unsent()).toEqual([]);
+			expect(live.getLatest()).toMatchObject({ status: 'open', server_status: 'open' });
+		});
+
+		it('S6: the first is set aside after the refusal: the second goes', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refusesClose: overLimit });
+			await drain();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.forget('s1');
+			await setAsideSession(db, 's1', { userDB, siteUuid: 'site' });
+			await settle();
+			expect(store.steps()).toEqual([...refusedFirst, ...whole('s2')]);
+			// Kept on the device for good, as every set-aside session is.
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 failed']);
+		});
+
+		it('S7: the store no longer has the first at its close: the second goes', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const gone = { id: 's1', status: 404, code: 'wcpos_session_not_found' };
+			const store = storeIsBack({ refusesClose: gone });
+			await drain();
+			expect(store.steps()).toEqual(refusedFirst);
+			store.forget('s1');
+			await settle();
+			expect(store.steps()).toEqual([...refusedFirst, 'open s2', 'counting s2', 'closed s2']);
+			// Until the first is set aside its closure stays pending, and the next waits for its number.
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
+
+		it('S8: a session of another till, known only from a refresh, holds nothing', async () => {
+			await closedOffline('s1', day(12));
+			const store = storeIsBack();
+			const held = { register_id: 'register', business_day: '2026-09-11', counted_float: '100' };
+			store.receive({ id: 'other', ...held, opened_at: day(11) });
+			await refreshSessions({ registerId: 'register', http, storeDB: db });
+			const other = await db.register_sessions.findOne('other').exec();
+			expect(other).toMatchObject({ server_status: 'open' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1']);
+		});
 	});
 });
