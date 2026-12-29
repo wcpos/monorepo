@@ -37,6 +37,9 @@ jest.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
 jest.mock('@wcpos/components/error-boundary', () => ({
 	ErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+jest.mock('@wcpos/components/error-boundary/fallback-screen', () => ({
+	FallbackScreen: () => null,
+}));
 jest.mock('@wcpos/components/portal', () => ({ PortalHost: () => null }));
 jest.mock('@wcpos/core/contexts/translations', () => ({ useT: () => mockT }));
 jest.mock('@wcpos/core/contexts/app-state/engine-scope-port', () => ({
