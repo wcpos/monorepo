@@ -4170,7 +4170,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(requests()).toEqual(['send sessions', 'send movements', 'send movements']);
 			expect(http.post.mock.calls[2]).toEqual(http.post.mock.calls[1]);
 			expect([...held.keys()]).toEqual([session.id, row.id]);
-			expect(json(row)).toEqual({ ...saved, ...delivered });
+			expect(json(row)).toEqual({ ...saved, ...delivered, voids: null, voided_by: null });
 			expect(accepted()).toEqual([row.id]);
 		});
 
