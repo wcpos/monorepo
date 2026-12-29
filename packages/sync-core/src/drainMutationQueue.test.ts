@@ -1477,9 +1477,38 @@ describe('drainMutationQueue — #507 claim + conflict lifecycle', () => {
 			await drainMutationQueue({ queue: q, push: refused });
 			await q.enqueue(order('again', { line_items: [] }));
 			await drainMutationQueue({ queue: q, push: async (m) => ok(m) });
-			expect((await q.all()).map((row) => ({ id: row.mutationId, status: row.status }))).toEqual([
+			const rows = await q.all();
+			expect(rows.map((row) => ({ id: row.mutationId, status: row.status }))).toEqual([
 				{ id: 'dead', status: 'rejected' },
 			]);
+			// …narrowed to that status: the lines the accepted write carried are the store's now.
+			expect(rows[0]?.payload).toEqual({ id: 'order-A', status: 'cancelled' });
+		});
+
+		it('narrows a partly covered dead letter to the fields the acknowledged write did not carry (dev-pro #390806)', async () => {
+			// A refused whole-order save carries every field; the cashier's later note edit is
+			// accepted, so the note is the store's now. Send again must not send the old note
+			// back over it: the dead letter keeps only what is still unsaved (the quantity),
+			// its identity, and `meta_data`, which coverage never counts.
+			const q = await queueWith(
+				order('dead', {
+					customer_note: 'BEFORE',
+					line_items: [{ quantity: 2 }],
+					meta_data: [{ key: 'x' }],
+				})
+			);
+			await drainMutationQueue({ queue: q, push: refused });
+			await q.enqueue(order('again', { customer_note: 'BEFOREAFTER', meta_data: [] }));
+			const result = await drainMutationQueue({ queue: q, push: async (m) => ok(m) });
+			expect(result.pushed).toBe(1);
+			const [row, ...rest] = await q.all();
+			expect(rest).toEqual([]);
+			expect(row).toMatchObject({ mutationId: 'dead', status: 'rejected' });
+			expect(row?.payload).toEqual({
+				id: 'order-A',
+				line_items: [{ quantity: 2 }],
+				meta_data: [{ key: 'x' }],
+			});
 		});
 
 		it('judges coverage by the fields ON THE WIRE, not the queue row (Codex, #2939)', async () => {

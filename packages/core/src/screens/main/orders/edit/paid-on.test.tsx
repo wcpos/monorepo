@@ -408,7 +408,8 @@ beforeEach(() => {
 						meta_data: mergeProtectedOrderMeta(
 							payload.meta_data ?? [],
 							patch.meta_data,
-							'mutation'
+							'mutation',
+							null
 						),
 					}
 				: {}),

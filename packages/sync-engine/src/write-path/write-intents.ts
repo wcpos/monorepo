@@ -114,6 +114,18 @@ type MutationDoc = {
 	toJSON(): Record<string, unknown>;
 };
 
+/** Drop a dead letter's id from a resident's pending marker (#507 D); dirty only while ids remain. */
+export function withoutPendingId(mutationId: string) {
+	return (data: Record<string, unknown>): Record<string, unknown> => {
+		const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
+		const pendingMutationIds = (local.pendingMutationIds ?? []).filter((id) => id !== mutationId);
+		return {
+			...data,
+			local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
+		};
+	};
+}
+
 function collectionOf(db: RxDatabase, name: string): RxCollection {
 	const collection = db.collections[name];
 	if (!collection) throw new Error(`Engine scope database is missing collection "${name}"`);
@@ -247,7 +259,14 @@ export async function enqueueWriteIntent(input: {
 	mintUuid: () => string;
 	now: () => string;
 	observe?: SyncObserver;
-	provenance?: { requeuedFrom: string; requeueCount: number };
+	/** `source` / `live`: the dead letter's payload and the record's queued row ids a recovery
+	 * was built from; neither may move before the append. */
+	provenance?: {
+		requeuedFrom: string;
+		requeueCount: number;
+		source?: Record<string, unknown>;
+		live?: readonly string[];
+	};
 	/** False for a web follower whose cross-tab `_rev` cache cannot safely CAS an
 	 * existing queue row. It may only append a fresh mutation. Default true. */
 	canCoalesce?: boolean;
@@ -750,10 +769,15 @@ export async function enqueueWriteIntent(input: {
 				// intent — and a rebuilt CREATE ordered after a delete recreates a record
 				// the cashier just deleted. On mismatch, re-read and re-decide; the
 				// delete guard at the top of the loop then refuses.
-				const observedIds = placement.observedIds.join('|');
+				const observedIds = (input.provenance?.live ?? placement.observedIds).join('|');
+				const source = input.provenance?.source;
 				const queued = await queue.enqueueWhen(
 					mutation,
 					(fresh) =>
+						(source === undefined ||
+							JSON.stringify(
+								fresh.find((item) => item.mutationId === input.provenance?.requeuedFrom)?.payload
+							) === JSON.stringify(source)) &&
 						fresh
 							.filter(
 								(item) =>
@@ -765,6 +789,9 @@ export async function enqueueWriteIntent(input: {
 							.sort()
 							.join('|') === observedIds
 				);
+				// A recovery's payload is layered from what it read: rebuild it, never re-decide.
+				if (queued === null && source)
+					throw Object.assign(new Error('write: recovery moved'), { code: 'rebuild' });
 				if (queued === null) continue;
 			} else {
 				await queue.enqueue(mutation);
@@ -1123,8 +1150,14 @@ export async function requeueRejectedMutation(input: {
 		provenance: {
 			requeuedFrom: entry.mutationId,
 			requeueCount: (entry.requeueCount ?? 0) + 1,
+			source: entry.payload,
+			live: queued.map((item) => item.mutationId).sort(),
 		},
+	}).catch((error: { code?: string }) => {
+		if (error?.code === 'rebuild') return null;
+		throw error;
 	});
+	if (!receipt) return requeueRejectedMutation(input); // the dead letter moved: rebuild from it
 	// The replacement is durable; retire the dead letter — CONDITIONALLY, so two
 	// concurrent recoveries of one dead letter cannot both succeed. Exactly one
 	// wins the CAS; the loser unwinds the replacement it just enqueued (still
@@ -1132,7 +1165,8 @@ export async function requeueRejectedMutation(input: {
 	// cancelling an in-flight push would be worse than letting the server's
 	// born-twice guard absorb the duplicate) and refuses.
 	if (!(await queue.removeIfStatus(entry.mutationId, 'rejected'))) {
-		await queue.removePending(receipt.mutationId);
+		if (await queue.removePending(receipt.mutationId))
+			await doc.incrementalModify(withoutPendingId(receipt.mutationId));
 		throw new Error(
 			`requeue: dead letter "${entry.mutationId}" was settled by something else mid-rebuild — refresh the list`
 		);

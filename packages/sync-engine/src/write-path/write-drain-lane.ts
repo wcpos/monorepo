@@ -55,7 +55,7 @@ import { rejectionSuggestsServerRecord } from './conflict-resolution';
 import { isOpenCartHoldCandidate, OPEN_CART_ORDER_STATUS } from './open-cart-hold';
 import { conflictRepushReopensClosedOrder } from './order-pull-guard';
 import { tillAggregateFor } from './order-till-aggregate';
-import { requeueBornTwiceSnapshot } from './write-intents';
+import { requeueBornTwiceSnapshot, withoutPendingId } from './write-intents';
 import { type BarcodeSelectors, barcodeSelectorsFor } from '../materialization/barcode-selectors';
 import { scopeBoundFailureStreak } from '../failure-streak';
 import { deadLetterOutcomesForTick } from './dead-letter-outcome';
@@ -81,18 +81,6 @@ const SESSION_PROBE_BASE_MS = 30_000;
 const SESSION_PROBE_MAX_MS = 300_000;
 /** Below the 60 s claim lease, but allows a slow store's order create to finish. */
 const WRITE_DRAIN_REQUEST_TIMEOUT_MS = 30_000;
-
-/** Drop a dead letter's id from a resident's pending marker (#507 D); dirty only while ids remain. */
-function withoutPendingId(mutationId: string) {
-	return (data: Record<string, unknown>): Record<string, unknown> => {
-		const local = (data.local ?? {}) as { pendingMutationIds?: string[] };
-		const pendingMutationIds = (local.pendingMutationIds ?? []).filter((id) => id !== mutationId);
-		return {
-			...data,
-			local: { ...local, pendingMutationIds, dirty: pendingMutationIds.length > 0 },
-		};
-	};
-}
 
 /** The wire body of a grafting collection's create: the queue row keeps its line ids. */
 function withoutCreateLineIds<T extends QueuedMutation>(mutation: T): T {
@@ -155,7 +143,7 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 			...residentPayload,
 			...(residentPayload.id === undefined && Number.isFinite(remoteId) ? { id: remoteId } : {}),
 		},
-		{ serverLinesComplete: true }
+		{ serverLinesComplete: true, orderUuid: mutation.recordId }
 	);
 	return grafted === payload ? mutation : { ...mutation, payload: grafted };
 }
@@ -652,9 +640,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										payload: facet.graftAckIdentity!(
 											settle ? settle(resident) : resident,
 											current,
-											{
-												serverLinesComplete: true,
-											}
+											{ serverLinesComplete: true, orderUuid: mutation.recordId }
 										),
 									};
 								});
