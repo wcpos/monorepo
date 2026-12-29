@@ -7170,4 +7170,67 @@ describe('#4399: a removed tax ID never comes back in meta_data', () => {
 			await engine.dispose();
 		}
 	});
+
+	describe('#4434: a null entry in meta_data does not stop an order', () => {
+		it('M1, M4: an update holding one is sent without it, and so is the next update', async () => {
+			await withOrder({ port: false }, async ({ update, drain, pushed, queued }) => {
+				await update({ meta_data: [UUID_ROW, null, NOTE] });
+				expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(pushed()).toHaveLength(1);
+				expect(pushed()[0].meta_data).toEqual([UUID_ROW, NOTE]);
+
+				await update({ meta_data: [UUID_ROW, NOTE] });
+				expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(pushed()).toHaveLength(2);
+				expect(pushed()[1].meta_data).toEqual([UUID_ROW, NOTE]);
+				expect(await queued()).toEqual([]);
+			});
+		});
+
+		it('M2: one that is only in the stored copy does not stop an update without meta', async () => {
+			const server = createFakeWriteServer();
+			server.seed(UUID_A, { id: 42, revision: 'sha256:null-r1' });
+			// The store answers with the order's whole meta, as WooCommerce does.
+			const fetch = withAckDocument(server, (document) => ({
+				...document,
+				meta_data: [UUID_ROW, NOTE],
+			}));
+			const engine = engineWith({ fetch });
+			try {
+				await engine.ready;
+				await insertServerBornOrder(engine, UUID_A, { wooOrderId: 42, revision: 'sha256:null-r1' });
+				const doc = await engine.active()!.database.collections.orders.findOne(UUID_A).exec();
+				await doc.incrementalModify((data: { payload: Record<string, unknown> }) => ({
+					...data,
+					payload: { ...data.payload, meta_data: [UUID_ROW, null, NOTE] },
+				}));
+				await engine.write({
+					collection: 'orders',
+					operation: 'update',
+					recordId: UUID_A,
+					payload: { status: 'pos-open', customer_note: 'Ring twice' },
+				});
+				expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(server.received).toHaveLength(1);
+				const sent = server.received[0].payload!;
+				expect(sent).toMatchObject({ status: 'pos-open', customer_note: 'Ring twice' });
+				expect(sent.meta_data ?? []).not.toContain(null);
+				const stored = (await orderJson(engine, UUID_A))!.payload as Record<string, unknown>;
+				expect(stored.meta_data).toEqual([UUID_ROW, NOTE]);
+			} finally {
+				await engine.dispose();
+			}
+		});
+
+		it('M3: one in the meta of a line is not sent; the entry beside it is', async () => {
+			await withOrder({ port: false }, async ({ update, drain, pushed }) => {
+				const size = { key: 'Size', value: 'L' };
+				const line = { product_id: 5, quantity: 1 };
+				await update({ line_items: [{ ...line, meta_data: [null, size] }] });
+				expect(await drain()).toMatchObject({ pushed: 1, rejected: 0 });
+				expect(pushed()).toHaveLength(1);
+				expect(pushed()[0].line_items).toEqual([{ ...line, meta_data: [size] }]);
+			});
+		});
+	});
 });

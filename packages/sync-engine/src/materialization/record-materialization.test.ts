@@ -230,6 +230,26 @@ it('materializes an empty sessionId when a refund has no session stamp', () => {
 	).toHaveProperty('sessionId', '');
 });
 
+it('M7: materializes a refund whose meta holds a null entry (#4434)', () => {
+	const session = { key: '_wcpos_session', value: 'B' };
+	const raw = { id: 19, parent_id: 3, date_created_gmt: '', meta_data: [null, session] };
+	const stored = materializeRefund(raw as never).storedDocument;
+	expect(stored.sessionId).toBe('B');
+	expect(stored.payload.meta_data).toEqual([session]);
+});
+
+it('M8: stores an order without the null entries of its meta and its lines (#4434)', () => {
+	const size = { key: 'Size', value: 'L' };
+	const raw = {
+		id: 7,
+		meta_data: [null, ...meta_data],
+		line_items: [{ id: 1, meta_data: [null, size] }],
+	};
+	const { payload } = materializeLocalOnly(raw as never).storedDocument;
+	expect(payload.meta_data).toEqual(meta_data);
+	expect(payload.line_items).toEqual([{ id: 1, meta_data: [size] }]);
+});
+
 // A missing mirror makes indexed reconciliation silently miss these server records.
 it.each(['products', 'variations', 'customers', 'orders', 'references', 'taxRates'] as const)(
 	'materializes the remote key for %s',

@@ -13,8 +13,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function stripMetaData(value: unknown): unknown {
 	if (!Array.isArray(value)) return value;
 	let changed = false;
-	const stripped = value.map((entry) => {
-		if (!isRecord(entry)) return entry;
+	const stripped = value.flatMap((entry) => {
+		if (!isRecord(entry)) {
+			// It carries nothing, and every reader of `entry.key` downstream throws on a null (#4434).
+			changed = true;
+			return [];
+		}
 		const stripKey = 'display_key' in entry && typeof entry.display_key !== 'string';
 		const stripValue = 'display_value' in entry && typeof entry.display_value !== 'string';
 		if (!stripKey && !stripValue) return entry;
