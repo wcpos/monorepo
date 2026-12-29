@@ -13,6 +13,7 @@ import {
 	isRouteTeardownError,
 	wcposRestRoute,
 } from './fixtures';
+import { errorStack } from './request-text';
 import { mintSearchProbeToken } from './search-probe';
 import { expect, test } from './test';
 
@@ -304,7 +305,10 @@ async function editCapabilities(
 				await intercepted.fulfill({ response, json: body });
 			} catch (error) {
 				if (isRouteTeardownError(error)) return;
-				console.warn('[orders-captures] capability route failed; aborting request:', error);
+				console.warn(
+					'[orders-captures] capability route failed; aborting request:',
+					errorStack(error)
+				);
 				await intercepted.abort().catch(() => {});
 			}
 		}

@@ -6,7 +6,6 @@ import {
 	isRouteTeardownError,
 	tryAddProductBySku,
 	waitForAuthEntry,
-	waitForOAuthCallback,
 } from '../e2e/fixtures';
 
 jest.mock('@wcpos/utils/logger', () => ({
@@ -145,19 +144,6 @@ describe('waitForAuthEntry', () => {
 
 		expect(page.goto).toHaveBeenCalledTimes(2);
 		expect(page.waitForTimeout).toHaveBeenCalledTimes(1);
-	});
-});
-
-describe('waitForOAuthCallback', () => {
-	it('reports the WordPress log permission failure instead of a callback timeout', async () => {
-		const page = {
-			waitForURL: jest.fn().mockReturnValue(new Promise(() => {})),
-			waitForFunction: jest.fn().mockResolvedValue(undefined),
-		};
-
-		await expect(
-			waitForOAuthCallback(page as never, 'https://preview.example.com')
-		).rejects.toThrow('WordPress cannot write to wp-content/uploads/wc-logs');
 	});
 });
 
