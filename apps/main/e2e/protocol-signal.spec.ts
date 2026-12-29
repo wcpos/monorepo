@@ -7,6 +7,7 @@ import {
 } from '@wcpos/utils/sync-protocol';
 
 import { authenticatedTest, getStoreUrl, hydrateAuthenticatedPage } from './fixtures';
+import { requestPath } from './request-text';
 
 /**
  * The client protocol signal (mono#1599; gate spec wcpos/woocommerce-pos#1752).
@@ -99,25 +100,26 @@ test('every sync request uses the protocol transport proven by the store echo', 
 		.toBeGreaterThanOrEqual(MIN_BOOT_SYNC_REQUESTS);
 
 	for (const { url, headers } of syncRequests) {
+		const path = requestPath(url);
 		if (supportsProtocolHeaders) {
-			expect(headers['x-wcpos-protocol'], `missing X-WCPOS-Protocol on ${url}`).toBe(
+			expect(headers['x-wcpos-protocol'], `missing X-WCPOS-Protocol on ${path}`).toBe(
 				String(SYNC_PROTOCOL_VERSION)
 			);
-			expect(headers['x-wcpos-client'], `missing/malformed X-WCPOS-Client on ${url}`).toMatch(
+			expect(headers['x-wcpos-client'], `missing/malformed X-WCPOS-Client on ${path}`).toMatch(
 				/^web\/.+/
 			);
-			expect(url.searchParams.has('wcpos_protocol'), `sent wcpos_protocol on ${url}`).toBe(false);
-			expect(url.searchParams.has('wcpos_client'), `sent wcpos_client on ${url}`).toBe(false);
+			expect(url.searchParams.has('wcpos_protocol'), `sent wcpos_protocol on ${path}`).toBe(false);
+			expect(url.searchParams.has('wcpos_client'), `sent wcpos_client on ${path}`).toBe(false);
 		} else {
-			expect(url.searchParams.get('wcpos_protocol'), `missing wcpos_protocol on ${url}`).toBe(
+			expect(url.searchParams.get('wcpos_protocol'), `missing wcpos_protocol on ${path}`).toBe(
 				String(SYNC_PROTOCOL_VERSION)
 			);
 			expect(
 				url.searchParams.get('wcpos_client'),
-				`missing/malformed wcpos_client on ${url}`
+				`missing/malformed wcpos_client on ${path}`
 			).toMatch(/^web\/.+/);
-			expect(headers['x-wcpos-protocol'], `web sent X-WCPOS-Protocol on ${url}`).toBeUndefined();
-			expect(headers['x-wcpos-client'], `web sent X-WCPOS-Client on ${url}`).toBeUndefined();
+			expect(headers['x-wcpos-protocol'], `web sent X-WCPOS-Protocol on ${path}`).toBeUndefined();
+			expect(headers['x-wcpos-client'], `web sent X-WCPOS-Client on ${path}`).toBeUndefined();
 		}
 	}
 });

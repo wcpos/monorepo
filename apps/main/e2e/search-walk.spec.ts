@@ -22,6 +22,7 @@ import {
 	waitForCadenceStart,
 	wcposRestRoute,
 } from './fixtures';
+import { requestPath } from './request-text';
 
 // dev-pro carries about 2,150 refunds in the app's 92-day history window. Paging them on every
 // pro boot held cadence.start or the quiet window past the 60 s budget (#3806). The walk never
@@ -197,11 +198,10 @@ test.describe('Product search walk politeness', () => {
 		try {
 			await waitForCadenceStart(page);
 		} catch (error) {
-			// Path only: the full URL's query can carry an authorization parameter.
+			// Report the request path without its query.
 			const body =
-				[...inFlight]
-					.map(([url, at]) => `${Date.now() - at} ms  ${wcposRestRoute(url) ?? url}`)
-					.join('\n') || 'none';
+				[...inFlight].map(([url, at]) => `${Date.now() - at} ms  ${requestPath(url)}`).join('\n') ||
+				'none';
 			await testInfo.attach('store-requests-in-flight', { body, contentType: 'text/plain' });
 			throw error;
 		}
