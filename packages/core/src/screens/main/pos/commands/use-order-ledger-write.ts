@@ -18,9 +18,8 @@ export function useOrderLedgerWrite() {
 			order: WriteTarget,
 			data:
 				| { meta_data: MetaDataEntry[]; status: string; fee_lines?: object[]; total?: string }
-				| { fee_lines: object[]; total: string },
-			options?: LedgerWrite
-		) => localPatch({ document: order, data }, { ...ORDERS, ...options }),
+				| { fee_lines: object[]; total: string }
+		) => localPatch({ document: order, data }, ORDERS),
 		[localPatch]
 	);
 	const stampCompletion = React.useCallback(

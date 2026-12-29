@@ -30,11 +30,15 @@ function setup({ roundingMinor = 2, writes = true } = {}) {
 	} as unknown as Payload;
 	const target = { uuid: 'order-1', payload, getLatest: () => ({ payload }) };
 	const calls: string[] = [];
-	const write = jest.fn(async (changes: { fee_lines: unknown[]; total: string }, _?: object) => {
-		calls.push(`write ${changes.total}`);
-		payload = { ...payload, ...changes } as Payload;
-		return writes;
-	});
+	// Resolved on the order as it is at the write, as the ledger writer does.
+	const write = jest.fn(
+		async (resolve: (latest: Record<string, unknown>) => object, _?: object) => {
+			const changes = resolve(payload as unknown as Record<string, unknown>) as { total: string };
+			calls.push(`write ${changes.total}`);
+			payload = { ...payload, ...changes } as Payload;
+			return writes;
+		}
+	);
 	const rounding = roundingFee({
 		storeDB: {} as Press['storeDB'],
 		target,
