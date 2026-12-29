@@ -36,6 +36,7 @@ import {
 	pending,
 	readCurrentSession,
 	recordMovement,
+	recoverClosureReservation,
 	requeueClose,
 	retryMovement,
 	setAsideSession,
@@ -52,6 +53,7 @@ import {
 } from '../../src/register-session/drawer-rules';
 import {
 	adoptCounters,
+	closuresDelivered,
 	isoGmt,
 	readLiveSession,
 	recordLiveSession,
@@ -78,10 +80,20 @@ let db: StoreDatabase;
 let userDB: UserDatabase;
 const http = { post: jest.fn(), get: jest.fn() };
 const logger = jest.mocked(getLogger(['wcpos', 'registerSession']));
+/** A store with nothing in the register's totals: a closure leaves only once they are read (#4420). */
+const counters = {
+	last_closure_number: 0,
+	perpetual_sales_total: '0',
+	perpetual_refunds_total: '0',
+};
 beforeEach(async () => {
 	jest.clearAllMocks();
 	http.post.mockReset();
-	http.get.mockReset();
+	http.get
+		.mockReset()
+		.mockImplementation(async (url) =>
+			url === 'registers/register' ? { data: { counters } } : undefined
+		);
 	db = await createRxDatabase({
 		name: `queue${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),
@@ -1861,7 +1873,7 @@ describe('queued writes for missing orders', () => {
 		});
 
 	async function finishHeld(engine: CloseContext['engine']) {
-		http.get.mockResolvedValue({ data: {} });
+		http.get.mockResolvedValue({ data: { counters } });
 		for (const session of await findHeldCloses(db)) {
 			await closeRegister(
 				{
@@ -2663,18 +2675,20 @@ describe('#4400: every unsent closure is in the running total once', () => {
 	/** Closures whose figure is not what the store holds once it has them. */
 	let mismatches: { sent: unknown[]; store: unknown[] }[];
 	let tillSales: unknown[];
+	/** The store's totals before any closure of this till. */
+	let start: number[];
 	const totalsOf = (row: object) => {
 		const { perpetual_sales_total, perpetual_refunds_total } = row as Record<string, unknown>;
 		return [perpetual_sales_total, perpetual_refunds_total];
 	};
 	const store = () => {
 		const bodies = [...filed.values()];
-		const sum = (key: string, start: number) =>
-			bodies.reduce((total, body) => total + Number(body[key]), start).toFixed(4);
+		const sum = (key: string, from: number) =>
+			bodies.reduce((total, body) => total + Number(body[key]), from).toFixed(4);
 		return {
 			last_closure_number: Math.max(0, ...bodies.map(({ number }) => number)),
-			perpetual_sales_total: sum('period_sales_total', 100),
-			perpetual_refunds_total: sum('period_refunds_total', 10),
+			perpetual_sales_total: sum('period_sales_total', start[0]),
+			perpetual_refunds_total: sum('period_refunds_total', start[1]),
 		};
 	};
 	const register = async () => (await readRegister(userDB))!.sites.site.registers!.register;
@@ -2756,6 +2770,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		filed = new Map();
 		mismatches = [];
 		tillSales = [];
+		start = [100, 10];
+		http.get.mockReset();
 		http.post.mockImplementation(async (_url, body) => file(body));
 	});
 	afterEach(() => {
@@ -3075,17 +3091,24 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(await till()).toEqual(at140);
 		});
 
-		it.each([403, 404, 200])(
-			'T21, known limit: without totals (%s) the till sends 30 / 4 where 130 / 14 is right',
+		it.each([401, 403, 404, 200])(
+			'T21, U3, U3b: without totals (%s) nothing is sent until a read has them',
 			async (status) => {
 				const rows = await offline(first);
 				if (status === 200) {
 					http.get.mockResolvedValue({ data: { counters: { last_closure_number: 0 } } });
 				} else http.get.mockRejectedValue(refuse(status, 'unavailable'));
+				const before = Date.now();
 				await drain();
-				const local = ['30.0000', '4.0000'];
-				expect(sent()).toEqual([local]);
-				expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
+				expect(closurePosts()).toEqual([]);
+				const held = rows[0].getLatest().toJSON();
+				expect(held).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+				expect(held.sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(0));
+				expect(held.sync_next_at).toBeLessThanOrEqual(Date.now() + backoffMs(0));
+				http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+				await drainAgain(rows[0]);
+				expect(questions()).toEqual([]);
+				expect(sent()).toEqual([at130]);
 				expect(statuses(rows)).toEqual(['synced']);
 				expect(await till()).toEqual(at130);
 			}
@@ -3250,16 +3273,17 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		}
 	);
 
-	it('T26d, known limit: without totals the second goes out at 40 / 4', async () => {
+	it('T26d, U5: without totals both wait, then leave in order', async () => {
 		http.get.mockRejectedValue(refuse(403, 'unavailable'));
 		const rows = await offline(first, second);
-		filed.set(elsewhere.id, elsewhere);
-		http.post.mockRejectedValueOnce(exists);
 		await drain();
-		expect(statuses(rows)).toEqual(['superseded', 'synced']);
-		const local = ['40.0000', '4.0000'];
-		expect(sent()).toEqual([['30.0000', '4.0000'], local]);
-		expect(mismatches.splice(0)).toEqual([{ sent: local, store: at140 }]);
+		expect(closurePosts()).toEqual([]);
+		expect(statuses(rows)).toEqual(['pending', 'pending']);
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
+		await drainAgain(rows[0]);
+		expect(closurePosts().map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+		expect(sent()).toEqual([at130, at140]);
+		expect(statuses(rows)).toEqual(['synced', 'synced']);
 	});
 
 	const at160 = ['160.0000', '18.0000'];
@@ -3529,11 +3553,12 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		});
 		http.get.mockRejectedValue(refuse(403, 'unavailable'));
 		await drain();
-		const local = ['30.0000', '4.0000'];
-		expect(sent()).toEqual([local]);
+		expect(closurePosts()).toEqual([]);
+		http.get.mockImplementation(answers);
+		await drainAgain(rows[0]);
+		expect(sent()).toEqual([at130]);
 		expect(statuses(rows)).toEqual(['synced']);
 		expect(await till()).toEqual(at130);
-		expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
 	});
 
 	it('marks the row synced before the totals, and sends again when they cannot be saved', async () => {
@@ -3786,6 +3811,214 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(mismatches.splice(0)).toEqual([{ sent: at140, store: ['110.0000', '10.0000'] }]);
 			expect(statuses(rows)).toEqual(['synced', 'synced']);
 			expect(await till()).toEqual(at140);
+		});
+	});
+
+	describe('#4420: a closure waits until the totals have been read once', () => {
+		const refused = refuse(403, 'unavailable');
+
+		it('U4: one closure of 62 / 2 is not sent before a working read', async () => {
+			http.get.mockRejectedValue(refused);
+			const [row] = await offline(['62', '2']);
+			await drain();
+			expect(sent()).toEqual([]);
+			http.get.mockImplementation(answers);
+			await drainAgain(row);
+			expect(sent()).toEqual([['162.0000', '12.0000']]);
+			expect(statuses([row])).toEqual(['synced']);
+		});
+
+		const local = ['30.0000', '4.0000'];
+		const flagged = (closure: object) =>
+			'totals_unread' in (closure as { breakdowns: object }).breakdowns;
+		const rowFlagged = (row: ClosureDocument) => flagged(row.getLatest().toJSON());
+		/** Closed again after a refused close, with the same 30 / 4. */
+		async function closeAgain(row: ClosureDocument) {
+			const session = (await db.register_sessions.findOne(row.session_id).exec())!;
+			const payment = {
+				id: 'cash',
+				session_id: session.id,
+				kind: 'cash',
+				method_id: 'cash',
+				status: 'captured',
+				amount: '30',
+				refunded_amount: '4',
+			};
+			const meta_data = [{ key: '_wcpos_payments', value: { schema: 1, payments: [payment] } }];
+			return writeClosure({
+				storeDB: db,
+				userDB,
+				siteUuid: 'site',
+				session: session.toJSON(true),
+				counted: '126',
+				otherTenders: {},
+				movements: [],
+				orders: [{ uuid: 'order', payload: { meta_data } }],
+				revise: true,
+			});
+		}
+		beforeEach(() => {
+			http.get.mockImplementation(answers);
+		});
+
+		it.each([
+			['U2', [100, 10], at130],
+			['U2b, the figure stays', [0, 0], local],
+		])('%s: after a read it is sent checked, without flag or snapshot', async (_, at, figures) => {
+			start = at;
+			const [row] = await offline(first);
+			await row.getLatest().incrementalPatch({ receipt_snapshot: 'old' });
+			expect(rowFlagged(row)).toBe(true);
+			http.get.mockRejectedValueOnce(new Error('Network Error'));
+			await drain();
+			expect(closurePosts()).toEqual([]);
+			await drainAgain(row);
+			expect(sent()).toEqual([figures]);
+			expect(printed(row)).toEqual(figures);
+			expect([...closurePosts().map(flagged), rowFlagged(row)]).toEqual([false, false]);
+			expect(row.getLatest().receipt_snapshot).toBeUndefined();
+		});
+
+		it('U6: once read, a refused read holds nothing', async () => {
+			await readStore();
+			http.get.mockRejectedValue(refused);
+			const [row] = await offline(first);
+			await drain();
+			expect(sent()).toEqual([at130]);
+			expect(statuses([row])).toEqual(['synced']);
+		});
+
+		it('U7: a cashier counting blind gets no totals with the answer', async () => {
+			http.post.mockImplementation(async (_url, body) => {
+				await file(body);
+				return { status: 201, data: { id: body.id, number: body.number } };
+			});
+			const [row] = await offline(first);
+			await drain();
+			expect(sent()).toEqual([at130]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect(printed(row)).toEqual(at130);
+			expect(rowFlagged(row)).toBe(false);
+		});
+
+		it('U8: totals kept by an older app are not checked until the next read', async () => {
+			await readStore();
+			const doc = await userDB.getLocal<RegisterDocument>('register');
+			await doc!.incrementalModify((data) => {
+				delete data.sites.site.registers!.register.totals_read;
+				return data;
+			});
+			const [a] = await offline(first);
+			await readStore();
+			const [b] = await offline(second);
+			expect([a, b].map(rowFlagged)).toEqual([true, false]);
+		});
+
+		it.each([
+			['still unread', false, local],
+			['read in between', true, at130],
+		])('U9: closed again, %s', async (_, read, figures) => {
+			const [row] = await offline(first);
+			if (read) await readStore();
+			const again = await closeAgain(row);
+			expect(rowFlagged(again)).toBe(!read);
+			expect(printed(again)).toEqual(figures);
+		});
+
+		it.each([true, false])(
+			'U10: closed again behind a later closure, it keeps its flag (%s)',
+			async (unread) => {
+				if (!unread) await readStore();
+				const [row] = await offline(first, second);
+				if (unread) await readStore();
+				expect(rowFlagged(await closeAgain(row))).toBe(unread);
+			}
+		);
+
+		it('U11: the row written after a restart carries the flag', async () => {
+			const [row] = await offline(first);
+			await row.getLatest().remove();
+			const reserved = (await register()).closure_reservation!.row;
+			await recoverClosureReservation({ storeDB: db, userDB, siteUuid: 'site' }, reserved);
+			expect(rowFlagged((await db.closures.findOne(row.id).exec())!)).toBe(true);
+		});
+
+		it('U12: refused for its number, it is sent again checked', async () => {
+			const [row] = await offline(first);
+			http.post.mockImplementationOnce(async () => {
+				filed.set('other-till', {
+					...elsewhere,
+					period_sales_total: '20',
+					period_refunds_total: '0',
+				});
+				throw refuse(409, 'wcpos_closure_number_invalid');
+			});
+			await drain();
+			expect(sent()).toEqual([at130, ['150.0000', '14.0000']]);
+			expect(row.getLatest()).toMatchObject({ sync_status: 'synced', number_retried: true });
+			expect([...closurePosts().map(flagged), rowFlagged(row)]).toEqual([false, false, false]);
+		});
+
+		it('U13: a read the till cannot take yet still lets it go', async () => {
+			const [a, b] = await offline(first, second);
+			const unanswered = { sync_attempts: 1, sync_next_at: Date.now() + 60000 };
+			await b.getLatest().incrementalPatch(unanswered);
+			await drain();
+			expect((await register()).totals_read).toBeUndefined();
+			expect(statuses([a, b])).toEqual(['synced', 'pending']);
+			expect(closurePosts().map(flagged)).toEqual([false]);
+			// The till's own figure, as before: only the hold and the flag are this row's.
+			expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
+		});
+
+		/** A read hangs while the store turns out to have A; the read after that is refused. */
+		async function hangingRead(answer: () => unknown) {
+			await readStore();
+			const [counters, asked] = [store(), closuresDelivered('site', 'register')];
+			const [a] = await offline(first);
+			answer();
+			await drain();
+			if (a.getLatest().sync_status === 'pending') {
+				http.get.mockRejectedValueOnce(refuse(401, 'unavailable'));
+				await drainAgain(a);
+			}
+			const arrives = () =>
+				adoptCounters(userDB, 'site', 'register', counters, { storeDB: db, asked });
+			return { a, arrives };
+		}
+
+		it('U14: a read asked before the answer changes nothing when it arrives after it', async () => {
+			const { a, arrives } = await hangingRead(loseAnswer);
+			expect(statuses([a])).toEqual(['synced']);
+			await arrives();
+			const [b] = await offline(second);
+			expect(printed(b)).toEqual(at140);
+			await drain();
+			expect(sent()).toEqual([at130, at140]);
+		});
+
+		it('U15: nor when the store has the closure under another id', async () => {
+			const { a, arrives } = await hangingRead(() => {
+				http.get.mockImplementationOnce(answers).mockRejectedValueOnce(refuse(401, 'unavailable'));
+				http.post.mockImplementationOnce(async () => {
+					filed.set(elsewhere.id, elsewhere);
+					throw exists;
+				});
+			});
+			expect(statuses([a])).toEqual(['superseded']);
+			const before = await register();
+			await arrives();
+			expect(await register()).toEqual(before);
+			expect(await till()).toEqual(at130);
+		});
+
+		it('U16: a read asked after the answer is taken', async () => {
+			await hangingRead(loseAnswer);
+			filed.set('another till', { number: 7, period_sales_total: '20', period_refunds_total: '0' });
+			const asked = closuresDelivered('site', 'register');
+			await adoptCounters(userDB, 'site', 'register', store(), { storeDB: db, asked });
+			expect(await till()).toEqual(['150.0000', '14.0000']);
+			expect(await register()).toMatchObject({ last_closure_number: 7, retake_totals: false });
 		});
 	});
 });

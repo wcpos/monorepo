@@ -42,6 +42,11 @@ let engineDB: RxDatabase;
 let engine: FakeEngine;
 let ctx: CloseContext;
 const http = { post: jest.fn(), get: jest.fn() };
+const counters = {
+	last_closure_number: 0,
+	perpetual_sales_total: '0',
+	perpetual_refunds_total: '0',
+};
 const row = {
 	id: 's1',
 	register_id: 'A',
@@ -77,7 +82,7 @@ const site = {
 
 beforeEach(async () => {
 	http.post.mockReset();
-	http.get.mockReset().mockResolvedValue({ data: {} });
+	http.get.mockReset().mockResolvedValue({ data: { counters } });
 	storeDB = (await createRxDatabase({
 		name: `gate${Math.random().toString(36).slice(2)}`,
 		storage: wrappedValidateAjvStorage({ storage: getRxStorageMemory() }),

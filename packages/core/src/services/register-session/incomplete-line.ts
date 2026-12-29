@@ -1,4 +1,8 @@
-import { closureIncomplete, closureReleased } from '@wcpos/query/register-session';
+import {
+	closureIncomplete,
+	closureReleased,
+	closureTotalsUnread,
+} from '@wcpos/query/register-session';
 
 export function incompleteLine(
 	closure: Parameters<typeof closureIncomplete>[0],
@@ -20,6 +24,7 @@ export function incompleteLine(
 		});
 	const notice = markText(closureIncomplete(closure), t);
 	if (notice) lines.push(notice);
+	if (closureTotalsUnread(closure)) lines.push(t('register.running_total_not_checked'));
 	return lines.join(' ') || undefined;
 }
 

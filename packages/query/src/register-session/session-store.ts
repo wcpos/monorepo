@@ -44,6 +44,7 @@ import {
 	closureHeld,
 	type ClosureIncomplete,
 	closureIncomplete,
+	closureTotalsUnread,
 	countRecorded,
 	currentSession,
 	isSessionOrder,
@@ -795,6 +796,10 @@ export async function writeClosure({
 			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 				...previous,
 				...revision,
+				breakdowns: {
+					...revision.breakdowns,
+					...(closureTotalsUnread(previous) ? { totals_unread: true } : {}),
+				},
 				number: previous.number,
 				...totals[existing.id],
 			}));

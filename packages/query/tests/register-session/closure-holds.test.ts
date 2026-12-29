@@ -72,6 +72,11 @@ let bodies: ClosureRow[];
 let answered: boolean;
 let unavailable: boolean;
 let pullFails: boolean;
+const counters = {
+	last_closure_number: 0,
+	perpetual_sales_total: '0',
+	perpetual_refunds_total: '0',
+};
 
 beforeEach(async () => {
 	storeDB = await createRxDatabase({
@@ -131,7 +136,7 @@ beforeEach(async () => {
 		timezone: 'device',
 		registerName: 'Front',
 		http: {
-			get: async () => ({ data: {} }),
+			get: async () => ({ data: { counters } }),
 			post: async (url, body) => {
 				if (url.startsWith('sessions/')) {
 					const status = body as { at: string };

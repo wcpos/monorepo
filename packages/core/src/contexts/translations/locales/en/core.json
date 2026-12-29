@@ -3093,6 +3093,7 @@
 	"register.figures_incomplete_unconfirmed": "The store has not confirmed these figures yet.",
 	"register.figures_incomplete_missing": "Some sales of this session are missing, so these figures are incomplete.",
 	"register.figures_incomplete_no_answer": "The store did not confirm these figures.",
+	"register.running_total_not_checked": "Running total not checked",
 	"register.closure_n_incomplete": "Closure {n} · incomplete",
 	"register.register_closed": "Register closed",
 	"register.incomplete": "Incomplete",

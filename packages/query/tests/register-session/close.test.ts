@@ -425,7 +425,12 @@ describe('a second close while the first is still pending (POS-30F)', () => {
 
 	// The outbox's two payloads as one drain sends them: the session's status POST, then the closure.
 	const sent = async () => {
-		const http = { get: jest.fn(), post: jest.fn() };
+		const counters = {
+			last_closure_number: 0,
+			perpetual_sales_total: '0',
+			perpetual_refunds_total: '0',
+		};
+		const http = { get: jest.fn(async () => ({ data: { counters } })), post: jest.fn() };
 		http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => ({
 			data:
 				url === 'closures' ? { ...body, number: 1 } : { ...(await session()), status: 'closed' },

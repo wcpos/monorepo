@@ -34,6 +34,10 @@ export const closureIncomplete = (
 ): ClosureIncomplete | null =>
 	(closure?.breakdowns?.incomplete as ClosureIncomplete | undefined) ?? null;
 
+/** Made before this till had read the store's totals: its running total is not checked (#4420). */
+export const closureTotalsUnread = (closure: Parameters<typeof closureIncomplete>[0]): boolean =>
+	closure?.breakdowns?.totals_unread === true;
+
 export type ReleasedPayment = {
 	command_id: string;
 	kind: 'payment' | 'change';
