@@ -103,6 +103,10 @@ describe('diffConflictOverwrite', () => {
 		expect(diffConflictOverwrite({ line_items: [pushed] }, { line_items: [server] })).toEqual([]);
 	});
 
+	it('treats an id as the same across number and decimal-integer string', () => {
+		expect(diffConflictOverwrite({ customer: { id: 42 } }, { customer: { id: '42' } })).toEqual([]);
+	});
+
 	it('still reports a different id across number and string', () => {
 		expect(diffConflictOverwrite({ customer: { id: 42 } }, { customer: { id: '43' } })).toEqual([
 			'customer.id',
