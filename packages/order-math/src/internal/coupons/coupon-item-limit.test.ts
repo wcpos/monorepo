@@ -371,6 +371,86 @@ const itemLimitCases: ItemLimitCase[] = [
 			order: { discount_total: 9.09, discount_tax: 0.91, total_tax: 1.68, total: 18.5 },
 		},
 	},
+	{
+		name: 'q1: three at 10.00 rank below one at 20.00: a whole line ranks by its unit price',
+		cart: [
+			{ price: 10, quantity: 3, subtotal: '30', subtotalTax: '3' },
+			{ price: 20, quantity: 1, subtotal: '20', subtotalTax: '2' },
+		],
+		coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 }],
+		store: {
+			lines: [
+				{ total: 30, total_tax: 3 },
+				{ total: 10, total_tax: 1 },
+			],
+			coupons: [{ discount: 10, discount_tax: 1 }],
+			order: { discount_total: 10, discount_tax: 1, total_tax: 4, total: 44 },
+		},
+	},
+	{
+		name: 'q2: two at 12.00 rank below one at 20.00',
+		cart: [
+			{ price: 12, quantity: 2, subtotal: '24', subtotalTax: '2.4' },
+			{ price: 20, quantity: 1, subtotal: '20', subtotalTax: '2' },
+		],
+		coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 }],
+		store: {
+			lines: [
+				{ total: 24, total_tax: 2.4 },
+				{ total: 10, total_tax: 1 },
+			],
+			coupons: [{ discount: 10, discount_tax: 1 }],
+			order: { discount_total: 10, discount_tax: 1, total_tax: 3.4, total: 37.4 },
+		},
+	},
+	{
+		name: 'q3: 0.75 kg at 24.00 ranks below 1 x 20.00 by its line total',
+		cart: [
+			{ price: 24, quantity: 0.75, subtotal: '18', subtotalTax: '1.8' },
+			{ price: 20, quantity: 1, subtotal: '20', subtotalTax: '2' },
+		],
+		coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 }],
+		store: {
+			lines: [
+				{ total: 18, total_tax: 1.8 },
+				{ total: 10, total_tax: 1 },
+			],
+			coupons: [{ discount: 10, discount_tax: 1 }],
+			order: { discount_total: 10, discount_tax: 1, total_tax: 2.8, total: 30.8 },
+		},
+	},
+	{
+		name: 'q4: equal prices: the first line in the cart takes the limit',
+		cart: [
+			{ price: 10, quantity: 2, subtotal: '20', subtotalTax: '2' },
+			{ price: 10, quantity: 1, subtotal: '10', subtotalTax: '1' },
+		],
+		coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 }],
+		store: {
+			lines: [
+				{ total: 15, total_tax: 1.5 },
+				{ total: 10, total_tax: 1 },
+			],
+			coupons: [{ discount: 5, discount_tax: 0.5 }],
+			order: { discount_total: 5, discount_tax: 0.5, total_tax: 2.5, total: 27.5 },
+		},
+	},
+	{
+		name: 'q5: a limit of 0 is no limit',
+		cart: [
+			{ price: 34, quantity: 1.5, subtotal: '51', subtotalTax: '5.1' },
+			{ price: 20, quantity: 1, subtotal: '20', subtotalTax: '2' },
+		],
+		coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 0 }],
+		store: {
+			lines: [
+				{ total: 25.5, total_tax: 2.55 },
+				{ total: 10, total_tax: 1 },
+			],
+			coupons: [{ discount: 35.5, discount_tax: 3.55 }],
+			order: { discount_total: 35.5, discount_tax: 3.55, total_tax: 3.55, total: 39.05 },
+		},
+	},
 ];
 
 describe('a per-item coupon limit settles to WooCommerce figures', () => {
