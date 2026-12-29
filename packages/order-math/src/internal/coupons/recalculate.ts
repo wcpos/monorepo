@@ -408,6 +408,9 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		const discountResult = calculateCouponDiscount(config, currentItems, dp, remaining);
 		for (const entry of discountResult.perItem) {
 			const idx = entry.lineIndex ?? -1;
+			// A limit counts whole units, so a line of 0.25 can be given more than it holds (#4394).
+			const item = currentItems.find((i) => i.lineIndex === idx);
+			if (item) entry.discount = Math.min(entry.discount, item.price * item.quantity);
 			cumulativeDiscounts.set(idx, (cumulativeDiscounts.get(idx) || 0) + entry.discount);
 		}
 

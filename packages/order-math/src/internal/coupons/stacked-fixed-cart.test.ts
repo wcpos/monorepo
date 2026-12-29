@@ -18,11 +18,13 @@ interface StackedCase {
 	name: string;
 	pricesIncludeTax?: boolean;
 	sequential?: boolean;
+	taxRates?: TaxRateInput[];
 	cart: { price: number; quantity: number; subtotal: string; subtotalTax: string }[];
 	coupons: {
 		discount_type: 'percent' | 'fixed_cart' | 'fixed_product';
 		amount: string;
 		product_ids?: number[];
+		limit_usage_to_x_items?: number;
 	}[];
 	store: {
 		lines: { total: number; total_tax: number; taxes: number[] }[];
@@ -36,7 +38,13 @@ const rates: TaxRateInput[] = [
 	{ id: 2, rate: '2.2', compound: false, order: 2, priority: 2, class: 'standard' },
 ];
 
-function settleStacked({ cart, coupons, pricesIncludeTax, sequential }: StackedCase) {
+function settleStacked({
+	cart,
+	coupons,
+	pricesIncludeTax,
+	sequential,
+	taxRates = rates,
+}: StackedCase) {
 	const snapshot: CartSnapshot = {
 		line_items: cart.map(({ price, quantity, subtotal, subtotalTax }, index) => ({
 			product_id: index + 1,
@@ -46,7 +54,7 @@ function settleStacked({ cart, coupons, pricesIncludeTax, sequential }: StackedC
 			total: subtotal,
 			total_tax: subtotalTax,
 			tax_class: '',
-			taxes: rates.map(({ id, rate }) => {
+			taxes: taxRates.map(({ id, rate }) => {
 				const tax = String(Number(((Number(subtotal) * Number(rate)) / 100).toFixed(6)));
 				return { id, subtotal: tax, total: tax };
 			}),
@@ -75,8 +83,8 @@ function settleStacked({ cart, coupons, pricesIncludeTax, sequential }: StackedC
 		productCategories: new Map(),
 	};
 	const config = createCartConfig({
-		rates,
-		allRates: rates,
+		rates: taxRates,
+		allRates: taxRates,
 		calcTaxes: true,
 		pricesIncludeTax: pricesIncludeTax ?? false,
 		taxRoundAtSubtotal: false,
@@ -1037,5 +1045,72 @@ describe('stacked coupons settle to WooCommerce figures', () => {
 
 	it.each(stackedCases)('$name', (stacked) => {
 		expect(settleStacked(stacked)).toEqual(stacked.store);
+	});
+});
+
+// These figures are what app 2.0.7 shows, not WooCommerce's: for the 50 % and 32.80 coupons the
+// store itself gives less off (#4393).
+describe('a coupon row never takes more than the line holds (#4394)', () => {
+	const oneRate = { sequential: true, taxRates: rates.slice(0, 1) };
+	const quarterLine = { price: 34, quantity: 0.25, subtotal: '8.5', subtotalTax: '0.85' };
+	const quarterLineFree: StackedCase['store'] = {
+		lines: [{ total: 0, total_tax: 0, taxes: [0] }],
+		coupons: [{ discount: 8.5, discount_tax: 0.85 }],
+		order: { discount_total: 8.5, discount_tax: 0.85, total_tax: 0, total: 0 },
+	};
+	const limitedCases: StackedCase[] = [
+		{
+			name: 'h1: percent 100, limit 1',
+			...oneRate,
+			cart: [quarterLine],
+			coupons: [{ discount_type: 'percent', amount: '100', limit_usage_to_x_items: 1 }],
+			store: quarterLineFree,
+		},
+		{
+			name: 'h2: percent 50, limit 1',
+			...oneRate,
+			cart: [quarterLine],
+			coupons: [{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 }],
+			store: quarterLineFree,
+		},
+		{
+			name: 'h3: fixed product 32.80, limit 1',
+			...oneRate,
+			cart: [quarterLine],
+			coupons: [{ discount_type: 'fixed_product', amount: '32.80', limit_usage_to_x_items: 1 }],
+			store: quarterLineFree,
+		},
+	];
+	const twoCoupons: StackedCase = {
+		name: 'h4: percent 50, limit 1, then percent 10 without a limit',
+		...oneRate,
+		cart: [quarterLine, { price: 10, quantity: 2, subtotal: '20', subtotalTax: '2' }],
+		coupons: [
+			{ discount_type: 'percent', amount: '50', limit_usage_to_x_items: 1 },
+			{ discount_type: 'percent', amount: '10' },
+		],
+		store: {
+			lines: [
+				{ total: 0, total_tax: 0, taxes: [0] },
+				{ total: 18, total_tax: 1.8, taxes: [1.8] },
+			],
+			coupons: [
+				{ discount: 8.5, discount_tax: 0.85 },
+				{ discount: 2, discount_tax: 0.2 },
+			],
+			order: { discount_total: 10.5, discount_tax: 1.05, total_tax: 1.8, total: 19.8 },
+		},
+	};
+
+	it.each([...limitedCases, twoCoupons])('$name', (stacked) => {
+		expect(settleStacked(stacked)).toEqual(stacked.store);
+	});
+
+	it('h4: the coupon rows add up to the order discount', () => {
+		const { coupons, order } = settleStacked(twoCoupons);
+		const sum = (key: 'discount' | 'discount_tax') =>
+			coupons.reduce((total, coupon) => total + coupon[key], 0);
+		expect(sum('discount')).toBeCloseTo(order.discount_total, 6);
+		expect(sum('discount_tax')).toBeCloseTo(order.discount_tax, 6);
 	});
 });
