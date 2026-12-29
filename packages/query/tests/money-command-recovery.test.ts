@@ -469,6 +469,50 @@ it.each<[string, DeferredRow]>([
 // the reconnect re-runs the recovery. The ladder stays on its step.
 // A crash between an offline record's journal and its mirror: the session re-mirrors once, when the
 // journal snapshot the mirror re-checks inside its write has its first emission.
+// Live, #4406 on dev-pro: order A, sent and released with no answer, read "still sending" for ~13 s
+// while the run hung on order B's send, because the run B's lapse queued covered every order. A
+// queued run covers only the orders whose claims it takes over; a run, the order whose send is out.
+it("a queued run covers only the orders it takes over: A is not sending while B's send hangs", async () => {
+	await claimRoute(storeDB, closeRoute('order-a'), 'p', command('order-a', 'close-a'));
+	await markSent(storeDB, 'order-a', 'close-a', 'sha256:r1', 'p');
+	await releaseClaim(storeDB, 'order-a', 'close-a', 'p');
+	// B's send is out under this till's run; its lease lapses in 30 ms, which queues the next run.
+	const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - CLAIM_LEASE_MS + 30);
+	await claimRoute(storeDB, closeRoute('order-b'), 'run-1', command('order-b', 'close-b'));
+	await markSent(storeDB, 'order-b', 'close-b', 'sha256:r1', 'run-1');
+	now.mockRestore();
+	const runs: (() => void)[] = [];
+	mockRecover.mockImplementation(async () => {
+		// As the real loop does: the order whose send is out is covered while it is out.
+		const sending = runs.length === 0 ? 'order-b' : 'order-a';
+		const orders = new Set([...(recoveryActivity.value.orders ?? []), sending]);
+		recoveryActivity.next({ ...recoveryActivity.value, orders });
+		await new Promise<void>((resolve) => runs.push(resolve));
+		return [];
+	});
+	const a: boolean[] = [];
+	const b: boolean[] = [];
+	const watching = [
+		observeGateSending(storeDB, 'order-a').subscribe((value) => a.push(value)),
+		observeGateSending(storeDB, 'order-b').subscribe((value) => b.push(value)),
+	];
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		await drain();
+		expect(a.at(-1)).toBe(false);
+		expect(b.at(-1)).toBe(true);
+		runs[0]();
+		await until(() => runs.length === 2);
+		expect(a.at(-1)).toBe(true);
+		expect(b.at(-1)).toBe(true);
+	} finally {
+		for (const subscription of watching) subscription.unsubscribe();
+		runs.forEach((end) => end());
+	}
+});
+
 it('re-mirrors payments taken offline once, on the session journal watch first emission', async () => {
 	const remirror = jest.mocked(remirrorTakenOffline);
 	remirror.mockClear();

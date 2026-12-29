@@ -7,6 +7,7 @@ import {
 	remirrorTakenOffline,
 } from './money-command';
 import {
+	commandState,
 	type MoneyCommandEntry,
 	nextClaimExpiry,
 	noteUnansweredOffline,
@@ -52,8 +53,17 @@ export function moneyCommandRecovery(input: {
 	due: () => void;
 }): { recover(): Promise<readonly RecoveredOrder[]>; suspend(): void; resume(): void } {
 	const { runtime, storeDB, online } = input;
-	const due = () => {
-		recoveryActivity.next({ ...recoveryActivity.value, owed: true });
+	// `recoveryActivity.owed`: the orders whose live claims lapse into this till's recovery (from the
+	// moment the lapse is armed, so the gate never reads "not answered" between the lapse and the
+	// run), and those a lapse handed to the queued run. An order only owed a re-send is not covered.
+	let lapsing = new Set<string>();
+	let queued = new Set<string>();
+	const owe = () =>
+		recoveryActivity.next({ ...recoveryActivity.value, owed: new Set([...queued, ...lapsing]) });
+	const due = (takenOver: readonly string[] = []) => {
+		queued = new Set([...queued, ...takenOver]);
+		lapsing = new Set([...lapsing].filter((orderUuid) => !takenOver.includes(orderUuid)));
+		owe();
 		input.due();
 	};
 	let suspended = false;
@@ -100,8 +110,14 @@ export function moneyCommandRecovery(input: {
 		const expiry = entries && nextClaimExpiry(entries, scope);
 		if (lapse !== undefined) clearTimeout(lapse);
 		lapse = undefined;
+		const live = (entries ?? []).filter(
+			(entry) => entry.scope === scope && commandState(entry).kind === 'in-flight'
+		);
+		lapsing = new Set(suspended ? [] : live.map(({ orderUuid }) => orderUuid));
+		owe();
 		if (expiry === null || suspended) return;
-		lapse = setTimeout(due, Math.max(0, expiry - Date.now()) + 1);
+		const takenOver = [...lapsing];
+		lapse = setTimeout(() => due(takenOver), Math.max(0, expiry - Date.now()) + 1);
 	};
 	// A command whose answers are lost after this session's first recovery, while the till stays
 	// online: no reconnect will come for it, and a pull may close its tender. The watch schedules
@@ -126,8 +142,9 @@ export function moneyCommandRecovery(input: {
 			// Bound to this session (Codex 4344063828 on #2836): a store or site switch swaps the
 			// client, and an old journal's command must not go out through the new store. Refused
 			// once the session is suspended, a send stays journaled for its own session's recovery.
-			// The run takes the queued request; it covers every order until it reads the journal.
-			recoveryActivity.next({ owed: false, orders: null });
+			// The run takes the queued request over: its orders stay covered until it attempts them.
+			recoveryActivity.next({ owed: lapsing, orders: queued });
+			queued = new Set();
 			const http = input.client();
 			const recovered = await recoverMoneyCommands(runtime, storeDB, {
 				post: (url, body) =>
@@ -150,7 +167,9 @@ export function moneyCommandRecovery(input: {
 		/** Effect cleanup: timers and the watch end, posts refuse; the ladder position is kept (#2836). */
 		suspend() {
 			suspended = true;
-			recoveryActivity.next({ owed: false, orders: new Set() });
+			lapsing = new Set();
+			queued = new Set();
+			recoveryActivity.next({ owed: new Set(), orders: new Set() });
 			if (lapse !== undefined) clearTimeout(lapse);
 			lapse = undefined;
 			if (retry !== undefined) clearTimeout(retry);

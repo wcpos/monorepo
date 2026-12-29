@@ -514,12 +514,13 @@ export function observeTenderGate(
 }
 
 /**
- * This process's money command recovery (one store session at a time): a run owed (`due` fired,
- * not started) re-sends every order, and the running run the orders it has yet to attempt (null
- * until it reads the journal: all), so the gate reads an order either covers as sending.
+ * This process's money command recovery (one store session at a time), by order: `owed`, the
+ * orders a queued run takes over (their claims lapsed under this till's own send); `orders`, a
+ * running run's: those it took over, until it attempts them, and the one whose send is out. The
+ * gate reads an order either covers as sending; one only waiting its turn is not.
  */
-type Covered = ReadonlySet<string> | null;
-export const recoveryActivity = new BehaviorSubject({ owed: false, orders: new Set() as Covered });
+const none: ReadonlySet<string> = new Set();
+export const recoveryActivity = new BehaviorSubject({ owed: none, orders: none });
 
 /**
  * The gate's commands are all still on their way: every unanswered one is in flight under a live
@@ -543,7 +544,7 @@ export function observeGateSending(
 				? of(false)
 				: concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
 			return combineLatest([claimed, recoveryActivity]).pipe(
-				map(([live, { owed, orders }]) => live || owed || !orders || orders.has(orderUuid))
+				map(([live, { owed, orders }]) => live || owed.has(orderUuid) || orders.has(orderUuid))
 			);
 		}),
 		distinctUntilChanged()
