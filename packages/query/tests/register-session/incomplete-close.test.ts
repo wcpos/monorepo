@@ -78,6 +78,12 @@ const row = {
 };
 
 const http = { get: jest.fn(), post: jest.fn() };
+/** The register's totals: a closure leaves only once they are read (#4420). */
+const counters = {
+	last_closure_number: 0,
+	perpetual_sales_total: '0.0000',
+	perpetual_refunds_total: '0.0000',
+};
 const updated = '2026-10-28T15:00:00';
 const detail = { order_ids: [101], ledger_row_ids: ['cash-101', 'card-101'] };
 const cash = {
@@ -211,15 +217,7 @@ beforeEach(async () => {
 		if (url === 'orders') return { data: [] };
 		if (url === 'refunds') return { data: [refund.payload] };
 		if (url.startsWith('registers/')) {
-			return {
-				data: {
-					counters: {
-						last_closure_number: 0,
-						perpetual_sales_total: '0.0000',
-						perpetual_refunds_total: '0.0000',
-					},
-				},
-			};
+			return { data: { counters } };
 		}
 		throw new Error(`Unexpected request: ${url}`);
 	});
@@ -363,13 +361,16 @@ it('N5: the fetched split sale completes the original number and time, sent and 
 	expect(closure.breakdowns.items_sold).toBe('2');
 	expect(closure.period_sales_total).toBe('22.0000');
 	expect(closure.till_expected).toEqual({ cash: '105.1000', stripe: '16.9000' });
+	const { totals_unread, ...breakdowns } = closure.toJSON().breakdowns;
+	expect(totals_unread).toBe(true);
 	await drain();
 	await drain();
 	expect(posts()).toHaveLength(1);
 	expect(posts()[0]).toMatchObject({
 		number: first.number,
-		breakdowns: closure.toJSON().breakdowns,
+		breakdowns,
 	});
+	expect(posts()[0].breakdowns).not.toHaveProperty('totals_unread');
 	expect(
 		logger.info.mock.calls.filter(([message]) => message === 'Register session closed')
 	).toHaveLength(1);
@@ -378,7 +379,7 @@ it('N5: the fetched split sale completes the original number and time, sent and 
 it('N6: a missing older refund parent holds the closure until its card ledger arrives', async () => {
 	await engineDB.collections.refunds.insert(refund);
 	http.get.mockImplementation(async (url) => ({
-		data: url === 'orders' ? [] : { refund_ids: [20] },
+		data: url === 'orders' ? [] : { refund_ids: [20], counters },
 	}));
 	failOrders = true;
 	jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
@@ -447,6 +448,7 @@ it('N8: after five tries the closure goes out with a final mark and one error na
 			{ id: 'cash-101', updated_at_gmt: updated },
 			{ id: 'card-101', updated_at_gmt: '2026-10-28T15:00:01Z' },
 		],
+		counters,
 	};
 	http.get.mockImplementation(async (url) => ({
 		data: url === 'orders' ? [] : url === 'refunds' ? [refund.payload] : listing,

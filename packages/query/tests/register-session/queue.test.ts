@@ -3967,8 +3967,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect((await register()).totals_read).toBeUndefined();
 			expect(statuses([a, b])).toEqual(['synced', 'pending']);
 			expect(closurePosts().map(flagged)).toEqual([false]);
-			// The till's own figure, as before: only the hold and the flag are this row's.
-			expect(mismatches.splice(0)).toEqual([{ sent: local, store: at130 }]);
+			// B was tried, so the store may have it and it is counted, as before this change.
+			expect(mismatches.splice(0)).toEqual([{ sent: ['40.0000', '4.0000'], store: at130 }]);
 		});
 
 		/** A read hangs while the store turns out to have A; the read after that is refused. */
