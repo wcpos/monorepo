@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { act, cleanup, render } from '@testing-library/react';
 
-import { RestWarmupBridge } from './warmup-bridge';
+import { RestWarmupBridge, TillShownSignal } from './warmup-bridge';
 
 const mockLoadRest = jest.fn();
 const mockLoadCalendar = jest.fn();
@@ -32,11 +32,38 @@ afterEach(() => {
 	jest.useRealTimers();
 });
 
+/** The app layout's bridge, and the till's signal while a till layout shows it. */
+function Till({ shown = true }: { shown?: boolean }) {
+	return (
+		<>
+			<RestWarmupBridge />
+			{shown && <TillShownSignal />}
+		</>
+	);
+}
+
+it('never downloads before the till has rendered', () => {
+	const { rerender } = render(<Till shown={false} />);
+	act(() => jest.runAllTimers());
+	expect(mockLoadRest).not.toHaveBeenCalled();
+	rerender(<Till />);
+	act(() => jest.runAllTimers());
+	expect(mockLoadRest).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the download when the layout switches before the browser goes idle', () => {
+	const { rerender } = render(<Till />);
+	// A phone widened to columns: the marker that sent the signal unmounts.
+	rerender(<Till shown={false} />);
+	act(() => jest.runAllTimers());
+	expect(mockLoadRest).toHaveBeenCalledTimes(1);
+});
+
 it('downloads the screens chunk, then the date pickers, once after start-up on web', async () => {
-	const { rerender } = render(<RestWarmupBridge />);
+	const { rerender } = render(<Till />);
 	expect(mockLoadRest).not.toHaveBeenCalled();
 	act(() => jest.runAllTimers());
-	rerender(<RestWarmupBridge />);
+	rerender(<Till />);
 	act(() => jest.runAllTimers());
 	await act(async () => {});
 	expect(mockLoadRest).toHaveBeenCalledTimes(1);
@@ -48,18 +75,18 @@ it('downloads the screens chunk, then the date pickers, once after start-up on w
 
 it('waits until the till is online', () => {
 	mockStatus = 'offline';
-	const { rerender } = render(<RestWarmupBridge />);
+	const { rerender } = render(<Till />);
 	act(() => jest.runAllTimers());
 	expect(mockLoadRest).not.toHaveBeenCalled();
 	mockStatus = 'online-website-available';
-	rerender(<RestWarmupBridge />);
+	rerender(<Till />);
 	act(() => jest.runAllTimers());
 	expect(mockLoadRest).toHaveBeenCalledTimes(1);
 });
 
 it('never downloads on native', async () => {
 	mockPlatform.OS = 'ios';
-	render(<RestWarmupBridge />);
+	render(<Till />);
 	act(() => jest.runAllTimers());
 	await act(async () => {});
 	expect(mockLoadRest).not.toHaveBeenCalled();
@@ -72,7 +99,7 @@ it('swallows a failed download', async () => {
 	mockLoadRest.mockRejectedValue(new Error('chunk'));
 	mockLoadCalendar.mockRejectedValue(new Error('chunk'));
 	try {
-		render(<RestWarmupBridge />);
+		render(<Till />);
 		act(() => jest.runAllTimers());
 		jest.useRealTimers();
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -105,7 +132,7 @@ describe('where the browser has an idle callback', () => {
 	});
 
 	it('downloads when the browser goes idle, waiting at most the timeout', async () => {
-		render(<RestWarmupBridge />);
+		render(<Till />);
 		expect(idle).toHaveBeenCalledTimes(1);
 		expect(idle.mock.calls[0][1]).toEqual({ timeout: 5000 });
 		expect(mockLoadRest).not.toHaveBeenCalled();
@@ -115,14 +142,14 @@ describe('where the browser has an idle callback', () => {
 	});
 
 	it('cancels the idle callback when the till goes offline', () => {
-		const { rerender } = render(<RestWarmupBridge />);
+		const { rerender } = render(<Till />);
 		mockStatus = 'offline';
-		rerender(<RestWarmupBridge />);
+		rerender(<Till />);
 		expect(cancelIdle).toHaveBeenCalledWith(7);
 	});
 
-	it('cancels the idle callback on unmount', () => {
-		const { unmount } = render(<RestWarmupBridge />);
+	it('cancels the idle callback on sign-out, when the bridge unmounts', () => {
+		const { unmount } = render(<Till />);
 		unmount();
 		expect(cancelIdle).toHaveBeenCalledWith(7);
 	});

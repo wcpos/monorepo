@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { retryableLazy } from './retryable-lazy';
 
@@ -103,4 +103,17 @@ it('lets a failure that is not a download reach the error boundary', async () =>
 	} finally {
 		consoleError.mockRestore();
 	}
+});
+
+it('hands the fallback a retry that loads again now', async () => {
+	function Offline({ retry }: { retry: () => void }) {
+		return <button type="button" data-testid="retry" onClick={retry} />;
+	}
+	const Screen = retryableLazy(load, Offline);
+	render(tree(Screen));
+	await act(async () => {});
+	online = true;
+	await act(async () => fireEvent.click(screen.getByTestId('retry')));
+	expect(load).toHaveBeenCalledTimes(2);
+	expect(screen.getByTestId('screen')).toBeTruthy();
 });

@@ -71,11 +71,11 @@ jest.mock('expo-observe', () => {
 		},
 	};
 });
-// The background download of the other screens mounts with the marker (#4423).
+// The background download of the other screens waits for this signal, sent with the marker (#4423).
 jest.mock('@wcpos/core/screens/main/rest/warmup-bridge', () => {
 	const react = jest.requireActual('react');
 	return {
-		RestWarmupBridge: () => {
+		TillShownSignal: () => {
 			react.useEffect(() => {
 				mockWarmup();
 			}, []);

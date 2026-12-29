@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react';
 
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { lazyRest } from './lazy-screen';
 
@@ -30,6 +30,13 @@ it('says the screen needs a connection until the chunk downloads, then shows it'
 			<Screen />
 		</React.Suspense>
 	);
+	await screen.findByTestId('screen-needs-connection');
+	expect(mockLoadRest).toHaveBeenCalledTimes(1);
+	// Retry tries again now, still offline: the line stays.
+	await act(async () => {
+		fireEvent.click(screen.getByTestId('screen-needs-connection-retry'));
+	});
+	expect(mockLoadRest).toHaveBeenCalledTimes(2);
 	await screen.findByTestId('screen-needs-connection');
 	mockOnline = true;
 	await act(async () => {

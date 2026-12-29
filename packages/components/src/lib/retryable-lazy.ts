@@ -9,17 +9,20 @@ const RETRY_MAX_MS = 30_000;
  * React.lazy caches a rejected import forever, so a failed load is retried with a fresh one, on
  * the backoff above or at once when the browser comes back online. Never on the next render:
  * retrying there let an offline till re-request the chunk thousands of times a second. A chunk
- * that failed to download (offline) renders `unavailable` meanwhile; any other failure is a bug
- * and reaches the error boundary.
+ * that failed to download (offline) renders `unavailable` meanwhile, handed `retry` to try again
+ * now; any other failure is a bug and reaches the error boundary.
  */
 export function retryableLazy<T extends React.ComponentType<any>>(
 	load: () => Promise<{ default: T }>,
-	unavailable: React.ComponentType = () => null
+	unavailable: React.ComponentType<{ retry: () => void }> = () => null
 ): T {
 	const listeners = new Set<() => void>();
 	let failures = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let Lazy = create();
+	function Unavailable() {
+		return React.createElement(unavailable, { retry });
+	}
 
 	function retry() {
 		clearTimeout(timer);
@@ -42,7 +45,7 @@ export function retryableLazy<T extends React.ComponentType<any>>(
 					globalThis.addEventListener?.('online', retry);
 					// Expo's web chunk loader rejects a script that did not download with this name.
 					if ((error as Error | undefined)?.name !== 'AsyncRequireError') throw error;
-					return { default: unavailable as T };
+					return { default: Unavailable as unknown as T };
 				}
 			)
 		);
