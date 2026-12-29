@@ -10,9 +10,9 @@ import { AddFee } from './add-fee';
 import { AddMiscProduct } from './add-misc-product';
 import { AddShipping } from './add-shipping';
 
-const mockAddFee = jest.fn(() => Promise.resolve());
-const mockAddProduct = jest.fn(() => Promise.resolve());
-const mockAddShipping = jest.fn((_data?: Record<string, unknown>) => Promise.resolve());
+const mockAddFee = jest.fn(() => Promise.resolve(true));
+const mockAddProduct = jest.fn(() => Promise.resolve(true));
+const mockAddShipping = jest.fn((_data?: Record<string, unknown>) => Promise.resolve(true));
 const mockClose = jest.fn();
 
 jest.mock('@wcpos/query', () => ({
@@ -107,8 +107,8 @@ jest.mock('../hooks/use-add-shipping', () => ({
 
 function deferredWrite() {
 	let resolve: () => void = () => undefined;
-	const promise = new Promise<void>((done) => {
-		resolve = done;
+	const promise = new Promise<boolean>((done) => {
+		resolve = () => done(true);
 	});
 	return { promise, resolve };
 }
@@ -117,6 +117,24 @@ describe('cart line dialogs', () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		mockShippingTaxClass = '';
+	});
+
+	it.each([
+		{ Dialog: AddFee, input: 'fee-amount-input', add: mockAddFee },
+		{ Dialog: AddShipping, input: 'shipping-amount-input', add: mockAddShipping },
+		{ Dialog: AddMiscProduct, input: 'misc-product-price-input', add: mockAddProduct },
+	])('keeps $input and the dialog open when refused', async ({ Dialog, input, add }) => {
+		render(<Dialog />);
+		fireEvent.change(screen.getByTestId(input), { target: { value: '12.50' } });
+		add.mockResolvedValueOnce(false);
+
+		const submit = screen.getByTestId('add-to-cart-submit');
+		fireEvent.click(submit);
+		await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(submit).toBeEnabled());
+
+		expect(mockClose).not.toHaveBeenCalled();
+		expect(screen.getByTestId(input)).toHaveValue('12.50');
 	});
 
 	it('prevents duplicate fee submissions while addFee is pending', async () => {

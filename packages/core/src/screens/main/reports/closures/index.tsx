@@ -16,6 +16,7 @@ import {
 	useRegisterDirectory,
 } from '../../../../services/register/use-register-binding';
 import { useRegisterNames } from '../../../../services/register/use-register-names';
+import { CoveredPage } from '../covered-page';
 import { exportCsv } from './export-csv';
 import { saveOrShareCsv } from './save-or-share-csv';
 import { ClosurePanel } from './closure-panel';
@@ -116,112 +117,104 @@ export function Closures({
 	const header = renderScopeRow?.({
 		actions: <ClosuresExportButton onPress={exportRows} disabled={filter === 'open'} />,
 	});
-	if (row && phone)
-		return (
-			<>
-				{header}
-				{!!error && <Text testID="closures-export-error">{error}</Text>}
-				<ClosurePanel
-					key={row.id}
-					row={row}
-					onRecountSaved={() => void refreshRow(row)}
-					onClose={close}
-				/>
-			</>
-		);
+	const covered = !!row && phone;
+	const panel = row && (
+		<ClosurePanel
+			key={row.id}
+			row={row}
+			onRecountSaved={() => void refreshRow(row)}
+			onClose={close}
+		/>
+	);
 	return (
 		<View testID="reports-closures" className="min-h-0 flex-1">
 			{header}
-			<ScrollView className="flex-1" contentContainerClassName={cn(ground.gap, ground.p)}>
-				{!!error && <Text testID="closures-export-error">{error}</Text>}
-				<ClosureList
-					rows={rows}
-					storeId={scope.storeId}
-					sessions={sessions}
-					blind={blind}
-					scopeFrom={scope.from}
-					scopeTo={scope.to}
-					partial={hasMore}
-					unknown={status === 'unavailable'}
-					filter={filter}
-					onFilterChange={setFilter}
-					scopeDay={scope.from === scope.to ? scope.from : undefined}
-					showEmpty={status === 'ready'}
-					unavailableIds={unavailableIds}
-					onSelect={(row) => setSelected(row.id)}
-					sessionRows={
-						!scope.registerId ? (
-							<SessionCards
-								key={scope.storeId}
-								listFailed={status === 'error'}
-								retryKey={cardsAttempt}
-								registers={directory.registers}
-								storeId={scope.storeId}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-								localRegisterId={scope.storeId === store.id ? binding.registerId : undefined}
-							/>
-						) : scope.storeId === store.id && scope.registerId === binding.registerId ? (
-							<SessionCard
-								key={cardsAttempt}
-								listFailed={status === 'error'}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-							/>
-						) : register ? (
-							<RemoteSessionCard
-								key={`${sessionKey}:${cardsAttempt}`}
-								listFailed={status === 'error'}
-								register={register}
-								storeId={scope.storeId}
-								onSessions={setSessions}
-								cashier={scope.cashier}
-							/>
-						) : null
-					}
+			{covered && !!error && <Text testID="closures-export-error">{error}</Text>}
+			<CoveredPage cover={covered ? panel : undefined}>
+				<ScrollView className="flex-1" contentContainerClassName={cn(ground.gap, ground.p)}>
+					{!covered && !!error && <Text testID="closures-export-error">{error}</Text>}
+					<ClosureList
+						rows={rows}
+						storeId={scope.storeId}
+						sessions={sessions}
+						blind={blind}
+						scopeFrom={scope.from}
+						scopeTo={scope.to}
+						partial={hasMore}
+						unknown={status === 'unavailable'}
+						filter={filter}
+						onFilterChange={setFilter}
+						scopeDay={scope.from === scope.to ? scope.from : undefined}
+						showEmpty={status === 'ready'}
+						unavailableIds={unavailableIds}
+						onSelect={(row) => setSelected(row.id)}
+						sessionRows={
+							!scope.registerId ? (
+								<SessionCards
+									key={scope.storeId}
+									listFailed={status === 'error'}
+									retryKey={cardsAttempt}
+									registers={directory.registers}
+									storeId={scope.storeId}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+									localRegisterId={scope.storeId === store.id ? binding.registerId : undefined}
+								/>
+							) : scope.storeId === store.id && scope.registerId === binding.registerId ? (
+								<SessionCard
+									key={cardsAttempt}
+									listFailed={status === 'error'}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+								/>
+							) : register ? (
+								<RemoteSessionCard
+									key={`${sessionKey}:${cardsAttempt}`}
+									listFailed={status === 'error'}
+									register={register}
+									storeId={scope.storeId}
+									onSessions={setSessions}
+									cashier={scope.cashier}
+								/>
+							) : null
+						}
 
-					status={
-						status !== 'ready' && (
-							<ListRow size="sm">
-								<Text testID={`closures-${status}`} className="text-muted-foreground">
-									{status === 'unavailable'
-										? t('reports.unavailable_offline')
-										: status === 'denied'
-											? t('reports.no_access')
-											: status === 'error'
-												? t('reports.load_failed')
-												: t('common.loading')}
-								</Text>
-							</ListRow>
-						)
-					}
-					footer={
-						(status === 'error' || hasMore) && (
-							<View className="p-4">
-								<Button
-									testID={status === 'error' ? 'closures-retry' : 'closures-load-more'}
-									variant="outline"
-									className="w-full"
-									onPress={() => {
-										if (status === 'error') retryCards();
-										return loadMore();
-									}}
-								>
-									{status === 'error' ? t('common.retry') : t('reports.load_more')}
-								</Button>
-							</View>
-						)
-					}
-				/>
-			</ScrollView>
-			{row && (
-				<ClosurePanel
-					key={row.id}
-					row={row}
-					onRecountSaved={() => void refreshRow(row)}
-					onClose={close}
-				/>
-			)}
+						status={
+							status !== 'ready' && (
+								<ListRow size="sm">
+									<Text testID={`closures-${status}`} className="text-muted-foreground">
+										{status === 'unavailable'
+											? t('reports.unavailable_offline')
+											: status === 'denied'
+												? t('reports.no_access')
+												: status === 'error'
+													? t('reports.load_failed')
+													: t('common.loading')}
+									</Text>
+								</ListRow>
+							)
+						}
+						footer={
+							(status === 'error' || hasMore) && (
+								<View className="p-4">
+									<Button
+										testID={status === 'error' ? 'closures-retry' : 'closures-load-more'}
+										variant="outline"
+										className="w-full"
+										onPress={() => {
+											if (status === 'error') retryCards();
+											return loadMore();
+										}}
+									>
+										{status === 'error' ? t('common.retry') : t('reports.load_more')}
+									</Button>
+								</View>
+							)
+						}
+					/>
+				</ScrollView>
+			</CoveredPage>
+			{row && !phone && panel}
 		</View>
 	);
 }

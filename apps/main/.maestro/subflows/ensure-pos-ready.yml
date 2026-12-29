@@ -141,6 +141,13 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # #3886: name a sheet that never opened, instead of failing 15 s later on the
+      # Variations scroll. app-console.log carries WCPOS_E2E ui-settings press / open committed.
+      - extendedWaitUntil:
+          visible:
+            id: "products-ui-settings"
+          timeout: 10000
+          label: "products settings sheet opened after the tap (#3886)"
       # On tablets the tree can lag the open sheet (run 47800391307; #3886 R16).
       # If the first find misses, scrollUntilVisible swipes from the centre,
       # hitting the backdrop and closing the sheet. The wait is optional:
@@ -176,6 +183,13 @@ appId: com.wcpos.main.dev
     commands:
       - tapOn:
           id: "products-settings-button"
+      # #3886: name a sheet that never opened, instead of failing 15 s later on the
+      # Variations scroll. app-console.log carries WCPOS_E2E ui-settings press / open committed.
+      - extendedWaitUntil:
+          visible:
+            id: "products-ui-settings"
+          timeout: 10000
+          label: "products settings sheet opened after the tap (#3886)"
       - scrollUntilVisible:
           element:
             id: "products-variations-style-inline"
@@ -233,10 +247,14 @@ appId: com.wcpos.main.dev
             visible:
               id: "register-picker-row-.*"
           commands:
-            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking the suite register')}"
+            # Each device sells on its own register, created by e2e-native-seed.mjs, so
+            # the web suite's cleanup cannot close it under a flow (#4316). No fallback:
+            # without its row the tap fails. No DEVICE_CLASS (a local run) means phone.
+            - evalScript: "${output.laneRegister = typeof DEVICE_CLASS !== 'undefined' && DEVICE_CLASS === 'tablet' ? (maestro.platform === 'ios' ? 'E2E iPad' : 'E2E Android tablet') : (maestro.platform === 'ios' ? 'E2E iPhone' : 'E2E Android phone')}"
+            - evalScript: "${console.log('WCPOS_E2E register picker shown, picking ' + output.laneRegister)}"
             - tapOn:
                 id: "register-picker-row-.*"
-                text: "Register, .*"
+                text: "${output.laneRegister}, .*"
             - extendedWaitUntil:
                 notVisible:
                   id: "register-picker-row-.*"
@@ -282,6 +300,22 @@ appId: com.wcpos.main.dev
               id: "open-register-button"
           commands:
             - evalScript: "${console.log('WCPOS_E2E register closed at flow start, opening it')}"
+            # A never-counted register has no amount to pre-fill, so Open
+            # stays disabled until we type one.
+            - runFlow:
+                when:
+                  visible:
+                    id: "open-register-button"
+                    enabled: false
+                commands:
+                  - evalScript: "${console.log('WCPOS_E2E register never counted, opening it with 0')}"
+                  - tapOn:
+                      id: "open-register-key-0"
+                  - extendedWaitUntil:
+                      visible:
+                        id: "open-register-button"
+                        enabled: true
+                      timeout: 10000
             - tapOn:
                 id: "open-register-button"
             - extendedWaitUntil:

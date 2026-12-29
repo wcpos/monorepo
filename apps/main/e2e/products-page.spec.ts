@@ -18,6 +18,7 @@ import {
 	productWriterCredentialsConfigured,
 	searchAndWaitForServer,
 } from './search-probe';
+import { skipFirstUnauthorized } from './settled-answer';
 import { rewrapWireBody, unwrapWireBody } from './wire-envelope';
 
 import type { APIRequestContext, Page, Response, Route, TestInfo } from '@playwright/test';
@@ -34,6 +35,8 @@ function isPushProductsResponse(response: Response): boolean {
 	if (response.request().method() !== 'POST') return false;
 	return isPushProductsUrl(new URL(response.url()));
 }
+
+const pushProductsAnswer = () => skipFirstUnauthorized(isPushProductsResponse);
 
 /**
  * Locate the probe row's stock cell, the box that grows into the cart's quantity keypad on
@@ -330,7 +333,7 @@ test.describe('Products Page (Pro)', () => {
 			await searchAndWaitForServer(page, searchInput, 'products', probe.token);
 			await expect(screen.getByTestId(rowTestId)).toBeVisible({ timeout: 30_000 });
 
-			const pushResponsePending = page.waitForResponse(isPushProductsResponse, {
+			const pushResponsePending = page.waitForResponse(pushProductsAnswer(), {
 				timeout: 60_000,
 			});
 			pushResponsePending.catch(() => {});
@@ -434,7 +437,7 @@ test.describe('Products Page (Pro)', () => {
 
 			const modal = page.getByTestId('product-edit-modal');
 			await expect(modal).toBeVisible({ timeout: 15_000 });
-			const pushResponsePending = page.waitForResponse(isPushProductsResponse, {
+			const pushResponsePending = page.waitForResponse(pushProductsAnswer(), {
 				timeout: 60_000,
 			});
 			pushResponsePending.catch(() => {});
@@ -550,7 +553,7 @@ test.describe('Products Page (Pro)', () => {
 
 			const modal = page.getByTestId('product-edit-modal');
 			await expect(modal).toBeVisible({ timeout: 15_000 });
-			const pushResponsePending = page.waitForResponse(isPushProductsResponse, {
+			const pushResponsePending = page.waitForResponse(pushProductsAnswer(), {
 				timeout: 60_000,
 			});
 			pushResponsePending.catch(() => {});

@@ -71,14 +71,14 @@ export function AddShipping() {
 		async (data: FormValues) => {
 			const { method_title, method_id, amount, tax_status, prices_include_tax } = data;
 
-			await addShipping({
+			const added = await addShipping({
 				method_title: isEmpty(method_title) ? t('common.shipping') : (method_title ?? ''),
 				method_id: isEmpty(method_id) ? 'local_pickup' : (method_id ?? ''),
 				amount: isEmpty(amount) ? '0' : (amount ?? '0'),
 				tax_status,
 				prices_include_tax: prices_include_tax ?? true,
 			});
-			closeDialog();
+			if (added) closeDialog();
 		},
 		[addShipping, closeDialog, t]
 	);

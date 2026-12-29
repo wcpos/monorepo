@@ -35,7 +35,6 @@ function TooltipContent({
 		<TooltipPrimitive.Portal hostName={portalHost}>
 			<TooltipPrimitive.Overlay style={Platform.OS !== 'web' ? StyleSheet.absoluteFill : undefined}>
 				<Animated.View
-					entering={Platform.select({ web: undefined, default: OVERLAY_MOTION.anchored.entering })}
 					exiting={Platform.select({ web: undefined, default: OVERLAY_MOTION.anchored.exiting })}
 				>
 					<TextClassContext.Provider value="text-sm text-popover-foreground">

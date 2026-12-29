@@ -44,8 +44,16 @@ jest.mock('react-native-reanimated', () => ({
 		ScrollView: ({
 			children,
 			contentContainerStyle,
-		}: React.PropsWithChildren<{ contentContainerStyle?: { paddingTop?: number } }>) => (
-			<div data-testid="scroller" data-top={contentContainerStyle?.paddingTop}>
+			keyboardShouldPersistTaps,
+		}: React.PropsWithChildren<{
+			contentContainerStyle?: { paddingTop?: number };
+			keyboardShouldPersistTaps?: string;
+		}>) => (
+			<div
+				data-testid="scroller"
+				data-top={contentContainerStyle?.paddingTop}
+				data-taps={keyboardShouldPersistTaps}
+			>
 				{children}
 			</div>
 		),
@@ -429,3 +437,9 @@ it.each([
 		);
 	}
 );
+
+// #4374: the default gives the first tap to the open keyboard, and the tile never acts.
+it('lets the first tap on a variation act while the keyboard is open', () => {
+	render(<VariationsGrid parent={parent} back={jest.fn()} handle={handle} hits={hits} />);
+	expect(screen.getByTestId('scroller').dataset.taps).toBe('handled');
+});

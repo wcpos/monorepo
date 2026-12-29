@@ -435,6 +435,8 @@ function ProductsList({
 		>
 			<DataTable<ProductRow>
 				id="products"
+				// Price and stock cells save on blur: the first tap closes the keyboard, and so saves (#4374).
+				keyboardShouldPersistTaps="never"
 				collectionName="products"
 				handle={handle}
 				sort={state.sort}

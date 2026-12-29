@@ -53,7 +53,11 @@ jest.mock('../hooks/use-user-capabilities', () => ({
 	useUserCapabilities: () => ({ caps: mockCaps }),
 }));
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
+// The record label formats money with the store's currency.
+jest.mock('../../../contexts/app-state', () => ({ useAppState: () => ({ store: {} }) }));
 jest.mock('@wcpos/query', () => ({
+	useDocField: (_doc: unknown, select: (store: Record<string, unknown>) => unknown) =>
+		select({ currency: 'USD', currency_pos: 'left', price_num_decimals: 2 }),
 	COLLECTION_VOCABULARY: jest.requireActual('@wcpos/query').COLLECTION_VOCABULARY,
 	useQueryRuntime: () => ({ engine: mockEngine }),
 }));

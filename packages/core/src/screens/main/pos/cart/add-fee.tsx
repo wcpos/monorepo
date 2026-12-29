@@ -69,7 +69,7 @@ export function AddFee() {
 	const handleAdd = React.useCallback(
 		async (data: FormValues) => {
 			const { name, amount, percent, tax_status, tax_class, prices_include_tax } = data;
-			await addFee({
+			const added = await addFee({
 				name: isEmpty(name) ? t('pos_cart.fee') : (name ?? ''),
 				amount: amount ?? '0',
 				tax_status,
@@ -78,7 +78,7 @@ export function AddFee() {
 				prices_include_tax: prices_include_tax ?? true,
 				meta_data: [],
 			});
-			closeDialog();
+			if (added) closeDialog();
 		},
 		[addFee, closeDialog, t]
 	);

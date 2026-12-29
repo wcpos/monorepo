@@ -103,6 +103,25 @@ describe('useUnresolvedConflicts', () => {
 		expect(subscriptions()).toBe(2);
 	});
 
+	it("keeps an order's stored total out of the label, for the panel to format", async () => {
+		const { engine } = makeEngine({
+			resident: { remoteId: null, number: '382859', total: '9.000000' },
+		});
+		engineStub = engine;
+		function LabelProbe() {
+			const [row] = useUnresolvedConflicts().rows;
+			return <div data-testid="label">{row?.label}</div>;
+		}
+
+		const screen = render(
+			<React.Suspense fallback={null}>
+				<LabelProbe />
+			</React.Suspense>
+		);
+
+		await waitFor(() => expect(screen.getByTestId('label').textContent).toBe('#382859'));
+	});
+
 	it('marks a non-order resident with a server identity as possibly destructive', async () => {
 		const { engine } = makeEngine({
 			collectionName: 'products',

@@ -36,6 +36,32 @@ jest.mock('./category-pill', () => ({ CategoryPill: () => <div data-testid="cate
 jest.mock('./tag-pill', () => ({ TagPill: () => <div data-testid="tag-pill" /> }));
 jest.mock('./brands-pill', () => ({ BrandsPill: () => <div data-testid="brands-pill" /> }));
 
+const mockChipRowProps = jest.fn();
+jest.mock('@wcpos/components/chip-row', () => {
+	const { ChipRow } = jest.requireActual('@wcpos/components/chip-row');
+	return {
+		ChipRow: (props: React.ComponentProps<typeof ChipRow>) => {
+			mockChipRowProps(props);
+			return <ChipRow {...props} />;
+		},
+	};
+});
+
+it('keeps the first tap for the keyboard, so an edited cell saves on blur', () => {
+	render(
+		<QueryStateProvider
+			collection="products"
+			initialPageSize={10}
+			initialSort={{ field: 'name', direction: 'asc' }}
+		>
+			<FilterBar />
+		</QueryStateProvider>
+	);
+	expect(mockChipRowProps).toHaveBeenLastCalledWith(
+		expect.objectContaining({ keyboardShouldPersistTaps: 'never' })
+	);
+});
+
 describe('product FilterBar query-state fan-out', () => {
 	it('reads tag and brand ids from state and renders all six filters without a fluent Query', () => {
 		render(

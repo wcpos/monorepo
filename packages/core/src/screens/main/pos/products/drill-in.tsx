@@ -86,7 +86,7 @@ export function DrillIn({
 					<QueryStateProvider
 						collection="variations"
 						initialPageSize={Number.MAX_SAFE_INTEGER}
-						initialSort={{ field: 'name', direction: 'asc' }}
+						initialSort={{ field: 'menu_order', direction: 'asc' }}
 						initialFilters={{ status: 'publish' }}
 					>
 						{/* Keyed by product: the PaneStack reuses its detail across a pop and a tap on

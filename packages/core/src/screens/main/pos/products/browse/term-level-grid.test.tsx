@@ -156,6 +156,7 @@ jest.mock('react-native-reanimated', () => ({
 			ListFooterComponent,
 			CellRendererComponentStyle,
 			removeClippedSubviews,
+			keyboardShouldPersistTaps,
 		}: {
 			data: unknown[];
 			renderItem: (input: { item: unknown; index: number }) => React.ReactNode;
@@ -165,10 +166,12 @@ jest.mock('react-native-reanimated', () => ({
 			ListFooterComponent?: React.ReactNode;
 			CellRendererComponentStyle?: (input: { item: unknown; index: number }) => unknown;
 			removeClippedSubviews?: boolean;
+			keyboardShouldPersistTaps?: string;
 		}) => (
 			<div
 				data-testid={testID}
 				data-remove-clipped={String(removeClippedSubviews)}
+				data-taps={keyboardShouldPersistTaps}
 				onScroll={onEndReached}
 			>
 				{data.map((item, index) => (
@@ -599,4 +602,10 @@ it('shows loading for a short place, but not narrowed or empty answers', () => {
 it('includes two child terms alongside the level’s own product tally', () => {
 	render(<TermLevelGrid {...level({ children: [hot, { ...hot, id: 3, name: 'Cold' }] })} />);
 	expect(screen.getByTestId('products-footer').textContent).toBe('2 categories · Showing 2 of 80');
+});
+
+// #4374: the default gives the first tap to the open keyboard, and the tile never acts.
+it('lets the first tap on a tile act while the keyboard is open', () => {
+	render(<TermLevelGrid {...level()} />);
+	expect(screen.getByTestId('browse-level-scroller').dataset.taps).toBe('handled');
 });

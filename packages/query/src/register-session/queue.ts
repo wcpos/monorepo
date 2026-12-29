@@ -1,4 +1,5 @@
 import { Subject } from 'rxjs';
+import { deepEqual } from 'rxdb/plugins/utils';
 
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
@@ -41,6 +42,7 @@ import {
 	SESSION_SET_ASIDE,
 	sessionJoined,
 } from './drawer-rules';
+import { retryMovement } from './session-store';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -117,15 +119,16 @@ export async function adoptMovementRow(
 	server: ServerMovementRow
 ) {
 	const adopted = movementFromServer(server);
-	await mergeIntoDocument(
-		movements,
-		adopted.id,
-		async (current) =>
-			current.sync_status === 'pending'
-				? current
-				: mergeServerMovement(current, adopted, await claimStands(movements, current)),
-		() => ({ ...adopted, ...synced })
-	);
+	const merge = async (current: CashMovementRow) =>
+		current.sync_status === 'pending'
+			? current
+			: mergeServerMovement(current, adopted, await claimStands(movements, current));
+	const local = await movements.findOne(adopted.id).exec();
+	if (local) {
+		const current = local.getLatest().toMutableJSON();
+		if (deepEqual(await merge(current), current)) return;
+	}
+	await mergeIntoDocument(movements, adopted.id, merge, () => ({ ...adopted, ...synced }));
 }
 
 export type SessionHttp = {
@@ -136,6 +139,7 @@ export type SessionHttp = {
 	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
 };
 type Deps = {
+	storeDB: RegisterStoreDatabase;
 	closures: ClosureCollection;
 	userDB: UserDatabase;
 	siteUuid: string;
@@ -275,6 +279,7 @@ export function drainRegisterSessionQueue({
 	const active = engine.active();
 	const deps: Deps = {
 		...input,
+		storeDB,
 		sessions,
 		movements,
 		closures,
@@ -292,8 +297,25 @@ export function drainRegisterSessionQueue({
 	inFlight.set(deps.sessions, promise);
 	return promise;
 }
+const ALREADY_OPEN = 'wcpos_session_already_open';
+/** Sessions this till holds as plainly refused, now known to be joined: their cash can be sent. */
+export async function repairJoined(storeDB: RegisterStoreDatabase, joined: readonly string[]) {
+	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
+	const held = await sessions.findByIds([...joined]).exec();
+	for (const session of held.values()) {
+		const { id, status, sync_status, sync_error } = session;
+		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
+		const refused = await movements
+			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
+			.exec();
+		for (const movement of refused) await retryMovement(storeDB, movement.id);
+		// Marked last, so the next refresh finishes a repair that was interrupted.
+		await session.incrementalPatch({ sync_error: SESSION_JOINED });
+	}
+}
+
 async function drain(deps: Deps) {
-	const { sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
+	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -471,6 +493,19 @@ async function drain(deps: Deps) {
 			});
 			await acknowledge(row, response.data as RegisterSessionRow);
 		});
+	}
+	const refused = await movements
+		.find({ selector: { sync_status: 'failed', sync_error: ALREADY_OPEN } })
+		.exec();
+	if (refused.length) {
+		// A closure names another session's cash only when the store joined that session, so the
+		// closure is the proof: `joinedSessions` is memory only and gone after a restart. A session's
+		// own closure names its cash too, and is no proof.
+		const unsent = await closures.find({ selector: { sync_status: 'pending' } }).exec();
+		const proven = refused.filter(({ id, session_id }) =>
+			unsent.some((closure) => closure.id !== session_id && closure.movement_ids.includes(id))
+		);
+		await repairJoined(storeDB, [...new Set(proven.map(({ session_id }) => session_id))]);
 	}
 	for (const snapshot of rows) {
 		const row = snapshot.getLatest();
@@ -780,22 +815,23 @@ export async function adoptSessionRow(
 	 * lands between the read above and this write must not be overwritten (the same reason
 	 * `acknowledge` reads `local`).
 	 */
-	await mergeIntoDocument(
-		sessions,
-		row.id,
-		(current) => {
-			emit = false;
-			if (current.sync_status === 'pending') return current;
-			if (row.status === 'closed' && current.sync_error === SESSION_SET_ASIDE) return current;
-			emit = restored || current.sync_error === SESSION_SET_ASIDE;
-			const incoming = { ...adopted };
-			if (current.counted_float != null && incoming.counted_float === null)
-				delete incoming.counted_float;
-			if (noCount(incoming.counted)) delete incoming.counted;
-			return { ...current, ...incoming };
-		},
-		() => adopted
-	);
+	const merge = (current: RegisterSessionRow): RegisterSessionRow => {
+		emit = false;
+		if (current.sync_status === 'pending') return current;
+		if (row.status === 'closed' && current.sync_error === SESSION_SET_ASIDE) return current;
+		emit = restored || current.sync_error === SESSION_SET_ASIDE;
+		const incoming = { ...adopted };
+		if (current.counted_float != null && incoming.counted_float === null)
+			delete incoming.counted_float;
+		if (noCount(incoming.counted)) delete incoming.counted;
+		return { ...current, ...incoming };
+	};
+	// A write costs the till even when nothing changed (#3340): the refresh repeats every minute.
+	if (local && !restored) {
+		const current = local.getLatest().toMutableJSON() as RegisterSessionRow;
+		if (deepEqual(merge(current), current)) return;
+	}
+	await mergeIntoDocument(sessions, row.id, merge, () => adopted);
 	if (emit) sessionRestored.next({ sessionId: row.id, registerId: row.register_id });
 }
 

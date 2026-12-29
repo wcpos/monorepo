@@ -121,7 +121,7 @@ describe('useAddFee', () => {
 		const { result } = renderHook(() => useAddFee());
 
 		await act(async () => {
-			await result.current.addFee(fee);
+			await expect(result.current.addFee(fee)).resolves.toBe(false);
 		});
 
 		expect(mockAddItemToOrder).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe('useAddFee', () => {
 		const { result } = renderHook(() => useAddFee());
 
 		await act(async () => {
-			await result.current.addFee(fee);
+			await expect(result.current.addFee(fee)).resolves.toBe(false);
 		});
 
 		expect(mockAddItemToOrder).not.toHaveBeenCalled();
@@ -144,7 +144,7 @@ describe('useAddFee', () => {
 		const { result } = renderHook(() => useAddFee());
 
 		await act(async () => {
-			await result.current.addFee(fee);
+			await expect(result.current.addFee(fee)).resolves.toBe(true);
 		});
 
 		expect(mockAddItemToOrder).toHaveBeenCalledWith(
@@ -166,6 +166,39 @@ describe('useAddFee', () => {
 		expect(mockLoggerError).not.toHaveBeenCalled();
 	});
 
+	it('returns false without logging success when addItemToOrder returns null', async () => {
+		mockAddItemToOrder.mockResolvedValueOnce(null);
+		const { result } = renderHook(() => useAddFee());
+
+		await act(async () => {
+			await expect(result.current.addFee(fee)).resolves.toBe(false);
+		});
+
+		expect(mockLoggerInfo).not.toHaveBeenCalled();
+		expect(mockLoggerError).toHaveBeenCalledTimes(1);
+		expect(mockLoggerError).toHaveBeenCalledWith('Failed to add fee to cart', {
+			showToast: true,
+			code: 'CART_UPDATE_FAILED',
+			toast: { title: 'pos.error_adding_fee_to_cart' },
+			context: { feeName: 'Handling' },
+		});
+	});
+
+	it.each([false, undefined])(
+		'returns false without a second report when addItemToOrder returns %s',
+		async (answer) => {
+			mockAddItemToOrder.mockResolvedValueOnce(answer);
+			const { result } = renderHook(() => useAddFee());
+
+			await act(async () => {
+				await expect(result.current.addFee(fee)).resolves.toBe(false);
+			});
+
+			expect(mockLoggerError).not.toHaveBeenCalled();
+			expect(mockLoggerInfo).not.toHaveBeenCalled();
+		}
+	);
+
 	it('reports a calculation error with its message in context', async () => {
 		(calculateCartLine as unknown as jest.Mock).mockImplementationOnce(() => {
 			throw new Error('boom');
@@ -173,7 +206,7 @@ describe('useAddFee', () => {
 		const { result } = renderHook(() => useAddFee());
 
 		await act(async () => {
-			await result.current.addFee(fee);
+			await expect(result.current.addFee(fee)).resolves.toBe(false);
 		});
 
 		expect(mockLoggerError).toHaveBeenCalledWith('Failed to add fee to cart', {

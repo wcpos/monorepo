@@ -31,6 +31,8 @@ export interface TenderState {
 	shareOpen: boolean;
 	extraMinor: number | null;
 	entryMode: 'money' | 'percent';
+	/** A percent chip set the entry: the next digit replaces its number instead of adding to it (#4326). */
+	percentFromChip: boolean;
 	pickerOpen: boolean;
 	doneOpen: boolean;
 	/** A tick is for one press; never carried to the next leg or sale (#3992: a carried tick would key the next sale as MOTO). */
@@ -92,6 +94,7 @@ const MAX_PERCENT = 100;
 const emptyPickedEntry = {
 	extraMinor: null,
 	entryMode: 'money' as const,
+	percentFromChip: false,
 	pickerOpen: false,
 	doneOpen: false,
 	shareOpen: false,
@@ -170,7 +173,13 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				? { ...state, extraMinor: 0, entryMinor: 0, entryDirty: false }
 				: state;
 		case 'set-entry-mode':
-			return { ...state, entryMode: action.mode, entryMinor: 0, entryDirty: false };
+			return {
+				...state,
+				entryMode: action.mode,
+				percentFromChip: false,
+				entryMinor: 0,
+				entryDirty: false,
+			};
 		case 'toggle-picker':
 			return { ...state, pickerOpen: !state.pickerOpen };
 		case 'toggle-done':
@@ -183,20 +192,21 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 			}
 			const field = state.extraMinor !== null ? 'extraMinor' : 'entryMinor';
 			const current = state.extraMinor ?? state.entryMinor;
+			const edited = { ...state, entryDirty: true, percentFromChip: false };
 			if (action.key === 'backspace') {
-				return { ...state, [field]: Math.floor(current / 10), entryDirty: true };
+				return { ...edited, [field]: Math.floor(current / 10) };
 			}
 			if (action.key === 'clear') {
-				return { ...state, [field]: 0, entryDirty: true };
+				return { ...edited, [field]: 0 };
 			}
 			const digit = Number(action.key);
-			if (!state.entryDirty) {
-				return { ...state, [field]: digit, entryDirty: true };
+			const percentTyped = field === 'entryMinor' && state.entryMode === 'percent';
+			if (!state.entryDirty || (percentTyped && state.percentFromChip)) {
+				return { ...edited, [field]: digit };
 			}
 			const entryMinor = current * 10 + digit;
-			const percentTyped = field === 'entryMinor' && state.entryMode === 'percent';
 			const limit = percentTyped ? MAX_PERCENT : MAX_TENDER_MINOR;
-			return entryMinor > limit ? state : { ...state, [field]: entryMinor };
+			return entryMinor > limit ? state : { ...edited, [field]: entryMinor };
 		}
 		case 'set-entry':
 			return {
@@ -206,6 +216,7 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 					Math.min(action.minor, MAX_TENDER_MINOR)
 				),
 				entryDirty: true,
+				percentFromChip: state.entryMode === 'percent' && state.extraMinor === null,
 			};
 		case 'balance-changed':
 			return !state.entryDirty &&
@@ -270,8 +281,10 @@ export function tenderReducer(state: TenderState, action: TenderAction): TenderS
 				entryMinor:
 					state.view === 'amount'
 						? planLegs(action.plan, [], action.balanceMinor).thisPaymentMinor
-						: state.entryMinor,
-				entryDirty: state.view !== 'amount' && state.entryDirty,
+						: state.entryMode === 'percent'
+							? 0 // Never read as money (#4335).
+							: state.entryMinor,
+				entryDirty: state.view !== 'amount' && state.entryMode === 'money' && state.entryDirty,
 			};
 		case 'clear-plan':
 		case 'arm-custom':

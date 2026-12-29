@@ -50,6 +50,15 @@ test('checks every literal alternative and reports only the missing one', (t) =>
 	assert.equal(missing.stderr, '✖ Maestro flows reference testIDs missing from source:\n  - y\n');
 });
 
+test('skips the iOS Return key and still reports a missing id with the same prefix', (t) => {
+	const result = check(t, 'id: "Return"\nid: "Return-button"', '');
+	assert.equal(result.status, 1);
+	assert.equal(
+		result.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n  - Return-button\n'
+	);
+});
+
 test('collects ternary results assigned to a testID variable, not its condition', (t) => {
 	// pos/products/tiles/product-tile.tsx names its testID this way; flow 10 waits on it.
 	const source = `const testID = onDrill === 'yes' ? 'variable-product-tile' : 'product-tile';
@@ -202,6 +211,33 @@ test('finds a FormSegmentedControl after an apostrophe in JSX text', (t) => {
 const b = <FormSegmentedControl testID="after" segments={[{ value: 'one', label: 'x' }]} />;`;
 	const present = check(t, "id: 'after-one'", source);
 	assert.equal(present.status, 0, present.stderr);
+});
+
+test('derives only digit key ids from a literal Keypad testID', (t) => {
+	const source = '<Keypad rows={rows} testID="pad" onPress={press} />';
+	const present = check(t, "id: 'pad-key-0'\nid: 'pad-key-9'", source);
+	assert.equal(present.status, 0, present.stderr);
+	const missing = check(t, "id: 'pad-key-x'\nid: 'pad-key-decimal'\nid: 'pad-key-10'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - pad-key-10\n  - pad-key-decimal\n  - pad-key-x\n'
+	);
+});
+
+test('derives no digit ids from expressions, commented-out Keypads or other components', (t) => {
+	const source = `const id = 'dynamic';
+const a = <Keypad testID={id} />;
+// <Keypad testID="gone" />
+const b = <KeypadField testID="other" />;`;
+	const missing = check(t, "id: 'dynamic-key-0'\nid: 'gone-key-0'\nid: 'id-key-0'\nid: 'other-key-0'", source);
+	assert.equal(missing.status, 1);
+	assert.equal(
+		missing.stderr,
+		'✖ Maestro flows reference testIDs missing from source:\n' +
+			'  - dynamic-key-0\n  - gone-key-0\n  - id-key-0\n  - other-key-0\n'
+	);
 });
 
 test('checks every env assignment for a whole-variable id', (t) => {

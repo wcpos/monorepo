@@ -133,11 +133,13 @@ it('the phone page shows the crumb and returns on back', () => {
 	mockState.screenSize = 'sm';
 	room();
 	fireEvent.click(screen.getByTestId('card-payments-open'));
-	expect(screen.queryByTestId('hero-total')).toBeNull();
+	const hero = screen.getByTestId('hero-total');
+	expect(hero.closest('[aria-hidden="true"]')).not.toBeNull();
 	expect(screen.getByTestId('detail-panel-crumb').textContent).toContain('Sales');
 	expect(screen.queryByTestId('detail-panel-close')).toBeNull();
 	fireEvent.click(screen.getByTestId('detail-panel-back'));
-	expect(screen.getByTestId('hero-total')).toBeTruthy();
+	expect(screen.getByTestId('hero-total')).toBe(hero);
+	expect(hero.closest('[aria-hidden="true"]')).toBeNull();
 	expect(screen.queryByTestId('detail-panel-body')).toBeNull();
 });
 it('an export failure shows the message', async () => {

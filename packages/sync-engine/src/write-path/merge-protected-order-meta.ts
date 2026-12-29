@@ -14,10 +14,62 @@ export const POS_ORDER_IDENTITY_META_KEYS = [
 	'_wcpos_money_owner_hint',
 ] as const;
 
+/** The host's journal reader (`unansweredOfflinePayments` port); none keeps nothing. */
+let unansweredOffline: ((orderUuid: string) => ReadonlySet<string> | null) | undefined;
+export const readUnansweredOfflineWith = (reader: typeof unansweredOffline) => {
+	unansweredOffline = reader;
+};
+
+const LEDGER_KEY = '_wcpos_payments';
+type Row = { id?: unknown };
+function ledgerOf(meta: MetaDataEntry[]) {
+	const entry = meta.find((item) => item?.key === LEDGER_KEY);
+	let value = entry?.value;
+	try {
+		if (typeof value === 'string') value = JSON.parse(value);
+	} catch {
+		return null;
+	}
+	const payments = (value as { payments?: Row[] } | undefined)?.payments;
+	return entry && Array.isArray(payments) ? { entry, value: value as object, payments } : null;
+}
+
+/**
+ * The till's ledger keeps its own rows for offline payments the store has not answered (ADR 0040
+ * Decided 1 rule 3): the store's copy lacks them until their own command is answered. Each goes
+ * back after the row that precedes it in the till's ledger. Matched by payment id, so an answered
+ * payment counts once; one the journal no longer holds as deferred (refused) goes.
+ */
+export function keepUnansweredOfflineRows(
+	localMeta: MetaDataEntry[],
+	incomingMeta: MetaDataEntry[],
+	orderUuid: string | null
+): MetaDataEntry[] {
+	const unanswered = orderUuid ? unansweredOffline?.(orderUuid) : null;
+	const local = unanswered?.size ? ledgerOf(localMeta) : null;
+	if (!local) return incomingMeta;
+	const incoming = ledgerOf(incomingMeta);
+	const id = (row: Row | undefined) => String(row?.id ?? '').toLowerCase();
+	const rows = [...(incoming?.payments ?? [])];
+	const held = (row: Row) => rows.some((other) => id(other) === id(row));
+	const kept = local.payments.filter((row) => unanswered!.has(id(row)) && !held(row));
+	for (const row of kept) {
+		const before = local.payments.slice(0, local.payments.indexOf(row)).reverse().find(held);
+		rows.splice(before ? rows.findIndex((other) => id(other) === id(before)) + 1 : 0, 0, row);
+	}
+	if (kept.length === 0) return incomingMeta;
+	const value = { ...(incoming?.value ?? local.value), payments: rows };
+	return incoming
+		? incomingMeta.map((item) => (item === incoming.entry ? { ...item, value } : item))
+		: [...incomingMeta, { ...local.entry, value }];
+}
+
 export function mergeProtectedOrderMeta(
 	localMeta: MetaDataEntry[],
 	incomingMeta: MetaDataEntry[],
-	source: 'server' | 'read' | 'mutation' = 'server'
+	source: 'server' | 'read' | 'mutation',
+	/** Required: the order whose unanswered offline rows a server or read merge keeps; null decides none. */
+	orderUuid: string | null
 ) {
 	let serverMeta = [...incomingMeta];
 	const keys = source === 'mutation' ? PROTECTED_ORDER_META_KEYS : POS_ORDER_IDENTITY_META_KEYS;
@@ -66,5 +118,7 @@ export function mergeProtectedOrderMeta(
 			id: winner.id ?? localEntry?.id ?? incoming?.id,
 		});
 	}
-	return serverMeta;
+	return source === 'mutation'
+		? serverMeta
+		: keepUnansweredOfflineRows(localMeta, serverMeta, orderUuid);
 }

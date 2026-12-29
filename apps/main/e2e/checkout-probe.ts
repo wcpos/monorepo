@@ -189,6 +189,11 @@ export const isolatedProductTest = productProbeTest.extend<
 	},
 });
 
+/** Give a page that is not `posPage` (a second till) the run's simple products. */
+export function registerSimpleProducts(page: Page, products: SearchProbe[] | null): void {
+	simpleProbesByPage.set(page, products);
+}
+
 /** Variable-product suites opt into variation provisioning without coupling checkout-only suites. */
 export const isolatedVariableProductTest = productProbeTest.extend<
 	ProductProbeTestFixtures,

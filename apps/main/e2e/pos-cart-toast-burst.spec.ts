@@ -39,6 +39,8 @@ test('a five-add burst shows one toast and every tap reaches the product', async
 }, testInfo) => {
 	await ensureGridView(page);
 	await ensureRegisterOpen(page);
+	// "Register open" may still be up: wait it out, so every toast counted below is an add's.
+	await expect(page.getByTestId('success-toast')).toHaveCount(0, { timeout: 15_000 });
 
 	// With writer credentials the burst targets the run-private product, whose first add is the
 	// search-and-add below. Without them it targets tile 0 of the grid (`product-tile` is only ever

@@ -34,6 +34,7 @@ import { markStorageTerminallyFailed } from '@wcpos/database/plugins/wrapped-err
 import { reportNetworkResponse } from '@wcpos/hooks';
 import { requestStateManager } from '@wcpos/hooks/use-http-client';
 import { readOfflineManualLeg } from '@wcpos/order-math';
+import { readUnansweredOfflinePayments } from '@wcpos/query/store-local';
 import {
 	composeObservers,
 	DRAINABLE_SCOPE_DATABASE_GENERATION,
@@ -674,6 +675,7 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 			pullsPaused: getPullsPaused,
 			storeCalculatedCouponTypes: getStoreCalculatedCouponTypes,
 			offlineManualLeg: (order) => readOfflineManualLeg(order.meta_data as never),
+			unansweredOfflinePayments: readUnansweredOfflinePayments,
 			onHostVisibilityChange,
 			diagnostics: composeObservers(
 				appMetricsObserver,

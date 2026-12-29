@@ -7,7 +7,8 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 
 import { useT } from '../../../contexts/translations';
 import { rowKeyForTelemetryCollection } from './database-logic';
-import { recordHandle } from './record-handle';
+import { moneyTotal, recordHandle } from './record-handle';
+import { useCurrencyFormat } from '../hooks/use-currency-format';
 
 const healthLogger = getLogger(['wcpos', 'health']);
 
@@ -75,14 +76,16 @@ export function useRecordLabel(
 	recordId: string | null | undefined
 ): RecordLabel | null {
 	const t = useT();
+	const { format } = useCurrencyFormat();
 	// Not destructured: ADR 0033's seam fences engine handles held in UI locals.
 	const runtime = useQueryRuntime();
 	const key = collection && recordId ? `${collection}:${recordId}` : null;
 	// Keyed by identity: a stale resolution stops matching instead of needing a
-	// synchronous reset in the effect.
+	// synchronous reset in the effect. The record, not its handle: the handle's
+	// money is formatted at render, with the store's currency as it is now.
 	const [resolved, setResolved] = React.useState<{
 		key: string;
-		handle: string | null;
+		record: Record<string, unknown> | null;
 		uuid: string | null;
 		found: boolean;
 	} | null>(null);
@@ -116,7 +119,7 @@ export function useRecordLabel(
 			const json = emission.record;
 			setResolved({
 				key,
-				handle: json ? recordHandle(collection, json) : null,
+				record: json,
 				uuid:
 					json && typeof json.uuid === 'string' ? json.uuid : remoteId === null ? recordId : null,
 				found: json !== null,
@@ -138,11 +141,14 @@ export function useRecordLabel(
 			text: t('health.logs.record_not_on_device', { kind }),
 		};
 	}
+	const handle = current.record
+		? recordHandle(collection, [current.record], moneyTotal(format))
+		: null;
 	return {
 		kind,
-		handle: current.handle,
+		handle,
 		uuid: current.uuid,
 		status: 'found',
-		text: current.handle ? t('health.logs.record_label', { kind, label: current.handle }) : kind,
+		text: handle ? t('health.logs.record_label', { kind, label: handle }) : kind,
 	};
 }

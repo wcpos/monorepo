@@ -135,6 +135,7 @@ export function VariationsGrid({
 							className="flex-1"
 							style={air.scroller}
 							testID="variations-grid-scroller"
+							keyboardShouldPersistTaps="handled"
 						>
 							{rows.map((row, rowIndex) => (
 								<View

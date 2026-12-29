@@ -379,7 +379,10 @@ export function createConflictResolution(deps: ConflictResolutionDeps): Conflict
 									leg ? settledStamp(payload, leg) : payload;
 								const reconcile = (payload: Record<string, unknown>) =>
 									graft && entry.conflictDocument
-										? graft(payload, entry.conflictDocument, { serverLinesComplete: true })
+										? graft(payload, entry.conflictDocument, {
+												serverLinesComplete: true,
+												orderUuid: entry.recordId,
+											})
 										: payload;
 								await queue.replace({
 									...intact,

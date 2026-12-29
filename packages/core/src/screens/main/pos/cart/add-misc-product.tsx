@@ -90,7 +90,7 @@ export function AddMiscProduct() {
 			// A stale render never adds a line the cashier may not add.
 			if (!caps.canAddCustomLines) return;
 			const { name, price, sku, tax_status, tax_class, virtual, downloadable, categories } = data;
-			await addProduct({
+			const added = await addProduct({
 				id: MISC_PRODUCT_ID,
 				name: isEmpty(name) ? t('common.product') : name,
 				price: isEmpty(price) ? '0' : price,
@@ -105,7 +105,7 @@ export function AddMiscProduct() {
 					name: opt.label,
 				})),
 			});
-			closeDialog();
+			if (added) closeDialog();
 		},
 		[addProduct, caps.canAddCustomLines, closeDialog, t]
 	);

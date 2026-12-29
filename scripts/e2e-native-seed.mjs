@@ -7,6 +7,9 @@
  * two suite-OWNED products exist and are sellable — the simple product flows
  * 04/06 sell, and the variable product flow 07 opens (created when missing,
  * repaired when drifted; store-agnostic policy).
+ * On dev-pro it also adds the register each native device sells on when it is
+ * missing (#4316) and closes the old sessions on those registers (#4367); it
+ * never renames, changes or deletes a register.
  * Fuller reset (pruning accumulated E2E orders/customers) extends here later.
  *
  * Env: E2E_STORE_URL (default https://dev-pro.wcpos.com)
@@ -166,15 +169,15 @@ if (!WRITER_USER || !WRITER_PASS) {
 const TOKEN = await mintWriterToken();
 console.log('✔ Product-writer JWT minted via /wcpos-auth/.');
 
-const authedFetch = (route, transport, init = {}) => {
-	const url = new URL(`${STORE_URL}/wp-json/wc/v3/${route}`);
+const authedFetch = (route, transport, init = {}, namespace = 'wc/v3') => {
+	const url = new URL(`${STORE_URL}/wp-json/${namespace}/${route}`);
 	const headers = { 'content-type': 'application/json', ...init.headers };
 	if (transport.kind === 'header') headers.authorization = transport.value;
 	else url.searchParams.set('authorization', transport.value);
 	const send = () => fetch(url, { ...init, headers });
 	// Only reads retry: a duplicated POST/PUT on the shared store is a defect.
 	if (init.method && init.method !== 'GET') return send();
-	return withStoreRetry(`GET wc/v3/${route}`, async () => {
+	return withStoreRetry(`GET ${namespace}/${route}`, async () => {
 		const r = await send();
 		if (isTransientStatus(r.status)) throw new TransientStoreError(`HTTP ${r.status}`);
 		return r;
@@ -203,6 +206,137 @@ const TRANSPORT = await (async () => {
 })();
 
 const api = (route, init = {}) => authedFetch(route, TRANSPORT, init);
+
+// One register per native test device, so the web suite's session cleanup never
+// closes a till under a native flow (#4316): it leaves these registers alone, and
+// their old sessions are closed here (#4367). dev-pro only: the other stores list
+// one register, so the app binds it without showing the picker.
+// Keep the names in step with NATIVE_REGISTER_NAMES in
+// apps/main/e2e/suite-register.ts and with subflows/ensure-pos-ready.yml.
+const REGISTER_STORE_ID = 24128;
+const SUITE_REGISTER = 'Register';
+const NATIVE_REGISTERS = ['E2E iPhone', 'E2E iPad', 'E2E Android phone', 'E2E Android tablet'];
+// Closing here is safe because this run's devices have not started. The age keeps
+// a second native run that starts meanwhile from closing a young session under the
+// first one's devices. Limit: two overlapping runs, with a session crossing 24
+// hours between their seeds.
+const DEVICE_SESSION_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+if (storeHost === 'dev-pro.wcpos.com') {
+	const registersApi = (route, init) => authedFetch(route, TRANSPORT, init, 'wcpos/v2');
+	async function listRegisters() {
+		const list = await registersApi(`registers?store_id=${REGISTER_STORE_ID}`);
+		const registers = list.ok ? await list.json().catch(() => null) : null;
+		if (!Array.isArray(registers)) {
+			console.error(
+				`✖ Could not list the registers of store ${REGISTER_STORE_ID}: HTTP ${list.status}`
+			);
+			process.exit(1);
+		}
+		return registers;
+	}
+	const registers = await listRegisters();
+	const inStore = (row) => Number(row?.store_id) === REGISTER_STORE_ID;
+	// The suite's own row proves this login may use the store. Without that right
+	// a POST does not fail: it creates a register that belongs to no store.
+	if (!registers.some((row) => row?.name === SUITE_REGISTER && inStore(row))) {
+		console.error(
+			`✖ No register named "${SUITE_REGISTER}" listed for store ${REGISTER_STORE_ID}: ` +
+				'the product-writer login may not use that store, so no register was created'
+		);
+		process.exit(1);
+	}
+	for (const name of NATIVE_REGISTERS) {
+		if (registers.some((row) => row?.name === name)) continue;
+		const create = await registersApi('registers', {
+			method: 'POST',
+			body: JSON.stringify({ name, store_id: REGISTER_STORE_ID }),
+		});
+		const body = await create.text();
+		if (!create.ok) {
+			console.error(`✖ Failed to create register "${name}": HTTP ${create.status} ${body}`);
+			process.exit(1);
+		}
+		const created = JSON.parse(body);
+		if (!inStore(created)) {
+			console.error(
+				`✖ Register "${name}" (${created?.id}) was created on store ${created?.store_id}, not ${REGISTER_STORE_ID}`
+			);
+			process.exit(1);
+		}
+		console.log(`  created register "${name}" (${created.id})`);
+	}
+	const native = (await listRegisters()).filter(
+		(row) => inStore(row) && NATIVE_REGISTERS.includes(row.name)
+	);
+	const missing = NATIVE_REGISTERS.filter((name) => !native.some((row) => row.name === name));
+	if (missing.length) {
+		console.error(
+			`✖ Store ${REGISTER_STORE_ID} does not list these native registers after the setup: ` +
+				missing.map((name) => `"${name}"`).join(', ')
+		);
+		process.exit(1);
+	}
+	console.log(
+		`✔ Store ${REGISTER_STORE_ID} holds ${native.length} native registers: ` +
+			native.map((row) => `"${row.name}" (${row.id})`).join(', ') +
+			'.'
+	);
+
+	// Best effort: a session that stays open is a warning, never a failed seed. The
+	// flows open a closed register themselves and can sell on an old open session.
+	// An error's message holds the step and the status, never a URL.
+	async function sessionsApi(step, route, data) {
+		const init = data && { method: 'POST', body: JSON.stringify(data) };
+		const response = await registersApi(`sessions${route}`, init).catch((error) => {
+			throw new Error(`${step}: ${error.message}`);
+		});
+		if (!response.ok) throw new Error(`${step}: HTTP ${response.status}`);
+		return { status: response.status, body: await response.json().catch(() => null) };
+	}
+	// The twin of `closeSession` and `countedFromExpected` in
+	// apps/main/e2e/register-session-cleanup.ts: TypeScript, which plain node cannot import.
+	async function closeSession({ id, status }) {
+		const detail = await sessionsApi('detail', `/${id}`);
+		if (!detail.body?.expected)
+			throw new Error(`detail: HTTP ${detail.status} without expected figures`);
+		const counted = { cash: '0', ...detail.body.expected };
+		for (const [tender, amount] of Object.entries(counted))
+			if (amount.startsWith('-')) counted[tender] = '0';
+		const at = new Date().toISOString();
+		if (status === 'open')
+			await sessionsApi('counting', `/${id}/status`, { status: 'counting', at });
+		await sessionsApi('closed', `/${id}/status`, { status: 'closed', at, counted });
+	}
+	for (const { id: registerId, name } of native) {
+		const sessions = [];
+		for (const status of ['open', 'counting']) {
+			try {
+				const query = `?register_id=${registerId}&status=${status}&per_page=100`;
+				const list = await sessionsApi(`${status} list`, query);
+				if (!Array.isArray(list.body))
+					throw new Error(`${status} list: HTTP ${list.status} without a list`);
+				sessions.push(...list.body);
+			} catch (error) {
+				console.warn(`⚠ Register sessions of "${name}" not listed: ${error.message}`);
+			}
+		}
+		for (const session of sessions) {
+			try {
+				const openedAt = Date.parse(`${session.opened_at_gmt?.replace(' ', 'T')}Z`);
+				const old = session.status === 'open' && Date.now() - openedAt >= DEVICE_SESSION_MIN_AGE_MS;
+				// No flow counts a register, so `counting` is a close that was cut off, at any age.
+				if (!old && session.status !== 'counting') continue;
+				await closeSession(session);
+				console.log(
+					`  closed register session ${session.id} on "${name}" (opened ${session.opened_at_gmt} GMT)`
+				);
+			} catch (error) {
+				console.warn(`⚠ Register session on "${name}" not closed: ${error.message}`);
+			}
+		}
+	}
+}
 
 // Simple product for flows 04/06 (cash sale, cart quantity editing).
 //

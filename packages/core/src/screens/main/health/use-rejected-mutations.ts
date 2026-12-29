@@ -29,8 +29,10 @@ export type RejectedMutation = {
 	collectionName: string;
 	recordId: string;
 	operation: 'create' | 'update' | 'delete';
-	/** Human handle for the record ("#1042 · 25.00"), or null when nothing names it. */
+	/** Human handle for the record ("#1042"), or null when nothing names it. */
 	label: string | null;
+	/** The order's stored total ("9.000000"), raw: the panel formats it as money. */
+	total: string | null;
 	/** The server's machine code (`rest_invalid_param`), when it sent one. */
 	reason: string | null;
 	/** The server's own sentence, when it sent one. */
@@ -67,19 +69,25 @@ export type RejectedMutation = {
 	residentUnknown: boolean;
 };
 
-function labelFor(resident: Record<string, unknown> | null, entry: QueueRow): string | null {
+/**
+ * Three sources, best first: orders promote `number`/`total` to the document
+ * root; a collection without promoted columns keeps them in the resident's
+ * nested payload; the queued snapshot is the last resort.
+ */
+function field(
+	resident: Record<string, unknown> | null,
+	entry: QueueRow,
+	key: 'number' | 'total'
+): string | null {
 	const payload = (entry.payload ?? {}) as Record<string, unknown>;
-	// Three sources, best first: orders promote `number`/`total` to the document
-	// root; a collection without promoted columns keeps them in the resident's
-	// nested payload; the queued snapshot is the last resort.
 	const residentPayload = (resident?.payload ?? {}) as Record<string, unknown>;
-	const number = resident?.number ?? residentPayload.number ?? payload.number;
-	const total = resident?.total ?? residentPayload.total ?? payload.total;
-	const parts = [
-		typeof number === 'string' && number !== '' ? `#${number}` : null,
-		typeof total === 'string' && total !== '' ? total : null,
-	].filter((part): part is string => part !== null);
-	return parts.length > 0 ? parts.join(' · ') : null;
+	const value = resident?.[key] ?? residentPayload[key] ?? payload[key];
+	return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function labelFor(resident: Record<string, unknown> | null, entry: QueueRow): string | null {
+	const number = field(resident, entry, 'number');
+	return number !== null ? `#${number}` : null;
 }
 
 function describe(rows: readonly DescribedQueueRow[]): RejectedMutation[] {
@@ -91,6 +99,7 @@ function describe(rows: readonly DescribedQueueRow[]): RejectedMutation[] {
 			recordId: entry.recordId,
 			operation: entry.operation,
 			label: labelFor(resident, entry),
+			total: field(resident, entry, 'total'),
 			reason: entry.rejectedReason ?? null,
 			message: entry.rejectedMessage ?? null,
 			status: entry.rejectedStatus ?? null,

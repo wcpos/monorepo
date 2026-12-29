@@ -29,7 +29,17 @@ type TestTableFeatures = typeof features;
 
 jest.mock('react-native', () => ({
 	View: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-	ScrollView: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+	ScrollView: ({
+		children,
+		keyboardShouldPersistTaps,
+	}: {
+		children?: React.ReactNode;
+		keyboardShouldPersistTaps?: string;
+	}) => (
+		<div data-testid="scroller" data-taps={keyboardShouldPersistTaps}>
+			{children}
+		</div>
+	),
 }));
 jest.mock('react-native-reanimated', () => {
 	const React = require('react');
@@ -197,4 +207,10 @@ describe('variable product row column visibility', () => {
 		expect(view.queryByText('parent-price-cell')).toBeTruthy();
 		expect(view.queryByText('variation-price-cell')).toBeTruthy();
 	});
+});
+
+// #4374: the default gives the first tap to the open keyboard, and the variation never acts.
+it('lets the first tap on an inline variation act while the keyboard is open', () => {
+	const view = render(<Harness visibility={{ name: true, price: true }} />);
+	expect(view.getByTestId('scroller').dataset.taps).toBe('handled');
 });

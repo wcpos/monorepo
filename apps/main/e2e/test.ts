@@ -28,6 +28,7 @@
 import { test as base, expect } from '@playwright/test';
 
 import { quarantineGate } from './quarantine';
+import { withoutQueries } from './request-text';
 
 /** Keeps one noisy error from burying the rest of the report. */
 const MAX_REPORTED = 20;
@@ -42,14 +43,14 @@ export const test = base.extend<{ quarantineGate: void; appErrorWatcher: void }>
 			// Listeners must be attached BEFORE the test navigates, which is why
 			// this is an auto fixture rather than something specs opt into.
 			page.on('pageerror', (error) => {
-				const detail = `pageerror: ${error.message}`;
+				const detail = `pageerror: ${withoutQueries(error.message)}`;
 				if (errors.has(detail)) return;
 				if (errors.size < MAX_REPORTED) errors.add(detail);
 				else errorsOmitted = true;
 			});
 			page.on('console', (message) => {
 				if (message.type() !== 'error') return;
-				const detail = `console.error: ${message.text()}`;
+				const detail = `console.error: ${withoutQueries(message.text())}`;
 				if (errors.has(detail)) return;
 				if (errors.size < MAX_REPORTED) errors.add(detail);
 				else errorsOmitted = true;

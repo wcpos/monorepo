@@ -23,6 +23,7 @@ import {
 	stampRunLabel,
 } from './order-lifecycle';
 import { mintSearchProbeToken, searchAndWaitForServer } from './search-probe';
+import { skipFirstUnauthorized } from './settled-answer';
 
 /**
  * Layer 2 is live: pro-authenticated shards use one of 16 provisioned
@@ -116,7 +117,7 @@ test.describe('Orders Page (Pro)', () => {
 		await stampRunLabel(page, `E2E Probe ${mintSearchProbeToken(testInfo.workerIndex)}`);
 
 		const savePending = page.waitForResponse(
-			(response) => {
+			skipFirstUnauthorized((response) => {
 				if (response.request().method() !== 'POST') return false;
 				// Pretty permalinks put the route in the pathname; plain permalinks
 				// carry it as ?rest_route= — match both, like searchAndWaitForServer.
@@ -125,7 +126,7 @@ test.describe('Orders Page (Pro)', () => {
 					url.pathname.endsWith('/wp-json/wcpos/v2/push/orders') ||
 					url.searchParams.get('rest_route') === '/wcpos/v2/push/orders'
 				);
-			},
+			}),
 			{ timeout: 90_000 }
 		);
 		savePending.catch(() => {});

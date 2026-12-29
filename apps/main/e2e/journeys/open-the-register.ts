@@ -16,6 +16,7 @@
 import { expect, type Page, test, type TestInfo } from '@playwright/test';
 
 import { decimalPlaces, digitsOf } from '../checkout-shared';
+import { skipFirstUnauthorized } from '../settled-answer';
 import {
 	cashInput,
 	CLOSE_PUSH_TIMEOUT_MS,
@@ -109,9 +110,11 @@ export function holdForPush(
 	timeout = REGISTER_PUSH_TIMEOUT_MS
 ): () => Promise<void> {
 	const response = page.waitForResponse(
-		(candidate) =>
-			candidate.request().method() === 'POST' &&
-			pathPattern.test(wirePath(new URL(candidate.url()))),
+		skipFirstUnauthorized(
+			(candidate) =>
+				candidate.request().method() === 'POST' &&
+				pathPattern.test(wirePath(new URL(candidate.url())))
+		),
 		{ timeout }
 	);
 	// Settled here so a walk that throws before awaiting leaves no unhandled rejection.
@@ -246,6 +249,8 @@ export async function noSale(
 	return journeyStep(ctx, 6, async () => {
 		const { page } = ctx;
 		await recordMovement(page, 'register-panel-no-sale', null, 'movement-reason-drawer-check');
+		// The ledger folds under Expected; the press is a toggle, so press it once.
+		await page.getByTestId('register-panel-expected').click();
 		await expect(page.getByTestId('register-panel-movements')).toBeVisible({ timeout: 15_000 });
 		const drawer = page.getByTestId('register-panel-drawer');
 		await expect(drawer).toHaveText(/\d/, { timeout: 30_000 });

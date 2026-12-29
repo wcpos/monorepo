@@ -3,9 +3,8 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import * as TooltipPrimitive from '@rn-primitives/tooltip';
 import { Slot } from '@rn-primitives/slot';
-import Animated from 'react-native-reanimated';
 
-import { OVERLAY_MOTION } from '../lib/overlay';
+import { AnchoredLayer } from '../lib/overlay';
 import { cn } from '../lib/utils';
 import { TextClassContext } from '../text/context';
 
@@ -82,12 +81,7 @@ function TooltipContent({
 			<TooltipPrimitive.Overlay style={StyleSheet.absoluteFill}>
 				{/* Full-bleed + box-none: an unsized wrapper is width×0, and Android
 				    a11y prunes out-of-bounds children — see popover/index.tsx. */}
-				<Animated.View
-					entering={OVERLAY_MOTION.anchored.entering}
-					exiting={OVERLAY_MOTION.anchored.exiting}
-					pointerEvents="box-none"
-					style={StyleSheet.absoluteFill}
-				>
+				<AnchoredLayer>
 					<TextClassContext.Provider value="text-sm text-popover-foreground">
 						<TooltipPrimitive.Content
 							sideOffset={sideOffset}
@@ -100,7 +94,7 @@ function TooltipContent({
 							{children}
 						</TooltipPrimitive.Content>
 					</TextClassContext.Provider>
-				</Animated.View>
+				</AnchoredLayer>
 			</TooltipPrimitive.Overlay>
 		</TooltipPrimitive.Portal>
 	);

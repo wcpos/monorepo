@@ -129,13 +129,14 @@ The `e2e-product-writer` (shop_manager) identity exists on every dev server with
 
 ## Branch lanes
 
-Three live trunks since 2026-11-23 (`next` was deleted on 2026-11-03 and re-cut from `main` on 2026-11-23):
+Four live trunks since 2026-12-22 (`next` was deleted on 2026-11-03 and re-cut from `main` on 2026-11-23; `2.0.x` was cut from `main` on 2026-12-22):
 
-- **`main`** — WCPOS 2.0, this branch: released, not a beta (plugin releases `v2.0.x`, `v2.0.5` on 2026-11-21). A `main` merge reaches merchants' web app as soon as `@2.0` is published; a plugin change reaches them only in the next plugin release. dev-free and dev-pro run it; the web lane is `@2.0`. Fixes for 2.0 and work that ships in 2.0.x branch from `origin/main` and target `main`.
-- **`1.11.x`** — the stable patch line for merchants still on 1.11. A 1.11 fix branches from `origin/1.11.x` and targets `1.11.x`; it has no dev site and no E2E. A fix 2.0 also needs is re-applied to `main` through a PR of its own.
-- **`next`** — the development lane for work that ships after 2.0.x: v2.2.0 cashier permissions (roadmap#599) and v2.1.0 fiscal compliance (Paul, 2026-11-23: *"All work on permissions and fiscal compliance should be done on the next branch"*). That work branches from `origin/next` and targets `next`. 2.0.x fixes still land on `main` and reach `next` through a main→next sync PR.
+- **`main`** — the WCPOS 2.1 line, this branch: 2.1.0 since #4314 (2026-12-24). dev-free and dev-pro run it; its web lane is `@2.1`. 2.1 work branches from `origin/main` and targets `main`; a `main` merge never reaches a released 2.0 build by itself. Until 2.1.0 is released, nothing is dispatched from `main` for a released lane (a mobile update, a production build or web deploy, or a web bundle for `@2.0`).
+- **`2.0.x`** — the released-2.0 patch lane, cut from `main` on 2026-12-22 (the 2.0 plugins stay `v2.0.x`, released, not a beta). A fix for a fault in a released 2.0 build is its own PR: branch from `origin/2.0.x` and target `2.0.x`. A fix 2.1 also needs is re-applied to `main` through a PR of its own. The branch has no ruleset yet, so a push there runs no tests and E2E on its PRs stops red: prove a `2.0.x` change on the hosted stores or its preview before merging, and say so in the PR.
+- **`1.11.x`** — the stable patch line for merchants still on 1.11. A 1.11 fix branches from `origin/1.11.x` and targets `1.11.x`; it has no dev site and no E2E. A fix the released 2.0 builds also need is re-applied to `2.0.x` through a PR of its own, and to `main` through another when 2.1 needs it too.
+- **`next`** — the development lane for work that ships after 2.0.x: v2.2.0 cashier permissions (roadmap#599) and v2.1.0 fiscal compliance (Paul, 2026-11-23: *"All work on permissions and fiscal compliance should be done on the next branch"*). That work branches from `origin/next` and targets `next`.
 
-Never commit directly to a trunk — branch off the right one in a worktree and target the PR's base at the same lane. When the lane is not explicit, ask "main, next or 1.11.x?" rather than defaulting.
+Never commit directly to a trunk — branch off the right one in a worktree and target the PR's base at the same lane. When the lane is not explicit, ask "main, 2.0.x, next or 1.11.x?" rather than defaulting.
 
 ### Web bundle ref per lane (cdn.wcpos.com, jsDelivr as fallback)
 

@@ -27,13 +27,13 @@ export function wirePath(url: URL): string {
 }
 
 /** The server's `opened_at_gmt` form: `YYYY-MM-DD HH:MM:SS`, UTC, no zone, no fraction. */
-const serverGmt = (iso: unknown) =>
+export const serverGmt = (iso: unknown) =>
 	new Date(String(iso)).toISOString().slice(0, 19).replace('T', ' ');
 
 /** Four-decimal minor units, the app's own precision for register money. */
-const minor = (amount: unknown) => Math.round(Number(amount ?? 0) * 10_000);
+export const minor = (amount: unknown) => Math.round(Number(amount ?? 0) * 10_000);
 
-async function flagCashier(route: Route, extra: Row = {}) {
+export async function flagCashier(route: Route, extra: Row = {}) {
 	const response = await route.fetch();
 	// A transient non-2xx (token refresh, rate limit) is the app's problem to retry,
 	// not a spec failure: pass it through untouched.

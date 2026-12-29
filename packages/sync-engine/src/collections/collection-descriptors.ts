@@ -47,7 +47,10 @@ import {
 	WooOrderPayload,
 } from '@wcpos/sync-core';
 
-import { mergeProtectedOrderMeta } from '../write-path/merge-protected-order-meta';
+import {
+	keepUnansweredOfflineRows,
+	mergeProtectedOrderMeta,
+} from '../write-path/merge-protected-order-meta';
 import {
 	type BarcodeSelectors,
 	barcodeSelectorsFor,
@@ -207,7 +210,8 @@ export type WriteAck = {
 export type AckIdentityGraft = (
 	payload: Record<string, unknown>,
 	source: Record<string, unknown>,
-	options?: { serverLinesComplete?: boolean }
+	/** `orderUuid` is required: the till's unanswered offline rows are kept for that order. */
+	options: { serverLinesComplete?: boolean; orderUuid: string }
 ) => Record<string, unknown>;
 
 /**
@@ -389,7 +393,7 @@ function ackBookkeeping(options: {
 
 						adoptedPayload = {
 							...adoptedPayload,
-							meta_data: mergeProtectedOrderMeta(localMeta, adoptedMeta),
+							meta_data: mergeProtectedOrderMeta(localMeta, adoptedMeta, 'server', ack.recordId),
 						};
 					}
 					adoptionPatch = withOrderColumns({ ...adoptionPatch, payload: adoptedPayload });
@@ -405,6 +409,7 @@ function ackBookkeeping(options: {
 				if (!adopting && graftAckIdentity && ack.identityDocument) {
 					const residentPayload = (data.payload ?? {}) as Record<string, unknown>;
 					const grafted = graftAckIdentity(residentPayload, ack.identityDocument, {
+						orderUuid: ack.recordId,
 						// Without a pending successor, this ack patch would replace the local arrays.
 						serverLinesComplete: ackDocumentPatch !== null,
 					});
@@ -718,16 +723,22 @@ const ordersWriteFacet = createWriteFacet({
 		// strip the ledger and make a paid order read unpaid (ADR 0040).
 		const whole = carriesWholeOrder(source);
 		const carried = new Set(sourceMeta.map(({ key }) => key));
+		const localMeta = Array.isArray(payload.meta_data) ? payload.meta_data : [];
 		return stripNonStringMetaDisplayFields({
 			...graftServerLineIdentity(payload, source, options),
 			// Even with a successor, the server owns these facts; editable intent stays local.
-			meta_data: [
-				...(Array.isArray(payload.meta_data) ? payload.meta_data : []).filter(
-					(entry) =>
-						!SERVER_OWNED_ORDER_META_KEYS.includes(entry.key) || (!whole && !carried.has(entry.key))
-				),
-				...sourceMeta,
-			],
+			meta_data: keepUnansweredOfflineRows(
+				localMeta,
+				[
+					...localMeta.filter(
+						(entry) =>
+							!SERVER_OWNED_ORDER_META_KEYS.includes(entry.key) ||
+							(!whole && !carried.has(entry.key))
+					),
+					...sourceMeta,
+				],
+				options.orderUuid
+			),
 		});
 	},
 	upsert: async (db, document, context) => {

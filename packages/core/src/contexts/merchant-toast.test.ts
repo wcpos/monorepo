@@ -78,6 +78,53 @@ describe('resolveMerchantToastText', () => {
 });
 
 describe('createMerchantToast', () => {
+	const german = (key: string) => (key === 'settings.card_readers.help' ? 'Hilfe' : t(key));
+
+	it('translates the logger’s help label and keeps the click handler', () => {
+		const show = jest.fn();
+		const onClick = jest.fn();
+
+		createMerchantToast(
+			german,
+			show
+		)({
+			action: { label: 'Help', onClick },
+			merchantCopy: { errorCode: 'SYNC111', logMessage: DEV_MESSAGE, helpAction: true },
+		});
+
+		expect(show.mock.calls[0][0].action).toEqual({ label: 'Hilfe', onClick });
+	});
+
+	it('keeps a custom action labelled Help', () => {
+		const show = jest.fn();
+		const onClick = jest.fn();
+
+		createMerchantToast(
+			german,
+			show
+		)({
+			action: { label: 'Help', onClick },
+			merchantCopy: { errorCode: 'SYNC111', logMessage: DEV_MESSAGE },
+		});
+
+		expect(show.mock.calls[0][0].action).toEqual({ label: 'Help', onClick });
+	});
+
+	it('keeps the original help label when the translation is missing', () => {
+		const show = jest.fn();
+		const missing = (key: string) => key;
+
+		createMerchantToast(
+			missing,
+			show
+		)({
+			action: { label: 'Help', onClick: jest.fn() },
+			merchantCopy: { errorCode: 'SYNC111', logMessage: DEV_MESSAGE, helpAction: true },
+		});
+
+		expect(show.mock.calls[0][0].action.label).toBe('Help');
+	});
+
 	it('strips the seam field and keeps every other toast option', () => {
 		const show = jest.fn();
 

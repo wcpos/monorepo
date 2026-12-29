@@ -1,3 +1,5 @@
+import { errorStack } from './request-text';
+
 import type { APIRequestContext, Page } from '@playwright/test';
 
 /**
@@ -187,7 +189,7 @@ async function fetchOrderStatuses(
 				}
 			}
 		} catch (error) {
-			console.warn('[order-cleanup] status fetch threw:', error);
+			console.warn('[order-cleanup] status fetch threw:', errorStack(error));
 		}
 	}
 	return records;
@@ -276,7 +278,7 @@ export async function finalizeCreatedOrders(
 				}
 			} catch (error) {
 				result.failed += batch.length;
-				console.warn('[order-cleanup] batch finalize threw:', error);
+				console.warn('[order-cleanup] batch finalize threw:', errorStack(error));
 			}
 		}
 		if (cancelledIds.length > 0 && options.trash) {
@@ -291,7 +293,7 @@ export async function finalizeCreatedOrders(
 				`(left handled: ${result.leftHandled}, failed: ${result.failed})`
 		);
 	} catch (error) {
-		console.warn('[order-cleanup] finalizeCreatedOrders threw:', error);
+		console.warn('[order-cleanup] finalizeCreatedOrders threw:', errorStack(error));
 	}
 	return result;
 }

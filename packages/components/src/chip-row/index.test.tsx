@@ -23,12 +23,14 @@ jest.mock('react-native', () => {
 			horizontal,
 			showsHorizontalScrollIndicator,
 			contentContainerClassName,
+			keyboardShouldPersistTaps,
 			children,
 		}: React.PropsWithChildren<{
 			ref?: React.Ref<{ scrollTo: () => void }>;
 			horizontal?: boolean;
 			showsHorizontalScrollIndicator?: boolean;
 			contentContainerClassName?: string;
+			keyboardShouldPersistTaps?: string;
 		}>) => {
 			React.useImperativeHandle(ref, () => ({ scrollTo: () => {} }));
 			return (
@@ -37,6 +39,7 @@ jest.mock('react-native', () => {
 					data-horizontal={String(horizontal)}
 					data-indicator={String(showsHorizontalScrollIndicator)}
 					data-content-class={contentContainerClassName}
+					data-taps={keyboardShouldPersistTaps}
 				>
 					{children}
 				</div>
@@ -107,4 +110,23 @@ it('holds the row at the same gutter with chip-shaped placeholders', () => {
 	expect(
 		screen.getAllByTestId('chip-skeleton').every((node) => node.dataset.shape === 'chip')
 	).toBe(true);
+});
+
+// #4374: the default gives the first tap to the open keyboard, and the chip never acts.
+it('lets the first tap on a chip act while the keyboard is open', () => {
+	render(
+		<ChipRow>
+			<button />
+		</ChipRow>
+	);
+	expect(screen.getByTestId('scroller').getAttribute('data-taps')).toBe('handled');
+});
+
+it('keeps the first tap for the keyboard when the caller asks for it', () => {
+	render(
+		<ChipRow keyboardShouldPersistTaps="never">
+			<button />
+		</ChipRow>
+	);
+	expect(screen.getByTestId('scroller').getAttribute('data-taps')).toBe('never');
 });

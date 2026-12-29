@@ -32,6 +32,8 @@ import { getErrorMessage, getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES } from '@wcpos/utils/logger/generated/error-codes.generated';
 
 import { collectionLabel } from './collection-label';
+import { moneyTotal } from './record-handle';
+import { useCurrencyFormat } from '../hooks/use-currency-format';
 import { useT } from '../../../contexts/translations';
 import { useRecordEditRoute } from './record-edit-route';
 import { classifyResolutionError } from './resolution-error';
@@ -63,6 +65,7 @@ const logger = getLogger(['wcpos', 'health', 'conflicts']);
  */
 export function ConflictedMutationsPanel() {
 	const t = useT();
+	const { format } = useCurrencyFormat();
 	const router = useRouter();
 	const editRoute = useRecordEditRoute();
 	const runtime = useQueryRuntime();
@@ -194,7 +197,7 @@ export function ConflictedMutationsPanel() {
 						>
 							<View className="min-w-0 flex-1">
 								<HStack className="items-center gap-2">
-									<Text className="font-medium">{describeRecord(row, t)}</Text>
+									<Text className="font-medium">{describeRecord(row, t, format)}</Text>
 									{/* A held DELETE must never look like a held edit: resending it
 									    destroys the record on the server (#1093 audit, Q2). */}
 									{row.operation === 'delete' ? (
@@ -298,7 +301,7 @@ export function ConflictedMutationsPanel() {
 						<AlertDialogDescription>
 							{resendingDelete
 								? t('health.database.conflicted.resend_delete_body', {
-										record: describeRecord(resendingDelete, t),
+										record: describeRecord(resendingDelete, t, format),
 									})
 								: null}
 						</AlertDialogDescription>
@@ -337,19 +340,19 @@ export function ConflictedMutationsPanel() {
 						<AlertDialogDescription>
 							{discarding?.destroysRecord
 								? t('health.database.conflicted.discard_destroy_body', {
-										record: describeRecord(discarding, t),
+										record: describeRecord(discarding, t, format),
 									})
 								: discarding?.mayDestroyRecord
 									? t('health.database.conflicted.discard_maybe_body', {
-											record: describeRecord(discarding, t),
+											record: describeRecord(discarding, t, format),
 										})
 									: discarding?.status === 'needs-revision'
 										? t('health.database.conflicted.discard_change_body', {
-												record: describeRecord(discarding, t),
+												record: describeRecord(discarding, t, format),
 											})
 										: discarding
 											? t('health.database.conflicted.use_server_body', {
-													record: describeRecord(discarding, t),
+													record: describeRecord(discarding, t, format),
 												})
 											: null}
 						</AlertDialogDescription>
@@ -379,8 +382,16 @@ export function ConflictedMutationsPanel() {
 
 type Translate = ReturnType<typeof useT>;
 
-/** "Products · Aether Gym Pant" — never a bare uuid when anything better exists. */
-function describeRecord(row: UnresolvedConflict, t: Translate): string {
+/** "Products · Aether Gym Pant", "Orders · #1042 · $25.00" — never a bare uuid when anything better exists. */
+function describeRecord(
+	row: UnresolvedConflict,
+	t: Translate,
+	format: (amount: number) => string
+): string {
 	const collection = collectionLabel(row.collectionName, t);
-	return row.label ? `${collection} · ${row.label}` : `${collection} · ${row.recordId.slice(0, 8)}`;
+	const total = row.total !== null ? moneyTotal(format)(row.total) : null;
+	const handle = [row.label, total].filter((part) => part !== null).join(' · ');
+	return handle !== ''
+		? `${collection} · ${handle}`
+		: `${collection} · ${row.recordId.slice(0, 8)}`;
 }

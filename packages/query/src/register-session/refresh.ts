@@ -8,6 +8,7 @@ import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import {
 	adoptMovementRow,
 	adoptSessionRow,
+	repairJoined,
 	type ServerMovementRow,
 	type SessionHttp,
 } from './queue';
@@ -16,6 +17,8 @@ export const sessionRefreshRequests = new Subject<{
 	storeDB: RegisterStoreDatabase;
 	registerId: string;
 }>();
+
+const pruneCutoff = () => new Date(Date.now() - 7 * 86400_000).toISOString();
 
 export async function refreshSessions({
 	registerId,
@@ -35,7 +38,34 @@ export async function refreshSessions({
 		params: { register_id: registerId, status: 'all', per_page: 30 },
 	});
 	const rows = (response.data as RegisterSessionRow[]).slice(0, 30);
+	// Avoid inserting expired sessions just to prune them again (#3340). Any local trace
+	// (session, closure awaiting rows or movement) sends the session down the normal path.
+	const cutoff = pruneCutoff();
+	const candidates = rows.filter(
+		(row) =>
+			row.status === 'closed' &&
+			row.register_id === registerId &&
+			typeof row.closed_at_gmt === 'string' &&
+			row.closed_at_gmt < cutoff
+	);
+	const skip = new Set<RegisterSessionRow>();
+	if (candidates.length) {
+		const ids = candidates.map((row) => row.id);
+		const [local, relatedClosures, relatedMovements] = await Promise.all([
+			sessions.findByIds(ids).exec(),
+			closures.find({ selector: { session_id: { $in: ids } } }).exec(),
+			movements.find({ selector: { session_id: { $in: ids } } }).exec(),
+		]);
+		const held = new Set(local.keys());
+		for (const closure of relatedClosures) {
+			if (!closure.synced_rows_at) held.add(closure.session_id);
+		}
+		for (const movement of relatedMovements) held.add(movement.session_id);
+		for (const row of candidates) if (!held.has(row.id)) skip.add(row);
+	}
+	let malformed: unknown;
 	for (const row of rows) {
+		if (skip.has(row)) continue;
 		await adoptSessionRow(sessions, row);
 		if (row.status === 'closed') continue;
 		const detailResponse = await http.get(`sessions/${row.id}`);
@@ -56,7 +86,20 @@ export async function refreshSessions({
 			terms?: RegisterSessionRow['server_terms'];
 			sales_count?: number;
 		};
-		setJoinedSessions(row.id, answeredRows(detail.joined_sessions, 'joined_sessions'));
+		let joined: JoinedSession[] | undefined;
+		try {
+			joined = answeredRows(detail.joined_sessions, 'joined_sessions');
+		} catch (error) {
+			// The last good list stands, and the rest of the refresh does not depend on this one.
+			malformed ??= error;
+		}
+		if (joined) {
+			setJoinedSessions(row.id, joined);
+			await repairJoined(
+				storeDB,
+				joined.map(({ id }) => id)
+			);
+		}
 		// Capture the server snapshot boundary before any local persistence awaits.
 		const boundary = detail.as_of_gmt
 			? detail.as_of_gmt.replace(/Z?$/, 'Z')
@@ -85,7 +128,7 @@ export async function refreshSessions({
 				register_id: registerId,
 				status: 'closed',
 				sync_status: 'synced',
-				closed_at_gmt: { $lt: new Date(Date.now() - 7 * 86400_000).toISOString() },
+				closed_at_gmt: { $lt: pruneCutoff() },
 			},
 		})
 		.exec();
@@ -100,4 +143,5 @@ export async function refreshSessions({
 		await row.remove();
 		recordRegisterFact({ kind: 'session-pruned', sessionId: row.id, registerId });
 	}
+	if (malformed) throw malformed;
 }

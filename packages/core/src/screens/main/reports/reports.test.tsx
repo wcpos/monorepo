@@ -89,6 +89,45 @@ it('the cards sit under the currency guard with its note', () => {
 	}
 });
 
+it('keeps the till and cards mounted under the phone detail panel', () => {
+	mockPhone = true;
+	mockHeroFails = false;
+	try {
+		const { rerender } = render(
+			<Reports date={null} header={<div data-testid="reports-till" />} />
+		);
+		const till = screen.getByTestId('reports-till');
+		const period = screen.getByTestId('period-section');
+		mockDetail = 'payments';
+		rerender(<Reports date={null} header={<div data-testid="reports-till" />} />);
+		expect(screen.getByTestId('reports-till')).toBe(till);
+		expect(screen.getByTestId('period-section')).toBe(period);
+		expect(till.closest('[aria-hidden="true"]')).not.toBeNull();
+		expect(period.closest('[aria-hidden="true"]')).not.toBeNull();
+		expect(screen.getByTestId('detail-panel').closest('[aria-hidden="true"]')).toBeNull();
+		mockDetail = undefined;
+		rerender(<Reports date={null} header={<div data-testid="reports-till" />} />);
+		expect(screen.getByTestId('reports-till')).toBe(till);
+		expect(screen.getByTestId('period-section')).toBe(period);
+		expect(till.closest('[aria-hidden="true"]')).toBeNull();
+		expect(period.closest('[aria-hidden="true"]')).toBeNull();
+	} finally {
+		mockHeroFails = true;
+	}
+});
+
+it('keeps the till accessible beside the tablet detail panel', () => {
+	mockDetail = 'payments';
+	mockHeroFails = false;
+	try {
+		render(<Reports date={null} header={<div data-testid="reports-till" />} />);
+		expect(screen.getByTestId('detail-panel')).toBeTruthy();
+		expect(screen.getByTestId('reports-till').closest('[aria-hidden="true"]')).toBeNull();
+	} finally {
+		mockHeroFails = true;
+	}
+});
+
 it.each([false, true])('the detail panel sits under a currency guard (phone: %s)', (phone) => {
 	mockDetail = 'payments';
 	mockPhone = phone;

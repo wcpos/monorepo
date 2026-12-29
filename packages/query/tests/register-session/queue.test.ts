@@ -431,6 +431,69 @@ it.each([{ malformed: [null] }, { malformed: [{ id: 'A' }] }])(
 	}
 );
 
+describe('a till refused before it knew the refusal was a join', () => {
+	afterEach(() => joinedSessions.next(new Map()));
+	const plain = 'wcpos_session_already_open';
+	/** The next cycle: refresh, then send. */
+	async function nextCycle(winner: object, joined_sessions: object[]) {
+		http.get.mockImplementation(async (url) => ({
+			data: url === 'sessions' ? [winner] : { ...winner, joined_sessions },
+		}));
+		http.post.mockReset().mockImplementation(async (_url, { id }) => ({
+			data: serverMovementRow((await db.cash_movements.findOne(id).exec())!.toJSON()),
+		}));
+		await refreshSessions({ registerId: 'register', storeDB: db, http });
+		expect(http.post).not.toHaveBeenCalled();
+		await drain();
+	}
+
+	it('T14: sends its paid-in once a refresh says it is joined', async () => {
+		const { row, movement, winner, refused } = await refusedOpen(false);
+		expect(movement.getLatest()).toMatchObject({ sync_status: 'failed', sync_error: plain });
+		await nextCycle(winner, [refused]);
+		expect(row.getLatest().toJSON()).toMatchObject({
+			sync_status: 'failed',
+			sync_error: SESSION_JOINED,
+		});
+		expect(http.post.mock.calls).toEqual([
+			['movements', expect.objectContaining({ id: movement.id, session_id: row.id })],
+		]);
+		expect(movement.getLatest().sync_status).toBe('synced');
+	});
+
+	it('T14: sends its paid-in before the void of it', async () => {
+		const { row, movement, winner, refused } = await refusedOpen(false);
+		const reversal = await voidMovement(db, movement.id, 7);
+		// The outbox sends in order of time, and here both can fall in one millisecond.
+		const later = new Date(Date.parse(movement.created_at_gmt) + 1000).toISOString();
+		await reversal.incrementalPatch({ created_at_gmt: later });
+		await drain();
+		expect(reversal.getLatest()).toMatchObject({ sync_status: 'failed', sync_error: plain });
+		await nextCycle(winner, [refused]);
+		expect(http.post.mock.calls).toEqual([
+			['movements', expect.objectContaining({ id: movement.id, session_id: row.id })],
+			['movements', expect.objectContaining({ id: reversal.id, voids: movement.id })],
+		]);
+		expect(movement.getLatest()).toMatchObject({ sync_status: 'synced', voided_by: reversal.id });
+		expect(reversal.getLatest().sync_status).toBe('synced');
+	});
+
+	it.each([
+		['is not joined', {}, plain, false],
+		['was refused for another reason', { sync_error: 'rest_forbidden' }, plain, true],
+		['is closed', { status: 'closed' as const }, plain, true],
+		['holds cash refused for another reason', {}, 'movement_refused', true],
+	])('T15: cash of a session that %s stays failed', async (_, patch, sync_error, joined) => {
+		const { row, movement, winner, refused } = await refusedOpen(false);
+		await row.incrementalPatch(patch);
+		await movement.incrementalPatch({ sync_error });
+		await nextCycle(winner, joined ? [refused] : []);
+		expect(http.post).not.toHaveBeenCalled();
+		expect(row.getLatest().sync_status).toBe('failed');
+		expect(movement.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error });
+	});
+});
+
 it('does not announce a winning session that closed before it was fetched', async () => {
 	const row = await open();
 	http.post.mockRejectedValue({

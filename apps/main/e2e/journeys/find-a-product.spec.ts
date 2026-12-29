@@ -46,6 +46,9 @@ function expectNoGapOnPro(testInfo: TestInfo) {
 }
 
 test.describe('J12 Find a product', () => {
+	// No single press may wait out the whole test: a stuck one fails here, with its name.
+	test.use({ actionTimeout: 60_000 });
+
 	test('a cashier finds a product every way the panel offers', async ({
 		posPage,
 		request,

@@ -41,15 +41,15 @@ export const useAddFee = () => {
 	 * NOTE: be careful not to mutate the data object passed in, especially the meta_data array.
 	 */
 	const addFee = React.useCallback(
-		async (data: FeeData) => {
+		async (data: FeeData): Promise<boolean> => {
 			if (await readCounting()) {
 				showCountingNotice(t);
-				return;
+				return false;
 			}
 			const priceCheck = await readPriceCheck();
 			if (priceCheck) {
 				showPriceCheckNotice(t, priceCheck);
-				return;
+				return false;
 			}
 			const currentOrderRecord = getCurrentOrderRecord();
 			const orderLogger = cartLogger.with({
@@ -93,8 +93,17 @@ export const useAddFee = () => {
 
 				// The engine speaks structural line types; this boundary writes back to the
 				// DB document they came from.
-				if (!(await addItemToOrder('fee_lines', newFeeLine as FeeLine))) {
-					return;
+				const added = await addItemToOrder('fee_lines', newFeeLine as FeeLine);
+				// Only `null` (refused by the cart scope) is reported here: `false` and
+				// `undefined` have already told the cashier.
+				if (added === null) {
+					reportCartFailure(orderLogger, 'Failed to add fee to cart', {
+						toastTitle: t('pos.error_adding_fee_to_cart'),
+						context: { feeName: data.name },
+					});
+				}
+				if (!added) {
+					return false;
 				}
 
 				// Log fee added success
@@ -106,12 +115,14 @@ export const useAddFee = () => {
 						total: newFeeLine.total,
 					},
 				});
+				return true;
 			} catch (error) {
 				reportCartFailure(orderLogger, 'Failed to add fee to cart', {
 					toastTitle: t('pos.error_adding_fee_to_cart'),
 					context: { feeName: data.name },
 					error,
 				});
+				return false;
 			}
 		},
 		[

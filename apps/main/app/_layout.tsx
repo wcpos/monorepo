@@ -9,6 +9,7 @@ import { useUniwind } from 'uniwind';
 
 import { isLightTheme } from '@wcpos/components/lib/themes';
 import { GalleryRootLayout, IS_GALLERY_BUILD } from '@wcpos/main/components/gallery/registry';
+import { e2eTouchProps } from '@wcpos/main/lib/e2e-touch-log';
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
 import { KeyboardProvider } from '@wcpos/components/keyboard-controller';
 import { Toast, Toaster } from '@wcpos/components/toast';
@@ -29,6 +30,7 @@ import {
 import { DesktopWindowChrome } from '../components/desktop-window-chrome';
 import { LiveTabGate } from '../components/live-tab-gate';
 import { RootError } from '../components/root-error';
+import { startE2eJsStallLog } from '../lib/e2e-js-stall-log';
 // Configures EAS Observe at import, before any screen mounts (see lib/observe.ts).
 import { useObserveConsent } from '../lib/observe';
 import '../global.css';
@@ -36,6 +38,9 @@ import '../polyfills';
 
 const authSession = WebBrowser.maybeCompleteAuthSession();
 if (authSession.type === 'success') markRedirectHandedToOpener();
+
+// Does nothing outside native E2E bundles.
+startE2eJsStallLog();
 
 /**
  * Determines the appropriate toast theme based on the current Uniwind theme.
@@ -122,7 +127,8 @@ function MerchantRootLayout() {
 			<SafeAreaProvider style={{ overflow: 'hidden' }}>
 				{/* Desktop only: publishes the frameless window's title-bar strip, part of the top edge. */}
 				<DesktopWindowChrome>
-					<GestureHandlerRootView style={{ flex: 1 }}>
+					{/* The touch props do nothing outside native E2E bundles. */}
+					<GestureHandlerRootView style={{ flex: 1 }} {...e2eTouchProps}>
 						<KeyboardProvider>
 							<HydrationProviders>
 								{/* Inside the hydration sandwich (it reads the store's Scale

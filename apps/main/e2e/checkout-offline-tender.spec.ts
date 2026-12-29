@@ -48,6 +48,7 @@ import {
 	stampRunLabel,
 	type TrackedOrder,
 } from './order-lifecycle';
+import { requestPath } from './request-text';
 
 import type { StoreAuthorization } from './probe-credential';
 
@@ -107,7 +108,8 @@ async function takeCashSaleOffline(
 	const route = `/wcpos/v2/orders/${orderId}/payments`;
 	const sent: string[] = [];
 	const record = (req: Request) => {
-		if (wcposRestRoute(req.url())?.startsWith(route)) sent.push(`${req.method()} ${req.url()}`);
+		if (wcposRestRoute(req.url())?.startsWith(route))
+			sent.push(`${req.method()} ${requestPath(req.url())}`);
 	};
 	page.on('request', record);
 	try {

@@ -20,6 +20,7 @@ import {
 	unsyncedCount,
 } from './drawer-rules';
 import { deriveDrawerTerms, deriveExpected } from './expected';
+import { asOneSession, joinedSessions } from './joined';
 import {
 	observeCashMovements,
 	observeRegisterClosures,
@@ -49,12 +50,13 @@ export type DrawerContext = {
 function deriveDrawer(
 	{ storeDB, siteUuid }: DrawerContext,
 	registerId: string,
-	[rows, all, accounting, closures, register]: [
+	[rows, all, accounting, closures, register, joinedBySession]: [
 		SessionRows,
 		Movements,
 		Accounting,
 		Closures,
 		RegisterDocument | null,
+		ObservedValueOf<typeof joinedSessions>,
 	]
 ) {
 	const session = currentSession(rows, closures);
@@ -71,7 +73,20 @@ function deriveDrawer(
 				!session.approval_required &&
 				session.server_status !== 'closed' &&
 				unaccepted(closures.find((row) => row.id === session.id))));
-	const movements = all.filter((row) => row.session_id === session?.id);
+	const own = all.filter((row) => row.session_id === session?.id);
+	// By the current session's id, never the accounting's: that read can still be on the last one.
+	const joined = (session && joinedBySession.get(session.id)) ?? [];
+	const sessionIds = new Set([session?.id, ...joined.map(({ id }) => id)]);
+	// Every rule below matches on one session id, so the joined tills' records become this one's here.
+	const {
+		orders: records,
+		refundRecords,
+		movements,
+	} = asOneSession(session?.id ?? '', joined, {
+		orders: accounting.orders.hits.map(({ record }) => record),
+		refundRecords: accounting.refundRecords,
+		movements: all.filter((row) => sessionIds.has(row.session_id)),
+	});
 	// The pane's refused movements, by REGISTER (pos/cart LEDGER line 57): they outlive their session.
 	const registerSessionIds = new Set([...rows.active, ...rows.closed].map((row) => row.id));
 	const refusedMovements = all.filter(
@@ -82,9 +97,8 @@ function deriveDrawer(
 	);
 	// The closure row's refused cash, by SESSION: what the count asks the cashier to acknowledge.
 	const refusedCash = refusedCashOf(movements);
-	const records = accounting.orders.hits.map(({ record }) => record);
 	const orders = session ? records.filter((record) => isSessionSale(record, session.id)) : [];
-	const sales = (list: typeof orders) =>
+	const sales = (list: typeof records) =>
 		list.reduce((sum, { payload }) => sum + (session ? saleCount(payload, session.id) : 0), 0);
 	const drawerInput = session
 		? {
@@ -94,7 +108,7 @@ function deriveDrawer(
 				ledgerRowsBySession: records.flatMap((record) =>
 					readLedger(record.payload.meta_data).map((row) => ({ ...row, order: record.uuid }))
 				),
-				refundRecords: accounting.refundRecords,
+				refundRecords,
 			}
 		: undefined;
 	const baselineHas = baselineContains(records, accounting.refundSources, movements, session);
@@ -113,7 +127,7 @@ function deriveDrawer(
 				? row.version !== snapshot.version
 				: afterBaseline(row.updated_at_gmt, baselineVersion(row.id));
 		}) ||
-		accounting.refundRecords.some(
+		refundRecords.some(
 			(row) =>
 				baselineHas?.(row.id) && afterBaseline(row.date_modified_gmt, baselineVersion(row.id))
 		);
@@ -139,11 +153,14 @@ function deriveDrawer(
 	return {
 		session,
 		refusedClose,
-		/** The store no longer has the session (#3753), or a set aside did not finish: set it aside. */
+		/**
+		 * The store no longer has the session (#3753), or a set aside did not finish: set it aside.
+		 * Its own rows only: a joined till's 404 or set aside must never offer to set this one aside.
+		 */
 		sessionUnreachable:
 			!!session &&
 			(sessionUnreachable(session) ||
-				movements.some((row) => sessionUnreachable(row) || row.sync_error === SESSION_SET_ASIDE)),
+				own.some((row) => sessionUnreachable(row) || row.sync_error === SESSION_SET_ASIDE)),
 		movements,
 		refusedMovements,
 		refusedCash,
@@ -246,10 +263,11 @@ export function observeRegisterDrawer(
 			accounting$,
 			closures$,
 			observeRegister$(userDB),
+			joinedSessions,
 		]).pipe(
-			map(([rows, movements, accounting, closures, register]) =>
+			map(([rows, movements, accounting, closures, register, joined]) =>
 				rows && movements && accounting && closures
-					? deriveDrawer(ctx, registerId, [rows, movements, accounting, closures, register])
+					? deriveDrawer(ctx, registerId, [rows, movements, accounting, closures, register, joined])
 					: null
 			)
 		);
