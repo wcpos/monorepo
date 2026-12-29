@@ -577,13 +577,9 @@ export function createAppSyncEngine(options: CreateAppSyncEngineOptions): RxdbSy
 				terminal,
 				...(toast
 					? {
+							// No title: the toast seam translates the code's own summary.
 							showToast: true,
-							toast: {
-								// The persisted message is forensic (record id, HTTP code); the
-								// snackbar gets the cashier-readable sentence instead.
-								title: toast.title,
-								...(toast.description !== undefined ? { text2: toast.description } : {}),
-							},
+							...(toast.description !== undefined ? { toast: { text2: toast.description } } : {}),
 						}
 					: {}),
 			};

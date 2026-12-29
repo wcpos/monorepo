@@ -31,7 +31,7 @@ describe('createSyncLogObserver', () => {
 		message: string;
 		context: Record<string, unknown>;
 		terminal?: LogTerminalFields;
-		toast?: { title: string; description?: string };
+		toast?: { description?: string };
 		code?: ErrorCode;
 	}[];
 	let observer: ReturnType<typeof createSyncLogObserver>;
@@ -464,13 +464,26 @@ describe('createSyncLogObserver', () => {
 				serverMessage: 'Sorry, you are not allowed to edit this resource. [redacted]',
 			},
 			terminal: { operationType: 'sync.record', outcome: 'recovered' },
-			toast: {
-				// The server's human-readable message wins over the machine code.
-				title: 'Change rejected by your store — reverted',
-				description:
-					'Sorry, you are not allowed to edit this resource. [redacted]. See Store health for details.',
-			},
 		});
+		// The server's human-readable message wins over the machine code. toEqual, so
+		// an untranslated title cannot come back unnoticed.
+		expect(rows[0].toast).toEqual({
+			description: 'Sorry, you are not allowed to edit this resource. [redacted].',
+		});
+	});
+
+	it('requests an empty auto-revert toast when the store gave no reason', () => {
+		observer.observe(
+			event({
+				type: 'queue.write.auto-reverted',
+				level: 'error',
+				collection: 'products',
+				fields: { recordId: 'product-9', mutationId: 'mutation-9', status: 403 },
+			})
+		);
+
+		expect(rows[0].code).toBe('SYNC202');
+		expect(rows[0].toast).toEqual({});
 	});
 
 	it('keeps SYNC221 for the parked clash, not the first 409 an order re-pushes past', () => {

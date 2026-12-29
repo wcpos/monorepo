@@ -131,7 +131,7 @@
 		"summary": "Your store refused this change, so it hasn't reached the store.",
 		"docsBody": "Correct the reason shown for the named record, then retry it. Export diagnostics if it remains rejected.",
 		"troubleshooting": [
-			"If a toast said \"Change rejected by your store — reverted\" (edits to products, variations, customers and coupons), the till has already put the store's version back and there is nothing to resend: read the reason, correct it, and save the edit again only if you still need it.",
+			"If a toast said \"Your store refused this change, so this device went back to the store's version.\" (edits to products, variations, customers and coupons), the till has already put the store's version back and there is nothing to resend: read the reason, correct it, and save the edit again only if you still need it.",
 			"Otherwise — an order, or a record created on this device — open Store health → Database: the refused change is listed under \"… changes never reached your server\" with your store's reason. Fix what the reason names on the record itself while the change stays listed.",
 			"Then press Send again on that row — it rebuilds the change from what is now on this device and sends it. If the change is no longer wanted, press Discard instead, and read the confirmation first: for a record the store never saved, discarding deletes it from this device.",
 			"Site admin: if the reason says the user is not allowed to make the change, their role lacks that task (see AUTH201). If it mentions a field the POS does not show, open the same record in WP Admin — another plugin may add validation the POS cannot see.",

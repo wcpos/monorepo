@@ -676,6 +676,31 @@ describe('createAppSyncEngine scope cache', () => {
 		});
 	});
 
+	it.each([
+		['the reason only', { serverMessage: 'Not allowed.' }, { toast: { text2: 'Not allowed.' } }],
+		['no copy of its own', {}, {}],
+	])('auto-revert toast carries %s, never a title', (_case, reasonFields, toastOptions) => {
+		const { createAppSyncEngine, createRxdbSyncEngine, networkWarn } = loadCreateAppEngine();
+		createAppSyncEngine(BASE_OPTIONS);
+
+		createRxdbSyncEngine.mock.calls[0]?.[0].diagnostics?.({
+			type: 'queue.write.auto-reverted',
+			level: 'error',
+			collection: 'products',
+			fields: { recordId: 'product-9', mutationId: 'mutation-9', status: 403, ...reasonFields },
+		});
+
+		expect(networkWarn).toHaveBeenCalledTimes(1);
+		// The whole options object: an extra `toast.title` would fail here.
+		expect(networkWarn.mock.calls[0][1]).toEqual({
+			code: 'SYNC202',
+			context: expect.objectContaining({ type: 'queue.write.auto-reverted' }),
+			terminal: { operationType: 'sync.record', outcome: 'recovered' },
+			showToast: true,
+			...toastOptions,
+		});
+	});
+
 	it('drops a superseded engine’s late diagnostics from the health log', () => {
 		const { createAppSyncEngine, createRxdbSyncEngine, appMetricsObserver, networkError } =
 			loadCreateAppEngine();
