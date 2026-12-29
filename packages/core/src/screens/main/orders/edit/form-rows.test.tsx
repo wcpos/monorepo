@@ -112,8 +112,9 @@ jest.mock('../../../../lib/tax-id', () => ({
 jest.mock('../../../../contexts/translations', () => ({
 	useT: () => (key: string) => key,
 }));
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
 jest.mock('../../../../contexts/app-state', () => ({
-	useAppState: () => ({ store: mockStore }),
+	useAppState: () => ({ store: mockStore, site: { uuid: 'site-1' } }),
 	useStoreSession: () => ({ store: mockStore, wpCredentials: {} }),
 }));
 jest.mock('observable-hooks', () => ({

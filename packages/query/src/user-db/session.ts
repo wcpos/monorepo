@@ -2,6 +2,8 @@ import { createStoreDB } from '@wcpos/database/create-db';
 import type { StoreDatabase, UserDatabase } from '@wcpos/database';
 import { setDatabase } from '@wcpos/utils/logger';
 
+import { loadTaxIdMetaKeys } from './tax-id-meta-keys';
+
 import type {
 	ReadonlySiteRecord,
 	ReadonlyStoreRecord,
@@ -32,6 +34,7 @@ export const hydrateUserSession = async (
 	 */
 	if (sessionIds.siteID) {
 		site = await userDB.sites.findOne(sessionIds.siteID).exec();
+		await loadTaxIdMetaKeys(userDB, sessionIds.siteID);
 	}
 	if (sessionIds.wpCredentialsID) {
 		wpCredentials = await userDB.wp_credentials.findOne(sessionIds.wpCredentialsID).exec();

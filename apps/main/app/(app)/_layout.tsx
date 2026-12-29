@@ -19,6 +19,7 @@ import { SearchWarmupBridge } from '@wcpos/core/screens/main/components/search-w
 import { MoneyOwnerHintBridge } from '@wcpos/core/screens/main/components/money-owner-hint-bridge';
 import { UnsentChangesBridge } from '@wcpos/core/screens/main/components/unsent-changes-bridge';
 import { VariationParentBridge } from '@wcpos/core/screens/main/components/variation-parent-bridge';
+import { RestWarmupBridge } from '@wcpos/core/screens/main/rest/warmup-bridge';
 import { RegisterSessionBridge } from '@wcpos/core/services/register-session/bridge';
 import { PermissionsRefreshBridge } from '@wcpos/core/services/permissions-refresh/bridge';
 import { CapabilityResetBridge } from '@wcpos/core/services/permissions-refresh/capability-reset-bridge';
@@ -260,6 +261,8 @@ function AppStack() {
 				{/* The store's filter-added meta keys reach the local fold before the blobs warm. */}
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
+				{/* Downloads the screens outside the POS once the till has rendered (web only). */}
+				<RestWarmupBridge />
 				<UISettingsProvider>
 					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
 					<WithheldFieldsProvider>

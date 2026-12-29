@@ -61,6 +61,7 @@ type WritePlaneDeps = {
 	emitWriteEvent: (event: WriteOutcomeEvent | WriteAnnihilatedEvent | WriteSupersededEvent) => void;
 	onActivityChange?: (collection: SyncCollectionName, delta: 1 | -1) => void;
 	barcodeSelectorsFor?: (scopeId: string) => BarcodeSelectors | null;
+	taxIdMetaKeys?: () => readonly string[];
 	persistOrderRepull: (input: {
 		database: RxDatabase;
 		remoteIds: RemoteId[];
@@ -124,6 +125,7 @@ export function createWritePlane(deps: WritePlaneDeps): WritePlane {
 		setLastError: (error) => void (lastError = error),
 		...(deps.onActivityChange ? { onActivityChange: deps.onActivityChange } : {}),
 		...(deps.barcodeSelectorsFor ? { barcodeSelectorsFor: deps.barcodeSelectorsFor } : {}),
+		taxIdMetaKeys: deps.taxIdMetaKeys,
 		now: deps.now,
 	});
 	const conflictResolution = createConflictResolution({

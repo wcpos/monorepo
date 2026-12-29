@@ -215,8 +215,11 @@ jest.mock('../../../../hooks/use-order-status-label', () => ({
 	useOrderStatusLabel: () => ({ getLabel: (status: string) => status }),
 }));
 jest.mock('../../../../../../contexts/translations', () => ({ useT: () => mockT }));
+let mockTaxKeys: string[] = [];
 let mockStoreId = 2;
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => mockTaxKeys }));
 jest.mock('../../../../../../contexts/app-state', () => ({
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
 	useStoreSession: () => ({ store: { id: mockStoreId }, wpCredentials: { id: 7 } }),
 }));
 jest.mock('@wcpos/query', () => {
@@ -337,6 +340,7 @@ async function confirm() {
 	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send-confirm')));
 }
 beforeEach(() => {
+	mockTaxKeys = [];
 	jest.clearAllMocks();
 	mockCaps = allCaps(true);
 	mockStoreId = 2;
@@ -357,6 +361,23 @@ beforeEach(() => {
 	mockPush.mockResolvedValue(order);
 	mockGuard.mockReturnValue(false);
 });
+it.each([true, false])('locks the cart tax key only when listed: %s', (listed) => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'draft' };
+	mockTaxKeys = listed ? [vat.key] : [];
+	const formData = { ...payload, cashier_id: '7', meta_data: [vat] };
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	fireEvent.click(screen.getByTestId('order-meta-hidden-fields-toggle'));
+	const row = screen.getByTestId('order-meta-row-meta-0');
+	if (listed) {
+		expect(row.textContent).toBe(vat.key + 'pos_cart.change_under_customer_tax_id');
+		expect(row.querySelector('input')).toBeNull();
+		expect(screen.queryByTestId('order-meta-remove-meta-0')).toBeNull();
+	} else {
+		expect(screen.getByDisplayValue(vat.value)).toBeTruthy();
+		expect(screen.getByTestId('order-meta-remove-meta-0')).toBeTruthy();
+	}
+});
+
 it('autosaves a note locally without confirmation, push, or a status write', async () => {
 	render(
 		<EditOrderMetaForm order={order as never} {...formProps({ ...payload, cashier_id: '7' })} />
@@ -585,6 +606,23 @@ it('the status picker offers pushable statuses and shows a paid status read-only
 	);
 	expect(statusProps().allowed).toEqual(expect.arrayContaining(['completed', 'pos-open']));
 	expect(statusProps().disabled).toBe(true);
+});
+
+it('Send and undo write the listed tax ID row as held and leave it to the drain', async () => {
+	const vat = { id: 9, key: '_billing_vat_number', value: 'old' };
+	mockTaxKeys = [vat.key];
+	order.payload = { ...payload, meta_data: [...meta, vat] };
+	mockPush.mockRejectedValueOnce(new Error('HTTP 403'));
+	const formData = { ...order.payload, cashier_id: '7' };
+	render(<EditOrderMetaForm order={order as never} {...formProps(formData)} />);
+	await stage({ cashier_id: '9' });
+	await act(async () => fireEvent.click(screen.getByTestId('order-meta-send')));
+	await confirm();
+	const [user, ...rest] = [...meta, vat];
+	expect(mockPatch.mock.calls.map(([input]) => input.data)).toEqual([
+		{ meta_data: [{ ...user, value: '9' }, ...rest] },
+		{ meta_data: [user, ...rest] },
+	]);
 });
 
 // Status is an intent, never an echo (ADR 0040): a hand-off that changes only the cashier pushes

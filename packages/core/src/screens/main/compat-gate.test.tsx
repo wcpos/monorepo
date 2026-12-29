@@ -48,6 +48,8 @@ function makeSite(wcposVersion: string) {
 		wcpos_pro_version: '',
 	});
 	return {
+		uuid: 'site-1',
+		collection: { database: { upsertLocal: jest.fn() } },
 		wp_api_url: API_URL,
 		$: state$,
 		getLatest: () => ({ deleted: false }),

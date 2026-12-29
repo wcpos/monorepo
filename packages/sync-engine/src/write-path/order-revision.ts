@@ -11,6 +11,8 @@
 
 import { type OrderDocument, remoteIdOrNull } from '@wcpos/sync-core';
 
+import { type StoreHeader, withSentHeader } from './order-store-header';
+
 import type { EngineRequirement, RequirementHandle } from '../require-plane';
 import type { RxDatabase } from 'rxdb';
 
@@ -18,7 +20,8 @@ type Fact = { revision: string; at: number };
 type WireSync = Partial<OrderDocument['sync']>;
 /** An order resident's `sync`: the wire's `SyncMetadata` plus the facts only this module writes. */
 export type ResidentSync = WireSync & {
-	adopted?: Fact;
+	/** `header`: the store's note, customer and addresses as adopted (order-store-header). */
+	adopted?: Fact & { header?: StoreHeader };
 	stamped?: { at: number };
 };
 type Raw = { revision?: unknown; at?: unknown };
@@ -61,11 +64,18 @@ export function residentRevision(record: { sync?: unknown } | null | undefined):
 }
 
 /** A whole-document adoption: binds `adopted` to the revision `sync` carries (none: unchanged). */
-export function adoptedSync<S extends ResidentSync>(sync: S, at: number): S {
+export function adoptedSync<S extends ResidentSync>(sync: S, at: number, header?: StoreHeader): S {
 	const { revision } = sync;
 	if (typeof revision !== 'string' || revision === '') return sync;
 	const { stamped: _answered, ...rest } = sync;
-	return { ...rest, adopted: { revision, at } } as S;
+	return { ...rest, adopted: { revision, at, ...(header && { header }) } } as S;
+}
+
+/** An acknowledged order update the till sent: the baseline header advances to what it sent. */
+export function sentSync<S extends ResidentSync>(sync: S, sent?: Record<string, unknown>): S {
+	const { adopted } = sync;
+	if (!adopted?.header || !sent) return sync;
+	return { ...sync, adopted: { ...adopted, header: withSentHeader(adopted.header, sent) } };
 }
 
 /** A naked stamp: moves the revision and keeps the adoption. */
