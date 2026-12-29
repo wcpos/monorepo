@@ -58,6 +58,7 @@ import {
 	isoGmt,
 	readLiveSession,
 	recordLiveSession,
+	type RegisterCounters,
 	type RegisterDocument,
 	remintRegister,
 	reviseClosureReservation,
@@ -4764,12 +4765,15 @@ describe('sessions closed offline on one register (#4397)', () => {
 		refuses,
 		noAnswer,
 		refusesClose,
+		counters,
 	}: {
 		refuses?: string;
 		/** Only the first open of it, or with `always` every one. */
 		noAnswer?: { id: string; lost: 'request' | 'answer'; always?: boolean };
 		/** The close of this session is refused until `takeClose`; the session stays at counting. */
 		refusesClose?: { id: string; status: number; code: string };
+		/** Its totals for the register; without them that read is refused. */
+		counters?: RegisterCounters;
 	} = {}) {
 		const requests: Request[] = [];
 		const sessions = new Map<string, ServerSession>();
@@ -4815,6 +4819,7 @@ describe('sessions closed offline on one register (#4397)', () => {
 			return session;
 		}
 		http.get.mockImplementation(async (url: string, options) => {
+			if (counters && url.startsWith('registers/')) return { data: { counters } };
 			if (url !== 'sessions') {
 				const session = sessionById(url.split('/')[1]);
 				return {
@@ -5154,6 +5159,34 @@ describe('sessions closed offline on one register (#4397)', () => {
 				'closure s1 pending',
 				'closure s2 pending',
 			]);
+		});
+
+		it('F10: the second is sent without the period of the first, and the till keeps both', async () => {
+			const totals = (sales: string, refunds: string) => ({
+				perpetual_sales_total: sales,
+				perpetual_refunds_total: refunds,
+			});
+			const first = { period_sales_total: '30', period_refunds_total: '4' };
+			const second = { period_sales_total: '10', period_refunds_total: '1' };
+			for (const [index, period] of [first, second].entries()) {
+				const id = `s${index + 1}`;
+				await closedOffline(id, day(11 + index));
+				const row = (await db.closures.findOne(id).exec())!;
+				const revised = { ...row.toJSON(), ...period };
+				const reserved = await reviseClosureReservation(userDB, 'site', 'register', revised);
+				const { perpetual_sales_total, perpetual_refunds_total } = reserved;
+				await row.incrementalPatch({ ...period, perpetual_sales_total, perpetual_refunds_total });
+			}
+			const counters = { last_closure_number: 0, ...totals('100.0000', '10.0000') };
+			const store = storeIsBack({ refuses: 's1', counters });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			const { body } = store.requests.find(({ step }) => step === 'closure s2')!;
+			expect(body).toMatchObject({ number: 2, ...totals('110.0000', '11.0000') });
+			const unsentRow = await db.closures.findOne('s1').exec();
+			expect(unsentRow).toMatchObject({ number: 1, sync_status: 'pending', ...first });
+			const { register } = (await readRegister(userDB))!.sites.site.registers!;
+			expect(register).toMatchObject(totals('140.0000', '15.0000'));
 		});
 	});
 
