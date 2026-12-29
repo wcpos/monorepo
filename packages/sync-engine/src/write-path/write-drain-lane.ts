@@ -35,6 +35,7 @@ import {
 	pushRecordMutation,
 	reconcileCreateAck,
 	remoteIdOrNull,
+	withoutTaxIdMeta,
 } from '@wcpos/sync-core';
 import type {
 	Fetcher,
@@ -420,6 +421,7 @@ export type WriteDrainLaneDeps = {
 	/** THIS scope's barcode carriers — the push maps an edited `barcode` back onto
 	 * the carrier field, and an ack re-materialization derives it again. */
 	barcodeSelectorsFor?: (scopeId: string) => BarcodeSelectors | null;
+	taxIdMetaKeys?: () => readonly string[];
 };
 
 export type WriteDrainLane = {
@@ -705,7 +707,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										await withStoreHeaderLeftAlone(database, mutation),
 										deps.offlineManualLeg
 									)
-								),
+								).then((row) => withoutTaxIdMeta(row, deps.taxIdMetaKeys?.())),
 							push: async (mutation) => {
 								activateCollection(mutation.collectionName as SyncCollectionName);
 								const outbound =
