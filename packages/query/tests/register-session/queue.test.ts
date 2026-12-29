@@ -5212,6 +5212,7 @@ describe('sessions closed offline on one register (#4397)', () => {
 		const requests: Request[] = [];
 		const sessions = new Map<string, ServerSession>();
 		const cash: ServerMovementRow[] = [];
+		const closures = new Map<unknown, Record<string, unknown>>();
 		const steps = () => requests.map(({ step }) => step);
 		const sessionById = (id: string) => {
 			const session = sessions.get(id);
@@ -5251,9 +5252,24 @@ describe('sessions closed offline on one register (#4397)', () => {
 			if (status === 'closed') Object.assign(session, { closed_at_gmt: at, counted });
 			return session;
 		}
+		/** What the store holds for a register: its last closure number and its running totals. */
+		function countersOf(registerId: string) {
+			const held = [...closures.values()].filter(
+				(row) => sessions.get(String(row.session_id))?.register_id === registerId
+			);
+			const sum = (key: string) =>
+				held.reduce((total, row) => total + Number(row[key]), 0).toFixed(4);
+			return {
+				last_closure_number: Math.max(0, ...held.map((row) => Number(row.number))),
+				perpetual_sales_total: sum('period_sales_total'),
+				perpetual_refunds_total: sum('period_refunds_total'),
+			};
+		}
 		http.get.mockImplementation(async (url: string, options) => {
-			if (url !== 'sessions') {
-				const session = sessionById(url.split('/')[1]);
+			const [route, id] = url.split('/');
+			if (route === 'registers') return { data: { counters: countersOf(id) } };
+			if (id) {
+				const session = sessionById(id);
 				return {
 					data: { ...session, movements: cash.filter((row) => row.session_id === session.id) },
 				};
@@ -5280,6 +5296,7 @@ describe('sessions closed offline on one register (#4397)', () => {
 				return { data: cash[cash.length - 1] };
 			}
 			requests.push({ step: `closure ${body.session_id}`, body });
+			closures.set(body.id, body);
 			return { data: body };
 		});
 		const takeClose = () => (refusesClose = undefined);
