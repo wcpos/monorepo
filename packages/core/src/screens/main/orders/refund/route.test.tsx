@@ -6,6 +6,9 @@ import { render, screen } from '@testing-library/react';
 import RefundRoute from '../../../../../../../apps/main/app/(app)/(drawer)/orders/(modals)/refund/[orderId]';
 
 let mockLicense: { isPro: boolean } | undefined;
+// The offline fallback's empty state reaches expo-linking (ESM) through its docs link.
+jest.mock('@wcpos/components/empty-state', () => ({ EmptyState: () => null }));
+jest.mock('../../../../contexts/translations', () => ({ useT: () => (key: string) => key }));
 jest.mock(
 	'@wcpos/core/hooks/use-app-info',
 	() => ({ useAppInfo: () => ({ license: mockLicense }) }),
