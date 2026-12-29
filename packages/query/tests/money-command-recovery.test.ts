@@ -513,6 +513,35 @@ it("a queued run covers only the orders it takes over: A is not sending while B'
 	}
 });
 
+// Greptile on #4406: one lapse timer, at the EARLIEST claim's expiry. An order whose claim lapses
+// later is not handed to the queued run then: if its own send fails meanwhile, it reads not
+// answered (Try again) at once, not "sending" until the queued run gets to it.
+it('a lapse hands the queued run only the orders whose claims lapse at that deadline', async () => {
+	const claimed = async (order: string, claimant: string, lapsesInMs: number) => {
+		const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - CLAIM_LEASE_MS + lapsesInMs);
+		await claimRoute(storeDB, closeRoute(order), claimant, command(order, `close-${order}`));
+		await markSent(storeDB, order, `close-${order}`, 'sha256:r1', claimant);
+		now.mockRestore();
+	};
+	await claimed('order-b', 'crashed-tab', 30);
+	await claimed('order-c', 'tender', 10_000);
+	mockRecover.mockImplementation(() => new Promise(() => {}));
+	const c: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order-c').subscribe((value) => c.push(value));
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		expect(c.at(-1)).toBe(true);
+		// C's own send fails before its lease lapses: nothing of C's is out any more.
+		await releaseClaim(storeDB, 'order-c', 'close-order-c', 'tender');
+		await drain();
+		expect(c.at(-1)).toBe(false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
 it('re-mirrors payments taken offline once, on the session journal watch first emission', async () => {
 	const remirror = jest.mocked(remirrorTakenOffline);
 	remirror.mockClear();

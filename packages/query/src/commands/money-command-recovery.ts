@@ -116,7 +116,10 @@ export function moneyCommandRecovery(input: {
 		lapsing = new Set(suspended ? [] : live.map(({ orderUuid }) => orderUuid));
 		owe();
 		if (expiry === null || suspended) return;
-		const takenOver = [...lapsing];
+		// Only the claims lapsing at this deadline: a later one is armed at the next schedule.
+		const takenOver = live
+			.filter((entry) => (commandState(entry) as { lapsesAt: number }).lapsesAt <= expiry)
+			.map(({ orderUuid }) => orderUuid);
 		lapse = setTimeout(() => due(takenOver), Math.max(0, expiry - Date.now()) + 1);
 	};
 	// A command whose answers are lost after this session's first recovery, while the till stays
