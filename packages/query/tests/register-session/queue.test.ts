@@ -6,6 +6,7 @@ import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
 import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
 
 import { getLogger } from '@wcpos/utils/logger';
+import { backoffMs } from '@wcpos/utils/outbox-backoff';
 import type {
 	CashMovementRow,
 	ClosureDocument,
@@ -2683,6 +2684,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 	const till = async () => totalsOf((await register()) ?? {});
 	const file = async (body: Body & { id: string }) => {
 		tillSales.push((await till())[0]);
+		// Only the id: has the store got it? (#4401)
+		if (!body.session_id && !filed.has(body.id)) throw refuse(404, 'wcpos_closure_not_found');
 		if (!filed.has(body.id)) {
 			filed.set(body.id, body);
 			const [sent, held] = [totalsOf(body), totalsOf(store())];
@@ -2701,9 +2704,24 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			await file(body);
 			throw new Error('Network Error');
 		});
+	/** The next full send is refused; the store itself answers a question that comes before it. */
+	const refuseNextSend = (error: unknown) =>
+		http.post.mockImplementation(async (_url, body) => {
+			if (!body.session_id) return file(body);
+			http.post.mockImplementation(async (_next, later) => file(later));
+			throw error;
+		});
 	const readStore = () => adoptCounters(userDB, 'site', 'register', store(), { storeDB: db });
+	const closurePosts = () =>
+		http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => body);
 	const sent = () =>
-		http.post.mock.calls.filter(([url]) => url === 'closures').map(([, body]) => totalsOf(body));
+		closurePosts()
+			.filter((body) => body.session_id)
+			.map((body) => totalsOf(body));
+	const questions = () =>
+		closurePosts()
+			.filter((body) => !body.session_id)
+			.map(({ id }) => id);
 	const printed = (row: ClosureDocument) => totalsOf(row.getLatest().toJSON());
 	const statuses = (rows: ClosureDocument[]) => rows.map((row) => row.getLatest().sync_status);
 	const drainAgain = async (row: ClosureDocument) => {
@@ -2776,7 +2794,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(await till()).toEqual(at140);
 	});
 
-	it('T5: a closure whose answer was lost goes out again with the same figure', async () => {
+	it('T5: a closure whose answer was lost is not sent again: the store is asked and has it', async () => {
 		const rows = await offline(first, second);
 		await readStore();
 		loseAnswer();
@@ -2785,7 +2803,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		await readStore();
 		expect(await till()).toEqual(at140);
 		await drainAgain(rows[0]);
-		expect(sent()).toEqual([at130, at130, at140]);
+		expect(sent()).toEqual([at130, at140]);
 		expect(statuses(rows)).toEqual(['synced', 'synced']);
 		expect(totalsOf(filed.get(rows[0].id)!)).toEqual(at130);
 		expect(printed(rows[0])).toEqual(at130);
@@ -2802,7 +2820,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		const [last] = await offline(third);
 		expect(printed(last)).toEqual(at145);
 		await drainAgain(rows[0]);
-		expect(sent()).toEqual([at130, at130, at140, at145]);
+		expect(sent()).toEqual([at130, at140, at145]);
 		expect(await till()).toEqual(at145);
 	});
 
@@ -2815,7 +2833,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		const [next] = await offline(second);
 		expect(printed(next)).toEqual(at140);
 		await drainAgain(row);
-		expect(sent()).toEqual([at130, at130, at140]);
+		expect(sent()).toEqual([at130, at140]);
 		expect(await till()).toEqual(at140);
 	});
 
@@ -2859,9 +2877,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect((await till()).map((total, i) => Number(total) - Number(at115[i]))).toEqual([30, 4]);
 	});
 
-	// Wrong on purpose: 150 / 14 is right. #4401 asks the store before it sends again and flips
-	// the second figure sent here to 150 / 14.
-	it('T12, known limit until #4401 flips it to 150 / 14: a closure that never arrived is sent again as 130 / 14', async () => {
+	it('T12: a closure that never arrived is sent again as 150 / 14', async () => {
+		http.get.mockImplementation(async () => ({ data: { counters: store() } }));
 		const [row] = await offline(first);
 		await readStore();
 		http.post.mockRejectedValueOnce(new Error('Network Error'));
@@ -2871,9 +2888,10 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(await register()).toMatchObject({ last_closure_number: 7 });
 		expect(await till()).toEqual(at130);
 		await drainAgain(row);
-		expect(sent()).toEqual([at130, at130]);
 		const at150 = ['150.0000', '14.0000'];
-		expect(mismatches.splice(0)).toEqual([{ sent: at130, store: at150 }]);
+		expect(sent()).toEqual([at130, at150]);
+		expect(totalsOf(filed.get(row.id)!)).toEqual(at150);
+		expect(printed(row)).toEqual(at150);
 		expect(await till()).toEqual(at150);
 	});
 
@@ -2928,7 +2946,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		await readStore();
 		expect(await till()).toEqual(at130);
 		await drain();
-		expect(sent()).toEqual([at130, at130]);
+		expect(sent()).toEqual([at130]);
 		expect(await till()).toEqual(at130);
 	});
 
@@ -2946,7 +2964,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(statuses(rows)).toEqual(['failed', 'pending']);
 			await rows[0].getLatest().incrementalPatch(pending);
 			await drainAgain(rows[1]);
-			expect(sent()).toEqual([at130, at110, at140, at110]);
+			expect(sent()).toEqual([at130, at110, at140]);
 			expect(statuses(rows)).toEqual(['synced', 'synced']);
 			expect(await till()).toEqual(at140);
 		});
@@ -2966,7 +2984,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			await drain();
 			expect(statuses(rows)).toEqual(['pending', 'synced']);
 			await drainAgain(rows[0]);
-			expect(sent()).toEqual([at130, at130, at140, at130]);
+			expect(sent()).toEqual([at130, at130, at140]);
 			expect(await till()).toEqual(at140);
 		});
 
@@ -3018,7 +3036,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				await engineDB.close();
 			}
 			const corrected = ['145.0000', '14.0000'];
-			expect(sent()).toEqual([at130, at110, corrected, at110]);
+			expect(sent()).toEqual([at130, at110, corrected]);
 			expect(statuses([a, b])).toEqual(['synced', 'synced']);
 			expect(await till()).toEqual(corrected);
 		});
@@ -3087,7 +3105,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				expect(read).toBeGreaterThan(http.post.mock.invocationCallOrder[1]);
 				expect(read).toBeLessThan(http.post.mock.invocationCallOrder[2]);
 			}
-			expect(sent()).toEqual([at130, at130, at140]);
+			expect(sent()).toEqual([at130, at140]);
 			expect(await till()).toEqual(at140);
 		});
 
@@ -3218,7 +3236,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				.mockImplementationOnce(async () => ({ data: { counters: store() } }))
 				.mockRejectedValueOnce(error)
 				.mockImplementation(async () => ({ data: { counters: store() } }));
-			http.post.mockRejectedValueOnce(exists).mockRejectedValueOnce(exists);
+			http.post.mockRejectedValueOnce(exists);
+			refuseNextSend(exists);
 			await drain();
 			expect(rows[0].getLatest()).toMatchObject({
 				sync_status: 'pending',
@@ -3298,7 +3317,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 	it('T33: the row cannot be saved after the 409', async () => {
 		const rows = await offline(first, second);
 		filed.set(elsewhere.id, elsewhere);
-		http.post.mockRejectedValueOnce(exists).mockRejectedValueOnce(exists);
+		http.post.mockRejectedValueOnce(exists);
+		refuseNextSend(exists);
 		http.get.mockImplementation(answers);
 		let failures = 0;
 		db.closures.preSave((next) => {
@@ -3371,7 +3391,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(statuses(rows)).toEqual(['superseded', 'synced']);
 		expect(await till()).toEqual(at140);
 		await thirdIsRight();
-		expect(sent()).toEqual([at160, at140, at170, at140, at145]);
+		expect(sent()).toEqual([at160, at140, at170, at145]);
 	});
 
 	const unchecked = 'Register totals could not be checked';
@@ -3439,7 +3459,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			await drainAgain(row);
 			expect(statuses([row])).toEqual(['synced']);
 			expect(await till()).toEqual(at130);
-			expect(sent()).toEqual([at130, at130, at130]);
+			expect(sent()).toEqual([at130]);
 		}
 	);
 
@@ -3535,9 +3555,330 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(atAdoption).toBe('synced');
 		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
 		await drainAgain(row);
-		expect(sent()).toEqual([at130, at130]);
+		expect(sent()).toEqual([at130]);
 		expect(statuses([row])).toEqual(['synced']);
 		expect(await till()).toEqual(at130);
+	});
+
+	describe('#4401: the store is asked before a closure is sent again', () => {
+		const at150 = ['150.0000', '14.0000'];
+		const now160 = ['160.0000', '14.0000'];
+		const now170 = ['170.0000', '14.0000'];
+		const firstSend = ['read', 'send'];
+		const repeat = ['question', 'read'];
+		const resend = ['question', 'read', 'send'];
+		/** Every request in the order it was made. */
+		const requests = () =>
+			[
+				...http.get.mock.invocationCallOrder.map((at) => ({ at, kind: 'read' })),
+				...http.post.mock.calls.map(([, body], i) => ({
+					at: http.post.mock.invocationCallOrder[i],
+					kind: body.session_id ? 'send' : 'question',
+				})),
+			]
+				.sort((a, b) => a.at - b.at)
+				.map(({ kind }) => kind);
+		const neverArrives = () => http.post.mockRejectedValueOnce(new Error('Network Error'));
+		const another = (period_sales_total: string) =>
+			filed.set('another till', { number: 7, period_sales_total, period_refunds_total: '0' });
+		/** A's first send gets no answer; B is closed after it. */
+		async function unanswered(lose: () => unknown = neverArrives) {
+			const [a] = await offline(first);
+			lose();
+			await drain();
+			expect(a.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
+			return [a, ...(await offline(second))];
+		}
+		/** Both filed and printed with these figures, and the till at the last one. */
+		async function endsAt(rows: ClosureDocument[], ...figures: string[][]) {
+			expect(statuses(rows)).toEqual(rows.map(() => 'synced'));
+			expect(rows.map((row) => totalsOf(filed.get(row.id)!))).toEqual(figures);
+			expect(rows.map(printed)).toEqual(figures);
+			expect(await till()).toEqual(figures[figures.length - 1]);
+		}
+		beforeEach(() => {
+			http.get.mockImplementation(answers);
+		});
+
+		it.each([
+			['Q1: it arrived', '', at140],
+			['Q2: it arrived, then another till closed', '20', now160],
+		])('%s', async (_, sales, last) => {
+			const rows = await unanswered(loseAnswer);
+			if (sales) another(sales);
+			await drainAgain(rows[0]);
+			expect(questions()).toEqual([rows[0].id]);
+			expect(requests()).toEqual([...firstSend, ...repeat, ...firstSend]);
+			expect(sent()).toEqual([at130, last]);
+			await endsAt(rows, at130, last);
+		});
+
+		it('Q3, known limit: it arrived after a closure of another till that the till could not know', async () => {
+			await readStore();
+			another('20');
+			http.get.mockRejectedValueOnce(refuse(403, 'unavailable'));
+			const rows = await unanswered(loseAnswer);
+			expect(mismatches.splice(0)).toEqual([{ sent: at130, store: at150 }]);
+			await drainAgain(rows[0]);
+			expect(questions()).toEqual([rows[0].id]);
+			expect(requests()).toEqual([...firstSend, ...repeat, ...firstSend]);
+			expect(sent()).toEqual([at130, now160]);
+			// This store files its own total whatever it is sent.
+			await endsAt(rows, at150, now160);
+		});
+
+		it.each([
+			['Q4: it never arrived', '', at130, at140],
+			['Q5: it never arrived, and another till closed', '20', at150, now160],
+			['Q6: it never arrived, and another till closed with equal sales', '30', now160, now170],
+		])('%s', async (_, sales, again, last) => {
+			const rows = await unanswered();
+			if (sales) another(sales);
+			await drainAgain(rows[0]);
+			expect(questions()).toEqual([rows[0].id]);
+			expect(requests()).toEqual([...firstSend, ...resend, ...firstSend]);
+			expect(sent()).toEqual([at130, again, last]);
+			await endsAt(rows, again, last);
+		});
+
+		it('Q7: no network for the question, twice', async () => {
+			const rows = await unanswered();
+			another('20');
+			for (const sync_attempts of [2, 3]) {
+				neverArrives();
+				await drainAgain(rows[0]);
+				expect(rows[0].getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts });
+			}
+			expect(requests()).toEqual([...firstSend, 'question', 'question']);
+			await drainAgain(rows[0]);
+			expect(requests().slice(4)).toEqual([...resend, ...firstSend]);
+			expect(sent()).toEqual([at130, at150, now160]);
+			await endsAt(rows, at150, now160);
+		});
+
+		it('Q8: an app killed after the 404 finds the closure as unsent', async () => {
+			const rows = await unanswered();
+			another('20');
+			let saved = rows[0].getLatest().toMutableJSON();
+			http.get.mockImplementationOnce(async () => {
+				saved = rows[0].getLatest().toMutableJSON();
+				throw new Error('killed');
+			});
+			await drainAgain(rows[0]);
+			expect(saved).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+			expect(requests()).toEqual([...firstSend, ...repeat]);
+			// As the next start finds it: nothing of the failure was written.
+			await rows[0]
+				.getLatest()
+				.incrementalPatch({ ...saved, sync_next_at: null, sync_error: null });
+			await drain();
+			expect(requests().slice(4)).toEqual([...firstSend, ...firstSend]);
+			expect(sent()).toEqual([at130, at150, now160]);
+			await endsAt(rows, at150, now160);
+		});
+
+		it.each([
+			['before', at160],
+			['after', at130],
+		])('Q9: it arrives after the 404, %s the read', async (moment, again) => {
+			let late!: Body & { id: string };
+			const rows = await unanswered(() =>
+				http.post.mockImplementationOnce(async (_url, body) => {
+					late = body;
+					throw new Error('Network Error');
+				})
+			);
+			http.get.mockImplementationOnce(async () => {
+				if (moment === 'before') await file(late);
+				const answer = await answers();
+				if (moment === 'after') await file(late);
+				return answer;
+			});
+			await drainAgain(rows[0]);
+			expect(requests()).toEqual([...firstSend, ...resend, 'read', ...firstSend]);
+			expect(sent()).toEqual([at130, again, at140]);
+			await endsAt(rows, at130, at140);
+		});
+
+		it.each([
+			['Q10', 403, 'rest_forbidden'],
+			['Q11', 404, 'rest_no_route'],
+		])('%s: a question refused with %s %s fails the closure', async (_, status, code) => {
+			const [row] = await offline(first);
+			neverArrives();
+			await drain();
+			another('20');
+			http.post.mockRejectedValueOnce(refuse(status, code));
+			await drainAgain(row);
+			expect(row.getLatest()).toMatchObject({ sync_status: 'failed', sync_error: code });
+			expect(requests()).toEqual([...firstSend, 'question']);
+			expect(sent()).toEqual([at130]);
+			expect(filed.has(row.id)).toBe(false);
+		});
+
+		it('Q12: the store has the closure of the session under another id', async () => {
+			const rows = await unanswered();
+			filed.set(elsewhere.id, elsewhere);
+			refuseNextSend(exists);
+			await drainAgain(rows[0]);
+			expect(requests()).toEqual([...firstSend, ...resend, 'read', ...firstSend]);
+			expect(statuses(rows)).toEqual(['superseded', 'synced']);
+			expect(sent()).toEqual([at130, at160, at140]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it('Q13: the waits grow while the store answers the question and not the send', async () => {
+			http.post.mockImplementation(async (_url, body) => {
+				if (body.session_id) throw refuse(503, 'unavailable');
+				return file(body);
+			});
+			const rows = await unanswered(() => undefined);
+			for (const sync_attempts of [2, 3]) {
+				const before = Date.now();
+				await drainAgain(rows[0]);
+				const { sync_next_at, ...row } = rows[0].getLatest().toJSON();
+				expect(row).toMatchObject({ sync_status: 'pending', sync_attempts });
+				expect(sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(sync_attempts));
+			}
+			expect(requests()).toEqual([...firstSend, ...resend, ...resend]);
+			expect(rows[1].getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+			expect(filed.size).toBe(0);
+		});
+
+		it('Q14: a closure held by a refused movement was never sent', async () => {
+			const [row] = await offline(first);
+			const movement = await recordMovement(db, {
+				sessionId: row.session_id,
+				type: 'paid_out',
+				amount: '5',
+				reason: 'Milk',
+				actor: 7,
+			});
+			await movement.incrementalPatch({ sync_status: 'failed', sync_error: 'movement_refused' });
+			await row.getLatest().incrementalPatch({ movement_ids: [movement.id] });
+			await drain();
+			expect(row.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
+			expect(requests()).toEqual([]);
+			another('20');
+			await movement.getLatest().incrementalPatch({ sync_status: 'synced', sync_error: null });
+			await drainAgain(row);
+			expect(requests()).toEqual(resend);
+			expect(sent()).toEqual([at150]);
+			await endsAt([row], at150);
+		});
+
+		it('Q15, known limit: B counts a renumbered A that never arrived', async () => {
+			const rows = await offline(first, second);
+			http.get.mockImplementationOnce(answers).mockResolvedValueOnce({
+				data: { counters: { ...store(), last_closure_number: 5 } },
+			});
+			http.post.mockRejectedValueOnce(refuse(409, 'wcpos_closure_number_invalid'));
+			neverArrives();
+			await drain();
+			neverArrives();
+			await drain();
+			expect(rows.map((row) => row.getLatest().sync_attempts)).toEqual([1, 1]);
+			expect(sent()).toEqual([at130, at130, at140]);
+			const made = requests().length;
+			await rows[0].getLatest().incrementalPatch({ sync_next_at: null });
+			await drainAgain(rows[1]);
+			expect(questions()).toEqual([rows[1].id, rows[0].id]);
+			expect(requests().slice(made)).toEqual([...resend, ...resend]);
+			expect(sent().slice(3)).toEqual([at140, at140]);
+			// B is worked out while A is without an answer: 110 / 10 is right.
+			expect(mismatches.splice(0)).toEqual([{ sent: at140, store: ['110.0000', '10.0000'] }]);
+			expect(statuses(rows)).toEqual(['synced', 'synced']);
+			expect(await till()).toEqual(at140);
+		});
+
+		const page = '<html>login</html>';
+		const foreign = {
+			id: 'foreign',
+			number: 9,
+			period_sales_total: '1',
+			period_refunds_total: '1',
+			perpetual_sales_total: '999',
+			perpetual_refunds_total: '99',
+		};
+		it.each<[string, unknown, 'fails' | 'works', 'it arrived' | 'another till' | '']>([
+			['Q16 a: a login page', page, 'fails', ''],
+			['Q16 b: an empty body', '', 'fails', ''],
+			['Q16 c: an empty object', {}, 'fails', ''],
+			['Q16 d: null', null, 'fails', ''],
+			['Q16 e: another closure', foreign, 'fails', ''],
+			['Q17 a: a login page', page, 'works', ''],
+			['Q17 b: an empty body', '', 'works', ''],
+			['Q17 c: an empty object', {}, 'works', ''],
+			['Q17 d: null', null, 'works', ''],
+			['Q17 e: another closure', foreign, 'works', ''],
+			['Q18: an empty object, though it arrived', {}, 'works', 'it arrived'],
+			['Q19: an empty object, then another till closed', {}, 'fails', 'another till'],
+		])('%s is no answer about this closure', async (_, data, read, also) => {
+			const arrived = also === 'it arrived';
+			const [a, b] = await unanswered(arrived ? loseAnswer : neverArrives);
+			const saved = a.getLatest().toJSON();
+			const made = requests().length;
+			http.post.mockImplementationOnce(async () => ({ status: 200, data }));
+			if (read === 'fails') http.get.mockRejectedValue(new Error('Network Error'));
+			const before = Date.now();
+			await drainAgain(a);
+			// Only the try is written: nothing of the false answer, and no period as delivered.
+			expect(a.getLatest().toJSON()).toEqual({
+				...saved,
+				sync_status: 'pending',
+				sync_attempts: 2,
+				sync_next_at: expect.any(Number),
+				sync_error: 'closure_answer_unknown',
+			});
+			expect(a.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(2));
+			expect(printed(a)).toEqual(at130);
+			expect(await till()).toEqual(at140);
+			expect(requests().slice(made)).toEqual(['question']);
+			expect(filed.has(a.id)).toBe(arrived);
+
+			http.get.mockImplementation(answers);
+			let figures = [at130, at140];
+			if (also === 'another till') {
+				const period = { period_sales_total: '20', period_refunds_total: '1' };
+				filed.set('another till', { number: 7, ...period });
+				figures = [
+					['150.0000', '15.0000'],
+					['160.0000', '15.0000'],
+				];
+			}
+			await drainAgain(a);
+			expect(questions()).toEqual([a.id, a.id]);
+			expect(requests().slice(made + 1)).toEqual([...(arrived ? repeat : resend), ...firstSend]);
+			expect(sent()).toEqual([at130, ...figures.slice(arrived ? 1 : 0)]);
+			await endsAt([a, b], ...figures);
+		});
+
+		const whole = ['150.0000', '15.0000'];
+		it.each<[string, unknown, 'another till' | '', string[]]>([
+			['Q20 a: a login page', page, '', at130],
+			['Q20 b: an empty body', '', '', at130],
+			['Q20 c: an empty object', {}, '', at130],
+			['Q20 d: null', null, '', at130],
+			['Q20 e: another closure', foreign, '', at130],
+			['Q20 f: an empty object, then another till closed', {}, 'another till', whole],
+		])('%s with no later closure sends the whole figure', async (_, data, also, figure) => {
+			const [a] = await offline(first);
+			neverArrives();
+			await drain();
+			http.post.mockImplementationOnce(async () => ({ status: 200, data }));
+			http.get.mockRejectedValue(new Error('Network Error'));
+			await drainAgain(a);
+
+			http.get.mockImplementation(answers);
+			if (also) {
+				const period = { period_sales_total: '20', period_refunds_total: '1' };
+				filed.set(also, { number: 7, ...period });
+			}
+			await drainAgain(a);
+			// Were the false answer believed, A's own period would be missing here.
+			expect(sent()).toEqual([at130, figure]);
+			await endsAt([a], figure);
+		});
 	});
 });
 
