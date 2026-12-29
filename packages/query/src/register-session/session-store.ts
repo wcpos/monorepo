@@ -289,10 +289,13 @@ export async function retryMovement(storeDB: RegisterStoreDatabase, movementId: 
 		});
 	}
 	// A closure dead-lettered by this movement's refusal is never looked at again (the outbox
-	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it;
-	// it still waits for the movement to sync before it sends.
+	// passes only pending rows), so it would stay failed after the movement lands. Re-queue it, a
+	// pending one too: its attempts came from the refusal, not from a send (#4400). It still waits
+	// for the movement to sync before it sends.
 	const closures = await registerCollections(storeDB)
-		.closures.find({ selector: { session_id: row.session_id, sync_status: 'failed' } })
+		.closures.find({
+			selector: { session_id: row.session_id, sync_status: { $in: ['pending', 'failed'] } },
+		})
 		.exec();
 	await Promise.all(
 		closures

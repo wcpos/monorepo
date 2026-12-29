@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { of } from 'rxjs';
 
 import { getLogger } from '@wcpos/utils/logger';
 import type { UserDatabase } from '@wcpos/database';
@@ -22,6 +23,8 @@ import {
 } from './use-register-binding';
 import { useRegisterNames } from './use-register-names';
 import {
+	advancePerpetual,
+	mintClosureNumber,
 	readLiveSession,
 	remintRegister,
 } from '../../../../query/src/register-session/register-document';
@@ -30,6 +33,14 @@ let mockStatus = 'online-website-available';
 let mockDB: UserDatabase;
 let mockSite = '';
 let mockStoreId = 2;
+let mockClosures: Record<string, unknown>[] = [];
+// One object for the whole file: the session keeps its store database between renders.
+const mockStoreDB = {
+	collections: {
+		closures: { find: () => ({ $: of([]), exec: async () => mockClosures }) },
+		cash_movements: { find: () => ({ exec: async () => [] }) },
+	},
+};
 const logger = jest.mocked(getLogger(['wcpos', 'register']));
 // The real adoption by default; one test makes the local write fail after a good store read.
 const mockAdoptCounters = jest.fn();
@@ -49,6 +60,7 @@ jest.mock('../../contexts/app-state', () => ({
 	useStoreSession: () => ({
 		wpCredentials: { id: 7, display_name: 'Pat', username: 'pat' },
 		userDB: mockDB,
+		storeDB: mockStoreDB,
 		site: { uuid: mockSite },
 		store: { id: mockStoreId },
 	}),
@@ -72,6 +84,7 @@ beforeEach(async () => {
 	await remintRegister(mockDB);
 	mockStatus = 'online-website-available';
 	mockStoreId = 2;
+	mockClosures = [];
 	mockHttp.get.mockReset();
 	mockRecordLiveSession.mockImplementation(
 		jest.requireActual('@wcpos/query/register-session').recordLiveSession
@@ -347,6 +360,43 @@ it('adopts the bound register detail counters before publishing the binding', as
 	expect((await readRegister(mockDB))?.sites[mockSite].registers?.a).toMatchObject({
 		last_closure_number: 9,
 		perpetual_sales_total: '100.0000',
+	});
+});
+
+it('keeps every unsent closure on top of the store totals it reads (#4400, T11)', async () => {
+	for (const [id, sales, refunds] of [
+		['c1', '30', '4'],
+		['c2', '10', '0'],
+	]) {
+		const closure = {
+			id,
+			register_id: 'a',
+			sync_status: 'pending',
+			period_sales_total: sales,
+			period_refunds_total: refunds,
+		} as Parameters<typeof mintClosureNumber>[3] & object;
+		await mintClosureNumber(mockDB, mockSite, 'a', closure);
+		await advancePerpetual(mockDB, mockSite, 'a', { sales, refunds, closureId: id });
+		mockClosures.push(closure);
+	}
+	mockHttp.get.mockImplementation(async (url) => ({
+		data:
+			url === 'registers'
+				? [rows[0]]
+				: {
+						...rows[0],
+						counters: {
+							last_closure_number: 9,
+							perpetual_sales_total: '100',
+							perpetual_refunds_total: '10',
+						},
+					},
+	}));
+	const view = mount();
+	await waitFor(() => expect(view.result.current.registerId).toBe('a'));
+	expect((await readRegister(mockDB))?.sites[mockSite].registers?.a).toMatchObject({
+		perpetual_sales_total: '140.0000',
+		perpetual_refunds_total: '14.0000',
 	});
 });
 
