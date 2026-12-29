@@ -105,9 +105,16 @@ const barcodeLogger = jest.requireMock('@wcpos/utils/logger').__barcodeLogger as
 	debug: jest.Mock;
 };
 
+// jsdom stamps events with the REAL time, also under fake timers, and the detector reads the stamp.
+const keydown = (key: string, madeMs = Date.now()) => {
+	const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+	Object.defineProperty(event, 'timeStamp', { value: madeMs });
+	return event;
+};
+
 const dispatchBarcode = (barcode: string) => {
 	for (const key of barcode) {
-		document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+		document.dispatchEvent(keydown(key));
 	}
 };
 
@@ -263,7 +270,7 @@ describe('useBarcodeDetection', () => {
 		act(() => input.focus());
 		let value = '';
 		for (const key of 'fasttypist12345') {
-			fireEvent.keyDown(input, { key });
+			fireEvent(input, keydown(key));
 			value += key;
 			fireEvent.change(input, { target: { value } });
 			act(() => jest.advanceTimersByTime(gap));
@@ -285,19 +292,19 @@ describe('useBarcodeDetection', () => {
 			try {
 				act(() => {
 					for (const key of '12345678') {
-						document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+						document.dispatchEvent(keydown(key));
 						jest.advanceTimersByTime(10);
 					}
 				});
 				input.focus();
-				fireEvent.keyDown(input, { key: 'f' });
+				fireEvent(input, keydown('f'));
 				act(() => jest.advanceTimersByTime(200));
 				expect(detected).toEqual([]);
 				// Cancelling the interrupted burst must not disable subsequent outside scans.
 				input.blur();
 				act(() => {
 					for (const key of '87654321') {
-						document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+						document.dispatchEvent(keydown(key));
 						jest.advanceTimersByTime(10);
 					}
 					jest.advanceTimersByTime(200);
@@ -320,7 +327,7 @@ describe('useBarcodeDetection', () => {
 		act(() => {
 			// 120ms between keys — human typing, well above the 24ms scanner threshold
 			for (const key of 'dfgh') {
-				document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+				document.dispatchEvent(keydown(key));
 				jest.advanceTimersByTime(120);
 			}
 			jest.advanceTimersByTime(200);
@@ -340,7 +347,7 @@ describe('useBarcodeDetection', () => {
 		);
 
 		act(() => {
-			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+			document.dispatchEvent(keydown('x'));
 			jest.advanceTimersByTime(500);
 		});
 
@@ -358,10 +365,10 @@ describe('useBarcodeDetection', () => {
 		);
 
 		act(() => {
-			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+			document.dispatchEvent(keydown('x'));
 			jest.advanceTimersByTime(500);
 			for (const key of 'dfgh') {
-				document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+				document.dispatchEvent(keydown(key));
 				jest.advanceTimersByTime(120);
 			}
 			jest.advanceTimersByTime(200);
@@ -383,7 +390,7 @@ describe('useBarcodeDetection', () => {
 		act(() => {
 			// scanner-speed input: 10ms between keys, below the 24ms threshold
 			for (const key of '12345678') {
-				document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+				document.dispatchEvent(keydown(key));
 				jest.advanceTimersByTime(10);
 			}
 			jest.advanceTimersByTime(200);
@@ -392,6 +399,46 @@ describe('useBarcodeDetection', () => {
 		expect(detected).toEqual(['12345678']);
 		expect(barcodeLogger.warn).not.toHaveBeenCalled();
 
+		subscription.unsubscribe();
+	});
+
+	it('hears the whole code when the page is late with the second key (#4425)', () => {
+		const detected: string[] = [];
+		const { result } = renderHook(() => useBarcodeDetection());
+		const subscription = result.current.barcode$.subscribe((code) => detected.push(code));
+
+		act(() => {
+			for (const [index, key] of [...'9310988001234'].entries()) {
+				// Made 20 ms apart, on the page's own clock; the second is handled 40 ms after the first.
+				if (index > 0) jest.advanceTimersByTime(index === 1 ? 40 : 20);
+				document.dispatchEvent(keydown(key, 500 + index * 20));
+			}
+			jest.advanceTimersByTime(200);
+		});
+
+		expect(detected).toEqual(['9310988001234']);
+		subscription.unsubscribe();
+	});
+
+	it('takes no made time from a native key press (#4425)', () => {
+		(Platform as { OS: string }).OS = 'ios';
+		const detected: string[] = [];
+		const { result } = renderHook(() => useBarcodeDetection());
+		const subscription = result.current.barcode$.subscribe((code) => detected.push(code));
+
+		act(() => {
+			for (const [index, key] of [...'9310988001234'].entries()) {
+				const stamp = 500 + index * 5;
+				result.current.onKeyPress({
+					timeStamp: stamp,
+					nativeEvent: { key, timestamp: stamp },
+				} as unknown as Parameters<typeof result.current.onKeyPress>[0]);
+				jest.advanceTimersByTime(120);
+			}
+			jest.advanceTimersByTime(200);
+		});
+
+		expect(detected).toEqual([]);
 		subscription.unsubscribe();
 	});
 
@@ -407,13 +454,11 @@ describe('useBarcodeDetection', () => {
 		try {
 			act(() => {
 				for (const key of '12345678') {
-					button.dispatchEvent(
-						new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-					);
+					button.dispatchEvent(keydown(key));
 					jest.advanceTimersByTime(10);
 				}
 			});
-			const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+			const enter = keydown('Enter');
 			act(() => {
 				button.dispatchEvent(enter);
 			});
@@ -438,13 +483,11 @@ describe('useBarcodeDetection', () => {
 		try {
 			act(() => {
 				for (const key of '123') {
-					button.dispatchEvent(
-						new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-					);
+					button.dispatchEvent(keydown(key));
 					jest.advanceTimersByTime(200);
 				}
 			});
-			const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+			const enter = keydown('Enter');
 			act(() => {
 				button.dispatchEvent(enter);
 			});
@@ -565,7 +608,7 @@ describe('useBarcodeDetection', () => {
 					hubEvents$.next({ code: '1234567890123', source: { kind: 'hid-pos' }, timestamp: 1 });
 					for (const [index, key] of [...'1234567890123'].entries()) {
 						if (index > 0) jest.advanceTimersByTime(30);
-						document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+						document.dispatchEvent(keydown(key));
 					}
 					jest.advanceTimersByTime(151);
 				});

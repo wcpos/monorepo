@@ -24,6 +24,8 @@ export interface WedgeState {
 	detecting: boolean;
 	stack: string[];
 	lastTimeMs: number | null;
+	/** When the last printable key was made, if it said so. */
+	lastMadeMs: number | null;
 	/** Time of the first key of the current burst's stack. */
 	startedAtMs: number | null;
 	/** Lowest folded average reached — the value a threshold suggestion must clear. */
@@ -38,10 +40,23 @@ export function createWedgeState(): WedgeState {
 		detecting: false,
 		stack: [],
 		lastTimeMs: null,
+		lastMadeMs: null,
 		startedAtMs: null,
 		minAvgGapMs: Number.POSITIVE_INFINITY,
 		sawTerminator: false,
 	};
+}
+
+/**
+ * The gap to the last printable key. A busy page handles a key late, so when the key also says
+ * when it was made, the smaller gap counts (#4425). The made time cannot be used alone: Firefox on
+ * Windows gives it in steps of up to 16 ms, and a made gap of 0 or less says nothing.
+ */
+function gapSinceLastKey(state: WedgeState, timeMs: number, madeMs?: number): number {
+	if (state.lastTimeMs === null) return Number.POSITIVE_INFINITY;
+	const handledGap = timeMs - state.lastTimeMs;
+	const madeGap = madeMs === undefined || state.lastMadeMs === null ? 0 : madeMs - state.lastMadeMs;
+	return madeGap > 0 ? Math.min(handledGap, madeGap) : handledGap;
 }
 
 /**
@@ -60,16 +75,14 @@ export function foldWedgeKey(
 	state: WedgeState,
 	key: string,
 	timeMs: number,
-	threshold: number
+	threshold: number,
+	madeMs?: number
 ): WedgeState {
 	if (key.length !== 1) {
 		return state;
 	}
 
-	let gap = Number.POSITIVE_INFINITY;
-	if (state.lastTimeMs !== null) {
-		gap = timeMs - state.lastTimeMs;
-	}
+	const gap = gapSinceLastKey(state, timeMs, madeMs);
 	state.avg = state.avg === 0 ? gap : (state.avg + gap) / 2;
 	if (Number.isFinite(state.avg)) {
 		state.minAvgGapMs = Math.min(state.minAvgGapMs, state.avg);
@@ -85,6 +98,7 @@ export function foldWedgeKey(
 
 	if (state.stack.length === 1) state.startedAtMs = timeMs;
 	state.lastTimeMs = timeMs;
+	state.lastMadeMs = madeMs ?? null;
 	return state;
 }
 
@@ -115,13 +129,15 @@ export interface WedgeReplayResult {
 export interface TraceKey {
 	key: string;
 	timeMs: number;
+	/** When the key was made, if it said so; `timeMs` is when the page handled it. */
+	madeMs?: number;
 }
 
 /** Replay the detector over a completed keystroke trace. */
 export function replayWedgeDetector(keys: TraceKey[], settings: WedgeSettings): WedgeReplayResult {
 	const state = createWedgeState();
 	for (const entry of keys) {
-		foldWedgeKey(state, entry.key, entry.timeMs, settings.threshold);
+		foldWedgeKey(state, entry.key, entry.timeMs, settings.threshold, entry.madeMs);
 	}
 	if (!state.detecting) {
 		return { detectedAsScan: false, code: '', minAvgGapMs: state.minAvgGapMs };
@@ -159,7 +175,7 @@ export interface WedgeDetectorOptions {
 
 export interface WedgeDetector {
 	/** Feed one keystroke; returns true when the key belongs to a latched scanner burst (the host must keep it from acting on the focused element). */
-	handleKey: (key: string, timeMs?: number) => boolean;
+	handleKey: (key: string, timeMs?: number, madeMs?: number) => boolean;
 	/** Cancel any pending end-of-scan timer (host teardown). */
 	dispose: () => void;
 }
@@ -184,10 +200,9 @@ export function createWedgeDetector(options: WedgeDetectorOptions): WedgeDetecto
 		}
 	};
 
-	const handleKey = (key: string, timeMs?: number) => {
+	const handleKey = (key: string, timeMs?: number, madeMs?: number) => {
 		const time = timeMs ?? now();
-		const sinceLastMs =
-			state.lastTimeMs === null ? Number.POSITIVE_INFINITY : time - state.lastTimeMs;
+		const sinceLastMs = gapSinceLastKey(state, time, madeMs);
 		if (key.length !== 1) {
 			const inBurst = state.detecting && sinceLastMs <= WEDGE_END_OF_SCAN_MS;
 			// Non-printable keys never advance the burst, but an Enter/Tab landing
@@ -200,7 +215,7 @@ export function createWedgeDetector(options: WedgeDetectorOptions): WedgeDetecto
 			return false;
 		}
 		const settings = options.getSettings();
-		foldWedgeKey(state, key, time, settings.threshold);
+		foldWedgeKey(state, key, time, settings.threshold, madeMs);
 
 		if (!state.detecting) {
 			return false;

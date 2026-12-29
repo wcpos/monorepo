@@ -238,3 +238,111 @@ describe('createWedgeDetector (streaming)', () => {
 		expect(results).toEqual([{ code: 'sdafs', terminated: false }]);
 	});
 });
+
+/** A page that handles keys late must not cost a scan its first digit (#4425). */
+describe('keys that say when they were made', () => {
+	const CODE = '9310988001234';
+	type MadeKey = Required<TraceKey>;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Keys handled `gapMs` apart; made at the same moments, on a clock with its own start. */
+	function handled(gapMs: number, madeAt = (index: number) => 500 + index * gapMs): MadeKey[] {
+		return trace(CODE.split(''), gapMs).map((entry, index) => ({
+			...entry,
+			madeMs: madeAt(index),
+		}));
+	}
+
+	/** Keys made 20 ms apart; the page handles the second `lateMs` after the first. */
+	function lateSecondKey(lateMs: number, startMs = 1000): MadeKey[] {
+		return CODE.split('').map((key, index) => ({
+			key,
+			timeMs: index === 0 ? startMs : startMs + lateMs + (index - 1) * 20,
+			madeMs: startMs - 500 + index * 20,
+		}));
+	}
+
+	/** Feed each burst, let it settle, and keep what every key returned. */
+	function feed(...bursts: MadeKey[][]) {
+		const scans: { code: string; terminated: boolean; startedAtMs: number }[] = [];
+		const kept: boolean[] = [];
+		const detector = createWedgeDetector({
+			getSettings: () => SETTINGS,
+			onScan: (code, meta) => scans.push({ code, ...meta }),
+		});
+		for (const burst of bursts) {
+			for (const entry of burst) {
+				vi.setSystemTime(entry.timeMs);
+				kept.push(detector.handleKey(entry.key, undefined, entry.madeMs));
+			}
+			vi.advanceTimersByTime(WEDGE_END_OF_SCAN_MS);
+		}
+		return { scans, kept, codes: scans.map((scan) => scan.code) };
+	}
+
+	it('K1: hears the whole code when the page is late with the second key', () => {
+		expect(feed(lateSecondKey(40)).codes).toEqual([CODE]);
+	});
+
+	it('K2: made times that move in steps do not break a scan handled on time', () => {
+		const steps = [31, 16, 16];
+		const madeTimes = [500];
+		for (let index = 1; index < CODE.length; index += 1) {
+			madeTimes.push(madeTimes[index - 1] + steps[(index - 1) % steps.length]);
+		}
+		expect(feed(handled(20, (index) => madeTimes[index])).codes).toEqual([CODE]);
+	});
+
+	it('K3: a scan whose keys all carry the made time 0 is heard', () => {
+		expect(feed(handled(20, () => 0)).codes).toEqual([CODE]);
+	});
+
+	it.each([
+		['made as they are handled', undefined],
+		['every made time 0', () => 0],
+		['made times running backwards', (index: number) => 5000 - index * 5],
+	])('K4: typing is not a scan: %s', (_name, madeAt) => {
+		const { codes, kept } = feed(handled(120, madeAt));
+		expect(codes).toEqual([]);
+		expect(kept).not.toContain(true);
+	});
+
+	it('K5: keeps a very late second key from the page', () => {
+		expect(feed(lateSecondKey(200)).kept[1]).toBe(true);
+	});
+
+	it('K6: an Enter handled late still ends the scan', () => {
+		const keys = handled(20);
+		const last = keys[keys.length - 1];
+		const { scans, kept } = feed([
+			...keys,
+			{ key: 'Enter', timeMs: last.timeMs + 200, madeMs: last.madeMs + 20 },
+		]);
+		expect(kept[kept.length - 1]).toBe(true);
+		expect(scans).toEqual([{ code: CODE, terminated: true, startedAtMs: 1000 }]);
+	});
+
+	it('K7: the scan starts when its first key was handled, not made', () => {
+		expect(feed(lateSecondKey(40)).scans[0].startedAtMs).toBe(1000);
+	});
+
+	it('K8: the replay hears the same code, and loses the first digit without made times', () => {
+		const keys = lateSecondKey(40);
+		expect(replayWedgeDetector(keys, SETTINGS).code).toBe(CODE);
+		const withoutMade = keys.map(({ key, timeMs }) => ({ key, timeMs }));
+		expect(replayWedgeDetector(withoutMade, SETTINGS).code).toBe(CODE.slice(1));
+	});
+
+	it('K9: a late second key in the next scan does not cost its first digit', () => {
+		const first = handled(20);
+		const nextStartMs = first[first.length - 1].timeMs + 2000;
+		expect(feed(first, lateSecondKey(40, nextStartMs)).codes).toEqual([CODE, CODE]);
+	});
+});
