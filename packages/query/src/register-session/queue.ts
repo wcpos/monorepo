@@ -725,22 +725,29 @@ async function drain(deps: Deps) {
 				}
 			};
 			const firstSend = async (tried: number) => {
-				const read = await fetchFloor(row.register_id).catch(onReadError);
+				let gone = false;
+				const read = await fetchFloor(row.register_id).catch((error) => {
+					const { status, errorCode } = failureFacts(error);
+					gone = status === 404 && errorCode === 'wcpos_register_not_found';
+					return onReadError(error);
+				});
 				await adoptFloor(row.register_id, read);
 				const latest = row.getLatest();
 				if (!due(latest) || closureHeld(latest)) return;
 				// Never read: the till's own totals may lack what the store already holds. Asked again
 				// as a store that was not reached, with nothing counted or sent (#4420).
+				// A register removed at the store never has totals to read, and the store files its closure.
 				const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[
 					row.register_id
 				];
-				if (!read && !register?.totals_read) throw new Error('register_totals_unread');
+				const unread = !read && !register?.totals_read;
+				if (unread && !gone) throw new Error('register_totals_unread');
 				// Saved before the request, so an app killed during it finds the closure as sent and asks
 				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
 					const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
 					const { totals_unread: _unread, ...breakdowns } = local.breakdowns;
-					const checked = { ...totals, breakdowns };
+					const checked = { ...totals, breakdowns: unread ? local.breakdowns : breakdowns };
 					if (!deepEqual({ ...local, ...checked }, local)) delete local.receipt_snapshot;
 					Object.assign(local, checked);
 					local.sync_attempts = tried + 1;
@@ -764,7 +771,7 @@ async function drain(deps: Deps) {
 					last_sale_counter,
 					software_version,
 					printed_at,
-					breakdowns,
+					breakdowns: { totals_unread: _unread, ...breakdowns },
 				} = current;
 				const answer = closureAnswer(
 					await http.post('closures', {

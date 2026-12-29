@@ -799,6 +799,7 @@ export async function writeClosure({
 				breakdowns: {
 					...revision.breakdowns,
 					...(closureTotalsUnread(previous) ? { totals_unread: true } : {}),
+					...(!site?.registers?.[registerId]?.totals_read && { totals_unread: true }),
 				},
 				number: previous.number,
 				...totals[existing.id],

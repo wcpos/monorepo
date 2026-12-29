@@ -55,6 +55,7 @@ import {
 	adoptCounters,
 	closuresDelivered,
 	isoGmt,
+	markReservationDelivered,
 	readLiveSession,
 	recordLiveSession,
 	type RegisterDocument,
@@ -4127,6 +4128,192 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			const { sites } = (await readRegister(userDB))!;
 			expect(sites[site]?.registers?.[id]).toMatchObject({ ...read, totals_read: true });
 			expect(await register()).toEqual(before);
+		});
+
+		const notFound = 'wcpos_register_not_found';
+		const [own, own2]: Period[] = [
+			['62', '2'],
+			['8', '1'],
+		];
+		const [at62, at70] = [
+			['62.0000', '2.0000'],
+			['70.0000', '3.0000'],
+		];
+		const [at162, at170] = [
+			['162.0000', '12.0000'],
+			['170.0000', '13.0000'],
+		];
+		const flagOf = (row: ClosureDocument) => row.getLatest().breakdowns.totals_unread;
+		const unsent = { sync_status: 'pending', sync_attempts: 0 };
+
+		it('U18: a register removed at the store: the closure goes out with its own figures', async () => {
+			http.get.mockRejectedValue(refuse(404, notFound));
+			const [row] = await offline(own);
+			await drain();
+			expect(sent()).toEqual([at62]);
+			expect(closurePosts().map(flagged)).toEqual([false]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect(flagOf(row)).toBe(true);
+			expect(mismatches.splice(0)).toEqual([{ sent: at62, store: at162 }]);
+		});
+
+		it.each([
+			['U19 a: 404, another code', 404, { code: 'rest_no_route' }],
+			['U19 b: 404, no code', 404, {}],
+			['U19 c: 403, the same code', 403, { code: notFound }],
+		])('%s: the closure still waits', async (_, status, data) => {
+			http.get.mockRejectedValue({ response: { status, data } });
+			const [row] = await offline(own);
+			await drain();
+			expect(closurePosts()).toEqual([]);
+			expect(row.getLatest()).toMatchObject({ ...unsent, sync_error: 'register_totals_unread' });
+		});
+
+		it('U20: removed, two closures: the first answer brings the totals for the second', async () => {
+			http.get.mockRejectedValue(refuse(404, notFound));
+			const rows = await offline(own, own2);
+			await drain();
+			expect(sent()).toEqual([at62, at170]);
+			expect(closurePosts().map(flagged)).toEqual([false, false]);
+			expect(statuses(rows)).toEqual(['synced', 'synced']);
+			expect((await register()).totals_read).toBe(true);
+			expect(rows.map(flagOf)).toEqual([true, undefined]);
+			expect(mismatches.splice(0)).toEqual([{ sent: at62, store: at162 }]);
+		});
+
+		it('U21: removed, two closures of a cashier counting blind', async () => {
+			http.get.mockRejectedValue(refuse(404, notFound));
+			http.post.mockImplementation(async (_url, body) => {
+				await file(body);
+				return { status: 201, data: { id: body.id, number: body.number } };
+			});
+			const rows = await offline(own, own2);
+			await drain();
+			expect(sent()).toEqual([at62, at70]);
+			expect(closurePosts().map(flagged)).toEqual([false, false]);
+			expect(statuses(rows)).toEqual(['synced', 'synced']);
+			expect(rows.map(flagOf)).toEqual([true, true]);
+			expect(mismatches.splice(0)).toEqual([
+				{ sent: at62, store: at162 },
+				{ sent: at70, store: at170 },
+			]);
+		});
+
+		it('U22: removed, never arrived; the next pass reads the totals and sends it checked', async () => {
+			http.get.mockRejectedValueOnce(refuse(404, notFound));
+			http.post.mockRejectedValueOnce(new Error('Network Error'));
+			const [row] = await offline(own);
+			await drain();
+			expect(row.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
+			expect(flagOf(row)).toBe(true);
+			await drainAgain(row);
+			expect(questions()).toEqual([row.id]);
+			expect(sent()).toEqual([at62, at162]);
+			expect(
+				closurePosts()
+					.filter((body) => body.session_id)
+					.map(flagged)
+			).toEqual([false, false]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect(rowFlagged(row)).toBe(false);
+		});
+
+		it('U23: read once, then removed: sent checked', async () => {
+			await readStore();
+			http.get.mockRejectedValue(refuse(404, notFound));
+			const [row] = await offline(own);
+			await drain();
+			expect(sent()).toEqual([at162]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect([...closurePosts().map(flagged), rowFlagged(row)]).toEqual([false, false]);
+		});
+
+		it('U24: a row of an older app, closed again behind a later closure, gets the flag', async () => {
+			http.get.mockRejectedValue(refused);
+			const rows = await offline(first, second);
+			for (const row of rows)
+				await row.getLatest().incrementalModify((data) => {
+					delete data.breakdowns.totals_unread;
+					return data;
+				});
+			await drain();
+			expect(rows.map(rowFlagged)).toEqual([false, false]);
+			expect(flagOf(await closeAgain(rows[0]))).toBe(true);
+			expect(closurePosts()).toEqual([]);
+		});
+
+		/** A read asked now, with totals the register would take; `arrives` is its answer. */
+		function askedRead() {
+			const asked = closuresDelivered('site', 'register');
+			const read = {
+				last_closure_number: 5,
+				perpetual_sales_total: '200.0000',
+				perpetual_refunds_total: '20.0000',
+			};
+			return () => adoptCounters(userDB, 'site', 'register', read, { storeDB: db, asked });
+		}
+		/** The register with the closure's delivery written and nothing else. */
+		const delivered = ({ closure_reservation, ...rest }: Awaited<ReturnType<typeof register>>) => ({
+			...rest,
+			retake_totals: true,
+			closure_reservation: { ...closure_reservation, delivered: true },
+		});
+
+		it('U25: a read that answers while a delivery is being written changes nothing', async () => {
+			const [row] = await offline(first);
+			const before = await register();
+			const arrives = askedRead();
+			const getLocal = userDB.getLocal.bind(userDB);
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => (release = resolve));
+			const spy = jest.spyOn(userDB, 'getLocal').mockImplementationOnce(async (id) => {
+				await held;
+				return getLocal(id);
+			});
+			const writing = markReservationDelivered(userDB, 'site', 'register', row.id);
+			await arrives();
+			const during = await register();
+			release();
+			await writing;
+			spy.mockRestore();
+			expect(during).toEqual(before);
+			expect(await register()).toEqual(delivered(before));
+		});
+
+		it('U26: nor does one whose write waits while a delivery is counted', async () => {
+			const [row] = await offline(first);
+			const before = await register();
+			const arrives = askedRead();
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => (release = resolve));
+			const doc = await userDB.getLocal<RegisterDocument>('register');
+			const blocking = doc!.incrementalModify(async (data) => {
+				await held;
+				return data;
+			});
+			const spy = jest.spyOn(userDB, 'getLocal');
+			const arriving = arrives();
+			// Resumes after the read has queued its own write.
+			await spy.mock.results[0].value;
+			const writing = markReservationDelivered(userDB, 'site', 'register', row.id);
+			release();
+			await Promise.all([blocking, arriving, writing]);
+			spy.mockRestore();
+			expect(await register()).toEqual(delivered(before));
+		});
+
+		it('U27: a closure put on hold while the register is read is left as it is', async () => {
+			const [row] = await offline(first);
+			http.get.mockImplementation(async () => {
+				const { breakdowns } = row.getLatest().toMutableJSON();
+				const incomplete = { final: false };
+				await row.getLatest().incrementalPatch({ breakdowns: { ...breakdowns, incomplete } });
+				throw refused;
+			});
+			await drain();
+			expect(http.get).toHaveBeenCalledTimes(1);
+			expect(closurePosts()).toEqual([]);
+			expect(row.getLatest()).toMatchObject({ ...unsent, sync_error: null, sync_next_at: null });
 		});
 	});
 });
