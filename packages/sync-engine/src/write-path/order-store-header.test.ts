@@ -214,6 +214,38 @@ describe("an order push leaves the store's note, customer and addresses alone", 
 		expect((await resident()).customer_note).toBe('Leave at door');
 	});
 
+	// CodeRabbit on #4427: a save queued behind an acknowledged one is compared with what that
+	// one sent, so the cashier's revert to the old value still reaches the store.
+	it('a later save that reverts the note, customer and phone to the adopted values sends them', async () => {
+		const { paySave, reconnect, whileFirstPushWaits } = await tillWithAckedOrder();
+		await paySave((order) => {
+			order.customer_note = 'Till note';
+			order.customer_id = 7;
+			order.billing.phone = '0411 111 111';
+		});
+		whileFirstPushWaits(() =>
+			paySave((order) => {
+				order.customer_note = '';
+				order.customer_id = 0;
+				order.billing.phone = '0400 000 000';
+			})
+		);
+
+		const pushes = await reconnect(acked(), { drains: 2 });
+
+		expect(pushes).toHaveLength(3);
+		expect(pushes[1]).toMatchObject({
+			customer_note: 'Till note',
+			customer_id: 7,
+			billing: { phone: '0411 111 111' },
+		});
+		expect(pushes[2]).toMatchObject({
+			customer_note: '',
+			customer_id: 0,
+			billing: { phone: '0400 000 000' },
+		});
+	});
+
 	it('a note the till edited is sent, and the overwrite log names only it', async () => {
 		const { h, paySave, reconnect } = await tillWithAckedOrder();
 		await paySave((order) => {

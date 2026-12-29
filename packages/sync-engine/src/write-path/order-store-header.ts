@@ -67,5 +67,20 @@ export function withoutStoreHeader(
 	return left ? body : payload;
 }
 
+/**
+ * An acknowledged update: the store now holds the header keys the till sent (an address per key),
+ * so a later save of the same order is compared with them, not with the last whole adoption.
+ */
+export function withSentHeader(header: StoreHeader, sent: Record<string, unknown>): StoreHeader {
+	const next: StoreHeader = { ...header };
+	for (const field of HEADER_FIELDS) {
+		if (!(field in sent)) continue;
+		const value = sent[field];
+		const stored = header[field];
+		next[field] = isRecord(value) && isRecord(stored) ? { ...stored, ...value } : value;
+	}
+	return next;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);

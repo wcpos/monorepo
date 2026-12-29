@@ -828,6 +828,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										// snapshot as new lines.
 										identityDocument: pushResult.document ?? null,
 										prepareResident: stampSettler(mutation.collectionName),
+										sent: mutation.payload as Record<string, unknown>,
 									};
 									await facet.reconcile(database, ack, signal);
 									// R1: stage the save-time mirror check next to the outcome it

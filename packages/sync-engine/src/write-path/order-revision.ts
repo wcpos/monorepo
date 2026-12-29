@@ -11,7 +11,8 @@
 
 import { type OrderDocument, remoteIdOrNull } from '@wcpos/sync-core';
 
-import type { StoreHeader } from './order-store-header';
+import { type StoreHeader, withSentHeader } from './order-store-header';
+
 import type { EngineRequirement, RequirementHandle } from '../require-plane';
 import type { RxDatabase } from 'rxdb';
 
@@ -68,6 +69,13 @@ export function adoptedSync<S extends ResidentSync>(sync: S, at: number, header?
 	if (typeof revision !== 'string' || revision === '') return sync;
 	const { stamped: _answered, ...rest } = sync;
 	return { ...rest, adopted: { revision, at, ...(header && { header }) } } as S;
+}
+
+/** An acknowledged order update the till sent: the baseline header advances to what it sent. */
+export function sentSync<S extends ResidentSync>(sync: S, sent?: Record<string, unknown>): S {
+	const { adopted } = sync;
+	if (!adopted?.header || !sent) return sync;
+	return { ...sync, adopted: { ...adopted, header: withSentHeader(adopted.header, sent) } };
 }
 
 /** A naked stamp: moves the revision and keeps the adoption. */
