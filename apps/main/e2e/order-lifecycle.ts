@@ -37,6 +37,7 @@ import {
 	storeRequestOptions,
 } from './fixtures';
 import { resolveProbeAuthorization, TEARDOWN_CREDENTIAL_TIMEOUT_MS } from './probe-credential';
+import { errorStack, errorText, withoutQueries } from './request-text';
 import { deleteOrderRefundsAsWriter, trashOrdersAsWriter } from './search-probe';
 
 /** POST target the app uses to persist an order. */
@@ -104,7 +105,10 @@ export async function cartRecordUuid(page: Page): Promise<string> {
 		.not.toBeNull()
 		.catch(() => {});
 	const uuid = await read();
-	if (!uuid) throw new Error(`No active open-order tab names a record after 15 s: ${page.url()}`);
+	if (!uuid)
+		throw new Error(
+			`No active open-order tab names a record after 15 s: ${withoutQueries(page.url())}`
+		);
 	return uuid;
 }
 
@@ -378,7 +382,7 @@ export async function openCheckout(
 	await page.waitForURL(CHECKOUT_ROUTE, { timeout: 60_000 }).catch(() => {
 		throw new Error(
 			`Checkout route never opened after the order saved ` +
-				`(push/orders -> HTTP ${response.status()}, url: ${page.url()}).`
+				`(push/orders -> HTTP ${response.status()}, url: ${withoutQueries(page.url())}).`
 		);
 	});
 
@@ -518,7 +522,7 @@ export async function readOrder(
 				failOnStatusCode: false,
 			})
 			.catch((error) => {
-				last = error instanceof Error ? error.message : String(error);
+				last = errorText(error);
 				return null;
 			});
 
@@ -897,7 +901,14 @@ export async function trashOrder(
 			.then(async (response): Promise<boolean | 'stale'> => {
 				const body = await response.text().catch(() => '');
 				if (!response.ok()) {
-					attempts.push(`${status}: HTTP ${response.status()} ${body.slice(0, 200)}`);
+					let code = 'no code';
+					try {
+						const refusal = JSON.parse(body);
+						if (typeof refusal?.code === 'string') code = refusal.code;
+					} catch {
+						// Non-JSON refusals have no code.
+					}
+					attempts.push(`${status}: HTTP ${response.status()} ${code}`);
 					return isStaleRevisionConflict(response.status(), body) ? 'stale' : false;
 				}
 				// A 2xx is not proof, and neither is silence. Only a status the SERVER
@@ -925,7 +936,7 @@ export async function trashOrder(
 				return true;
 			})
 			.catch((error) => {
-				attempts.push(`${status}: ${error instanceof Error ? error.message : String(error)}`);
+				attempts.push(`${status}: ${errorText(error)}`);
 				return false;
 			});
 	};
@@ -981,14 +992,14 @@ async function trashTrackedOrders(
 	).catch((error) => {
 		console.warn(
 			'[e2e-cleanup] no live store credential for teardown; trying the captured one:',
-			error instanceof Error ? error.message : String(error)
+			errorText(error)
 		);
 		return storeAuthorization();
 	});
 
 	for (const order of [...tracked.values()]) {
 		const trashed = await trashOrder(request, testInfo, authorization, order).catch((error) => {
-			console.warn(`[e2e-cleanup] teardown failed for order ${order.id}:`, error);
+			console.warn(`[e2e-cleanup] teardown failed for order ${order.id}:`, errorStack(error));
 			return false;
 		});
 		if (trashed) tracked.delete(order.id);

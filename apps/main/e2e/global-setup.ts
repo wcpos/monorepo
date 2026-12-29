@@ -29,6 +29,7 @@ import { hasTillAnchor, restoreLocalStorageAsClone } from './indexeddb-helpers';
 import { exportOPFS, restoreOPFS } from './opfs-helpers';
 import { sweepOrphanedProbeCoupons, sweepsProbeCoupons } from './coupon-probe';
 import { closeStaleRegisterSessions } from './register-session-cleanup';
+import { errorText, requestPath, withoutQueries } from './request-text';
 import { productWriterAuthorization, startWriterLoginHolder } from './search-probe';
 import { isStoreUnreachable, loginRetryDelaysMs, setupStaggerMs } from './store-login-retry';
 // Resolved by playwright.config, never re-derived here: these used to be two
@@ -291,7 +292,7 @@ async function reuseValidAuthState(
 		return state.storeIds as string[];
 	} catch (error) {
 		console.log(
-			`[global-setup] Cached ${stateName} state invalid, re-authenticating: ${error instanceof Error ? error.message : error}`
+			`[global-setup] Cached ${stateName} state invalid, re-authenticating: ${errorText(error)}`
 		);
 		fs.rmSync(statePath, { force: true });
 		return null;
@@ -381,7 +382,7 @@ async function setupVariant(
 	authPage.on('response', (response) => {
 		if (response.status() >= 400) {
 			console.log(
-				`[global-setup] [${variant}] HTTP ${response.status()}: ${response.request().method()} ${response.url()}`
+				`[global-setup] [${variant}] HTTP ${response.status()}: ${response.request().method()} ${requestPath(response.url())}`
 			);
 		}
 	});
@@ -389,12 +390,13 @@ async function setupVariant(
 	// Capture console output for debugging
 	authPage.on('console', (msg) => {
 		if (msg.type() === 'error' || msg.type() === 'warning') {
-			console.log(`[global-setup] [${variant}] ${msg.type()}: ${msg.text()}`);
-			lastSetupEvidence += `${msg.text()}\n`;
+			const text = withoutQueries(msg.text());
+			console.log(`[global-setup] [${variant}] ${msg.type()}: ${text}`);
+			lastSetupEvidence += `${text}\n`;
 		}
 	});
 	authPage.on('pageerror', (err) => {
-		console.log(`[global-setup] [${variant}] PAGE ERROR: ${err.message}`);
+		console.log(`[global-setup] [${variant}] PAGE ERROR: ${errorText(err)}`);
 	});
 
 	// Create a mock testInfo that provides the store config
@@ -458,22 +460,23 @@ async function setupVariant(
 
 		console.log(`[global-setup] Saved ${stateName} state (${Object.keys(opfs).length} OPFS files)`);
 	} catch (error) {
-		lastSetupEvidence += `${error instanceof Error ? error.message : String(error)}\n`;
+		lastSetupEvidence += `${errorText(error)}\n`;
 		// Capture screenshot for debugging — use the auth page if still open
 		const screenshotPage = context.pages().at(-1);
 		if (screenshotPage) {
 			const screenshotPath = path.join(AUTH_STATE_DIR, `${stateName}-failure.png`);
 			await screenshotPage.screenshot({ path: screenshotPath, fullPage: true }).catch(() => {});
 			console.log(`[global-setup] Screenshot saved to ${screenshotPath}`);
-			console.log(`[global-setup] Page URL at failure: ${screenshotPage.url()}`);
+			console.log(`[global-setup] Page URL at failure: ${withoutQueries(screenshotPage.url())}`);
 			console.log(
 				`[global-setup] Page title: ${await screenshotPage.title().catch(() => 'unknown')}`
 			);
 			const bodyText = await screenshotPage
 				.evaluate(() => document.body?.innerText?.substring(0, 500) || '')
 				.catch(() => '');
-			console.log(`[global-setup] Visible text: ${bodyText}`);
-			lastSetupEvidence += `${bodyText}\n`;
+			const text = withoutQueries(bodyText);
+			console.log(`[global-setup] Visible text: ${text}`);
+			lastSetupEvidence += `${text}\n`;
 		}
 		throw error;
 	} finally {
