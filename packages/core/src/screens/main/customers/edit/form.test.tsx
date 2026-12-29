@@ -7,6 +7,10 @@ import type { ReadonlyEngineRecord } from '@wcpos/query';
 
 import { EditCustomerForm } from './form';
 
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => [] }));
+jest.mock('../../../../contexts/app-state', () => ({
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
+}));
 const mockLocalPatch = jest.fn();
 const mockMarkSaved = jest.fn();
 const mockFlush = jest.fn(async () => true);

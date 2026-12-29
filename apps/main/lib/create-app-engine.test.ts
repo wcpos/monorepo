@@ -135,6 +135,7 @@ function loadCreateAppEngine(
 				diagnostics?: typeof appMetricsObserver;
 				multiInstance?: boolean;
 				holdAutomaticTicks?: () => boolean;
+				taxIdMetaKeys?: () => readonly string[];
 			},
 			scope: ScopeIdentity
 		) => {
@@ -153,6 +154,8 @@ function loadCreateAppEngine(
 			databaseName: scopeDatabaseName(scope, { generation: DRAINABLE_SCOPE_DATABASE_GENERATION }),
 		})
 	);
+	const taxIdMetaKeys = jest.fn((_siteUuid?: string): readonly string[] => []);
+	jest.doMock('@wcpos/query/user-db', () => ({ taxIdMetaKeys }));
 	jest.doMock('@wcpos/database/scope-database-files', () => ({ scopeDatabaseFiles }));
 
 	jest.doMock('@wcpos/sync-engine', () => ({
@@ -227,6 +230,7 @@ function loadCreateAppEngine(
 		markStorageTerminallyFailed,
 		forceFreeDatabaseRegistration,
 		getDatabaseEpoch,
+		taxIdMetaKeys,
 	};
 }
 
@@ -250,6 +254,20 @@ describe('createAppSyncEngine scope cache', () => {
 		flag.setPullsPaused(true);
 		createAppSyncEngine(BASE_OPTIONS);
 		expect(flag.getPullsPaused()).toBe(false);
+	});
+
+	it("reads the site's tax ID keys each time the engine asks", () => {
+		const { createAppSyncEngine, createRxdbSyncEngine, taxIdMetaKeys } = loadCreateAppEngine();
+		const lists: Record<string, readonly string[]> = {};
+		taxIdMetaKeys.mockImplementation((siteUuid) => lists[siteUuid ?? ''] ?? []);
+		createAppSyncEngine({
+			...BASE_OPTIONS,
+			siteDocument: { uuid: 'site-1', getLatest: () => ({}) },
+		});
+		const ports = createRxdbSyncEngine.mock.calls[0]![0];
+		expect(ports.taxIdMetaKeys?.()).toEqual([]);
+		lists['site-1'] = ['_billing_vat_number'];
+		expect(ports.taxIdMetaKeys?.()).toEqual(['_billing_vat_number']);
 	});
 
 	it('prompts sign-in once per newly exhausted token', async () => {

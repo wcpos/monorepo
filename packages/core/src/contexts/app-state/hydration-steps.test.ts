@@ -86,6 +86,11 @@ afterEach(() => registerEngineScopeSwitcher(null));
 const documentLookup = (document: unknown) => ({
 	findOne: jest.fn(() => ({ exec: jest.fn(async () => document) })),
 });
+// Every real user database has local documents; an empty one answers like this.
+const localDocuments = {
+	getLocal: async () => null,
+	upsertLocal: async () => undefined,
+};
 
 // The embedded boot merges its payload into an existing credential document; the session
 // commit stamps its `last_access` when the cashier changes.
@@ -123,6 +128,7 @@ describe('switchUserSessionStore', () => {
 		await expect(
 			switchUserSessionStore(
 				{
+					...localDocuments,
 					states: { v2: appState },
 					sites: documentLookup({ uuid: 'site-1' }),
 					wp_credentials: documentLookup({ uuid: 'cred-1' }),
@@ -157,6 +163,7 @@ describe('switchUserSessionStore', () => {
 
 		const switching = switchUserSessionStore(
 			{
+				...localDocuments,
 				states: { v2: appState },
 				sites: documentLookup(site),
 				wp_credentials: documentLookup(wpCredentials),
@@ -165,7 +172,8 @@ describe('switchUserSessionStore', () => {
 			appState as any,
 			'store-2'
 		);
-		for (let turn = 0; turn < 5; turn += 1) {
+		// Enough turns for every read before the store database opens; that one stays open until resolved below.
+		for (let turn = 0; turn < 10; turn += 1) {
 			await Promise.resolve();
 		}
 		expect(createStoreDBMock).toHaveBeenCalledWith('store-2');
@@ -202,6 +210,7 @@ describe('switchUserSessionStore', () => {
 		await expect(
 			switchUserSessionStore(
 				{
+					...localDocuments,
 					// The site row is gone — the #2112 shape.
 					states: { v2: appState },
 					sites: documentLookup(null),
@@ -236,6 +245,7 @@ describe('switchUserSessionStore', () => {
 		await expect(
 			switchUserSessionStore(
 				{
+					...localDocuments,
 					states: { v2: appState },
 					sites: documentLookup({ uuid: 'site-1' }),
 					wp_credentials: documentLookup({ uuid: 'cred-1' }),
@@ -272,6 +282,7 @@ describe('switchUserSessionStore', () => {
 
 		await switchUserSessionStore(
 			{
+				...localDocuments,
 				states: { v2: appState },
 				sites: documentLookup({ uuid: 'site-1' }),
 				wp_credentials: documentLookup({ uuid: 'cred-1', last_access: STAMPED }),
@@ -320,6 +331,7 @@ describe('PROCESS_INITIAL_PROPS', () => {
 			};
 			const site = { uuid: 'site-1' };
 			const userDB = {
+				...localDocuments,
 				sites: {
 					...documentLookup(null),
 					schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
@@ -366,6 +378,7 @@ describe('PROCESS_INITIAL_PROPS', () => {
 			.find(({ name }) => name === 'PROCESS_INITIAL_PROPS')!
 			.execute({
 				userDB: {
+					...localDocuments,
 					sites: documentLookup(site),
 					wp_credentials: documentLookup(credentials),
 					stores: documentLookup(store),
@@ -389,6 +402,7 @@ describe('PROCESS_INITIAL_PROPS', () => {
 			appState,
 			user: { uuid: 'user-1' },
 			userDB: {
+				...localDocuments,
 				sites: {
 					...documentLookup(null),
 					schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
@@ -508,6 +522,7 @@ describe('HYDRATE_USER_SESSION', () => {
 				},
 				user: { uuid: 'user-1' },
 				userDB: {
+					...localDocuments,
 					sites: {
 						findOne: jest.fn().mockReturnValue({ exec: async () => site }),
 						schema: { primaryPath: 'uuid', jsonSchema: { properties: { uuid: {} } } },
@@ -602,6 +617,7 @@ describe('HYDRATE_USER_SESSION', () => {
 			step.execute({
 				appState,
 				userDB: {
+					...localDocuments,
 					sites: documentLookup(null),
 					wp_credentials: documentLookup(credentials),
 					stores: documentLookup(null),

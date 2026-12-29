@@ -24,6 +24,7 @@ describe('hydrateUserSession', () => {
 		await expect(
 			hydrateUserSession(
 				{
+					getLocal: jest.fn(),
 					sites: documentLookup({ uuid: 'site-1' }),
 					wp_credentials: documentLookup({ uuid: 'cred-1' }),
 					stores: documentLookup({ localID: 'store-1' }),

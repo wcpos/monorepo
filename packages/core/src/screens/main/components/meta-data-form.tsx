@@ -18,6 +18,8 @@ export { metaDataSchema } from './meta-data-schema';
 interface MetaDataFormProps {
 	name?: string;
 	hiddenKeys?: readonly string[];
+	/** Keys another part of the form decides: drawn locked, with `where` in the value's place. */
+	locked?: { is: (key: unknown) => boolean; where: string };
 	/** The rows' testID prefix. */
 	testID?: string;
 }
@@ -35,7 +37,8 @@ const isPrivateMetaKey = (key: unknown) => typeof key === 'string' && key.starts
  * the one fold on a record form (Paul, 2026-10-30). Keys in `hiddenKeys` never show and are never
  * counted. The add button is the caller's.
  */
-export function MetaDataForm({ name = 'meta_data', hiddenKeys, testID }: MetaDataFormProps) {
+export function MetaDataForm(props: MetaDataFormProps) {
+	const { name = 'meta_data', hiddenKeys, locked, testID } = props;
 	const t = useT();
 	const [open, setOpen] = React.useState(false);
 	const { control, setValue, getValues, setError, clearErrors } = useFormContext();
@@ -69,21 +72,23 @@ export function MetaDataForm({ name = 'meta_data', hiddenKeys, testID }: MetaDat
 	// The list has one Saved mark, on its first editable row (a tax ID list marks its first too);
 	// with none drawn, the Hidden fields row holds it.
 	const host = [...shown, ...(open ? hidden : [])].find(
-		(index) => watchedFields[index]?.attr_id == null
+		(index) => watchedFields[index]?.attr_id == null && !locked?.is(watchedFields[index]?.key)
 	);
 
 	const renderRow = (index: number, indent?: boolean) => {
 		const field = fields[index];
 		const row = watchedFields[index];
 		// A variation's attribute is its identity (rule 6): locked, its display key and value.
-		if (row?.attr_id != null) {
+		const lock = locked?.is(row?.key) ? locked : undefined;
+		if (row?.attr_id != null || lock) {
 			return (
 				<PropertyRow
 					key={field.id}
 					testID={`${testID}-row-meta-${index}`}
-					label={String(row.display_key ?? row.key ?? '')}
+					label={lock ? row.key : String(row.display_key ?? row.key ?? '')}
+					indent={indent}
 				>
-					{formatMetaDataValue(row.display_value ?? row.value)}
+					{lock ? lock.where : formatMetaDataValue(row.display_value ?? row.value)}
 				</PropertyRow>
 			);
 		}
@@ -112,10 +117,11 @@ export function MetaDataForm({ name = 'meta_data', hiddenKeys, testID }: MetaDat
 									placeholder={t('common.key')}
 									{...field}
 									onChange={(key) => {
-										if (hiddenKeys?.includes(String(key))) {
+										const refused = locked?.is(key) ? locked : undefined;
+										if (refused || hiddenKeys?.includes(String(key))) {
 											setError(field.name, {
 												type: 'validate',
-												message: t('common.meta_key_protected'),
+												message: refused?.where ?? t('common.meta_key_protected'),
 											});
 											return;
 										}
