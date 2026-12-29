@@ -7,6 +7,7 @@ import { EdgeSurface } from '@wcpos/components/edge-surface';
 import { useIsPhone } from '@wcpos/components/lib/device';
 import { useT } from '@wcpos/core/contexts/translations';
 import { POSColumns } from '@wcpos/core/screens/main/pos/columns';
+import { TillShownSignal } from '@wcpos/core/screens/main/rest/warmup-bridge';
 
 import { POSNavigatorTabBar } from '../../../../../components/pos-phone-tab-bar';
 import { useNavigationBackground } from '../../../../../components/use-navigation-background';
@@ -56,6 +57,8 @@ export default function TabsLayout() {
 		return (
 			<View testID="screen-pos" style={{ flex: 1 }}>
 				<POSColumns />
+				{/* The till is on screen here too, for a phone widened before its tab rendered. */}
+				<TillShownSignal />
 			</View>
 		);
 	}

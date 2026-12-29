@@ -60,7 +60,7 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 	it('warns when recovery overwrites clashing server fields', async () => {
 		const { queue, server, events, push } = await harness(
 			mut({
-				payload: { id: 900, status: 'completed', line_items: [{ id: 11, quantity: 1 }] },
+				payload: { id: 900, status: 'on-hold', line_items: [{ id: 11, quantity: 1 }] },
 			})
 		);
 		server.seed('order-A', { id: 900, revision: 'sha256:server-moved', collection: 'orders' });
@@ -107,6 +107,57 @@ describe('drainMutationQueue — order conflict auto-recovery (#1204)', () => {
 			},
 		]);
 		expect(events.some((event) => event.type === 'queue.write.conflict-recovered')).toBe(false);
+	});
+
+	it('names only what the re-push put on the wire, never a field the push strips', async () => {
+		// A paid till row holds `status: 'completed'` and the payment fields, which the push
+		// adapter strips (ADR 0040), and the line image the store drops; none reaches the store.
+		const { queue, server, events, push } = await harness(
+			mut({
+				payload: {
+					id: 900,
+					status: 'completed',
+					payment_method: 'pos_cash',
+					date_paid: '2026-12-29T08:27:00',
+					line_items: [{ id: 11, quantity: 1, image: { id: 0, src: '' } }],
+				},
+			})
+		);
+		server.seed('order-A', { id: 900, revision: 'sha256:server-moved', collection: 'orders' });
+		let attempts = 0;
+		server.script(() => {
+			attempts += 1;
+			return attempts === 1
+				? {
+						kind: 'conflict',
+						current: {
+							id: 900,
+							status: 'pos-open',
+							payment_method: '',
+							date_paid: null,
+							customer_note: 'store note',
+							line_items: [{ id: 11, quantity: 1, image: { id: '', src: '' } }],
+						},
+						currentRevision: 'sha256:server-moved',
+					}
+				: undefined;
+		});
+
+		await drainMutationQueue({
+			queue,
+			push,
+			autoRecoverConflict: () => true,
+			observe: (event) => events.push(event),
+		});
+
+		expect(events.some((event) => event.type === 'queue.write.conflict-overwrote-server')).toBe(
+			false
+		);
+		expect(events.filter((event) => event.type === 'queue.write.conflict-recovered')).toEqual([
+			expect.objectContaining({
+				fields: expect.objectContaining({ serverDocumentCompared: true }),
+			}),
+		]);
 	});
 
 	it('records a compared recovery when the server differs only by money width', async () => {
