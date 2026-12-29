@@ -124,7 +124,7 @@ jest.mock('expo-router', () => {
 });
 // The real FallbackScreen; the gate it draws is reduced to its words and actions (its logo and
 // icons load ESM the test environment cannot), so the test reads what the cashier is offered.
-type MockGateAction = { label: string; testID?: string };
+type MockGateAction = { label: string; testID?: string; onPress?: () => void };
 jest.mock('../../../packages/components/src/gate-screen', () => {
 	const { Text: RNText } = jest.requireActual<typeof import('react-native')>('react-native');
 	function GateScreen(props: {
@@ -142,7 +142,7 @@ jest.mock('../../../packages/components/src/gate-screen', () => {
 				<RNText testID={props.testID}>{props.title}</RNText>
 				<RNText testID="gate-detail">{props.detail}</RNText>
 				{actions.map((action) => (
-					<RNText key={action.label} testID="gate-action">
+					<RNText key={action.label} testID="gate-action" onPress={action.onPress}>
 						{action.label}
 					</RNText>
 				))}
@@ -360,6 +360,18 @@ describe('money-command recovery behind the error screen', () => {
 		expect(shown('gate-detail')[0].props.children).toBe(
 			'Loading module https://example.com/_expo/rest.js failed.'
 		);
+	});
+
+	it('Try again remounts only the screens: the same recovery and warm-up stay mounted', async () => {
+		const recovery = mockRecoveries[0];
+		await act(async () => mockScreenThrows.set(false));
+		await act(async () => shown('gate-action')[0].props.onPress());
+		await settle();
+
+		expect(shown('error-boundary-screen')).toHaveLength(0);
+		expect(mockRecoveries).toEqual([recovery]);
+		expect(recovery.suspend).not.toHaveBeenCalled();
+		expect(mockWarmup).toEqual({ mounts: 1, unmounts: 0 });
 	});
 
 	it('stops at logout exactly as before', async () => {
