@@ -768,6 +768,86 @@ const cases: RestrictionCase[] = [
 			order: { discount_total: 0.0, discount_tax: 0.0, total_tax: 3.0, total: 33.0 },
 		},
 	},
+	// r18 and r19 are not recorded from a store: their figures are worked out from WooCommerce's
+	// rules (class-wc-discounts.php 801 and 850, class-wc-coupon.php 1021).
+	{
+		name: 'r18: A + B, 50 percent, only B or category Sale, not A',
+		cart: [
+			{
+				product_id: 1,
+				variation_id: 0,
+				price: 30,
+				regular_price: 30,
+				categories: [100],
+				subtotal: '30',
+				subtotal_tax: '3',
+			},
+			{
+				product_id: 3,
+				variation_id: 0,
+				price: 20,
+				regular_price: 20,
+				categories: [],
+				subtotal: '20',
+				subtotal_tax: '2',
+			},
+		],
+		coupon: {
+			discount_type: 'percent',
+			amount: '50',
+			product_ids: [3],
+			product_categories: [100],
+			excluded_product_ids: [1],
+		},
+		store: {
+			refused: false,
+			lines: [
+				{ total: 30.0, total_tax: 3.0 },
+				{ total: 10.0, total_tax: 1.0 },
+			],
+			coupon: { discount: 10.0, discount_tax: 1.0 },
+			order: { discount_total: 10.0, discount_tax: 1.0, total_tax: 4.0, total: 44.0 },
+		},
+	},
+	{
+		name: 'r19: A + B, 50 percent, only B or category Sale, not category Y',
+		cart: [
+			{
+				product_id: 1,
+				variation_id: 0,
+				price: 30,
+				regular_price: 30,
+				categories: [100, 101],
+				subtotal: '30',
+				subtotal_tax: '3',
+			},
+			{
+				product_id: 3,
+				variation_id: 0,
+				price: 20,
+				regular_price: 20,
+				categories: [],
+				subtotal: '20',
+				subtotal_tax: '2',
+			},
+		],
+		coupon: {
+			discount_type: 'percent',
+			amount: '50',
+			product_ids: [3],
+			product_categories: [100],
+			excluded_product_categories: [101],
+		},
+		store: {
+			refused: false,
+			lines: [
+				{ total: 30.0, total_tax: 3.0 },
+				{ total: 10.0, total_tax: 1.0 },
+			],
+			coupon: { discount: 10.0, discount_tax: 1.0 },
+			order: { discount_total: 10.0, discount_tax: 1.0, total_tax: 4.0, total: 44.0 },
+		},
+	},
 	{
 		name: 'v1: V1, 50 percent, only V1',
 		cart: [
