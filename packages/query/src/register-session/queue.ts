@@ -722,20 +722,16 @@ async function drain(deps: Deps) {
 				}
 			};
 			const firstSend = async (tried: number) => {
-				if (!row.getLatest().sync_attempts) {
-					await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
-					const latest = row.getLatest();
-					if (!due(latest) || closureHeld(latest)) return;
-				}
+				await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
+				const latest = row.getLatest();
+				if (!due(latest) || closureHeld(latest)) return;
 				// Saved before the request, so an app killed during it finds the closure as sent and asks
 				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
-					if (!local.sync_attempts) {
-						const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
-						if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
-						Object.assign(local, totals);
-					}
-					local.sync_attempts = Math.max(tried, local.sync_attempts) + 1;
+					const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
+					if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
+					Object.assign(local, totals);
+					local.sync_attempts = tried + 1;
 					return local;
 				});
 				const {

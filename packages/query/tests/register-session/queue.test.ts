@@ -2791,7 +2791,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		expect(await till()).toEqual(at140);
 	});
 
-	it('T5: a closure whose answer was lost goes out again with the same figure', async () => {
+	it('T5: a closure whose answer was lost is not sent again: the store is asked and has it', async () => {
 		const rows = await offline(first, second);
 		await readStore();
 		loseAnswer();
