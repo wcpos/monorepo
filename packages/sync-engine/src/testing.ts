@@ -28,6 +28,7 @@ export {
 } from './collections/engine-collections';
 export { drainableGenerationCollectionCreators } from './collections/drainable-generation';
 export { createOrderRevisionDoor } from './write-path/order-revision';
+export { readUnansweredOfflineWith } from './write-path/merge-protected-order-meta';
 export {
 	createEngineHarness,
 	type CapturedEngineTimers,

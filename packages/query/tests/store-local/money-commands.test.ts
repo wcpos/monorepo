@@ -28,12 +28,14 @@ import {
 	markSent,
 	type MoneyCommandEntry,
 	nextClaimExpiry,
+	noteUnansweredOffline,
 	observeMoneyJournal,
 	observeOrderCommands,
 	owedResend,
 	readMoneyJournal,
 	readOrderCommands,
 	readOrdersAwaitingAnswer,
+	readUnansweredOfflinePayments,
 	refuseEntry,
 	releaseClaim,
 	retireChain,
@@ -596,4 +598,31 @@ it('classifies a tender correction route by its leg (#3647)', () => {
 		target: '9b2c-uuid',
 	});
 	expect(classifyMoneyRoute('orders/12/payments/9b2c-uuid/correct/x')).toBeNull();
+});
+
+// The engine's `unansweredOfflinePayments` reader: the till's ledger keeps a row while its offline
+// record is unanswered, and lets it go once the store answers or refuses it.
+it('the unanswered offline payments by order: deferred and re-sent count; answered or refused do not', async () => {
+	const db = await open();
+	const record = (id: string) => ({
+		...candidate(id),
+		kind: 'record' as const,
+		path: 'orders/5/payments',
+		body: { payment: { id: id.toUpperCase() } },
+	});
+	const recordRoute = (id: string) => ({ ...route, kind: 'record' as const, rowId: id });
+	const journal = async () => (await readOrderCommands(db, 'order')).entries;
+	for (const id of ['taken', 'refused', 'answered']) {
+		await claimRoute(db, recordRoute(id), 'poster', record(id));
+		await deferEntry(db, 'order', id, 'poster');
+	}
+	noteUnansweredOffline(await journal());
+	expect(readUnansweredOfflinePayments('order')).toEqual(new Set(['taken', 'refused', 'answered']));
+	await claimRoute(db, recordRoute('refused'), 'resender', null);
+	await refuseEntry(db, 'order', 'refused', 'resender');
+	await settleCommand(db, 'order', 'answered');
+	noteUnansweredOffline(await journal());
+	expect(readUnansweredOfflinePayments('order')).toEqual(new Set(['taken']));
+	noteUnansweredOffline(null);
+	expect(readUnansweredOfflinePayments('order')).toBeNull();
 });

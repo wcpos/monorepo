@@ -144,7 +144,7 @@ async function withGraftedLineIdentity<T extends QueuedMutation>(
 			...residentPayload,
 			...(residentPayload.id === undefined && Number.isFinite(remoteId) ? { id: remoteId } : {}),
 		},
-		{ serverLinesComplete: true }
+		{ serverLinesComplete: true, orderUuid: mutation.recordId }
 	);
 	return grafted === payload ? mutation : { ...mutation, payload: grafted };
 }
@@ -642,9 +642,7 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 										payload: facet.graftAckIdentity!(
 											settle ? settle(resident) : resident,
 											current,
-											{
-												serverLinesComplete: true,
-											}
+											{ serverLinesComplete: true, orderUuid: mutation.recordId }
 										),
 									};
 								});

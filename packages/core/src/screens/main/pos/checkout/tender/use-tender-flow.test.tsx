@@ -7421,6 +7421,122 @@ it('refuses the commit when a cart edit queued before Pay moved the balance', as
 	expect(result.current.busy).toBe(false);
 });
 
+// Live, dev-pro 2026-12-28: after a reconnect the order push's ack adopted the store's copy, which
+// has no row for an offline payment whose own command is unanswered; the tender read the whole
+// total due. The till's ledger now keeps those rows (sync-engine `keepUnansweredOfflineRows`), so
+// every reader below is unchanged and reads them, synchronously and in order.
+describe('offline payments the store has not answered, after its copy replaces the ledger', () => {
+	const { mergeProtectedOrderMeta } =
+		jest.requireActual<typeof import('@wcpos/sync-engine')>('@wcpos/sync-engine');
+	const { readUnansweredOfflineWith } = jest.requireActual<
+		typeof import('@wcpos/sync-engine/testing')
+	>('@wcpos/sync-engine/testing');
+	/** The till's ledger after the store copy (`store`) replaces `local`: what the ack or a pull writes. */
+	const adopt = (local: PaymentRow[], store: PaymentRow[], unanswered: string[]) => {
+		readUnansweredOfflineWith((uuid) => (uuid === order.uuid ? new Set(unanswered) : null));
+		try {
+			return mergeProtectedOrderMeta(
+				withLedger([], local) as never,
+				withLedger([], store) as never,
+				'server',
+				order.uuid
+			) as MetaDataEntry[];
+		} finally {
+			readUnansweredOfflineWith(undefined);
+		}
+	};
+	const offline = (id: string, amount: string) =>
+		payment({ id, amount, tendered: null, recorded_offline: true });
+
+	it('$4 taken offline, the push ack adopts the store copy: Remaining $6, and the press takes $6', async () => {
+		mockPayload = {
+			id: 42,
+			total: '10.00',
+			meta_data: adopt([offline('cash-4', '4.00')], [], ['cash-4']),
+		};
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.figures.thisPaymentMinor).toBe(600);
+		act(() => result.current.commands.pickMethod('pos_cash'));
+		await act(async () => {
+			await result.current.commands.takeTender();
+		});
+		expect(mockRecordManualPayment).toHaveBeenCalledWith(
+			order,
+			cash,
+			expect.objectContaining({ amount: '6.00' })
+		);
+	});
+
+	it('a restored split ($40, then two equal) initialises to $30, not $40', () => {
+		setTenderPlan(order.uuid, {
+			kind: 'fixed',
+			firstMinor: 4000,
+			title: null,
+			thenWays: 2,
+			from: 0,
+		});
+		const meta_data = adopt([offline('cash-40', '40.00')], [], ['cash-40']);
+		mockPayload = { id: 42, total: '100.00', meta_data };
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.state.entryMinor).toBe(3000);
+	});
+
+	it('a later mirrored leg does not reorder the earlier offline one: the split shares are 30/30', () => {
+		setTenderPlan(order.uuid, { kind: 'even', ways: 2, from: 1 });
+		const card = payment({ id: 'card-30', amount: '30.00', tendered: null });
+		const meta_data = adopt([offline('cash-40', '40.00'), card], [card], ['cash-40']);
+		mockPayload = { id: 42, total: '100.00', meta_data };
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.rows.map(({ id }) => id)).toEqual(['cash-40', 'card-30']);
+		expect(result.current.figures.legs.map(({ minor }) => minor)).toEqual([3000, 3000]);
+	});
+
+	it("another till's payment landing meanwhile: the offline leg keeps its place and still counts", () => {
+		const other = payment({ id: 'other-till', amount: '20.00', tendered: null });
+		const meta_data = adopt([offline('cash-50', '50.00')], [other], ['cash-50']);
+		mockPayload = { id: 42, total: '100.00', meta_data };
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		expect(result.current.rows.map(({ id }) => id)).toEqual(['cash-50', 'other-till']);
+		expect(result.current.figures.thisPaymentMinor).toBe(3000);
+	});
+
+	// Kept from #4409: cancelling a payment the store has not answered needs the store; the journal
+	// is read when the cancel is confirmed.
+	it('cancelling a payment the store has not answered says it needs the store, read when confirmed', async () => {
+		const cash4 = offline('cash-4', '4.00');
+		mockPayload = { id: 42, total: '10.00', meta_data: withLedger([], [cash4]) };
+		mockConfirm.mockImplementationOnce(async () => {
+			jest.mocked(readAwaitingAnswer).mockResolvedValueOnce([{ kind: 'record', row: cash4 }]);
+			return true;
+		});
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelOnePayment('cash-4'));
+		expect(mockVoidPayments).not.toHaveBeenCalled();
+		expect(mockInfo).toHaveBeenCalledWith('pos_checkout.void_needs_connection', expect.anything());
+		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
+	});
+
+	// Greptile on #4414: a journal read that fails reports through the void's own failure path.
+	it('a cancel whose journal read fails tells the cashier and cancels nothing', async () => {
+		mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [payment({ id: 'b' })]) };
+		jest.mocked(readAwaitingAnswer).mockRejectedValueOnce(new Error('journal unreadable'));
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelOnePayment('b'));
+		expect(mockVoidPayments).not.toHaveBeenCalled();
+		expect(mockError).toHaveBeenCalledWith('pos_checkout.void_failed', expect.anything());
+		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
+	});
+
+	it('a cancel whose void matched no payment is not reported cancelled', async () => {
+		mockPayload = { id: 42, total: '92.95', meta_data: withLedger([], [payment({ id: 'b' })]) };
+		mockVoidPayments.mockImplementationOnce(async () => ({ rows: [], failed: [] }));
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		await act(async () => result.current.commands.cancelOnePayment('b'));
+		expect(mockVoidPayments).toHaveBeenCalledTimes(1);
+		expect(mockInfo).not.toHaveBeenCalledWith('pos_checkout.payment_cancelled', expect.anything());
+	});
+});
+
 describe('the conditions gate (roadmap#62)', () => {
 	const belt = (quantity: number) => ({
 		product_id: 5,

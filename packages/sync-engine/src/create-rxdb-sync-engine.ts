@@ -123,6 +123,7 @@ import { withLedgerRecovery } from './local-coverage/ledger-storage-recovery';
 import { createCoverageChangeHub } from './local-coverage/coverage-changes';
 import { removeCollectionCoverageLanes } from './local-coverage/remove-collection-coverage-lanes';
 import { createReconcilePorts, removeTargeted } from './local-coverage/reconcile-port';
+import { readUnansweredOfflineWith } from './write-path/merge-protected-order-meta';
 import {
 	type ConflictResolutionChoice,
 	createWritePlane,
@@ -313,6 +314,8 @@ export type RxdbSyncEnginePorts = {
 	storeCalculatedCouponTypes?: () => ReadonlySet<string> | null;
 	/** An order's offline manual money, from its payment ledger: the drain's offline coupon claim. */
 	offlineManualLeg?: (order: Record<string, unknown>) => 'taken' | 'revoked' | null;
+	/** The order's offline payment ids the journal holds as unanswered, read inside the adopting write. */
+	unansweredOfflinePayments?: (orderUuid: string) => ReadonlySet<string> | null;
 	/**
 	 * The host's authored default product sort (initial-settings), for the work
 	 * the engine does BEFORE any grid declares a window: the boot browse-window
@@ -775,6 +778,7 @@ export function createRxdbSyncEngine(
 ): RxdbSyncEngine {
 	const mode = ports.mode ?? 'auto';
 	const connectivity = ports.connectivity ?? (() => 'online' as const);
+	readUnansweredOfflineWith(ports.unansweredOfflinePayments);
 	// A ledger rebuild replaces the derivable collections, and live coverage
 	// subscriptions hold handles to the dropped ones (coverage-changes.ts opens
 	// findOne().$ streams per target). Re-resolving through the hub swaps in the
