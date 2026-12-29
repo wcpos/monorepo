@@ -166,6 +166,28 @@ describe('createMerchantToast', () => {
 		expect(show).toHaveBeenCalledWith({ type: 'error', title, description: '' });
 	});
 
+	it.each([
+		['keeps the store’s reason', { description: 'Nicht erlaubt.' }, 'Nicht erlaubt.'],
+		['shows the translated next step', {}, 'Bitte erneut ändern.'],
+	])('translates the SYNC202 title and %s', (_case, callerCopy, description) => {
+		const show = jest.fn();
+		const translated: Record<string, string> = {
+			'health.logs.error_summary.SYNC202': 'Änderung abgelehnt.',
+			'health.logs.error_action.SYNC202': 'Bitte erneut ändern.',
+		};
+
+		createMerchantToast(
+			(key) => translated[key] ?? key,
+			show
+		)({
+			title: DEV_MESSAGE,
+			...callerCopy,
+			merchantCopy: { errorCode: 'SYNC202', logMessage: DEV_MESSAGE },
+		});
+
+		expect(show).toHaveBeenCalledWith({ title: 'Änderung abgelehnt.', description });
+	});
+
 	it('passes a config with no seam field straight through', () => {
 		const show = jest.fn();
 		const config = { type: 'success', title: 'Order saved' };
