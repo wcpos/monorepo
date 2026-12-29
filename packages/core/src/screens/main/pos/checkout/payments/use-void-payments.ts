@@ -25,7 +25,7 @@ export function useVoidPayments(): (
 ) => Promise<VoidPaymentsOutcome> {
 	const http = useRestHttpClient();
 	const onlineStatus = useOnlineStatus();
-	const { recordLedger } = useOrderLedgerWrite();
+	const { writeLedgerChanges } = useOrderLedgerWrite();
 	const manager = useQueryRuntime();
 	const { store, storeDB } = useStoreSession();
 	// The latest store document, not the session's snapshot (see use-tender-flow).
@@ -35,8 +35,8 @@ export function useVoidPayments(): (
 		async (order, paymentIds) => {
 			const latest = () => order.getLatest?.().payload ?? order.payload;
 			const payload = latest();
-			const enqueue = async (changes: Parameters<typeof recordLedger>[1]) => {
-				const result = await recordLedger(order, changes);
+			const enqueue = async (resolve: Parameters<typeof writeLedgerChanges>[1]) => {
+				const result = await writeLedgerChanges(order, resolve);
 				if (!result) throw new Error('offline_void_local_patch_failed');
 			};
 			// A void is never approval-checked; the poster journals the order as it stands.
@@ -77,6 +77,6 @@ export function useVoidPayments(): (
 			);
 			return outcome;
 		},
-		[http, onlineStatus.status, recordLedger, manager, storeDB, dp]
+		[http, onlineStatus.status, writeLedgerChanges, manager, storeDB, dp]
 	);
 }
