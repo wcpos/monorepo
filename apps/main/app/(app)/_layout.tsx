@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native';
 import { Stack } from 'expo-router';
 
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
+import { FallbackScreen } from '@wcpos/components/error-boundary/fallback-screen';
 import { PortalHost } from '@wcpos/components/portal';
 import { useStoreSession } from '@wcpos/core/contexts/app-state';
 import { useT } from '@wcpos/core/contexts/translations';
@@ -46,7 +47,6 @@ import { getLogger, setDatabase } from '@wcpos/utils/logger';
 import { markUserActivity } from '@wcpos/utils/user-activity';
 
 import { StripeTerminalDriverRegistration } from '../../lib/payment-drivers';
-import { RootError } from '../../components/root-error';
 import { SyncConfigBridge } from '../../components/sync-config-bridge';
 import { useNavigationBackground } from '../../components/use-navigation-background';
 import { setAppOnlineStatus } from '../../lib/connectivity';
@@ -262,12 +262,12 @@ function AppStack() {
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
 				{/* The screens' own last resort, BELOW the bridges above. A screen that throws
-				    (a route chunk that cannot be fetched offline) used to reach the root
-				    boundary, which unmounted this whole stack: the payment taken offline was
-				    not re-sent on reconnect until a reload (dev-pro 393429, 2026-12-29). The
-				    same screen, so the cashier sees no difference; a bridge's own throw still
-				    reaches the root. */}
-				<ErrorBoundary FallbackComponent={RootError}>
+				    (a route chunk that cannot be fetched offline) used to reach the boundary
+				    in HydrationProviders, which unmounted this whole stack: the payment taken
+				    offline was not re-sent on reconnect until a reload (dev-pro 393429,
+				    2026-12-29). Same fallback as that boundary, so the cashier sees the same
+				    screen; a bridge's own throw still reaches it. */}
+				<ErrorBoundary FallbackComponent={FallbackScreen}>
 					<UISettingsProvider>
 						{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
 						<WithheldFieldsProvider>

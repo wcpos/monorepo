@@ -122,9 +122,34 @@ jest.mock('expo-router', () => {
 	Stack.Screen = mockNull;
 	return { Stack };
 });
-jest.mock('../components/root-error', () => {
+// The real FallbackScreen; the gate it draws is reduced to its words and actions (its logo and
+// icons load ESM the test environment cannot), so the test reads what the cashier is offered.
+type MockGateAction = { label: string; testID?: string };
+jest.mock('../../../packages/components/src/gate-screen', () => {
 	const { Text: RNText } = jest.requireActual<typeof import('react-native')>('react-native');
-	return { RootError: () => <RNText testID="root-error">error screen</RNText> };
+	function GateScreen(props: {
+		testID?: string;
+		title: string;
+		detail?: string;
+		primary?: MockGateAction;
+		secondary?: MockGateAction;
+	}) {
+		const actions = [props.primary, props.secondary].filter(
+			(action): action is MockGateAction => !!action
+		);
+		return (
+			<>
+				<RNText testID={props.testID}>{props.title}</RNText>
+				<RNText testID="gate-detail">{props.detail}</RNText>
+				{actions.map((action) => (
+					<RNText key={action.label} testID="gate-action">
+						{action.label}
+					</RNText>
+				))}
+			</>
+		);
+	}
+	return { GateScreen };
 });
 
 // The sale-completion bridge's session inputs.
@@ -260,12 +285,14 @@ jest.mock('../lib/sync-status-persistence-bridge', () => ({
 	SyncStatusPersistenceBridge: mockNull,
 }));
 
-/** The root boundary (`app/_layout.tsx`) the layout renders under. */
-function RootStandIn() {
-	return <Text testID="root-boundary">root error screen</Text>;
+/** The boundary in `HydrationProviders` the layout renders under, which caught this on main. */
+function HydrationBoundaryStandIn() {
+	return <Text testID="hydration-boundary">error screen above the session</Text>;
 }
 const tree = (signedIn = true) => (
-	<ErrorBoundary FallbackComponent={RootStandIn}>{signedIn ? <AppLayout /> : null}</ErrorBoundary>
+	<ErrorBoundary FallbackComponent={HydrationBoundaryStandIn}>
+		{signedIn ? <AppLayout /> : null}
+	</ErrorBoundary>
 );
 const settle = () =>
 	act(async () => {
@@ -304,9 +331,16 @@ describe('money-command recovery behind the error screen', () => {
 		// One session, one re-send: never suspended, never started twice.
 		expect(recovers()).toEqual([1]);
 		expect(mockRecoveries[0].suspend).not.toHaveBeenCalled();
-		// The cashier still sees the root error screen, now drawn below the session's bridges.
-		expect(shown('root-error')).toHaveLength(1);
-		expect(shown('root-boundary')).toHaveLength(0);
+		// The screen-level boundary caught it, below the session's bridges.
+		expect(shown('hydration-boundary')).toHaveLength(0);
+		expect(shown('error-boundary-screen')).toHaveLength(1);
+	});
+
+	it('offers the cashier only Try again, as main does: no reset for a network failure', () => {
+		expect(shown('gate-action').map((node) => node.props.children)).toEqual(['Try again']);
+		expect(shown('gate-detail')[0].props.children).toBe(
+			'Loading module https://example.com/_expo/rest.js failed.'
+		);
 	});
 
 	it('stops at logout exactly as before', async () => {
