@@ -1,6 +1,8 @@
 import { readOrderPayments } from '@wcpos/order-math';
 import type { EngineRecord } from '@wcpos/query';
+import { pushRecord } from '@wcpos/query/mutations';
 import { RegisterSessionRequiredError, requireOpenSession } from '@wcpos/query/register-session';
+import { hasPendingLocalWork } from '@wcpos/sync-engine';
 
 import {
 	type ActionEventInput,
@@ -55,6 +57,38 @@ export interface StampedSale extends TenderCommitPayload {
 	orderId: number | null;
 }
 
+/**
+ * How long an online press waits for the store's copy of its order (the read, and the push of
+ * unsent changes it needs): one targeted read on a slow store. Past it the press goes on with the
+ * copy it has, as before this read existed, and the store's own balance guard refuses an amount
+ * planned on a stale copy.
+ */
+export const PRESS_REFRESH_TIMEOUT_MS = 3_000;
+
+/**
+ * One step of a press's refresh, by the refresh's one `deadline` (the read and the push share
+ * `PRESS_REFRESH_TIMEOUT_MS`): true when it answered in time. A timeout or a failure (thrown, or
+ * settled after it) leaves the press as it was; the money command's own pre-flight pushes and reads
+ * again, and reports a failure.
+ */
+async function inTime(step: () => Promise<unknown>, deadline: number): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timedOut = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
+	});
+	const answered = (async () => (await step(), true))().catch(() => false);
+	const won = await Promise.race([answered, timedOut]);
+	clearTimeout(timer);
+	return won;
+}
+
+const orderChanged = (balanceMinor: number, latestBalanceMinor: number): ActionRefusal => ({
+	deny: {
+		reasonKey: 'pos_checkout.order_changed_retry',
+		detail: { balanceMinor, latestBalanceMinor },
+	},
+});
+
 function pressLane(reachable: boolean, serverId: number | null | undefined): PressLane {
 	if (!(Number.isInteger(serverId) && Number(serverId) > 0)) return 'not-on-store';
 	return reachable ? 'online' : 'settles-later';
@@ -89,23 +123,26 @@ export function commitSale<R>(
 ): Promise<ActionRefusal | R> {
 	const run = async (queue: OrderMutationContext): Promise<ActionRefusal | R> => {
 		const record = (queue.order ?? order) as EngineRecord<'orders'>; // the record that receives the write
-		const storeCredit = await readStoreCreditFacts(ctx, record, reachable);
-		const latest = record.getLatest().payload;
 		const retained = amounts.kind === 'retained-captures';
-		const balanceMinor = retained
-			? 0
-			: readOrderPayments(latest, { dp: ctx.dp, methods: [] }).balanceMinor;
+		const id = Number(record.getLatest().payload.id);
+		const deadline = Date.now() + PRESS_REFRESH_TIMEOUT_MS;
+		// An online press reads its order from the store before the slot reads the balance, so a
+		// payment voided or recorded elsewhere meets the stale-balance refusal before money moves.
+		// Offline presses never wait; retained captures move no new money.
+		const read =
+			reachable &&
+			!retained &&
+			id > 0 &&
+			(await inTime(() => ctx.runtime.engine.orderRevision.readopt(id), deadline));
+		const storeCredit = await readStoreCreditFacts(ctx, record, reachable);
+		const balanceNow = () =>
+			retained
+				? 0
+				: readOrderPayments(record.getLatest().payload, { dp: ctx.dp, methods: [] }).balanceMinor;
+		const balanceMinor = balanceNow();
 		// The keypad's facts were read at render, before any cart edit queued ahead.
 		if (amounts.kind === 'entry' && amounts.expectedBalanceMinor !== balanceMinor)
-			return {
-				deny: {
-					reasonKey: 'pos_checkout.order_changed_retry',
-					detail: {
-						balanceMinor: amounts.expectedBalanceMinor,
-						latestBalanceMinor: balanceMinor,
-					},
-				},
-			};
+			return orderChanged(amounts.expectedBalanceMinor, balanceMinor);
 		const whole = amounts.kind === 'whole-balance';
 		const amountMinor = amounts.kind === 'entry' ? amounts.amountMinor : balanceMinor;
 		const unmet = await countConditionsInSlot(
@@ -144,6 +181,16 @@ export function commitSale<R>(
 				// This pre-action write precedes the attempt and money; a replacement session refuses.
 				const sessionId = await requireOpenSession(ctx.storeDB, payload.registerId, ctx.sessionsOn);
 				if (sessionId !== payload.sessionId) throw new RegisterSessionRequiredError();
+				// A pull never applies over unsent changes, and pushing them releases the open cart's
+				// hold: they go only once the guards and the session let the press go ahead, and the
+				// press acts on the balance their push answered (CodeRabbit on #4313).
+				if (
+					read &&
+					hasPendingLocalWork(record.getLatest()) &&
+					(await inTime(() => pushRecord(ctx.runtime, record), deadline)) &&
+					balanceNow() !== balanceMinor
+				)
+					return orderChanged(balanceMinor, balanceNow());
 				return write(stampSale(payload, amounts, record.getLatest().payload.id), queue);
 			},
 		}) as Promise<ActionRefusal | R>;
