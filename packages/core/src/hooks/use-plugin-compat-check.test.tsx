@@ -41,6 +41,8 @@ function makeSite(wcposVersion: string) {
 		state$.next({ ...state$.getValue(), ...patch });
 	});
 	const site = {
+		uuid: 'site-1',
+		collection: { database: { upsertLocal: jest.fn() } },
 		wp_api_url: API_URL,
 		$: state$,
 		getLatest: () => ({ deleted: false }),

@@ -4,6 +4,7 @@ import { getLogger } from '@wcpos/utils/logger';
 
 import { UserDatabaseUnavailableError } from '../commands/printer-profiles';
 import { mergeIntoDocument, pruneToSchemaProperties } from '../records/merge-into-document';
+import { removeTaxIdMetaKeys, saveTaxIdMetaKeys } from './tax-id-meta-keys';
 
 import type { ReadonlySiteRecord, ReadonlyUserRecord } from './records';
 
@@ -192,11 +193,12 @@ export class SiteIdentityClashError extends Error {
 export async function saveConnectedSite(
 	userDB: UserDatabase | null | undefined,
 	user: ReadonlyUserRecord | UserDocument,
-	siteData: { uuid: string; url: string; name?: string },
+	siteData: { uuid: string; url: string; name?: string; tax_id_meta_keys?: unknown },
 	connectionAddress: string | undefined
 ): Promise<ReadonlySiteRecord> {
 	if (!userDB) throw new UserDatabaseUnavailableError();
 	if (!siteData.uuid) throw new Error('Cannot save site data without a uuid');
+	const keys = siteData.tax_id_meta_keys;
 	const parsedData = userDB.sites.parseRestResponse(siteData);
 	const existingSite: SiteDocument | null = await userDB.sites.findOneFix(siteData.uuid).exec();
 	if (
@@ -206,6 +208,7 @@ export async function saveConnectedSite(
 	)
 		throw new SiteIdentityClashError(existingSite.name);
 	const siteDoc = await upsertSiteData(userDB, parsedData);
+	await saveTaxIdMetaKeys(userDB, siteDoc.uuid!, keys);
 	// Read-only records are the original RxDB instances; mutation is confined to commands.
 	const mutableUser = user as UserDocument;
 	const currentSites: string[] = mutableUser.getLatest().sites ?? [];
@@ -232,6 +235,7 @@ export async function removeSite(
 	if (!site) throw new Error('Cannot remove missing site');
 	const latest = site.getLatest();
 	await latest.remove();
+	await removeTaxIdMetaKeys(mutableUser.collection.database as unknown as UserDatabase, siteUuid);
 	await mutableUser.incrementalUpdate({ $pullAll: { sites: [latest.uuid] } });
 }
 
@@ -275,6 +279,8 @@ export async function recordSiteInfo(
 			if (document.getLatest().deleted) throw new SiteRemovedError();
 			throw error;
 		}
+		const db = document.collection.database as unknown as UserDatabase;
+		await saveTaxIdMetaKeys(db, document.uuid!, data.tax_id_meta_keys);
 	}
 }
 

@@ -13,6 +13,8 @@ const mockError = jest.fn();
 const mockHttp = { get: mockGet };
 const mockWakeCallbacks: (() => void)[] = [];
 const mockSite = {
+	uuid: 'site-1',
+	collection: { database: { upsertLocal: jest.fn() } },
 	wp_api_url: 'https://store.example.test/wp-json/',
 	url: 'https://store.example.test',
 	incrementalPatch: mockIncrementalPatch,

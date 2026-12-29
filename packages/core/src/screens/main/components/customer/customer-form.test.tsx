@@ -82,8 +82,16 @@ jest.mock('./address', () => ({
 	shippingAddressSchema: mockAddressSchema('shipping'),
 }));
 jest.mock('../form-errors', () => ({ FormErrors: () => null }));
+jest.mock('../../../../contexts/app-state', () => ({
+	useAppState: () => ({ site: { uuid: 'site-1' } }),
+}));
+jest.mock('@wcpos/query/user-db', () => ({ taxIdMetaKeys: () => ['_billing_vat_number'] }));
+const mockMetaDataForm = jest.fn();
 jest.mock('../meta-data-form', () => ({
-	MetaDataForm: () => null,
+	MetaDataForm: (props: unknown) => {
+		mockMetaDataForm(props);
+		return null;
+	},
 	META_DATA_DEFAULT_ROW: { key: '', value: '' },
 	metaDataSchema: jest.requireActual('zod').array(jest.requireActual('zod').any()).optional(),
 }));
@@ -111,6 +119,16 @@ const adds = () =>
 const ADDRESS = { address_1: '12 High Street', city: 'Leeds', country: 'GB' };
 
 describe('CustomerForm', () => {
+	it('locks the customer spelling and points to Tax ID', () => {
+		render(<Harness values={{ id: 1 }} />);
+		const { locked } = mockMetaDataForm.mock.calls.at(-1)![0];
+		expect([locked.is('billing_vat_number'), locked.is('note'), locked.where]).toEqual([
+			true,
+			false,
+			'common.change_under_tax_id',
+		]);
+	});
+
 	it('creation asks Name, Email, Phone and Username, and offers the rest', () => {
 		render(<Harness values={{}} />);
 		expect(rows()).toEqual([

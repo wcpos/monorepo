@@ -1761,16 +1761,16 @@ export function useTenderFlow(
 			setPressing(true);
 			outcome =
 				named.length > 0
-					? { kind: 'offline', paymentIds: named.map(({ id }) => id) }
+					? { kind: online ? 'unanswered' : 'offline', paymentIds: named.map(({ id }) => id) }
 					: await voidPayments(order, paymentIds);
-			for (const row of outcome.kind === 'offline' ? [] : outcome.rows) paymentVoided(row);
+			for (const row of 'rows' in outcome ? outcome.rows : []) paymentVoided(row);
 		} catch (thrown) {
 			outcome = { thrown };
 		} finally {
 			setPressing(false);
 		}
 		for (const report of voidReport(outcome, t)) sayMoneyReport(logger, report, orderContext);
-		if ('thrown' in outcome || outcome.kind === 'offline') return false;
+		if (!('rows' in outcome)) return false;
 		const { rows: voided } = outcome;
 		// A named payment the void did not match was not cancelled.
 		if (paymentIds?.some((id) => !voided.some((row) => samePaymentId(row.id, id)))) return false;

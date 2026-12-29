@@ -86,6 +86,7 @@ export {
 	SERVER_OWNED_ORDER_META_KEYS,
 	toOrderWirePayload,
 } from './woo/orderWriteContract';
+export { isTaxIdMeta, withoutTaxIdMeta } from './woo/taxIdMeta';
 export {
 	isCloseAnswer,
 	isDefinitiveMoneyRefusal,
