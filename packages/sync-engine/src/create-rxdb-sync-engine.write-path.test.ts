@@ -7095,4 +7095,79 @@ describe('#4399: a removed tax ID never comes back in meta_data', () => {
 			expect(pushed()[0].meta_data).toEqual([UUID_ROW, ...rows]);
 		});
 	});
+
+	const CUSTOMER_ROWS = [
+		UUID_ROW,
+		NOTE,
+		{ id: 9, key: '_billing_vat_number', value: 'DE222222222' },
+		{ id: 12, key: 'billing_vat_number', value: 'DE222222222' },
+		{ id: 10, key: '_wcpos_tax_ids', value: '[{"type":"eu_vat","value":"DE222222222"}]' },
+	];
+
+	it('E11: a customer update sends the empty tax_ids and no old row, underscored or not', async () => {
+		const server = createFakeWriteServer();
+		server.seed(UUID_A, { id: 701, revision: 'sha256:tax-c1', collection: 'customers' });
+		const engine = engineWith({
+			fetch: (url, init) => server.fetch(url, init as never),
+			ports: { taxIdMetaKeys: () => LISTED },
+		});
+		try {
+			await engine.ready;
+			const facet = writeFacetFor('customers')!;
+			await facet.upsertServerDocument(
+				engine.active()!.database,
+				facet.documentFromServerPayload({
+					id: 701,
+					role: 'customer',
+					meta_data: [UUID_ROW],
+					_rxdb_revision: 'sha256:tax-c1',
+				})
+			);
+			await engine.write({
+				collection: 'customers',
+				operation: 'update',
+				recordId: UUID_A,
+				payload: { tax_ids: [], meta_data: CUSTOMER_ROWS },
+			});
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(server.received).toHaveLength(1);
+			expect(server.received[0]).toMatchObject({ collection: 'customers', operation: 'update' });
+			expect(server.received[0].payload?.tax_ids).toEqual([]);
+			expect(server.received[0].payload?.meta_data).toEqual([UUID_ROW, NOTE]);
+		} finally {
+			await engine.dispose();
+		}
+	});
+
+	it.each<['E12' | 'E13', 'orders' | 'customers', Record<string, unknown>[]]>([
+		['E12', 'orders', SAVE.meta_data],
+		['E13', 'customers', CUSTOMER_ROWS],
+	])('%s: a create in %s sends every row as written', async (_name, collection, meta_data) => {
+		const server = createFakeWriteServer();
+		const engine = engineWith({
+			fetch: (url, init) => server.fetch(url, init as never),
+			ports: { taxIdMetaKeys: () => LISTED },
+		});
+		try {
+			await engine.ready;
+			const payload = { ...(collection === 'orders' ? { status: 'pending' } : {}), meta_data };
+			if (collection === 'orders') await insertBornLocalOrder(engine, UUID_A, payload);
+			else
+				await engine.active()!.database.collections.customers.insert({
+					uuid: UUID_A,
+					remoteId: null,
+					remoteKey: '',
+					payload,
+					sync: { revision: '', partial: false, source: 'skeleton' },
+					local: { dirty: false, pendingMutationIds: [] },
+				});
+			await engine.write({ collection, operation: 'create', recordId: UUID_A, payload });
+			expect(await engine.sync('write-drain')).toMatchObject({ pushed: 1, rejected: 0 });
+			expect(server.received).toHaveLength(1);
+			expect(server.received[0]).toMatchObject({ collection, operation: 'create' });
+			expect(server.received[0].payload?.meta_data).toEqual(meta_data);
+		} finally {
+			await engine.dispose();
+		}
+	});
 });
