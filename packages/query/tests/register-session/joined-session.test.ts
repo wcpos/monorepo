@@ -2016,6 +2016,390 @@ describe('a join first learned by the close', () => {
 					await drain();
 					await superseded();
 				});
+
+				describe('K: a session the store joins to B after B was numbered here (#4376)', () => {
+					const both = ([sales, refunds]: string[]) => [`${sales}.0000`, `${refunds}.0000`];
+					let store: {
+						/** What the store lists as joined to B, in the order their openings arrived. */
+						joined: string[];
+						/** How many more times an opening gets a 503. */
+						busy: Record<string, number>;
+						/** What happens while the next opening of a session is on its way. */
+						onTheWay: Record<string, () => Promise<unknown>>;
+						/** The next answer to this session's opening does not arrive. */
+						loses?: string;
+						/** The next closure is not filed, or filed with its answer lost. */
+						closureLost?: 'unfiled' | 'unanswered';
+						/** Whether a joined refusal says so. */
+						says: boolean;
+						/** The next answers to the reads of B once it is closed. */
+						reads: ({ status: number } | { joined_sessions: unknown })[];
+						/** The period the store works out for B, where it is not the one sent. */
+						period?: string[];
+						filed: Map<string, Body>;
+					};
+					/** The store as the plugin answers, joining a session to B when its opening arrives. */
+					function arriving(before: string[] = ['0', '0']) {
+						online([]);
+						store = {
+							joined: [],
+							busy: {},
+							onTheWay: {},
+							says: true,
+							reads: [],
+							filed: new Map(),
+						};
+						const [get, post] = [
+							http.get.getMockImplementation()!,
+							http.post.getMockImplementation()!,
+						];
+						const refuse = (status: number, code?: string, data?: unknown) => ({
+							response: { status, data: { code, data } },
+						});
+						const counters = () => {
+							const filed = [...store.filed.values()];
+							const sum = (field: string, start: string) =>
+								filed.reduce((total, row) => total + Number(row[field]), Number(start)).toFixed(4);
+							return {
+								last_closure_number: Math.max(
+									Number(before[0]) ? 1 : 0,
+									...filed.map(({ number }) => Number(number))
+								),
+								...totals(
+									sum('period_sales_total', before[0]),
+									sum('period_refunds_total', before[1])
+								),
+							};
+						};
+						http.get.mockImplementation(async (url: string) => {
+							if (url === 'registers/register') return { data: { counters: counters() } };
+							const { data } = await get(url);
+							if (url !== 'sessions/B') return { data };
+							const joined_sessions = store.joined.map((id) => ({
+								...a,
+								id,
+								counted_float: '100',
+							}));
+							const next = known.B === 'closed' ? store.reads.shift() : undefined;
+							if (next && 'status' in next) throw refuse(next.status);
+							return { data: { ...data, joined_sessions, ...next } };
+						});
+						http.post.mockImplementation(async (url: string, body: Body) => {
+							const id = String(body.id);
+							if (url === 'sessions') {
+								if (store.busy[id]) {
+									store.busy[id] -= 1;
+									throw refuse(503);
+								}
+								const task = store.onTheWay[id];
+								delete store.onTheWay[id];
+								await task?.();
+								if (known.B !== 'closed' && !store.joined.includes(id)) store.joined.push(id);
+								if (store.loses === id) {
+									store.loses = undefined;
+									throw new Error('Network Error');
+								}
+								if (store.joined.includes(id))
+									throw refuse(409, alreadyOpen, {
+										session_id: 'B',
+										...(store.says ? { joined: true } : {}),
+									});
+							}
+							if (url !== 'closures') return post(url, body);
+							sent.push([`${url} ${id}`, body]);
+							const filed = store.filed.get(id);
+							if (filed) return { data: filed, status: 200 };
+							if (!body.session_id) throw refuse(404, 'wcpos_closure_not_found');
+							const lost = store.closureLost;
+							store.closureLost = undefined;
+							if (lost !== 'unfiled') {
+								const [period_sales_total, period_refunds_total] =
+									id === 'B' && store.period
+										? both(store.period)
+										: [body.period_sales_total, body.period_refunds_total];
+								store.filed.set(id, { ...body, period_sales_total, period_refunds_total });
+								const { last_closure_number: _, ...now } = counters();
+								Object.assign(store.filed.get(id)!, now);
+							}
+							if (lost) throw new Error('Network Error');
+							return { data: store.filed.get(id), status: 201 };
+						});
+					}
+					/** Every closure sent in full: id, number, period and running total. */
+					const sentInFull = () =>
+						bodies('closures')
+							.filter(({ session_id }) => session_id)
+							.map((body) => [
+								body.id,
+								body.number,
+								body.period_sales_total,
+								body.period_refunds_total,
+								body.perpetual_sales_total,
+								body.perpetual_refunds_total,
+							]);
+					/** B's row and the register hold these figures. */
+					async function holds(period: string[], total: string[]) {
+						const [period_sales_total, period_refunds_total] = both(period);
+						const [sales, refunds] = both(total);
+						expect(await closure('B')).toMatchObject({
+							period_sales_total,
+							period_refunds_total,
+							...totals(sales, refunds),
+						});
+						expect(await register()).toMatchObject(totals(sales, refunds));
+					}
+					/** B is sent once, in full, with these figures; then G; and nothing is left. */
+					async function ends(
+						number: number,
+						period: string[],
+						total: string[],
+						earlier: unknown[] = []
+					) {
+						await cycles();
+						const sentOnce = [...earlier, ['B', number, ...both(period), ...both(total)]];
+						expect(sentInFull()).toEqual(sentOnce);
+						await holds(period, total);
+						await closeG();
+						const after = both([String(Number(total[0]) + 1), total[1]]);
+						const one = both(['1', '0']);
+						expect(sentInFull()).toEqual([...sentOnce, ['G', number + 1, ...one, ...after]]);
+						expect(await register()).toMatchObject(totals(after[0], after[1]));
+						expect([...store.filed.keys()]).toEqual(['B', 'G']);
+						const left = { selector: { sync_status: 'pending' } } as const;
+						expect(await storeDB.closures.find(left).exec()).toEqual([]);
+					}
+					/**
+					 * X (30/4) is closed offline and its opening gets a 503. The till takes over B, which sells 5
+					 * and is closed here while the retry is on its way: a retry after that waits for B's close.
+					 */
+					async function closedOnTheWay(before?: string[]) {
+						await soldOffline();
+						arriving(before);
+						if (before) await countersWithP();
+						store.busy.X = 1;
+						await cycles(1);
+						expect(store.joined).toEqual([]);
+						await sell(3, 'B', '5');
+						store.onTheWay.X = async () => {
+							await closeHere('B');
+							expect(await closure('B')).toMatchObject({ number: 2, period_sales_total: '5.0000' });
+						};
+					}
+					/** B sells 5 and is closed here, then the store joins the other till's Y, with a sale of 7. */
+					async function otherTill() {
+						arriving();
+						await cycles(1);
+						await sell(3, 'B', '5');
+						await sell(5, 'Y', '7');
+						await closeHere('B');
+						expect(await closure('B')).toMatchObject({ number: 1, period_sales_total: '5.0000' });
+						store.joined.push('Y');
+					}
+					const restart = () => joinedSessions.next(new Map());
+					/** One drain with X's retry due, stopped before the bridge finishes the held closes. */
+					async function retryX() {
+						const row = (await storeDB.register_sessions.findOne('X').exec())!;
+						await row.incrementalPatch({ sync_next_at: null });
+						await drain();
+					}
+
+					it('K1: X, joined after B was numbered, is counted in B', async () => {
+						await closedOnTheWay();
+						await ends(2, ['35', '4'], ['35', '4']);
+						await superseded();
+					});
+
+					it('K2: K1 with another till’s closure on the store', async () => {
+						await closedOnTheWay(['100', '10']);
+						await ends(2, ['35', '4'], ['135', '14']);
+						await superseded();
+					});
+
+					it('K3: X listed when B is closed, X2 joined after it', async () => {
+						await soldOffline();
+						arriving(['100', '10']);
+						const get = http.get.getMockImplementation()!;
+						// The connection drops once X is known to be joined, and X2 is closed offline too.
+						http.get.mockRejectedValueOnce(new Error('offline'));
+						await expect(drain()).rejects.toThrow('offline');
+						await sell(4, 'X2', '10', '1');
+						await closedOffline('X2');
+						http.get.mockImplementation(get);
+						await countersWithP();
+						store.busy.X2 = 1;
+						await cycles(1);
+						expect(store.joined).toEqual(['X']);
+						await sell(3, 'B', '5');
+						store.onTheWay.X2 = async () => {
+							await closeHere('B');
+							expect(await closure('B')).toMatchObject({
+								number: 3,
+								period_sales_total: '35.0000',
+							});
+						};
+						await ends(3, ['45', '5'], ['145', '15']);
+						expect(store.joined).toEqual(['X', 'X2']);
+					});
+
+					it('K4: the answer to X’s opening is lost and the till restarted', async () => {
+						await closedOnTheWay();
+						store.loses = 'X';
+						await retryX();
+						expect(await session('X')).toMatchObject({
+							sync_status: 'pending',
+							server_status: null,
+						});
+						expect(store.joined).toEqual(['X']);
+						restart();
+						await ends(2, ['35', '4'], ['35', '4']);
+						await superseded();
+					});
+
+					it('K5: the till is restarted before B is worked out again', async () => {
+						await closedOnTheWay();
+						await retryX();
+						await superseded();
+						restart();
+						await ends(2, ['35', '4'], ['35', '4']);
+					});
+
+					it('K6: B is worked out again while an unsent sale still keeps its close waiting', async () => {
+						await closedOnTheWay();
+						// A sale of X's, which B's close waits for once it contains X.
+						const sale = async (dirty: boolean) =>
+							(await engineDB.collections.orders.findOne('order-2').exec())!.incrementalPatch({
+								local: { dirty, pendingMutationIds: [] },
+							});
+						await sale(true);
+						await cycles(1);
+						await superseded();
+						await holds(['35', '4'], ['35', '4']);
+						expect(known.B).toBe('open');
+						await cycles(1);
+						await holds(['35', '4'], ['35', '4']);
+						expect(bodies('closures')).toEqual([]);
+						await sale(false);
+						await ends(2, ['35', '4'], ['35', '4']);
+					});
+
+					it('K7: another till’s session, joined after B was numbered, is counted in B', async () => {
+						await otherTill();
+						await ends(1, ['12', '0'], ['12', '0']);
+					});
+
+					it('K8: B, sent without X and never filed, is worked out before it is sent again', async () => {
+						await closedOnTheWay(['100', '10']);
+						// The refusal does not name the join, and the store refuses the read before the first send.
+						store.says = false;
+						store.reads.push({ status: 403 });
+						store.closureLost = 'unfiled';
+						await cycles(2);
+						await superseded();
+						const first = ['B', 2, ...both(['5', '0']), ...both(['105', '10'])];
+						expect(sentInFull()).toEqual([first]);
+						expect(store.filed.size).toBe(0);
+						await ends(2, ['35', '4'], ['135', '14'], [first]);
+						expect(bodies('closures')[1]).toEqual({ id: 'B' });
+					});
+
+					it('K9: B, filed with its answer lost, takes the store’s figures', async () => {
+						await otherTill();
+						store.reads.push({ status: 403 });
+						store.period = ['12', '0'];
+						store.closureLost = 'unanswered';
+						await cycles();
+						expect(sentInFull()).toEqual([['B', 1, ...both(['5', '0']), ...both(['5', '0'])]]);
+						expect((await closure('B')).sync_status).toBe('synced');
+						await holds(['12', '0'], ['12', '0']);
+						await closeG();
+						expect(sentInFull().slice(1)).toEqual([
+							['G', 2, ...both(['1', '0']), ...both(['13', '0'])],
+						]);
+						expect(await register()).toMatchObject(totals('13.0000', '0.0000'));
+					});
+
+					it('K10: a 503 to the read before the send keeps B for the next pass', async () => {
+						await otherTill();
+						store.reads.push({ status: 503 });
+						await cycles(1);
+						expect(known.B).toBe('closed');
+						expect(store.reads).toEqual([]);
+						expect(bodies('closures')).toEqual([]);
+						expect(await closure('B')).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+						await ends(1, ['12', '0'], ['12', '0']);
+					});
+
+					it.each([
+						['refused', { status: 403 }],
+						['malformed', { joined_sessions: [{ id: 'Y' }] }],
+					])('K11: with the read before the send %s, B is sent as it stands', async (_, read) => {
+						await otherTill();
+						store.reads.push(read);
+						await cycles(1);
+						expect(store.reads).toEqual([]);
+						expect(sentInFull()).toEqual([['B', 1, ...both(['5', '0']), ...both(['5', '0'])]]);
+						await cycles();
+						expect(bodies('closures')).toHaveLength(1);
+						expect((await closure('B')).sync_status).toBe('synced');
+					});
+
+					it('K12: B with final figures is sent as it stands', async () => {
+						await otherTill();
+						const ids = { order_ids: [], refund_ids: [], ledger_row_ids: [] };
+						const incomplete = {
+							reason: 'missing',
+							...ids,
+							tries: 5,
+							next_try_at: null,
+							final: true,
+						};
+						await (await storeDB.closures.findOne('B').exec())!.incrementalModify((row) => ({
+							...row,
+							breakdowns: { ...row.breakdowns, incomplete },
+						}));
+						await cycles();
+						expect(sentInFull()).toEqual([['B', 1, ...both(['5', '0']), ...both(['5', '0'])]]);
+						expect(bodies('closures')).toHaveLength(1);
+						expect((await closure('B')).sync_status).toBe('synced');
+					});
+
+					it('K13: X’s cash is in B’s expected cash', async () => {
+						await closedOnTheWay();
+						await cycles();
+						expect(sentInFull()).toHaveLength(1);
+						// 100 float, 10 paid in at X, 26 of X's sales and 5 of B's.
+						expect(bodies('closures')[0].till_expected).toEqual({ cash: '141.0000' });
+						expect((await closure('B')).movement_ids).toEqual(['in-X']);
+						expect(bodies('movements')).toEqual([cashOf('X')]);
+					});
+
+					it('K14 (guard): with nothing joined, B is sent on the same pass', async () => {
+						await otherTill();
+						store.joined = [];
+						await cycles(1);
+						expect(sentInFull()).toHaveLength(1);
+						expect((await closure('B')).breakdowns).not.toHaveProperty('joined_session_ids');
+						await ends(1, ['5', '0'], ['5', '0']);
+					});
+
+					it('K15: a row that does not say what it contains is worked out once more', async () => {
+						await soldOffline();
+						arriving();
+						await cycles();
+						await superseded();
+						await sell(3, 'B', '5');
+						await closeHere('B');
+						await (await storeDB.closures.findOne('B').exec())!.incrementalModify((row) => {
+							const { joined_session_ids: _, ...breakdowns } = row.breakdowns;
+							return { ...row, breakdowns };
+						});
+						await holds(['35', '4'], ['35', '4']);
+						await cycles(1);
+						expect(sentInFull()).toEqual([]);
+						expect((await closure('B')).breakdowns).toMatchObject({ joined_session_ids: ['X'] });
+						await ends(2, ['35', '4'], ['35', '4']);
+					});
+				});
 			});
 		});
 	});

@@ -2982,6 +2982,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		it('T16: the second counts the renumbered first whose answer was lost', async () => {
 			const rows = await offline(first, second);
 			http.get.mockResolvedValueOnce({ data: { counters: store() } });
+			http.get.mockResolvedValueOnce({ data: {} });
 			http.get.mockResolvedValueOnce({
 				data: { counters: { ...store(), last_closure_number: 5 } },
 			});
@@ -3105,13 +3106,15 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		);
 
 		it('T22: only the two first sends and the resend read the register', async () => {
-			const [row] = await offline(first, second);
+			const [row, next] = await offline(first, second);
 			loseAnswer();
 			await drain();
-			expect(http.get.mock.calls).toEqual([['registers/register']]);
+			const reads = [['registers/register'], [`sessions/${row.id}`]];
+			expect(http.get.mock.calls).toEqual(reads);
 			await drainAgain(row);
-			expect(http.get.mock.calls).toEqual(Array(3).fill(['registers/register']));
-			for (const read of http.get.mock.invocationCallOrder.slice(1)) {
+			const later = [['registers/register'], ['registers/register'], [`sessions/${next.id}`]];
+			expect(http.get.mock.calls).toEqual([...reads, ...later]);
+			for (const read of http.get.mock.invocationCallOrder.slice(2)) {
 				expect(read).toBeGreaterThan(http.post.mock.invocationCallOrder[1]);
 				expect(read).toBeLessThan(http.post.mock.invocationCallOrder[2]);
 			}
@@ -3244,6 +3247,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			filed.set(elsewhere.id, elsewhere);
 			http.get
 				.mockImplementationOnce(async () => ({ data: { counters: store() } }))
+				.mockResolvedValueOnce({ data: {} })
 				.mockRejectedValueOnce(error)
 				.mockImplementation(async () => ({ data: { counters: store() } }));
 			http.post.mockRejectedValueOnce(exists);
@@ -3296,6 +3300,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			http.post.mockRejectedValueOnce(exists);
 			http.get
 				.mockImplementationOnce(answers)
+				.mockResolvedValueOnce({ data: {} })
 				.mockRejectedValueOnce(refuse(status, 'unavailable'))
 				.mockImplementation(answers);
 			await drain();
@@ -3574,9 +3579,9 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		const at150 = ['150.0000', '14.0000'];
 		const now160 = ['160.0000', '14.0000'];
 		const now170 = ['170.0000', '14.0000'];
-		const firstSend = ['read', 'send'];
+		const firstSend = ['read', 'read', 'send'];
 		const repeat = ['question', 'read'];
-		const resend = ['question', 'read', 'send'];
+		const resend = ['question', 'read', 'read', 'send'];
 		/** Every request in the order it was made. */
 		const requests = () =>
 			[
@@ -3661,7 +3666,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			}
 			expect(requests()).toEqual([...firstSend, 'question', 'question']);
 			await drainAgain(rows[0]);
-			expect(requests().slice(4)).toEqual([...resend, ...firstSend]);
+			expect(requests().slice(5)).toEqual([...resend, ...firstSend]);
 			expect(sent()).toEqual([at130, at150, now160]);
 			await endsAt(rows, at150, now160);
 		});
@@ -3682,7 +3687,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				.getLatest()
 				.incrementalPatch({ ...saved, sync_next_at: null, sync_error: null });
 			await drain();
-			expect(requests().slice(4)).toEqual([...firstSend, ...firstSend]);
+			expect(requests().slice(5)).toEqual([...firstSend, ...firstSend]);
 			expect(sent()).toEqual([at130, at150, now160]);
 			await endsAt(rows, at150, now160);
 		});
@@ -3779,9 +3784,12 @@ describe('#4400: every unsent closure is in the running total once', () => {
 
 		it('Q15, known limit: B counts a renumbered A that never arrived', async () => {
 			const rows = await offline(first, second);
-			http.get.mockImplementationOnce(answers).mockResolvedValueOnce({
-				data: { counters: { ...store(), last_closure_number: 5 } },
-			});
+			http.get
+				.mockImplementationOnce(answers)
+				.mockResolvedValueOnce({ data: {} })
+				.mockResolvedValueOnce({
+					data: { counters: { ...store(), last_closure_number: 5 } },
+				});
 			http.post.mockRejectedValueOnce(refuse(409, 'wcpos_closure_number_invalid'));
 			neverArrives();
 			await drain();

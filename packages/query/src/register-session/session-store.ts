@@ -464,10 +464,13 @@ export async function writeClosure({
 	denominations = [],
 	incomplete,
 	released = [],
+	joinedSessionIds = [],
 	revise = false,
 }: {
 	incomplete?: ClosureIncomplete | null;
 	released?: ReleasedPayment[];
+	/** The sessions joined to this one that the figures contain (#4376). */
+	joinedSessionIds?: string[];
 	timezone?: string;
 	/** Rewrite an unaccepted closure with these figures (a refused close's retry, #3304). */
 	revise?: boolean;
@@ -692,6 +695,7 @@ export async function writeClosure({
 		breakdowns: {
 			...(incomplete ? { incomplete } : {}),
 			...(released.length ? { released } : {}),
+			...(joinedSessionIds.length ? { joined_session_ids: joinedSessionIds } : {}),
 			...labels,
 			opened_by: session.opened_by ?? null,
 			approved_by: session.approved_by ?? null,
