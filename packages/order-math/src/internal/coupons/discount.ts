@@ -100,10 +100,9 @@ export function calculateCouponDiscount(
 }
 
 /**
- * Select the top N highest-priced units from the given items.
- * Expands each item into individual units, sorts by price descending,
- * takes the top N, and re-aggregates by item index (not product_id,
- * since multiple line items can share the same product_id).
+ * Select the top N highest-ranked units from the given items, as WooCommerce does:
+ * a part quantity counts as itself (0.25 kg is 0.25 of an item), and a line of 1 or
+ * less ranks by its total, any other line by its unit price.
  * Returns the original items unchanged when no limit applies.
  */
 function selectTopPricedUnits(
@@ -114,24 +113,17 @@ function selectTopPricedUnits(
 		return items;
 	}
 
-	const expanded: { item: CouponLineItem; itemIndex: number }[] = [];
-	items.forEach((item, itemIndex) => {
-		for (let i = 0; i < item.quantity; i++) {
-			expanded.push({ item, itemIndex });
-		}
-	});
-	expanded.sort((a, b) => b.item.price - a.item.price);
-
-	const quantityMap = new Map<number, number>();
-	for (const { itemIndex } of expanded.slice(0, limitToXItems)) {
-		quantityMap.set(itemIndex, (quantityMap.get(itemIndex) || 0) + 1);
+	const rank = (item: CouponLineItem) => item.price * (item.quantity > 1 ? 1 : item.quantity);
+	const taken = items.map(() => 0);
+	let applied = 0;
+	for (const index of [...items.keys()].sort((a, b) => rank(items[b]) - rank(items[a]))) {
+		taken[index] = Math.max(0, Math.min(limitToXItems - applied, items[index].quantity));
+		applied += taken[index];
 	}
 
-	return items.reduce<CouponLineItem[]>((acc, item, itemIndex) => {
-		const qty = quantityMap.get(itemIndex);
-		if (qty) acc.push({ ...item, quantity: qty });
-		return acc;
-	}, []);
+	return items
+		.map((item, index) => ({ ...item, quantity: taken[index] }))
+		.filter((item) => item.quantity > 0);
 }
 
 /**
