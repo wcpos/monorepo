@@ -7,6 +7,7 @@ import { request as playwrightRequest, test } from '@playwright/test';
 import { log } from '@wcpos/utils/logger';
 
 import { type StoreAuthorization, storeRequestOptions } from './probe-credential';
+import { errorText } from './request-text';
 import {
 	createWriterAuthFile,
 	realWriterClock,
@@ -866,7 +867,7 @@ async function findDonorImageAttachmentId(
 				},
 			});
 		} catch (error) {
-			return { ok: false, reason: `donor-image products read threw: ${String(error)}` };
+			return { ok: false, reason: `donor-image products read threw: ${errorText(error)}` };
 		}
 		if (!response.ok()) {
 			return {

@@ -7,6 +7,7 @@ import { _electron, expect, test } from '@playwright/test';
 import { PRO_STORE_URL } from '../playwright.config';
 import { navigateToPage, storePickLocator } from './fixtures';
 import { expectSearchResponsive, measureSearch } from './search-responsiveness';
+import { setFieldValue } from './store-sign-in';
 
 // Point at a packaged app containing the renderer under test, never a user's profile.
 // E2E_ELECTRON_EXECUTABLE=/path/to/packaged-executable
@@ -27,14 +28,14 @@ test('desktop search preserves typing and reports frame smoothness', async ({}, 
 		await page.getByTestId('add-user-button').click();
 		const login = await loginWindow;
 		// WordPress-owned login form: the same structural selectors as web auth.
-		await login
-			.locator('#user_login, #wcpos-user-login')
-			.first()
-			.fill(process.env.E2E_USERNAME ?? 'demo');
-		await login
-			.locator('#user_pass, #wcpos-user-pass')
-			.first()
-			.fill(process.env.E2E_PASSWORD ?? 'demo');
+		await setFieldValue(
+			login.locator('#user_login, #wcpos-user-login').first(),
+			process.env.E2E_USERNAME ?? 'demo'
+		);
+		await setFieldValue(
+			login.locator('#user_pass, #wcpos-user-pass').first(),
+			process.env.E2E_PASSWORD ?? 'demo'
+		);
 		await login.locator('#wp-submit, #wcpos-login-submit, button[type="submit"]').first().click();
 		await page.getByTestId('wp-user-button').first().click({ timeout: 30_000 });
 		const open = page.getByTestId('open-pos-button').first();
