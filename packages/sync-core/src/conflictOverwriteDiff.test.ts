@@ -103,13 +103,62 @@ describe('diffConflictOverwrite', () => {
 		expect(diffConflictOverwrite({ line_items: [pushed] }, { line_items: [server] })).toEqual([]);
 	});
 
+	it('treats an id as the same across number and decimal-integer string', () => {
+		expect(diffConflictOverwrite({ customer: { id: 42 } }, { customer: { id: '42' } })).toEqual([]);
+	});
+
 	it('still reports a different id across number and string', () => {
-		expect(
-			diffConflictOverwrite(
-				{ line_items: [{ id: 11, image: { id: 42 } }] },
-				{ line_items: [{ id: 11, image: { id: '43' } }] }
-			)
-		).toEqual(['line_items[11].image.id']);
+		expect(diffConflictOverwrite({ customer: { id: 42 } }, { customer: { id: '43' } })).toEqual([
+			'customer.id',
+		]);
+	});
+
+	// dev-pro 2026-12-29, order 394402: the till's re-push after a 409, as sent. The store
+	// drops `line_items[].image` from every order push (Order_Write_Payload), and its bare
+	// 409 read spells an imageless line's image id '' where the till's cast copy holds 0.
+	const tillLine = () => ({
+		id: 626674,
+		name: 'probe4424 p-both',
+		cogs_value: null,
+		product_id: 0,
+		variation_id: 0,
+		quantity: 1,
+		tax_class: '',
+		subtotal: '10',
+		subtotal_tax: '0',
+		total: '10',
+		total_tax: '0',
+		taxes: [],
+		meta_data: [
+			{ id: 4790146, key: '_sku', value: '', display_key: '_sku', display_value: '' },
+			{ key: '_woocommerce_pos_uuid', value: '17e318c1-cbc0-4ad9-84f0-23c6e568622e' },
+		],
+		sku: '',
+		global_unique_id: '',
+		price: 10,
+		image: { id: 0, src: '' },
+		parent_name: null,
+	});
+	const storeCopy = (customerNote: string) => ({
+		id: 394402,
+		customer_note: customerNote,
+		line_items: [{ ...tillLine(), image: { id: '', src: '' } }],
+	});
+
+	it('never names a line image: the store drops it from every push (dev-pro 394399)', () => {
+		const pushed = { id: 394402, line_items: [tillLine()] };
+		expect(diffConflictOverwrite(pushed, storeCopy('probe4424 STORE note 08:27:03'))).toEqual([]);
+	});
+
+	it('names the note the re-push replaced, and nothing else (dev-pro 394402)', () => {
+		const pushed = {
+			id: 394402,
+			customer_note: 'probe4424 TILL note 08:31:21',
+			line_items: [tillLine()],
+		};
+		expect(diffConflictOverwrite(pushed, storeCopy('probe4424 STORE note 08:31:30'))).toEqual([
+			'customer_note',
+		]);
 	});
 
 	it('still reports a changed line meta row and a pushed meta row the server lacks', () => {
