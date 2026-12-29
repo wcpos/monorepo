@@ -163,8 +163,8 @@ describe('Chart Utils', () => {
 
 	describe('determineInterval', () => {
 		it('should return months interval when difference in days > 30', () => {
-			const startDate = new Date('2023-01-01');
-			const endDate = new Date('2023-03-01');
+			const startDate = new Date('2023-01-01T00:00:00');
+			const endDate = new Date('2023-03-01T00:00:00');
 			const result = determineInterval(startDate, endDate);
 			expect(result).toEqual({
 				keyFormat: 'yyyy-MM',
@@ -174,8 +174,8 @@ describe('Chart Utils', () => {
 		});
 
 		it('should return days interval with day name and number when difference is 8-30 days', () => {
-			const startDate = new Date('2023-01-01');
-			const endDate = new Date('2023-01-15');
+			const startDate = new Date('2023-01-01T00:00:00');
+			const endDate = new Date('2023-01-15T00:00:00');
 			const result = determineInterval(startDate, endDate);
 			expect(result).toEqual({
 				keyFormat: 'yyyy-MM-dd',
@@ -185,8 +185,8 @@ describe('Chart Utils', () => {
 		});
 
 		it('should return days interval with day name, number and month when difference is 2-7 days', () => {
-			const startDate = new Date('2023-01-01');
-			const endDate = new Date('2023-01-03');
+			const startDate = new Date('2023-01-01T00:00:00');
+			const endDate = new Date('2023-01-03T00:00:00');
 			const result = determineInterval(startDate, endDate);
 			expect(result).toEqual({
 				keyFormat: 'yyyy-MM-dd',
@@ -288,8 +288,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-03-31'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-03-31T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -322,8 +322,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-03-31'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-03-31T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -355,8 +355,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-01-10'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-01-10T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -390,8 +390,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-02'),
-				end: new Date('2023-01-04'),
+				start: new Date('2023-01-02T00:00:00'),
+				end: new Date('2023-01-04T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -421,8 +421,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-01-03'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-01-03T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -546,8 +546,8 @@ describe('Chart Utils', () => {
 			const orders = [] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-01-03'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-01-03T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -565,8 +565,8 @@ describe('Chart Utils', () => {
 			] as OrderPayload[];
 
 			const dateRange: DateRange = {
-				start: new Date('2023-01-01'),
-				end: new Date('2023-01-03'),
+				start: new Date('2023-01-01T00:00:00'),
+				end: new Date('2023-01-03T00:00:00'),
 			};
 
 			const result = aggregateData(orders, dateRange, undefined, zone);
@@ -625,8 +625,8 @@ describe('Chart Utils', () => {
 				] as OrderPayload[];
 
 				const dateRange: DateRange = {
-					start: new Date('2023-01-01'),
-					end: new Date('2023-01-03'),
+					start: new Date('2023-01-01T00:00:00'),
+					end: new Date('2023-01-03T00:00:00'),
 				};
 
 				const result = aggregateData(orders, dateRange, undefined, zone);
@@ -939,7 +939,8 @@ describe('corrected sale days', () => {
 	it('shifts a corrected comparison sale when trimming the current chart', () => {
 		const original = structuredClone(corrected);
 		const buckets = aggregateData(
-			[{ date_paid_gmt: '2026-11-24T12:00:00', total: '10' }] as OrderPayload[],
+			// Explicit Z: the mocked converter reads a bare string as device-local, production as UTC.
+			[{ date_paid_gmt: '2026-11-24T12:00:00Z', total: '10' }] as OrderPayload[],
 			range('24'),
 			undefined,
 			'UTC',
