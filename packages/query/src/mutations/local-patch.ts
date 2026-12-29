@@ -30,7 +30,8 @@ async function applyPayloadChanges<TDocument extends WriteTarget>(
 	collection: WriteableCollection,
 	{ document, changes: resolveChanges }: { document: TDocument; changes: PayloadChanges },
 	registerId?: string,
-	stampTill?: boolean
+	stampTill?: boolean,
+	explicit?: boolean
 ) {
 	const recordId = documentRecordId(document);
 	if (!recordId) throw new Error('Payload changes require an engine record');
@@ -59,6 +60,7 @@ async function applyPayloadChanges<TDocument extends WriteTarget>(
 					recordId,
 					changes: resolve,
 					registerId: registerId,
+					...(explicit ? { explicit: true } : {}),
 					...(stampTill === false ? { stampTill } : {}),
 				});
 	if (!patched) throw new Error('Temporary order is missing from the temporary DB');
@@ -92,7 +94,8 @@ export async function applyLocalPatch<TDocument extends WriteTarget, TData exten
 				engineCollection,
 				{ document, changes: resolveChanges },
 				registerId,
-				stampTill
+				stampTill,
+				explicit
 			);
 		// `cloneDeep`, not a spread: RxDB serves object-valued document fields as
 		// **Proxies** (`getDocumentProperty`), nested ones included, and a Proxy

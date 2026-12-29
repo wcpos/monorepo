@@ -47,8 +47,8 @@ export function roundingFee(press: {
 	rounding: PaymentRounding | undefined;
 	cartConfig: CartConfig;
 	t: ReturnType<typeof useT>;
-	/** Writes fee changes to `target`; a falsy answer is a failed write. */
-	write: (changes: FeeChanges) => Promise<unknown>;
+	/** Writes fee changes to `target`; a falsy answer is a failed write. The sweep's is explicit. */
+	write: (changes: FeeChanges, options?: { explicit: true }) => Promise<unknown>;
 }) {
 	const { storeDB, target, dp, roundingMinor } = press;
 	const fee = (latest: OrderPayload, paymentRef: string | null) =>
@@ -74,8 +74,8 @@ export function roundingFee(press: {
 			);
 			return [...fees, added.line] as FeeLines;
 		});
-	const patch = async (data: FeeChanges) => {
-		if (!(await press.write(data))) throw new Error('rounding_fee_failed');
+	const patch = async (data: FeeChanges, options?: { explicit: true }) => {
+		if (!(await press.write(data, options))) throw new Error('rounding_fee_failed');
 	};
 	return {
 		/** A zero-balance close's changes: its fee (a null ref, which stays) rides the close's write. */

@@ -42,6 +42,7 @@ describe('sweepDeadRounding', () => {
 
 		await sweepDeadRounding({} as never, { uuid: 'order-1', payload }, 2, write);
 
-		expect(write).toHaveBeenCalledWith({ fee_lines: [], total: '10.03' });
+		// Explicit: the open cart's hold never keeps the removal from the store.
+		expect(write).toHaveBeenCalledWith({ fee_lines: [], total: '10.03' }, { explicit: true });
 	});
 });

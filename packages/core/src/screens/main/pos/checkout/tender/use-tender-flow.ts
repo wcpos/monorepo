@@ -792,7 +792,7 @@ export function useTenderFlow(
 			// Swept in the order's slot: a commit there keeps its fee and the total it checked (CodeRabbit).
 			if (voided.length > 0)
 				await enqueueOrderMutation(order.uuid, () =>
-					sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes))
+					sweepDeadRounding(storeDB, order, dp, (changes, how) => recordLedger(order, changes, how))
 				).catch(() => undefined);
 			if (!untouched) return;
 			for (const { id } of voided) await splitting.legVoided(id, replans);
@@ -918,9 +918,9 @@ export function useTenderFlow(
 		} finally {
 			// A refused record or a recovered void leaves a leg with no live row: its rounding comes
 			// off (Codex 4346411073, 4346556717). A failed sweep is finished by the next settle's.
-			await sweepDeadRounding(storeDB, order, dp, (changes) => recordLedger(order, changes)).catch(
-				() => undefined
-			);
+			await sweepDeadRounding(storeDB, order, dp, (changes, how) =>
+				recordLedger(order, changes, how)
+			).catch(() => undefined);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
 			if (failed) sayMoneyReport(logger, failed, orderContext);
@@ -1037,7 +1037,7 @@ export function useTenderFlow(
 				rounding: method?.defaults.rounding,
 				cartConfig,
 				t,
-				write: (changes) => recordLedger(target, changes),
+				write: (changes, how) => recordLedger(target, changes, how),
 			});
 			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
 			const attempt: Parameters<typeof recordSaleAttempt>[1] = {

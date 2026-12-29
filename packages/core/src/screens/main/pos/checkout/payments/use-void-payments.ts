@@ -35,8 +35,11 @@ export function useVoidPayments(): (
 		async (order, paymentIds) => {
 			const latest = () => order.getLatest?.().payload ?? order.payload;
 			const payload = latest();
-			const enqueue = async (changes: Parameters<typeof recordLedger>[1]) => {
-				const result = await recordLedger(order, changes);
+			const enqueue = async (
+				changes: Parameters<typeof recordLedger>[1],
+				how: Parameters<typeof recordLedger>[2]
+			) => {
+				const result = await recordLedger(order, changes, how);
 				if (!result) throw new Error('offline_void_local_patch_failed');
 			};
 			// A void is never approval-checked; the poster journals the order as it stands.

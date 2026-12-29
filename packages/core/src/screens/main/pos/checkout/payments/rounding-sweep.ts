@@ -7,6 +7,12 @@ import { parsePosData } from '../../hooks/utils';
 type Payload = EngineRecord<'orders'>['payload'];
 
 /**
+ * The sweep's write is explicit: nothing else pushes it, and an open cart's hold would keep the
+ * fee the payment's pre-flight pushed on the store, with no money behind it, until the next press.
+ */
+const SWEEP_WRITE = { explicit: true } as const;
+
+/**
  * The one rounding cleanup (#66, #84), run after every settle: the press, a void and Try again.
  * A fee whose `payment_ref` names a leg with no live row comes back off, so the next tender (a
  * card) does not pay it: a voided or failed row (neither counts toward paid), or a row the ledger
@@ -18,7 +24,10 @@ export async function sweepDeadRounding(
 	storeDB: StoreLocalDatabase,
 	order: { uuid: string; payload: Payload; getLatest?: () => { payload: Payload } },
 	dp: number,
-	write: (changes: { fee_lines: object[]; total: string }) => Promise<unknown>
+	write: (
+		changes: { fee_lines: object[]; total: string },
+		options: typeof SWEEP_WRITE
+	) => Promise<unknown>
 ): Promise<void> {
 	const refOf = (fee: object) =>
 		(parsePosData(fee)?.rounding as { payment_ref?: unknown } | undefined)?.payment_ref;
@@ -39,5 +48,8 @@ export async function sweepDeadRounding(
 		return fee.id ? [{ ...fee, name: null }] : [];
 	});
 	if (dropped)
-		await write({ fee_lines, total: fromMinor(toMinor(latest.total, dp) - droppedMinor, dp) });
+		await write(
+			{ fee_lines, total: fromMinor(toMinor(latest.total, dp) - droppedMinor, dp) },
+			SWEEP_WRITE
+		);
 }
