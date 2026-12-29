@@ -46,6 +46,7 @@ import { getLogger, setDatabase } from '@wcpos/utils/logger';
 import { markUserActivity } from '@wcpos/utils/user-activity';
 
 import { StripeTerminalDriverRegistration } from '../../lib/payment-drivers';
+import { RootError } from '../../components/root-error';
 import { SyncConfigBridge } from '../../components/sync-config-bridge';
 import { useNavigationBackground } from '../../components/use-navigation-background';
 import { setAppOnlineStatus } from '../../lib/connectivity';
@@ -260,52 +261,60 @@ function AppStack() {
 				{/* The store's filter-added meta keys reach the local fold before the blobs warm. */}
 				<SearchMetaKeysBridge />
 				<SearchWarmupBridge />
-				<UISettingsProvider>
-					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
-					<WithheldFieldsProvider>
-						<CompatGate site={site}>
-							<UpdateRequiredGate site={wpApiUrl}>
-								<ScanHubProvider>
-									<View
-										className="bg-background flex-1"
-										onStartShouldSetResponderCapture={captureUserActivity}
-									>
-										<Stack
-											screenOptions={{
-												headerShown: false,
-												contentStyle: { backgroundColor: screenBackgroundColor },
-											}}
+				{/* The screens' own last resort, BELOW the bridges above. A screen that throws
+				    (a route chunk that cannot be fetched offline) used to reach the root
+				    boundary, which unmounted this whole stack: the payment taken offline was
+				    not re-sent on reconnect until a reload (dev-pro 393429, 2026-12-29). The
+				    same screen, so the cashier sees no difference; a bridge's own throw still
+				    reaches the root. */}
+				<ErrorBoundary FallbackComponent={RootError}>
+					<UISettingsProvider>
+						{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
+						<WithheldFieldsProvider>
+							<CompatGate site={site}>
+								<UpdateRequiredGate site={wpApiUrl}>
+									<ScanHubProvider>
+										<View
+											className="bg-background flex-1"
+											onStartShouldSetResponderCapture={captureUserActivity}
 										>
-											<Stack.Screen name="(drawer)" />
-											<Stack.Screen
-												name="(modals)/tax-rates"
-												options={{
-													presentation: 'containedTransparentModal',
-													animation: 'fade',
-													contentStyle: { backgroundColor: 'transparent' },
+											<Stack
+												screenOptions={{
+													headerShown: false,
+													contentStyle: { backgroundColor: screenBackgroundColor },
 												}}
-											/>
-											<Stack.Screen
-												name="(modals)/filter-bar"
-												options={{
-													presentation: 'containedTransparentModal',
-													animation: 'fade',
-													contentStyle: { backgroundColor: 'transparent' },
-												}}
-											/>
-										</Stack>
-										{/**
-										 * We need to have a PortalHost inside the UISettingsProvider
-										 */}
-										<ErrorBoundary>
-											<PortalHost />
-										</ErrorBoundary>
-									</View>
-								</ScanHubProvider>
-							</UpdateRequiredGate>
-						</CompatGate>
-					</WithheldFieldsProvider>
-				</UISettingsProvider>
+											>
+												<Stack.Screen name="(drawer)" />
+												<Stack.Screen
+													name="(modals)/tax-rates"
+													options={{
+														presentation: 'containedTransparentModal',
+														animation: 'fade',
+														contentStyle: { backgroundColor: 'transparent' },
+													}}
+												/>
+												<Stack.Screen
+													name="(modals)/filter-bar"
+													options={{
+														presentation: 'containedTransparentModal',
+														animation: 'fade',
+														contentStyle: { backgroundColor: 'transparent' },
+													}}
+												/>
+											</Stack>
+											{/**
+											 * We need to have a PortalHost inside the UISettingsProvider
+											 */}
+											<ErrorBoundary>
+												<PortalHost />
+											</ErrorBoundary>
+										</View>
+									</ScanHubProvider>
+								</UpdateRequiredGate>
+							</CompatGate>
+						</WithheldFieldsProvider>
+					</UISettingsProvider>
+				</ErrorBoundary>
 			</ExtraDataProvider>
 		</QueryProvider>
 	);

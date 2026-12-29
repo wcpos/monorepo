@@ -115,6 +115,8 @@ jest.mock('@wcpos/utils/logger', () => ({
 	setDatabase: jest.fn(),
 }));
 jest.mock('../components/sync-config-bridge', () => ({ SyncConfigBridge: () => null }));
+// The screens' error fallback reaches hydration and the database plugins; not this test's concern.
+jest.mock('../components/root-error', () => ({ RootError: () => null }));
 jest.mock('../components/use-navigation-background', () => ({
 	useNavigationBackground: () => '#fff',
 }));
