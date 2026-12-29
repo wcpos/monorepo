@@ -3812,6 +3812,95 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(statuses(rows)).toEqual(['synced', 'synced']);
 			expect(await till()).toEqual(at140);
 		});
+
+		const page = '<html>login</html>';
+		const foreign = {
+			id: 'foreign',
+			number: 9,
+			period_sales_total: '1',
+			period_refunds_total: '1',
+			perpetual_sales_total: '999',
+			perpetual_refunds_total: '99',
+		};
+		it.each<[string, unknown, 'fails' | 'works', 'it arrived' | 'another till' | '']>([
+			['Q16 a: a login page', page, 'fails', ''],
+			['Q16 b: an empty body', '', 'fails', ''],
+			['Q16 c: an empty object', {}, 'fails', ''],
+			['Q16 d: null', null, 'fails', ''],
+			['Q16 e: another closure', foreign, 'fails', ''],
+			['Q17 a: a login page', page, 'works', ''],
+			['Q17 b: an empty body', '', 'works', ''],
+			['Q17 c: an empty object', {}, 'works', ''],
+			['Q17 d: null', null, 'works', ''],
+			['Q17 e: another closure', foreign, 'works', ''],
+			['Q18: an empty object, though it arrived', {}, 'works', 'it arrived'],
+			['Q19: an empty object, then another till closed', {}, 'fails', 'another till'],
+		])('%s is no answer about this closure', async (_, data, read, also) => {
+			const arrived = also === 'it arrived';
+			const [a, b] = await unanswered(arrived ? loseAnswer : neverArrives);
+			const saved = a.getLatest().toJSON();
+			const made = requests().length;
+			http.post.mockImplementationOnce(async () => ({ status: 200, data }));
+			if (read === 'fails') http.get.mockRejectedValue(new Error('Network Error'));
+			const before = Date.now();
+			await drainAgain(a);
+			// Only the try is written: nothing of the false answer, and no period as delivered.
+			expect(a.getLatest().toJSON()).toEqual({
+				...saved,
+				sync_status: 'pending',
+				sync_attempts: 2,
+				sync_next_at: expect.any(Number),
+				sync_error: 'closure_answer_unknown',
+			});
+			expect(a.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(2));
+			expect(printed(a)).toEqual(at130);
+			expect(await till()).toEqual(at140);
+			expect(requests().slice(made)).toEqual(['question']);
+			expect(filed.has(a.id)).toBe(arrived);
+
+			http.get.mockImplementation(answers);
+			let figures = [at130, at140];
+			if (also === 'another till') {
+				const period = { period_sales_total: '20', period_refunds_total: '1' };
+				filed.set('another till', { number: 7, ...period });
+				figures = [
+					['150.0000', '15.0000'],
+					['160.0000', '15.0000'],
+				];
+			}
+			await drainAgain(a);
+			expect(questions()).toEqual([a.id, a.id]);
+			expect(requests().slice(made + 1)).toEqual([...(arrived ? repeat : resend), ...firstSend]);
+			expect(sent()).toEqual([at130, ...figures.slice(arrived ? 1 : 0)]);
+			await endsAt([a, b], ...figures);
+		});
+
+		const whole = ['150.0000', '15.0000'];
+		it.each<[string, unknown, 'another till' | '', string[]]>([
+			['Q20 a: a login page', page, '', at130],
+			['Q20 b: an empty body', '', '', at130],
+			['Q20 c: an empty object', {}, '', at130],
+			['Q20 d: null', null, '', at130],
+			['Q20 e: another closure', foreign, '', at130],
+			['Q20 f: an empty object, then another till closed', {}, 'another till', whole],
+		])('%s with no later closure sends the whole figure', async (_, data, also, figure) => {
+			const [a] = await offline(first);
+			neverArrives();
+			await drain();
+			http.post.mockImplementationOnce(async () => ({ status: 200, data }));
+			http.get.mockRejectedValue(new Error('Network Error'));
+			await drainAgain(a);
+
+			http.get.mockImplementation(answers);
+			if (also) {
+				const period = { period_sales_total: '20', period_refunds_total: '1' };
+				filed.set(also, { number: 7, ...period });
+			}
+			await drainAgain(a);
+			// Were the false answer believed, A's own period would be missing here.
+			expect(sent()).toEqual([at130, figure]);
+			await endsAt([a], figure);
+		});
 	});
 
 	describe('#4420: a closure waits until the totals have been read once', () => {

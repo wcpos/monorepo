@@ -715,6 +715,8 @@ async function drain(deps: Deps) {
 				const current = await row.incrementalPatch({ sync_attempts: tried + 1 });
 				try {
 					const { server } = closureAnswer(await http.post('closures', { id: row.id }));
+					// A 200 can come from something else, such as a Wi-Fi login page. The store names the closure.
+					if (server?.id !== row.id) throw new Error('closure_answer_unknown');
 					return { current, server, repeated: true };
 				} catch (error) {
 					const { status, errorCode } = failureFacts(error);
