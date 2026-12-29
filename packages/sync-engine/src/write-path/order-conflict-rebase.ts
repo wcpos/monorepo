@@ -3,8 +3,9 @@
  * the 2026-08-14 ruling, #1204; owner's word 2026-12-29 after orders 392327/392303 lost a
  * customer note set in wp-admin while the till was offline).
  *
- * "Edited by the till" is read against the till's last whole adoption of the store's copy, which
- * stores a print per top-level field and per meta key (`sync.adopted.fields`). A field the resident
+ * "Edited by the till" is read against the store's document as the till last adopted it whole:
+ * a print per top-level field and per meta key of what the STORE sent, before any local intent is
+ * layered on (`sync.adopted.fields`), so a layered value reads as the till's. A field the resident
  * still holds as printed, and the row sends as the resident holds it, is left out of the re-push and
  * the resident takes the 409's value. A missing print, a resident edit, or a row the resident does
  * not match (queued without a local patch) keeps the till's value, as before.

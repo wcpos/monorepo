@@ -35,6 +35,7 @@ import {
 	pushRecordMutation,
 	reconcileCreateAck,
 	remoteIdOrNull,
+	withOrderColumns,
 } from '@wcpos/sync-core';
 import type {
 	Fetcher,
@@ -42,6 +43,7 @@ import type {
 	RecordMutationQueue,
 	StoreScopeManager,
 	SyncObserver,
+	WooOrderPayload,
 } from '@wcpos/sync-core';
 
 import { type WriteAck, writeFacetFor } from '../collections/collection-descriptors';
@@ -663,14 +665,21 @@ export function createWriteDrainLane(deps: WriteDrainLaneDeps): WriteDrainLane {
 												})
 											: null;
 									const base = rebased?.resident ?? resident;
-									return {
+									const next = {
 										...data,
 										payload: facet.graftAckIdentity!(settle ? settle(base) : base, current, {
 											serverLinesComplete: true,
 											orderUuid: mutation.recordId,
 										}),
-										...(rebased ? { sync: withAdoptedFields(sync, rebased.prints) } : {}),
 									};
+									// Fields taken from the store move their promoted filter/sort columns with them.
+									return rebased
+										? withOrderColumns({
+												...next,
+												payload: next.payload as WooOrderPayload,
+												sync: withAdoptedFields(sync, rebased.prints),
+											})
+										: next;
 								});
 								const result = rebased as ReturnType<typeof rebaseOnStore>;
 								return result ? { ...mutation, payload: result.payload } : undefined;

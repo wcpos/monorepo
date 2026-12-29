@@ -43,6 +43,7 @@ const acked = (): Order => ({
 	total: '5.00',
 	date_paid: null,
 	payment_method: '',
+	customer_id: 0,
 	customer_note: '',
 	billing: { first_name: 'Ann', phone: '0400 000 000', email: '' },
 	line_items: [line(11, 1)],
@@ -51,7 +52,8 @@ const acked = (): Order => ({
 
 afterEach(() => createEngineHarness.disposeTrackedEngines());
 
-async function tillWithAckedOrder() {
+/** `held`: the resident before the ack, when the till held intent the store's copy lacks. */
+async function tillWithAckedOrder(held: Order = acked()) {
 	const server = createFakeWriteServer();
 	// The store is at r2: the till's r1 push meets the scripted 409, its re-push lands.
 	server.seed(UUID, { id: WOO_ID, revision: 'sha256:r2' });
@@ -72,7 +74,7 @@ async function tillWithAckedOrder() {
 		...{ posUserId: '', posStoreId: '', uuid: UUID, remoteId: remoteId(WOO_ID) },
 		...{ remoteKey: String(remoteId(WOO_ID)), number: String(WOO_ID), status: 'pos-open' },
 		...{ dateCreatedGmt: '2026-12-28T16:46:00', total: '5.00', customerId: 0 },
-		payload: acked(),
+		payload: held,
 		sync: { revision: 'sha256:r0', partial: false, source: 'woo-rest' },
 		local: { dirty: false, pendingMutationIds: [] },
 	});
@@ -84,7 +86,9 @@ async function tillWithAckedOrder() {
 		currentRevision: 'sha256:r1',
 		document: acked(),
 	} as never);
-	const resident = async () => (await orders.findOne(UUID).exec())!.toJSON().payload as Order;
+	const stored = async () =>
+		(await orders.findOne(UUID).exec())!.toJSON() as { payload: Order; customerId: number };
+	const resident = async () => (await stored()).payload;
 	/** Offline: the cashier edits locally, then Pay saves the whole order (enqueueRecordWrite). */
 	const paySave = async (edit: (payload: Order) => void) => {
 		const doc = (await orders.findOne(UUID).exec())!;
@@ -103,20 +107,20 @@ async function tillWithAckedOrder() {
 		});
 	};
 	/** The store moved meanwhile: the first push meets a 409 carrying its copy. */
-	const reconnect = async (store: Order) => {
+	const reconnect = async (store: Order, conflicts = 1) => {
 		server.seed(UUID, { id: WOO_ID, revision: 'sha256:r2', payload: store });
 		server.script(() =>
-			server.received.length === 1
+			server.received.length <= conflicts
 				? { kind: 'conflict', current: store, currentRevision: 'sha256:r2' }
 				: undefined
 		);
 		connectivity.set('online');
 		await h.engine.sync('write-drain');
 		expect(server.received).toHaveLength(2);
-		expect(h.ofType('queue.write.conflict-transition')).toEqual([]);
+		expect(h.ofType('queue.write.conflict-transition')).toHaveLength(conflicts - 1);
 		return server.received.map((envelope) => envelope.payload as Order);
 	};
-	return { h, resident, paySave, reconnect };
+	return { h, stored, resident, paySave, reconnect };
 }
 
 describe('an order 409 recovery keeps what the till did not edit', () => {
@@ -182,6 +186,37 @@ describe('an order 409 recovery keeps what the till did not edit', () => {
 		]);
 		expect((await resident()).customer_note).toBe('Till note');
 	});
+});
+
+// Codex on #4424: the baseline is the store's document, never the merge the till layers on it.
+it('a line Undo restored while its deletion ack was in flight survives the next 409', async () => {
+	const { resident, paySave, reconnect } = await tillWithAckedOrder({
+		...acked(),
+		line_items: [line(11, 1), line(12, 1)],
+	});
+	// The ack without line 12 keeps the restored line, minus its retired id.
+	expect((await resident()).line_items).toEqual([
+		expect.objectContaining({ id: 11 }),
+		expect.not.objectContaining({ id: 12 }),
+	]);
+	await paySave(() => {});
+
+	const [, second] = await reconnect({ ...acked(), customer_note: 'Leave at door' });
+
+	expect(second.line_items).toHaveLength(2);
+	expect(second).not.toHaveProperty('customer_note');
+	expect((await resident()).line_items).toHaveLength(2);
+});
+
+it("a customer the store set moves the order's promoted column, even when the re-push parks", async () => {
+	const { stored, paySave, reconnect } = await tillWithAckedOrder();
+	await paySave((order) => {
+		order.line_items[0].quantity = 2;
+	});
+
+	await reconnect({ ...acked(), customer_id: 42 }, 2);
+
+	expect(await stored()).toMatchObject({ customerId: 42, payload: { customer_id: 42 } });
 });
 
 describe('rebaseOnStore', () => {

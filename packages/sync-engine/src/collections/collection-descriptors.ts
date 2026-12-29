@@ -74,6 +74,7 @@ import { preserveEquivalentLocalPrecision } from '../write-path/order-money-dive
 import { type WooTaxRatePayload } from './tax-rate-schema';
 import { removeRefundChildren } from '../write-path/refund-children';
 import { adoptedSync, type ResidentSync, stampedSync } from '../write-path/order-revision';
+import { fieldPrints } from '../write-path/order-conflict-rebase';
 
 import type { RxDatabase } from 'rxdb';
 import type { WooReferencePayload } from './reference-collection-schema';
@@ -324,6 +325,10 @@ function carriesWholeOrder(document: Record<string, unknown> | null | undefined)
 	return !!document && WHOLE_ORDER_FIELDS.every((field) => field in document);
 }
 
+/** The store's document as the ack sent it, before any local intent is layered on. */
+const ackPrints = (patch: Record<string, unknown> | null) =>
+	patch ? fieldPrints(patch.payload as Record<string, unknown>) : undefined;
+
 function ackBookkeeping(options: {
 	collection: CollectionWriteFacet['collection'];
 	remoteIdField: CollectionWriteFacet['remoteIdField'];
@@ -443,7 +448,7 @@ function ackBookkeeping(options: {
 					[remoteIdField]: remoteId,
 					remoteKey: remoteKeyFor(remoteId as string | null),
 					sync: wholeAdoption
-						? adoptedSync(stamped, Date.now(), adoptionPatch?.payload as Record<string, unknown>)
+						? adoptedSync(stamped, Date.now(), ackPrints(ackDocumentPatch))
 						: stamped,
 					local: { ...local, pendingMutationIds: pending, dirty: pending.length > 0 },
 				};

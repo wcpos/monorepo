@@ -27,6 +27,7 @@ import { createOrderPendingMutationIds } from './order-pull-guard';
 import { orderStorageIdsForWooDeletes } from './order-tombstones';
 import { hasPendingLocalWork, stampedRevision, withoutUnchanged } from './local-work-guard';
 import { adoptedSync, carriedFacts, readoptRequested, residentRevision } from './order-revision';
+import { fieldPrints } from './order-conflict-rebase';
 import { type RefundChildrenCollection, removeRefundChildren } from './refund-children';
 // Direct import: the scheduler index evaluates the drain and the descriptors, which read this
 // module's constants while it is still initialising (see package-seam.test.ts).
@@ -350,6 +351,11 @@ export class EngineOrderRepository {
 		const materialized = applicable.map((document) => ({
 			storedDocument: stripOrderManifestDigest(document),
 		}));
+		// The baseline is the store's document as pulled, before the resident's protected meta or
+		// withheld contact details are layered on: a layered value must read as the till's.
+		const storePrints = new Map(
+			materialized.map(({ storedDocument: { uuid, payload } }) => [uuid, fieldPrints(payload)])
+		);
 		const identitySources = new Map<string, 'server' | 'read'>();
 		for (const entry of materialized) {
 			const resident = residents.get(entry.storedDocument.uuid)?.toJSON() as
@@ -425,7 +431,7 @@ export class EngineOrderRepository {
 			...pulled.filter(readopt),
 		].map((document) => ({
 			...document,
-			sync: adoptedSync(document.sync, adoptedAt, document.payload),
+			sync: adoptedSync(document.sync, adoptedAt, storePrints.get(document.uuid)),
 		}));
 		// A new order is inserted in bulk. An order already resident is written through its OWN
 		// incremental write, whose modifier reads the document CURRENT at the write — so a receipt
