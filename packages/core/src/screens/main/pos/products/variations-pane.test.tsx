@@ -443,4 +443,59 @@ describe.each([
 		const found = ['L', 'M', 'S', 'XL'].map((size) => sizedHit(size));
 		expect(drawnOrder(found, 'name')).toBe('L,M,S,XL');
 	});
+
+	// A plugin can leave junk where a list belongs: the variations are listed all the same, in
+	// the parent's option order where it can still be read, else by name.
+	const [fit, size] = sized.payload.attributes ?? [];
+	it.each<{
+		damage: string;
+		parentList?: unknown;
+		ownList?: (normal: unknown[]) => unknown;
+		expected: string;
+	}>([
+		{
+			damage: 'a null among each variation’s attributes',
+			ownList: (normal) => [null, ...normal],
+			expected: 'S,M,L,XL',
+		},
+		{
+			damage: 'a null among the parent’s attributes',
+			parentList: [null, fit, size],
+			expected: 'S,M,L,XL',
+		},
+		{
+			damage: 'an object for each variation’s attributes',
+			ownList: (normal) => ({ 1: normal[1] }),
+			expected: 'L,M,S,XL',
+		},
+		{ damage: 'null for the parent’s attributes', parentList: null, expected: 'L,M,S,XL' },
+		{
+			damage: 'an object for the parent’s attributes',
+			parentList: { 1: size },
+			expected: 'L,M,S,XL',
+		},
+		{
+			damage: 'null for the parent’s options',
+			parentList: [fit, { ...size, options: null }],
+			expected: 'L,M,S,XL',
+		},
+		{
+			damage: 'an object for the parent’s options',
+			parentList: [fit, { ...size, options: { 1: 'S', 2: 'M' } }],
+			expected: 'L,M,S,XL',
+		},
+		{ damage: 'null for each variation’s attributes', ownList: () => null, expected: 'L,M,S,XL' },
+		{
+			damage: 'a damaged parent attribute before a good one',
+			parentList: [{ id: 0, name: 'Fit', options: null }, size],
+			expected: 'S,M,L,XL',
+		},
+	])('still lists them with $damage', ({ parentList = [fit, size], ownList, expected }) => {
+		const product = { ...sized, payload: { ...sized.payload, attributes: parentList } };
+		const found = ['XL', 'M', 'S', 'L'].map((value) => {
+			const normal = sizedHit(value).record.payload.attributes;
+			return sizedHit(value, { attributes: (ownList ? ownList(normal) : normal) as never });
+		});
+		expect(drawnOrder(found, 'menu_order', product as typeof parent)).toBe(expected);
+	});
 });
