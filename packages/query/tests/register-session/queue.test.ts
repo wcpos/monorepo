@@ -3849,6 +3849,33 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(sent()).toEqual([at130, ...figures.slice(arrived ? 1 : 0)]);
 			await endsAt([a, b], ...figures);
 		});
+
+		const whole = ['150.0000', '15.0000'];
+		it.each<[string, unknown, 'another till' | '', string[]]>([
+			['Q20 a: a login page', page, '', at130],
+			['Q20 b: an empty body', '', '', at130],
+			['Q20 c: an empty object', {}, '', at130],
+			['Q20 d: null', null, '', at130],
+			['Q20 e: another closure', foreign, '', at130],
+			['Q20 f: an empty object, then another till closed', {}, 'another till', whole],
+		])('%s with no later closure sends the whole figure', async (_, data, also, figure) => {
+			const [a] = await offline(first);
+			neverArrives();
+			await drain();
+			http.post.mockImplementationOnce(async () => ({ status: 200, data }));
+			http.get.mockRejectedValue(new Error('Network Error'));
+			await drainAgain(a);
+
+			http.get.mockImplementation(answers);
+			if (also) {
+				const period = { period_sales_total: '20', period_refunds_total: '1' };
+				filed.set(also, { number: 7, ...period });
+			}
+			await drainAgain(a);
+			// Were the false answer believed, A's own period would be missing here.
+			expect(sent()).toEqual([at130, figure]);
+			await endsAt([a], figure);
+		});
 	});
 });
 
