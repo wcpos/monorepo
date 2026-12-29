@@ -43,6 +43,7 @@ import {
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
 	sessionJoined,
+	sessionUnreachable,
 } from './drawer-rules';
 import { retryMovement } from './session-store';
 
@@ -503,6 +504,12 @@ async function drain(deps: Deps) {
 		a.opened_at_gmt.localeCompare(b.opened_at_gmt)
 	);
 	const locallyClosed = await sessions.find({ selector: { status: 'closed' } }).exec();
+	// Closed here but still open at the store, as after a refused close (#4397): the store would join
+	// the next session to it for good. Its row no longer says so here, but its unsent closure does.
+	const unfiled = await closures
+		.find({ selector: { sync_status: { $in: ['pending', 'failed'] } } })
+		.exec();
+	const unfinished = await sessions.findByIds(unfiled.map((row) => row.session_id)).exec();
 	for (const snapshot of rows) {
 		const row = snapshot.getLatest();
 		const closingPredecessor = locallyClosed.some((candidate) => {
@@ -511,10 +518,26 @@ async function drain(deps: Deps) {
 				predecessor.id !== row.id &&
 				predecessor.register_id === row.register_id &&
 				predecessor.sync_status !== 'failed' &&
-				predecessor.server_status !== 'closed'
+				predecessor.server_status !== 'closed' &&
+				// Two sessions closed offline must not wait for each other (#4397): the older goes first.
+				(!!predecessor.server_status ||
+					row.status !== 'closed' ||
+					predecessor.opened_at_gmt < row.opened_at_gmt ||
+					(predecessor.opened_at_gmt === row.opened_at_gmt && predecessor.id < row.id))
 			);
 		});
-		if (!due(row) || row.server_status || closingPredecessor) continue;
+		const openAtStore = [...unfinished.values()].some((candidate) => {
+			const other = candidate.getLatest();
+			return (
+				other.id !== row.id &&
+				other.register_id === row.register_id &&
+				!!other.server_status &&
+				other.server_status !== 'closed' &&
+				other.sync_error !== SESSION_SET_ASIDE &&
+				!sessionUnreachable(other)
+			);
+		});
+		if (!due(row) || row.server_status || closingPredecessor || openAtStore) continue;
 		await send(row, 'sessions', async () => {
 			const response = await http.post('sessions', {
 				id: row.id,
