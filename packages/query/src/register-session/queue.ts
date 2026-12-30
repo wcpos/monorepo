@@ -337,6 +337,24 @@ async function drain(deps: Deps) {
 		if (answer?.id !== id) throw new Error('store_answer_unknown');
 		return response;
 	}
+	const refusedAs = (error: unknown, code: string) => {
+		const { status, errorCode } = failureFacts(error);
+		return status === 409 && errorCode === code;
+	};
+	/** The store refused this cash for want of this till's "back to selling" (#4474): send it, or throw. */
+	async function reopenForCash(row: CashMovementDocument, refusal: unknown) {
+		const session = (await sessions.findOne(row.session_id).exec())?.getLatest();
+		const step = session && !sessionJoined(session) && session.pending_status;
+		const beforeCount = row.created_at_gmt < (session?.counting_started_at_gmt ?? '');
+		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, 'wcpos_session_not_open'))
+			throw refusal;
+		const body = { status: 'open', at: session.status_at };
+		await deliver(session.id, `sessions/${session.id}/status`, body).catch((error) => {
+			// Refused for good: the cash keeps its own refusal. Not answered: it waits for its next try.
+			throw retryable(failureFacts(error).status) ? error : refusal;
+		});
+		await session.incrementalPatch({ server_status: 'open' });
+	}
 	async function fetchFloor(registerId: string) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
@@ -640,14 +658,14 @@ async function drain(deps: Deps) {
 			row,
 			STATUS_ENDPOINT,
 			async () => {
-				if (row.pending_status === 'closed' && row.server_status === 'open') {
+				const count = async () => {
 					await deliver(row.id, `sessions/${row.id}/status`, {
 						status: 'counting',
 						at: row.counting_started_at_gmt,
 					});
 					await row.incrementalPatch({ server_status: 'counting' });
-				}
-				const response = await deliver(row.id, `sessions/${row.id}/status`, {
+				};
+				const step = {
 					status: row.pending_status,
 					at: row.status_at,
 					...(row.pending_status === 'closed'
@@ -655,6 +673,15 @@ async function drain(deps: Deps) {
 								counted: row.counted,
 							}
 						: {}),
+				};
+				const closing = row.pending_status === 'closed';
+				if (closing && row.server_status === 'open') await count();
+				const post = () => deliver(row.id, `sessions/${row.id}/status`, step);
+				const response = await post().catch(async (error) => {
+					if (!closing || !refusedAs(error, 'wcpos_session_transition_refused')) throw error;
+					// The store took a "back to selling" whose answer was lost, so it is open (#4475).
+					await count();
+					return post();
 				});
 				await acknowledge(row, response.data as RegisterSessionRow, row.status_at);
 			},
@@ -698,7 +725,7 @@ async function drain(deps: Deps) {
 			row,
 			'movements',
 			async () => {
-				const response = await deliver(row.id, 'movements', {
+				const body = {
 					id: row.id,
 					session_id: row.session_id,
 					type: row.type,
@@ -706,6 +733,11 @@ async function drain(deps: Deps) {
 					reason: row.reason,
 					created_at: row.created_at_gmt,
 					...(row.voids ? { voids: row.voids } : {}),
+				};
+				const post = () => deliver(row.id, 'movements', body);
+				const response = await post().catch(async (error) => {
+					await reopenForCash(row, error);
+					return post();
 				});
 				try {
 					const accepted = movementFromServer(response.data as ServerMovementRow);
