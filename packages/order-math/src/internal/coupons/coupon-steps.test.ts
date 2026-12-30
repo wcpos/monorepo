@@ -10,9 +10,10 @@
 import { createCartConfig } from '../../config';
 import { settleCart } from '../../settle';
 import { roundHalfUp } from '../money/precision';
+import { recalculateCoupons, type RecalculateInput } from './recalculate';
 
 import type { CartSnapshot } from '../../snapshot';
-import type { CouponContext, TaxRateInput } from '../../types';
+import type { CouponContext, LineItemInput, TaxRateInput } from '../../types';
 
 type Type = 'percent' | 'fixed_cart' | 'fixed_product';
 
@@ -22,7 +23,12 @@ interface StepsCase {
 	sequential?: boolean;
 	rates: TaxRateInput[];
 	cart: { price: number; quantity: number; subtotal: string; tax: string; productId?: number }[];
-	coupons: { discount_type: Type; amount: string; limit_usage_to_x_items?: number }[];
+	coupons: {
+		discount_type: Type;
+		amount: string;
+		limit_usage_to_x_items?: number;
+		product_ids?: number[];
+	}[];
 	/** Rows and discount are discount + tax */
 	store: { lines: string[]; rows: string[]; discount: string; tax: string; total: string };
 }
@@ -57,10 +63,9 @@ const percent = coupon('percent');
 const fixedCart = coupon('fixed_cart');
 const fixedProduct = coupon('fixed_product');
 
-function settleSteps(
-	{ cart, coupons, rates, pricesIncludeTax, sequential }: Omit<StepsCase, 'name' | 'store'>,
-	print: (figure: number) => string
-): StepsCase['store'] {
+type StepsInput = Omit<StepsCase, 'name' | 'store'>;
+
+function buildSteps({ cart, coupons, rates, pricesIncludeTax, sequential }: StepsInput) {
 	const snapshot: CartSnapshot = {
 		line_items: cart.map(({ price, quantity, subtotal, tax, productId }, index) => {
 			const posData = { price: `${price}`, regular_price: `${price}`, tax_status: 'taxable' };
@@ -106,9 +111,17 @@ function settleSteps(
 		taxClassSlugs: ['standard', 'reduced-rate', 'zero-rate'],
 		calcDiscountsSequentially: sequential ?? false,
 	});
-	const result = settleCart(snapshot, config, { coupons: context });
-	if (!result.ok) throw new Error(`settleCart failed: ${JSON.stringify(result.error)}`);
-	const { patch } = result;
+	const settle = (from: CartSnapshot) => {
+		const result = settleCart(from, config, { coupons: context });
+		if (!result.ok) throw new Error(`settleCart failed: ${JSON.stringify(result.error)}`);
+		return result.patch;
+	};
+	return { snapshot, config, settle };
+}
+
+function settleSteps(input: StepsInput, print: (figure: number) => string): StepsCase['store'] {
+	const { snapshot, settle } = buildSteps(input);
+	const patch = settle(snapshot);
 	const show = (...figures: unknown[]) => figures.map((figure) => print(Number(figure))).join('+');
 	return {
 		lines: patch.line_items!.map(({ total, total_tax }) => show(total, total_tax)),
@@ -425,5 +438,143 @@ describe('coupons take the steps of WooCommerce', () => {
 
 	it.each(modelCases)('$name', ({ store, ...cart }) => {
 		expect(settleSteps(cart, String)).toEqual(store);
+	});
+});
+
+/** WooCommerce 11.2.2's own answer at two decimals, a line as total + tax. */
+const returnCases: StepsCase[] = [
+	{
+		name: 'R1 fixed cart twice, prices without tax',
+		rates: taxRates(['10']),
+		cart: [line(83, 1, '83', '8.3'), line(24, 1, '24', '2.4'), line(15, -1, '-15', '-1.5')],
+		coupons: [fixedCart('30'), fixedCart('30')],
+		store: {
+			lines: ['47.00+4.70', '0.00+0.00', '0.00+0.00'],
+			rows: ['30.00+3.00', '30.00+3.00'],
+			discount: '60.00+6.00',
+			tax: '4.70',
+			total: '51.70',
+		},
+	},
+	{
+		name: 'R2 percent, prices with tax, a part quantity returned',
+		pricesIncludeTax: true,
+		rates: tax20,
+		cart: [line(49.99, 2, '83.316667', '16.663333'), line(12.5, -0.75, '-7.8125', '-1.5625')],
+		coupons: [percent('10')],
+		store: {
+			lines: ['74.98+15.00', '0.00+0.00'],
+			rows: ['8.33+1.67'],
+			discount: '8.34+1.67',
+			tax: '15.00',
+			total: '89.98',
+		},
+	},
+	{
+		name: 'R3 fixed product that does not cover the returned line',
+		rates: taxRates(['10']),
+		cart: [line(40, 1, '40', '4', 1), line(18.5, -2, '-37', '-3.7', 2)],
+		coupons: [{ ...fixedProduct('5'), product_ids: [1] }],
+		store: {
+			lines: ['35.00+3.50', '0.00+0.00'],
+			rows: ['5.00+0.50'],
+			discount: '5.00+0.50',
+			tax: '3.50',
+			total: '38.50',
+		},
+	},
+];
+
+describe('a returned line while a coupon is on the order', () => {
+	const [r1] = returnCases;
+	const r7 = {
+		...r1,
+		cart: [r1.cart[0], r1.cart[2]],
+		coupons: [{ ...percent('10'), product_ids: [999] }],
+	};
+	/** toEqual tells -0 from 0, so a stray sign fails here too. */
+	const money = (item: LineItemInput) => ({
+		total: Number(item.total),
+		total_tax: Number(item.total_tax),
+		subtotal: Number(item.subtotal),
+		subtotal_tax: Number(item.subtotal_tax),
+		taxes: item.taxes!.map((tax) => [tax.id, Number(tax.subtotal), Number(tax.total)]),
+	});
+	const nothing = { total: 0, total_tax: 0, subtotal: 0, subtotal_tax: 0, taxes: [[1, 0, 0]] };
+	const returned = {
+		total: -15,
+		total_tax: -1.5,
+		subtotal: -15,
+		subtotal_tax: -1.5,
+		taxes: [[1, -1.5, -1.5]],
+	};
+	/** As `use-remove-coupon.ts`: the coupon rows stay, without a code. */
+	const removeCoupons = (
+		{ config }: ReturnType<typeof buildSteps>,
+		lineItems: LineItemInput[],
+		couponLines: RecalculateInput['couponLines']
+	) =>
+		recalculateCoupons({
+			...config,
+			taxRates: [...config.rates] as RecalculateInput['taxRates'],
+			lineItems,
+			couponLines: couponLines.map((row) => ({ ...row, code: null })),
+			couponConfigs: new Map(),
+			productCategories: new Map(),
+		}).lineItems;
+
+	it.each(returnCases)('$name', ({ store, ...cart }) => {
+		expect(settleSteps(cart, (figure) => roundHalfUp(figure, 2).toFixed(2))).toEqual(store);
+	});
+
+	it('R4 is a return again once the coupons are removed', () => {
+		const steps = buildSteps(r1);
+		const { line_items, coupon_lines } = steps.settle(steps.snapshot);
+		expect(money(line_items![2])).toEqual(nothing);
+		const lines = removeCoupons(steps, line_items!, coupon_lines!);
+		expect(lines.map(money)).toEqual(steps.snapshot.line_items!.map(money));
+		expect(money(lines[2])).toEqual(returned);
+	});
+
+	it("R5 is a return again from the store's own shape of the line", () => {
+		const steps = buildSteps(r1);
+		const { line_items, coupon_lines } = steps.settle(steps.snapshot);
+		const stored: LineItemInput = {
+			...line_items![2],
+			quantity: -1,
+			subtotal: '0.00',
+			subtotal_tax: '0.00',
+			total: '0.00',
+			total_tax: '0.00',
+			taxes: [{ id: 1, subtotal: '0', total: '0' }],
+		};
+		const lines = removeCoupons(steps, [...line_items!.slice(0, 2), stored], coupon_lines!);
+		expect(money(lines[2])).toEqual(returned);
+	});
+
+	it('R6 settles to the same patch a second time', () => {
+		const { snapshot, settle } = buildSteps(r1);
+		const first = settle(snapshot);
+		expect(money(first.line_items![2])).toEqual(nothing);
+		expect(settle({ ...snapshot, ...first })).toEqual(first);
+	});
+
+	it('R7 counts as 0 under a coupon that gives no discount at all', () => {
+		const { snapshot, settle } = buildSteps(r7);
+		const { line_items, total } = settle(snapshot);
+		expect(line_items!.map(money)).toEqual([money(snapshot.line_items![0]), nothing]);
+		expect(Number(total)).toBe(91.3);
+	});
+
+	it('R8 stays 0 after the coupon when the line has no POS price (named limit)', () => {
+		const steps = buildSteps(r7);
+		const [first, second] = steps.snapshot.line_items!;
+		const { line_items, coupon_lines } = steps.settle({
+			...steps.snapshot,
+			line_items: [first, { ...second, meta_data: [] }],
+		});
+		expect(money(line_items![1])).toEqual(nothing);
+		const lines = removeCoupons(steps, line_items!, coupon_lines!);
+		expect(money(lines[1])).toEqual(nothing);
 	});
 });

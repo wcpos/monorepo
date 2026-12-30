@@ -306,20 +306,26 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 				return standardReset(item);
 			}
 
+			// The subtotal of a returned line is 0 here when step 4 zeroed it under a coupon.
+			const wasZeroed = exTaxTotal < 0 && parseFloat(String(item.subtotal)) === 0;
+			const total = String(round(exTaxTotal, 6));
+			const total_tax = String(round(taxTotal, 6));
+
 			// Per-rate taxes from calculateTaxes (already decomposed correctly)
 			const taxes = taxResult.taxes.map((tax) => {
 				const origTax = (item.taxes || []).find((t) => t.id === tax.id);
 				return {
 					...(origTax || { id: tax.id }),
-					subtotal: origTax?.subtotal ?? String(tax.total),
+					subtotal: (wasZeroed ? undefined : origTax?.subtotal) ?? String(tax.total),
 					total: String(tax.total),
 				};
 			});
 
 			return {
 				...item,
-				total: String(round(exTaxTotal, 6)),
-				total_tax: String(round(taxTotal, 6)),
+				...(wasZeroed ? { subtotal: total, subtotal_tax: total_tax } : {}),
+				total,
+				total_tax,
 				taxes,
 			};
 		}
@@ -478,7 +484,22 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		pricesIncludeTax ? [toExTaxLineDiscounts(allPerItemDiscounts.flat())] : allPerItemDiscounts,
 		getRoundingPrecision(dp)
 	);
-	const taxedLineItems = rederiveOrderItemTaxes(discountedLineItems, taxRates, {
+	// WC set_item_discount_amounts runs over every line, covered by the coupon or not:
+	// set_total(max(0, total - discount)) makes a returned line's total 0, and set_total lowers
+	// the subtotal with it ("Subtotal cannot be less than total").
+	const flooredLineItems = discountedLineItems.map((item) =>
+		item.product_id != null && parseFloat(String(item.total)) < 0
+			? {
+					...item,
+					total: '0',
+					total_tax: '0',
+					subtotal: '0',
+					subtotal_tax: '0',
+					taxes: (item.taxes || []).map((tax) => ({ ...tax, subtotal: '0', total: '0' })),
+				}
+			: item
+	);
+	const taxedLineItems = rederiveOrderItemTaxes(flooredLineItems, taxRates, {
 		statusOf,
 		pricesIncludeTax,
 		taxRoundAtSubtotal,
