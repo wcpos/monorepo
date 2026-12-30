@@ -3112,6 +3112,7 @@
 	"register.closure_waits_for_sale": "Waiting for a sale the store did not accept. Settle it in Store health → Database.",
 	"register.closure_waits_for_payment": "Waiting for the store to confirm a payment. It sends by itself, or a manager can release it.",
 	"register.closure_waits_for_refused_payment": "The store refused a payment. This sends once the order is updated from the store, or a manager can release it.",
+	"register.closure_waits_for_store": "Waiting for the store to answer. It sends by itself.",
 	"register.release_closure": "Release closure {n}",
 	"register.release_closure_title": "Release closure {n}?",
 	"register.release_closure_body": "The closure is sent as it stands, and this cannot be undone. A payment that is left out arrives later as a correction if the store accepts it.",
