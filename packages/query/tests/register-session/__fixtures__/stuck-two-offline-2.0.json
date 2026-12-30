@@ -1,0 +1,379 @@
+{
+	"register_sessions": [
+		{
+			"id": "85251fdd-1056-4a04-b403-b3bbd634f32a",
+			"register_id": "register",
+			"store_id": null,
+			"status": "closed",
+			"opened_at_gmt": "2026-09-11T09:00:00.000Z",
+			"opened_by": 7,
+			"business_day": "2026-09-11",
+			"expected_float": null,
+			"counted_float": "100",
+			"opening_variance": null,
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null,
+			"approval_required": false,
+			"approver_token": null,
+			"count_denominations": null,
+			"count_note": null,
+			"pending_status": "closed",
+			"server_expected": null,
+			"server_expected_at": null,
+			"server_ledger_row_ids": null,
+			"server_ledger_rows": null,
+			"server_movement_ids": [],
+			"server_order_ids": null,
+			"server_refund_ids": null,
+			"server_refunds": null,
+			"server_sales_count": null,
+			"server_status": null,
+			"server_terms": null,
+			"status_at": "2026-12-28T03:08:55.908Z",
+			"counting_started_at_gmt": "2026-12-28T03:08:55.907Z",
+			"counted": {
+				"cash": "110"
+			},
+			"closed_by": null,
+			"closure_id": "85251fdd-1056-4a04-b403-b3bbd634f32a",
+			"closed_at_gmt": "2026-12-28T03:08:55.908Z"
+		},
+		{
+			"id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+			"register_id": "register",
+			"store_id": null,
+			"status": "closed",
+			"opened_at_gmt": "2026-09-12T09:00:00.000Z",
+			"opened_by": 7,
+			"business_day": "2026-09-12",
+			"expected_float": null,
+			"counted_float": "100",
+			"opening_variance": null,
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null,
+			"approval_required": false,
+			"approver_token": null,
+			"count_denominations": null,
+			"count_note": null,
+			"pending_status": "closed",
+			"server_expected": null,
+			"server_expected_at": null,
+			"server_ledger_row_ids": null,
+			"server_ledger_rows": null,
+			"server_movement_ids": [],
+			"server_order_ids": null,
+			"server_refund_ids": null,
+			"server_refunds": null,
+			"server_sales_count": null,
+			"server_status": null,
+			"server_terms": null,
+			"status_at": "2026-12-28T03:08:55.912Z",
+			"counting_started_at_gmt": "2026-12-28T03:08:55.912Z",
+			"counted": {
+				"cash": "105"
+			},
+			"closed_by": null,
+			"closure_id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+			"closed_at_gmt": "2026-12-28T03:08:55.912Z"
+		}
+	],
+	"cash_movements": [
+		{
+			"id": "8d0e7120-8066-488d-b358-e893328ea0b1",
+			"session_id": "85251fdd-1056-4a04-b403-b3bbd634f32a",
+			"type": "paid_in",
+			"amount": "10",
+			"reason": "change",
+			"created_by": 7,
+			"created_at_gmt": "2026-12-28T03:08:55.905Z",
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null
+		},
+		{
+			"id": "58037129-3a5c-450d-81db-3f51c356e595",
+			"session_id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+			"type": "paid_in",
+			"amount": "5",
+			"reason": "change",
+			"created_by": 7,
+			"created_at_gmt": "2026-12-28T03:08:55.912Z",
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null
+		}
+	],
+	"closures": [
+		{
+			"id": "85251fdd-1056-4a04-b403-b3bbd634f32a",
+			"session_id": "85251fdd-1056-4a04-b403-b3bbd634f32a",
+			"register_id": "register",
+			"store_id": null,
+			"number": 1,
+			"opened_at": "2026-09-11T09:00:00.000Z",
+			"business_day": "2026-09-11",
+			"closed_by": null,
+			"closed_at": "2026-12-28T03:08:55.908Z",
+			"till_expected": {
+				"cash": "110.0000"
+			},
+			"expected": {
+				"cash": "110.0000"
+			},
+			"counted": {
+				"cash": "110"
+			},
+			"variance": {
+				"cash": "0.0000"
+			},
+			"period_sales_total": "0.0000",
+			"period_refunds_total": "0.0000",
+			"perpetual_sales_total": "0.0000",
+			"perpetual_refunds_total": "0.0000",
+			"unsynced_count": 2,
+			"unsynced_total": "10.0000",
+			"first_sale_counter": null,
+			"last_sale_counter": null,
+			"software_version": "0.0.0",
+			"printed_at": null,
+			"print_count": 0,
+			"breakdowns": {
+				"opened_by": 7,
+				"approved_by": null,
+				"payment_methods": {},
+				"tax_rates": {},
+				"opening_float": {
+					"expected": null,
+					"counted": "100",
+					"variance": null
+				},
+				"movements": [
+					{
+						"id": "8d0e7120-8066-488d-b358-e893328ea0b1",
+						"type": "paid_in",
+						"amount": "10",
+						"reason": "change",
+						"voids": null,
+						"created_at_gmt": "2026-12-28T03:08:55.905Z",
+						"created_by": 7,
+						"voided_by": null
+					}
+				],
+				"transaction_count": 0,
+				"discounts": {
+					"count": 0,
+					"amount": "0.0000"
+				},
+				"items_sold": "0",
+				"average_sale": "0.0000",
+				"drawer_openings": 0,
+				"variance_note": "",
+				"denominations": [],
+				"refund_count": 0,
+				"cashiers": []
+			},
+			"order_ids": [],
+			"movement_ids": [
+				"8d0e7120-8066-488d-b358-e893328ea0b1"
+			],
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null,
+			"number_retried": false,
+			"printed_number": null,
+			"server_closure_id": null,
+			"server_findings": null,
+			"server_number": null,
+			"synced_rows_at": null
+		},
+		{
+			"id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+			"session_id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+			"register_id": "register",
+			"store_id": null,
+			"number": 2,
+			"opened_at": "2026-09-12T09:00:00.000Z",
+			"business_day": "2026-09-12",
+			"closed_by": null,
+			"closed_at": "2026-12-28T03:08:55.912Z",
+			"till_expected": {
+				"cash": "105.0000"
+			},
+			"expected": {
+				"cash": "105.0000"
+			},
+			"counted": {
+				"cash": "105"
+			},
+			"variance": {
+				"cash": "0.0000"
+			},
+			"period_sales_total": "0.0000",
+			"period_refunds_total": "0.0000",
+			"perpetual_sales_total": "0.0000",
+			"perpetual_refunds_total": "0.0000",
+			"unsynced_count": 2,
+			"unsynced_total": "5.0000",
+			"first_sale_counter": null,
+			"last_sale_counter": null,
+			"software_version": "0.0.0",
+			"printed_at": null,
+			"print_count": 0,
+			"breakdowns": {
+				"opened_by": 7,
+				"approved_by": null,
+				"payment_methods": {},
+				"tax_rates": {},
+				"opening_float": {
+					"expected": null,
+					"counted": "100",
+					"variance": null
+				},
+				"movements": [
+					{
+						"id": "58037129-3a5c-450d-81db-3f51c356e595",
+						"type": "paid_in",
+						"amount": "5",
+						"reason": "change",
+						"voids": null,
+						"created_at_gmt": "2026-12-28T03:08:55.912Z",
+						"created_by": 7,
+						"voided_by": null
+					}
+				],
+				"transaction_count": 0,
+				"discounts": {
+					"count": 0,
+					"amount": "0.0000"
+				},
+				"items_sold": "0",
+				"average_sale": "0.0000",
+				"drawer_openings": 0,
+				"variance_note": "",
+				"denominations": [],
+				"refund_count": 0,
+				"cashiers": []
+			},
+			"order_ids": [],
+			"movement_ids": [
+				"58037129-3a5c-450d-81db-3f51c356e595"
+			],
+			"sync_status": "pending",
+			"sync_attempts": 0,
+			"sync_next_at": null,
+			"sync_error": null,
+			"number_retried": false,
+			"printed_number": null,
+			"server_closure_id": null,
+			"server_findings": null,
+			"server_number": null,
+			"synced_rows_at": null
+		}
+	],
+	"register": {
+		"id": "e6d27527-87e4-4b0d-812e-90cceaa3e0c2",
+		"name": "Register E0C2",
+		"created_at": "2026-12-28T03:08:55.890Z",
+		"platform": "web",
+		"sites": {
+			"site": {
+				"sale_counter": 0,
+				"registers": {
+					"register": {
+						"last_closure_number": 2,
+						"closure_reservation": {
+							"row": {
+								"id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+								"session_id": "f293fe32-7945-4fe8-8742-2a2150d9a836",
+								"register_id": "register",
+								"store_id": null,
+								"number": 2,
+								"opened_at": "2026-09-12T09:00:00.000Z",
+								"business_day": "2026-09-12",
+								"closed_by": null,
+								"closed_at": "2026-12-28T03:08:55.912Z",
+								"till_expected": {
+									"cash": "105.0000"
+								},
+								"expected": {
+									"cash": "105.0000"
+								},
+								"counted": {
+									"cash": "105"
+								},
+								"variance": {
+									"cash": "0.0000"
+								},
+								"period_sales_total": "0.0000",
+								"period_refunds_total": "0.0000",
+								"perpetual_sales_total": "0.0000",
+								"perpetual_refunds_total": "0.0000",
+								"unsynced_count": 2,
+								"unsynced_total": "5.0000",
+								"first_sale_counter": null,
+								"last_sale_counter": null,
+								"software_version": "0.0.0",
+								"printed_at": null,
+								"print_count": 0,
+								"breakdowns": {
+									"opened_by": 7,
+									"approved_by": null,
+									"payment_methods": {},
+									"tax_rates": {},
+									"opening_float": {
+										"expected": null,
+										"counted": "100",
+										"variance": null
+									},
+									"movements": [
+										{
+											"id": "58037129-3a5c-450d-81db-3f51c356e595",
+											"type": "paid_in",
+											"amount": "5",
+											"reason": "change",
+											"voids": null,
+											"created_at_gmt": "2026-12-28T03:08:55.912Z",
+											"created_by": 7,
+											"voided_by": null
+										}
+									],
+									"transaction_count": 0,
+									"discounts": {
+										"count": 0,
+										"amount": "0.0000"
+									},
+									"items_sold": "0",
+									"average_sale": "0.0000",
+									"drawer_openings": 0,
+									"variance_note": "",
+									"denominations": [],
+									"refund_count": 0,
+									"cashiers": []
+								},
+								"order_ids": [],
+								"movement_ids": [
+									"58037129-3a5c-450d-81db-3f51c356e595"
+								],
+								"sync_status": "pending",
+								"sync_attempts": 0,
+								"sync_next_at": null,
+								"sync_error": null
+							},
+							"applied": true
+						},
+						"perpetual_sales_total": "0.0000",
+						"perpetual_refunds_total": "0.0000",
+						"counters_started_at": "2026-12-28T03:08:55.911Z"
+					}
+				}
+			}
+		}
+	}
+}
