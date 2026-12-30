@@ -159,20 +159,23 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		}
 	}
 
+	/** One closed shift with one sale, not sent yet; A is miscounted. */
+	async function shift(index: number, amount: number) {
+		const id = 'ABC'[index];
+		const opened = { opened_at_gmt: `2026-10-${26 + index}T09:00:00.000Z`, opened_by: 7 };
+		const state = { status: 'open', sync_status: 'pending', sync_attempts: 0 } as const;
+		const drawer = { register_id: 'register', expected_float: null, counted_float: '100' };
+		const place = { store_id: null, business_day: '2026-10-26' };
+		const row = { id, ...place, ...drawer, ...opened, ...state };
+		await storeDB.register_sessions.insert(row);
+		await sell(id, 100 + index * 10, String(amount));
+		await startCounting(storeDB, id);
+		await close(id, id === 'A' ? '90' : String(100 + amount));
+	}
+
 	/** One closed shift per sale, A miscounted, none sent yet; then the store refuses A's close. */
 	async function refusedOlderClose(...sales: number[]) {
-		for (const [index, amount] of sales.entries()) {
-			const id = 'ABC'[index];
-			const opened = { opened_at_gmt: `2026-10-${26 + index}T09:00:00.000Z`, opened_by: 7 };
-			const state = { status: 'open', sync_status: 'pending', sync_attempts: 0 } as const;
-			const drawer = { register_id: 'register', expected_float: null, counted_float: '100' };
-			const place = { store_id: null, business_day: '2026-10-26' };
-			const row = { id, ...place, ...drawer, ...opened, ...state };
-			await storeDB.register_sessions.insert(row);
-			await sell(id, 100 + index * 10, String(amount));
-			await startCounting(storeDB, id);
-			await close(id, id === 'A' ? '90' : String(100 + amount));
-		}
+		for (const [index, amount] of sales.entries()) await shift(index, amount);
 		await settle();
 		expect([...sessions.values()]).toMatchObject([{ id: 'A', status: 'counting' }]);
 		expect(filed).toEqual([]);
@@ -186,6 +189,14 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 	async function closeAgain(cash = '110') {
 		await retry(cash);
 		expect(filed.find(({ id }) => id === 'A')?.counted).toEqual({ cash });
+	}
+	/** A closed again, but the write of its closure row fails, once. */
+	async function closeLosingWrite(cash: string) {
+		const row = await closure('A');
+		const write = jest.fn(row.incrementalModify).mockRejectedValueOnce(new Error('disk'));
+		// Not spyOn: RxDB's own property cannot be deleted, so jest could not restore it.
+		Object.defineProperty(row, 'incrementalModify', { value: write });
+		await expect(close('A', cash)).rejects.toThrow('disk');
 	}
 	/** Another till closes A at the store with another count, and files A's closure. */
 	const closedByOther = () =>
@@ -257,11 +268,7 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		await refusedOlderClose(10, 20);
 		await sell('A', 200, '5', '3');
 		refused = null;
-		const row = await closure('A');
-		const write = jest.fn(row.incrementalModify).mockRejectedValueOnce(new Error('disk'));
-		// Not spyOn: RxDB's own property cannot be deleted, so jest could not restore it.
-		Object.defineProperty(row, 'incrementalModify', { value: write });
-		await expect(close('A', '112')).rejects.toThrow('disk');
+		await closeLosingWrite('112');
 		expect((await register()).perpetual_sales_total).toBe('135.0000');
 		expect((await closure('A')).perpetual_sales_total).toBe('110.0000');
 		await closeAgain('112');
@@ -298,6 +305,48 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		await closeAgain();
 		expect(filed[1]).toMatchObject({ id: 'A', number: 7 });
 		await expectFiled(['B', 120], ['A', 130]);
+	});
+
+	it('P10: a lost write of the closure row, then B closed: the late figures of A count once', async () => {
+		await refusedOlderClose(10);
+		await sell('A', 200, '5', '3');
+		refused = null;
+		await closeLosingWrite('112');
+		await shift(1, 20);
+		expect(await register()).toMatchObject(running(135, 3));
+		await closeAgain('112');
+		await expectFiled(['A', 115, 3], ['B', 135, 3]);
+	});
+
+	it('P11: the total of the store rose before B was closed: the row of A follows it', async () => {
+		await refusedOlderClose(10);
+		await sell('A', 200, '5', '3');
+		await close('A', '112');
+		await settle();
+		expect(filed).toEqual([]);
+		const risen = { ...storeCounters(), perpetual_sales_total: '107.0000' };
+		await till.adoptCounters(userDB, 'site', 'register', risen, { storeDB });
+		expect(await register()).toMatchObject(running(122, 3));
+		await shift(1, 20);
+		refused = null;
+		await close('A', '112');
+		// Not settled: the row is about the till before anything is sent.
+		expect((await closure('A')).toJSON()).toMatchObject(running(122, 3));
+		expect((await closure('B')).toJSON()).toMatchObject(running(142, 3));
+		expect(filed).toEqual([]);
+	});
+
+	it('P12: two corrections of A in a row: the row of B has both before it is sent', async () => {
+		await refusedOlderClose(10, 20);
+		await sell('A', 200, '5', '3');
+		await close('A', '112');
+		await settle();
+		await sell('A', 300, '2');
+		refused = null;
+		await close('A', '114');
+		expect((await closure('B')).toJSON()).toMatchObject(running(137, 3));
+		await settle();
+		await expectFiled(['A', 117, 3], ['B', 137, 3]);
 	});
 
 	it('C1: another till closed and filed A first: its count stands, and B follows', async () => {
