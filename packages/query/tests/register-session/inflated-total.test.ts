@@ -125,14 +125,14 @@ describe('a running total left too high by app 2.0.0 to 2.0.7 (#3526)', () => {
 		const sales = store.sales + Number(body.period_sales_total);
 		const refunds = store.refunds + Number(body.period_refunds_total);
 		const own = running(sales, refunds);
-		const first = sent.find((row) => row.id === id);
-		const other = await unsentOf(owner.get(id) === pat ? sam : pat);
+		const [at, other] = [await register(), await unsentOf(owner.get(id) === pat ? sam : pat)];
 		sent.push({
 			id,
 			till: totalsOf(body),
 			store: own,
-			afterRead: first?.afterRead ?? (updated && !!(await register()).totals_read),
-			skipped: elsewhere || other.length > 1,
+			afterRead: sent.find((row) => row.id === id)?.afterRead ?? (updated && !!at.totals_read),
+			// Of another cashier's unsent closures, the till can take out only the one in the reservation.
+			skipped: elsewhere || other.some((row) => row.id !== at.closure_reservation?.row.id),
 		});
 		if (refused.has(id)) throw refusal(403, 'rest_forbidden');
 		const lost = lose;
