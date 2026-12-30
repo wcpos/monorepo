@@ -762,7 +762,9 @@ it('never reopens a closed session that has its closure from a stale list snapsh
 		closure_id: 'closure',
 		closed_at_gmt: '2026-10-18T09:05:00.000Z',
 	});
-	http.get.mockResolvedValue({ data: [stale] });
+	http.get.mockImplementation(async (url: string) => ({
+		data: url === 'sessions' ? [stale] : stale,
+	}));
 	await refreshSessions({ registerId: 'register', http, storeDB: db });
 	expect(row.getLatest().toJSON()).toMatchObject({ status: 'closed', closure_id: 'closure' });
 });
@@ -776,9 +778,10 @@ it('a refused close is recovered from the server row: the session reopens at cou
 		sync_status: 'failed',
 		sync_error: 'wcpos_session_transition_refused',
 	});
-	http.get.mockResolvedValue({
-		data: [serverListRow({ ...row.getLatest().toJSON(), status: 'counting' })],
-	});
+	const reopened = serverListRow({ ...row.getLatest().toJSON(), status: 'counting' });
+	http.get.mockImplementation(async (url: string) => ({
+		data: url === 'sessions' ? [reopened] : reopened,
+	}));
 	await refreshSessions({ registerId: 'register', http, storeDB: db });
 	expect(row.getLatest().toJSON()).toMatchObject({ status: 'counting' });
 });

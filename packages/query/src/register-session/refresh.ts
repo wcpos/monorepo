@@ -37,16 +37,20 @@ export async function refreshSessions({
 	const response = await http.get('sessions', {
 		params: { register_id: registerId, status: 'all', per_page: 30 },
 	});
+	// A 200 can come from something else, and a row without its id is written over another
+	// session: only the store's own list, then its answer for the session asked for (#4473).
+	if (!Array.isArray(response.data)) throw new Error('store_answer_unknown');
 	const rows = (response.data as RegisterSessionRow[]).slice(0, 30);
+	const register = registerId.toLowerCase();
+	const own = (row: RegisterSessionRow | null) =>
+		!!row?.id && typeof row.id === 'string' && String(row.register_id).toLowerCase() === register;
+	if (!rows.every(own)) throw new Error('store_answer_unknown');
 	// Avoid inserting expired sessions just to prune them again (#3340). Any local trace
 	// (session, closure awaiting rows or movement) sends the session down the normal path.
 	const cutoff = pruneCutoff();
 	const candidates = rows.filter(
 		(row) =>
-			row.status === 'closed' &&
-			row.register_id === registerId &&
-			typeof row.closed_at_gmt === 'string' &&
-			row.closed_at_gmt < cutoff
+			row.status === 'closed' && typeof row.closed_at_gmt === 'string' && row.closed_at_gmt < cutoff
 	);
 	const skip = new Set<RegisterSessionRow>();
 	if (candidates.length) {
@@ -86,6 +90,7 @@ export async function refreshSessions({
 			terms?: RegisterSessionRow['server_terms'];
 			sales_count?: number;
 		};
+		if (detail?.id !== row.id) throw new Error('store_answer_unknown');
 		let joined: JoinedSession[] | undefined;
 		try {
 			joined = answeredRows(detail.joined_sessions, 'joined_sessions');
