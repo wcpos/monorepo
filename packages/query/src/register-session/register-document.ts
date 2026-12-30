@@ -636,7 +636,9 @@ export async function mintClosureNumber(
 		if (
 			closure &&
 			register.closure_reservation?.row.id === closure.id &&
-			!!register.closure_reservation.row.number_retried === !!closure.number_retried
+			!!register.closure_reservation.row.number_retried === !!closure.number_retried &&
+			// A renumbered closure that comes back with the reserved number was refused with it (#4433).
+			!(closure.number_retried && register.closure_reservation.row.number === closure.number)
 		) {
 			number = register.closure_reservation.row.number;
 			return data;

@@ -2244,14 +2244,50 @@ describe('a join first learned by the close', () => {
 						};
 					}
 					/** B sells 5 and is closed here, then the store joins the other till's Y, with a sale of 7. */
-					async function otherTill() {
-						arriving();
+					async function otherTill(before?: string[]) {
+						arriving(before);
 						await cycles(1);
 						await sell(3, 'B', '5');
 						await sell(5, 'Y', '7');
 						await closeHere('B');
 						expect(await closure('B')).toMatchObject({ number: 1, period_sales_total: '5.0000' });
 						store.joined.push('Y');
+					}
+					/** The store joins X to B, which sells 5 and is still open here, but the answer is lost (#4468). */
+					async function answerLost(
+						before?: string[],
+						offline: () => Promise<unknown> = soldOffline,
+						already: string[] = []
+					) {
+						await offline();
+						arriving(before);
+						if (before) await countersWithP();
+						store.busy.X = 1;
+						await cycles(1);
+						await sell(3, 'B', '5');
+						store.joined.push(...already);
+						store.loses = 'X';
+						await retryX();
+						expect(await session('X')).toMatchObject({
+							sync_status: 'pending',
+							server_status: null,
+						});
+						expect(store.joined).toEqual([...already, 'X']);
+					}
+					/** B is closed here and its unsent closure names X. */
+					async function closeNamingX(number = 2, period = ['35', '4'], joined = ['X']) {
+						await closeHere('B');
+						const [period_sales_total, period_refunds_total] = both(period);
+						const row = await closure('B');
+						expect(row).toMatchObject({ sync_status: 'pending', number });
+						expect(row).toMatchObject({ period_sales_total, period_refunds_total });
+						expect(row.breakdowns.joined_session_ids).toEqual(joined);
+					}
+					/** The first request that starts with `first` left before the first that starts with `then`. */
+					function sentBefore(first: string, then: string) {
+						const at = (start: string) => sent.findIndex(([to]) => to.startsWith(start));
+						expect(at(first)).toBeGreaterThanOrEqual(0);
+						expect(at(then)).toBeGreaterThan(at(first));
 					}
 					const restart = () => joinedSessions.next(new Map());
 					/** One drain with X's retry due, stopped before the bridge finishes the held closes. */
@@ -2615,6 +2651,142 @@ describe('a join first learned by the close', () => {
 						const held = await closure('B');
 						expect(closureIncomplete(held)).toMatchObject({ final: false });
 						expect(held.receipt_snapshot).toBeUndefined();
+					});
+
+					it.each<[string, string[] | undefined, string[], () => Promise<void>]>([
+						['K21: B is closed here', undefined, ['35', '4'], () => closeNamingX()],
+						[
+							'K22: K21 with another till’s closure on the store',
+							['100', '10'],
+							['135', '14'],
+							() => closeNamingX(),
+						],
+						[
+							'K23: K21 and the till is restarted',
+							undefined,
+							['35', '4'],
+							async () => {
+								await closeNamingX();
+								restart();
+							},
+						],
+						[
+							'K24: K21 and the answer is lost a second time',
+							undefined,
+							['35', '4'],
+							async () => {
+								await closeNamingX();
+								store.loses = 'X';
+							},
+						],
+						[
+							'K25: K21 and the refusal does not name the join',
+							undefined,
+							['35', '4'],
+							async () => {
+								await closeNamingX();
+								store.says = false;
+								await cycles(1);
+							},
+						],
+						[
+							'K31: K21 and the closure is marked incomplete',
+							undefined,
+							['35', '4'],
+							async () => {
+								await closeNamingX();
+								const ids = { order_ids: [], refund_ids: [], ledger_row_ids: [] };
+								const incomplete = { reason: 'no_answer', ...ids, tries: 0, next_try_at: null };
+								await (await storeDB.closures.findOne('B').exec())!.incrementalModify((row) => ({
+									...row,
+									breakdowns: { ...row.breakdowns, incomplete },
+								}));
+							},
+						],
+					])('the answer to X’s opening is lost, then %s', async (_, before, total, closeB) => {
+						await answerLost(before);
+						await closeB();
+						await ends(2, ['35', '4'], total);
+						await superseded();
+						expect(await session('X')).toMatchObject({
+							sync_status: 'failed',
+							sync_error: SESSION_JOINED,
+						});
+						sentBefore('movements in-X', 'sessions/B/status');
+						expect(bodies('closures').filter(({ id }) => id === 'X')).toEqual([]);
+					});
+
+					it('K26 (guard): B is closed here while the store cannot be reached', async () => {
+						await answerLost();
+						const get = http.get.getMockImplementation()!;
+						http.get.mockRejectedValue(new Error('offline'));
+						await closeHere('B');
+						http.get.mockImplementation(get);
+						const [period_sales_total, period_refunds_total] = both(['5', '0']);
+						expect(await closure('B')).toMatchObject({ period_sales_total, period_refunds_total });
+						await ends(2, ['35', '4'], ['35', '4']);
+					});
+
+					it('K27: X2, closed offline behind X and not named by B, waits for B’s close', async () => {
+						await answerLost(undefined, async () => {
+							await soldOffline();
+							await sell(4, 'X2', '10', '1');
+							await closedOffline('X2');
+						});
+						await closeNamingX(3);
+						await cycles(5);
+						expect(store.joined).toEqual(['X']);
+						sentBefore('sessions/B/status closed', 'sessions X2');
+						expect(sentInFull()).toEqual([
+							['X2', 2, ...both(['10', '1']), ...both(['10', '1'])],
+							['B', 3, ...both(['35', '4']), ...both(['45', '5'])],
+						]);
+						const left = { selector: { sync_status: 'pending' } } as const;
+						expect(await storeDB.closures.find(left).exec()).toEqual([]);
+					});
+
+					it('K28: X is still open here with only its cash in', async () => {
+						await answerLost(undefined, async () => {
+							await openHere('X');
+							await paidIn('in-X', 'X', 'pending');
+						});
+						await closeNamingX(1, ['5', '0']);
+						expect((await closure('B')).movement_ids).toEqual(['in-X']);
+						await cycles();
+						sentBefore('movements in-X', 'sessions/B/status');
+						expect(sentInFull()).toEqual([['B', 1, ...both(['5', '0']), ...both(['5', '0'])]]);
+						expect([...store.filed.keys()]).toEqual(['B']);
+						const left = { selector: { sync_status: 'pending' } } as const;
+						expect(await storeDB.closures.find(left).exec()).toEqual([]);
+						expect(await storeDB.cash_movements.find(left).exec()).toEqual([]);
+					});
+
+					it('K30: B’s closure names another till’s session before X', async () => {
+						await sell(5, 'Y', '7');
+						await answerLost(undefined, undefined, ['Y']);
+						await closeNamingX(2, ['42', '4'], ['Y', 'X']);
+						await ends(2, ['42', '4'], ['42', '4']);
+						await superseded();
+						expect(await session('X')).toMatchObject({
+							sync_status: 'failed',
+							sync_error: SESSION_JOINED,
+						});
+						expect(bodies('closures').filter(({ id }) => id === 'X')).toEqual([]);
+					});
+
+					it('K29: a join found by the read before the send, on a till that never read the totals', async () => {
+						const doc = await userDB.getLocal<RegisterDocument>('register');
+						await doc!.incrementalModify((data) => {
+							delete data.sites.site.registers!.register.totals_read;
+							return data;
+						});
+						await otherTill(['100', '10']);
+						expect((await register()).totals_read).toBeUndefined();
+						await drain();
+						expect(joinedSessions.value.get('B')!.map(({ id }) => id)).toContain('Y');
+						await cycles(1);
+						expect(sentInFull()).toEqual([]);
+						await holds(['12', '0'], ['112', '10']);
 					});
 				});
 			});
