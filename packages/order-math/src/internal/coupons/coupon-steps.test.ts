@@ -628,14 +628,14 @@ const sold = (price: number, quantity: number, options?: SoldOptions) => ({
 	quantity,
 	...options,
 });
-const standardAndReduced = [
-	...taxRates(['19']),
-	{ ...taxRates(['5'])[0], id: 2, class: 'reduced-rate' },
+const standardAndReduced = (standard: string, reduced: string) => [
+	...taxRates([standard]),
+	{ ...taxRates([reduced])[0], id: 2, class: 'reduced-rate' },
 ];
 
 /**
  * WooCommerce 11.2.2's own answer at two decimals, a line as total + tax. The first six are from a
- * real store, the last three from WooCommerce's own functions.
+ * real store, the last five from WooCommerce's own functions.
  */
 const builtCases: StepsCase[] = [
 	{
@@ -698,7 +698,7 @@ const builtCases: StepsCase[] = [
 	{
 		name: 'fixed cart over two tax classes, a tenth of an expensive product',
 		pricesIncludeTax: true,
-		rates: standardAndReduced,
+		rates: standardAndReduced('19', '5'),
 		cart: [
 			sold(31.09, 2.5, { taxClass: 'reduced-rate' }),
 			sold(174.2, 2),
@@ -777,6 +777,36 @@ const builtCases: StepsCase[] = [
 			discount: '29.41+5.36',
 			tax: '7.78',
 			total: '51.80',
+		},
+	},
+	{
+		name: 'two lines at one price in two tax classes, 100 % off one item',
+		pricesIncludeTax: true,
+		taxRoundAtSubtotal: true,
+		rates: standardAndReduced('20', '7'),
+		cart: [sold(223.14, 3.245), sold(223.14, 1.5, { taxClass: 'reduced-rate' })],
+		coupons: [percent('100', 1)],
+		store: {
+			lines: ['417.46+83.49', '312.81+21.90'],
+			rows: ['185.95+37.19'],
+			discount: '185.95+37.19',
+			tax: '105.39',
+			total: '835.66',
+		},
+	},
+	{
+		name: 'three lines at one price in two tax classes, fixed product off two items',
+		pricesIncludeTax: true,
+		taxRoundAtSubtotal: true,
+		rates: standardAndReduced('25', '9'),
+		cart: [sold(99.62, 1), sold(99.62, 1.333, { taxClass: 'reduced-rate' }), sold(99.62, 0.5)],
+		coupons: [fixedProduct('39.85', 2)],
+		store: {
+			lines: ['58.43+14.61', '73.09+6.58', '39.85+9.96'],
+			rows: ['70.00+9.70'],
+			discount: '70.00+9.70',
+			tax: '31.15',
+			total: '202.52',
 		},
 	},
 ];

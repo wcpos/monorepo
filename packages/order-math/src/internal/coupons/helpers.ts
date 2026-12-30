@@ -13,6 +13,8 @@ export interface CouponLineItem {
 	product_id: number;
 	quantity: number;
 	price: number;
+	/** The whole line in cents as the store forms it, net and tax rounded apart; `price` cannot give it back */
+	cents?: number;
 	subtotal: string;
 	total: string;
 	categories: { id: number }[];

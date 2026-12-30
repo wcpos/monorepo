@@ -13,7 +13,7 @@ import {
 	type CouponLineItem,
 } from './helpers';
 import { calculateTaxes } from '../money/calculate-taxes';
-import { getRoundingPrecision, roundHalfUp } from '../money/precision';
+import { addNumberPrecision, getRoundingPrecision, roundHalfUp } from '../money/precision';
 import { sumStoredLineTax } from '../money/sum-taxes';
 import { anchoredUnitNet } from '../lines/anchor-net';
 import { getLineItemTaxStatus, parsePosData } from '../lines/pos-data';
@@ -183,7 +183,7 @@ export function isLineItemOnSale(item: LineItem | null | undefined): boolean {
  *
  * Algorithm:
  * 1. Reset line item totals to subtotals (pre-coupon state)
- * 2. Build discount items using POS price as base (mirrors server subtotal filter)
+ * 2. Build discount items on the line's net plus its tax, as the store has it
  * 3. Apply each coupon in order, capping by remaining item value
  * 4. Update line item totals and coupon line discount amounts
  */
@@ -347,6 +347,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 	// WC_Discounts::set_items_from_order() uses get_subtotal() + get_subtotal_tax(): the net at
 	// 6 decimals plus the tax worked out from that net, not price x quantity. Half a cent of
 	// difference moves a whole coupon round (#4472). The tax is taken out of the discounts later.
+	// Net and tax go into cents apart, as there: which line comes first can hang on the last digit.
 	const buildCouponLineItems = (items: typeof resetItems): CouponLineItem[] =>
 		items
 			.map((item, lineIndex) => ({ item, lineIndex }))
@@ -357,24 +358,24 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 
 				// Prices with tax: net + its tax, as the store. An anchored line (#4127) keeps its
 				// stored money, which is what the server bases the coupon on.
-				let basePrice: number;
+				let net: number;
+				let tax = 0;
 				const posPriceParsed = posData?.price != null ? parseFloat(String(posData.price)) : NaN;
 				if (!anchoredLines.has(lineIndex) && Number.isFinite(posPriceParsed)) {
 					const taxes = (item.taxes || []).map((tax) => Number(tax.total));
-					basePrice = pricesIncludeTax
-						? Number(item.total) + sumStoredLineTax(taxes, dp, pricesIncludeTax, taxRoundAtSubtotal)
-						: posPriceParsed * qty;
+					net = Number(item.total);
+					if (pricesIncludeTax) tax = sumStoredLineTax(taxes, dp, true, taxRoundAtSubtotal);
 				} else {
-					const subtotal = parseFloat(item.subtotal || '0');
-					const subtotalTax = parseFloat(item.subtotal_tax || '0');
-					basePrice = pricesIncludeTax ? subtotal + subtotalTax : subtotal;
+					net = parseFloat(item.subtotal || '0');
+					if (pricesIncludeTax) tax = parseFloat(item.subtotal_tax || '0');
 				}
 
 				return {
 					lineIndex,
 					product_id: item.product_id!,
 					quantity: qty,
-					price: qty > 0 ? basePrice / qty : 0,
+					price: qty > 0 ? (net + tax) / qty : 0,
+					cents: addNumberPrecision(net, dp) + addNumberPrecision(tax, dp),
 					subtotal: item.subtotal || '0',
 					total: item.total || '0',
 					categories: productCategories.get(item.product_id!) || [],

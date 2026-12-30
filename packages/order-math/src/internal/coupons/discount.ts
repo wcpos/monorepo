@@ -104,7 +104,7 @@ export function calculateCouponDiscount(
 	// returns true for fixed_cart, bypassing per-item product checks.
 	const lines = (config.discount_type === 'fixed_cart' ? items : eligible)
 		.map((item): DiscountLine => {
-			const cents = addNumberPrecision(item.price * item.quantity, dp);
+			const cents = item.cents ?? addNumberPrecision(item.price * item.quantity, dp);
 			return { item, cents, open: remaining?.get(item.lineIndex ?? -1) ?? cents, given: 0 };
 		})
 		.filter((line) => left(line) > 0);
