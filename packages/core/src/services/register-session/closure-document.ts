@@ -1,7 +1,11 @@
 import { tz } from '@date-fns/tz';
 import { format } from 'date-fns/format';
 
-import type { ClosureRow, RegisterSessionRow } from '@wcpos/query/register-session';
+import {
+	type ClosureRow,
+	closureTotalsUnread,
+	type RegisterSessionRow,
+} from '@wcpos/query/register-session';
 import { fromMinor, toMinor } from '@wcpos/order-math';
 
 type Values = Record<string, unknown>;
@@ -84,11 +88,14 @@ export function formatClosureDate(
 	return result;
 }
 function envelope(
-	row: Partial<ClosureRow>,
+	recorded: Partial<ClosureRow>,
 	context: ClosureContext,
 	xreport = false,
 	handover = false
 ) {
+	// A running total not checked against the store is left out, as on an X report (#4420).
+	const { perpetual_sales_total: _sales, perpetual_refunds_total: _refunds, ...rest } = recorded;
+	const row: Partial<ClosureRow> = closureTotalsUnread(recorded) ? rest : recorded;
 	const money = <T extends Values, K extends string>(values: T, fields: K[]) =>
 		Object.assign(
 			{},

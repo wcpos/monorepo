@@ -25,7 +25,7 @@ import {
 } from '../../src/register-session/queue';
 import { readSessionSales } from '../../src/register-session/reads';
 import { refreshSessions } from '../../src/register-session/refresh';
-import { remintRegister } from '../../src/register-session/register-document';
+import { adoptCounters, remintRegister } from '../../src/register-session/register-document';
 import { fetchSessionRecords } from '../../src/register-session/session-records';
 import { backToSelling, retryMovement } from '../../src/register-session/session-store';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
@@ -76,6 +76,12 @@ beforeEach(async () => {
 		multiInstance: false,
 	});
 	await remintRegister(userDB);
+	const counters = {
+		last_closure_number: 0,
+		perpetual_sales_total: '0',
+		perpetual_refunds_total: '0',
+	};
+	await adoptCounters(userDB, 'site', 'register', counters);
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
 	// Without these a close cannot tell whether a sale is still unsent, and is held.
 	await engineDB.addCollections({

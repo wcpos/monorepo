@@ -23,7 +23,9 @@ import {
 } from './use-register-binding';
 import { useRegisterNames } from './use-register-names';
 import {
+	adoptCounters,
 	advancePerpetual,
+	markReservationDelivered,
 	mintClosureNumber,
 	readLiveSession,
 	remintRegister,
@@ -361,6 +363,34 @@ it('adopts the bound register detail counters before publishing the binding', as
 		last_closure_number: 9,
 		perpetual_sales_total: '100.0000',
 	});
+});
+
+it.each([
+	[
+		'a normal bind takes the totals',
+		false,
+		{ perpetual_sales_total: '100.0000', totals_read: true },
+	],
+	['a closure answered while the read is out leaves them', true, { retake_totals: true }],
+])('#4420: %s', async (_, answered, expected) => {
+	const site = {
+		last_closure_number: 1,
+		perpetual_sales_total: '130',
+		perpetual_refunds_total: '14',
+	};
+	if (answered) await adoptCounters(mockDB, mockSite, 'a', site);
+	mockHttp.get.mockImplementation(async (url) => {
+		if (url === 'registers') return { data: [rows[0]] };
+		if (answered) await markReservationDelivered(mockDB, mockSite, 'a', 'c1');
+		const counters = { ...site, perpetual_sales_total: '100', perpetual_refunds_total: '10' };
+		return { data: { ...rows[0], counters } };
+	});
+	const view = mount();
+	await waitFor(() => expect(view.result.current.registerId).toBe('a'));
+	expect(mockAdoptCounters).toHaveBeenCalledTimes(1);
+	const register = (await readRegister(mockDB))?.sites[mockSite].registers?.a;
+	expect(register).toMatchObject(expected);
+	if (answered) expect(register?.perpetual_sales_total).toBe('130.0000');
 });
 
 it('keeps every unsent closure on top of the store totals it reads (#4400, T11)', async () => {
