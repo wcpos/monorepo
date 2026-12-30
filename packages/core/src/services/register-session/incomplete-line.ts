@@ -1,11 +1,23 @@
 import {
 	closureIncomplete,
 	closureReleased,
+	type ClosureRow,
 	closureTotalsUnread,
 } from '@wcpos/query/register-session';
 
+type Closure = Partial<ClosureRow> | null | undefined;
+
+/** Names both numbers once the store has filed it under another than its paper's (#4482). */
+export function printedAsLine(closure: Closure, t: Parameters<typeof incompleteLine>[1]) {
+	const { number, server_number, printed_number, sync_status = 'synced' } = closure ?? {};
+	const filed = server_number ?? (sync_status === 'synced' ? number : null);
+	if (printed_number == null || filed == null || filed === printed_number) return undefined;
+	const values = { number: String(filed), printed_number: String(printed_number) };
+	return t('health.registers.closure_conflict_row', values);
+}
+
 export function incompleteLine(
-	closure: Parameters<typeof closureIncomplete>[0],
+	closure: Closure,
 	t: (key: string, values?: Record<string, string>) => string,
 	format: (amount: string) => string
 ) {
@@ -25,7 +37,8 @@ export function incompleteLine(
 	const notice = markText(closureIncomplete(closure), t);
 	if (notice) lines.push(notice);
 	if (closureTotalsUnread(closure)) lines.push(t('register.running_total_not_checked'));
-	return lines.join(' ') || undefined;
+	// The paper names the store's number before anything else (#4482).
+	return [printedAsLine(closure, t), ...lines].filter(Boolean).join(' ') || undefined;
 }
 
 function markText(mark: ReturnType<typeof closureIncomplete>, t: (key: string) => string) {

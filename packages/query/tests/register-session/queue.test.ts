@@ -2275,6 +2275,60 @@ it('adopts the floor and re-mints only once, including across drains, before dea
 	expect((await readRegister(userDB))?.sites.site.registers?.register.last_closure_number).toBe(9);
 });
 
+// Revert: take the store's printed number first, or drop the one the till noted when it renumbered.
+// P3 (the store renumbers a closure the till did not) is "adopts server number, totals and findings".
+it.each([
+	{ name: 'P1: filed under the new number', printed: true, refused: true, paper: 5 },
+	{
+		name: 'P2: the store renumbers it again',
+		printed: true,
+		refused: true,
+		files: { number: 7, printed_number: 6 },
+		paper: 5,
+	},
+	{ name: 'P4: the answer lost, then found', printed: true, refused: true, lost: true, paper: 5 },
+	{ name: 'P5: printed and filed as 5', printed: true, refused: false, paper: null },
+	{ name: 'P6: never printed, renumbered', printed: false, refused: true, paper: null },
+])('#4482 $name', async ({ printed, refused, files, lost, paper }) => {
+	await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	if (printed) await row.incrementalPatch({ printed_at: '2026-09-11T17:00:00.000Z' });
+	const last_closure_number = refused ? 5 : 4;
+	http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number } } });
+	const refuse = (status: number, code: string) =>
+		Object.assign(new Error(code), { response: { status, data: { code } } });
+	let held: object | undefined;
+	http.post.mockImplementation(async (_url, body) => {
+		if (Object.keys(body).length === 1) {
+			if (!held) throw refuse(404, 'wcpos_closure_not_found');
+			return { status: 200, data: held };
+		}
+		if (refused && body.number === 5) throw refuse(409, 'wcpos_closure_number_invalid');
+		held = { ...body, ...files };
+		if (lost) throw new Error('Network Error');
+		return { status: 201, data: held };
+	});
+	await drain();
+	if (lost) {
+		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', number: 6, printed_number: 5 });
+		await row.incrementalPatch({ sync_next_at: null });
+		await drain();
+		expect(http.post).toHaveBeenLastCalledWith('closures', { id: row.id });
+	}
+	const { sync_status, number, server_number, printed_number } = row.getLatest();
+	expect({ sync_status, number, server_number, printed_number }).toEqual({
+		sync_status: 'synced',
+		number: refused ? 6 : 5,
+		server_number: files?.number ?? (refused ? 6 : 5),
+		printed_number: paper,
+	});
+});
+
 it('blocks a failed named movement and dead-letters the closure after six due attempts', async () => {
 	const { session, row } = await closure();
 	await session.incrementalPatch({

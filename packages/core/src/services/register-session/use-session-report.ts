@@ -17,7 +17,7 @@ import { useT } from '../../contexts/translations';
 import { incompleteLine } from './incomplete-line';
 import { recordRegisterFact, useRegisterActor } from './audit';
 import { useRegisterSession } from './use-register-session';
-import { buildClosureDocument, buildXReportDocument } from './closure-document';
+import { buildClosureDocument, buildXReportDocument, withPrintedNumber } from './closure-document';
 import { useClosureDocumentContext } from './use-closure-document-context';
 import { useReceiptDocument } from '../../screens/main/receipt/use-receipt-document';
 import { useResolvedPrinter } from '../../screens/main/receipt/hooks/use-resolved-printer';
@@ -86,8 +86,15 @@ export function useSessionReport(
 			salesCount,
 		]
 	);
+	const printed_number = snapshot?.printed_number;
+	// A reprint keeps the number on its paper, whatever the store filed it under (#4482).
+	const formatReport = React.useCallback(
+		(document: Record<string, unknown>) => withPrintedNumber(document, { printed_number }),
+		[printed_number]
+	);
 	const report = useReceiptDocument({
 		autoPrintAllowed: false,
+		formatReport: snapshot ? formatReport : undefined,
 		documentLine: snapshot ? incompleteLine(snapshot, t, context.formatMoney) : undefined,
 		previewEnabled,
 		isReprint,

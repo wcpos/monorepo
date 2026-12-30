@@ -354,6 +354,43 @@ it('P2: a complete closure has no notice in preview or print', () => {
 	);
 });
 
+const filed = { ...row, number: 6, server_number: 6, printed_number: 5 };
+const store = { closure: { ...row, number: 6 }, fiscal: { receipt_number: '6' }, order: {} };
+/** What the panel hands the receipt hook: the line, and the document online or offline. */
+const shown = () => {
+	const { localReport, formatReport, documentLine } = mockDocument.mock.calls.at(
+		-1
+	)![0] as unknown as {
+		localReport: typeof store;
+		formatReport: (data: object) => typeof store;
+		documentLine?: string;
+	};
+	const { closure, fiscal } = mockRemote ? formatReport(mockRemote) : localReport;
+	return [closure.number, fiscal.receipt_number, documentLine];
+};
+// Revert: leave out `formatReport`, show the kept copy as it is, or store it with the paper's number.
+it('#4482 D3, D6: online the document has the paper’s number; the kept copy stays the store’s', async () => {
+	mockRemote = store;
+	const view = render(<ClosurePanel row={filed} onClose={jest.fn()} />);
+	expect(shown()).toEqual([5, '5', 'Closure #6 was printed as #5']);
+	const { formatReport } = mockDocument.mock.lastCall![0] as { formatReport?: unknown };
+	view.rerender(<ClosurePanel row={filed} onClose={jest.fn()} />);
+	expect(mockDocument.mock.lastCall![0]).toHaveProperty('formatReport', formatReport);
+	await waitFor(() => expect(mockPatch).toHaveBeenCalled());
+	expect(JSON.parse(mockPatch.mock.calls[0][0].receipt_snapshot)).toEqual(store);
+});
+it.each([
+	['D4: a kept copy', { ...filed, receipt_snapshot: JSON.stringify(store) }, 5, 6],
+	['D5: never fetched', filed, 5, 6],
+	['D7: filed as printed', { ...row, number: 5, server_number: 5, printed_number: null }, 5],
+	['D8: not filed yet', { ...filed, server_number: null, sync_status: 'pending' as const }, 5],
+	['D9: from the store’s list', { ...row, number: 7, printed_number: 5 }, 5, 7],
+])('#4482 %s, offline', (_, closure, paper, other?: number) => {
+	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	const line = other && `Closure #${other} was printed as #${paper}`;
+	expect(shown()).toEqual([paper, String(paper), line]);
+});
+
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {
 	const close = jest.fn();

@@ -112,6 +112,38 @@ it('P4: the session card passes a known closure’s notice and clears it for an 
 	);
 });
 
+// Revert: leave out `formatReport` or the number line here, or build the function on every render.
+it('#4482 D12: a closure printed 5 and filed 6 prints with 5 and names both', () => {
+	const closure = {
+		id: 'c',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		sync_status: 'synced',
+	};
+	const { rerender } = renderHook(() => useSessionReport(null, true, closure as never));
+	const first = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	rerender();
+	const { formatReport, documentLine } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(formatReport).toBe(first.formatReport);
+	expect(documentLine).toBe('Closure #6 was printed as #5');
+	expect(formatReport!({ closure: { number: 6 }, fiscal: { receipt_number: '6' } })).toEqual({
+		closure: { number: 5 },
+		fiscal: { receipt_number: '5' },
+	});
+});
+
+it.each(['xreport', 'handover'] as const)('#4482 D13: a %s has no number to keep', (variant) => {
+	renderHook(() => useSessionReport(undefined, false, undefined, true, variant));
+	expect(useReceiptDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			document: `${variant}:s1`,
+			formatReport: undefined,
+			documentLine: undefined,
+		})
+	);
+});
+
 // Revert: build the X report on every render again (drop the useMemo in use-session-report.ts).
 it('builds the X report once across re-renders with unchanged inputs', () => {
 	const { rerender } = renderHook(() => useSessionReport());

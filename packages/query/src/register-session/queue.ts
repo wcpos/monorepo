@@ -903,7 +903,8 @@ async function drain(deps: Deps) {
 					...synced,
 					server_number: server.number,
 					server_closure_id: server.id,
-					printed_number: server.printed_number ?? null,
+					// The till's own note first: the store knows the number it was sent, not the paper's (#4482).
+					printed_number: row.getLatest().printed_number ?? server.printed_number ?? null,
 					server_findings: server.findings ?? null,
 					// Redacted for a cashier counting blind, the four totals too; keep the local figures
 					// rather than patching required fields with undefined.

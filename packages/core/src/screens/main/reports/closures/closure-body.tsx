@@ -27,7 +27,10 @@ import {
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { closureResult, resultWord } from '../../../../services/register-session/closure-result';
-import { incompleteLine } from '../../../../services/register-session/incomplete-line';
+import {
+	incompleteLine,
+	printedAsLine,
+} from '../../../../services/register-session/incomplete-line';
 import {
 	countDecimals,
 	varianceAmount,
@@ -73,6 +76,8 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 			: `${opened.date} ${opened.time} → ${closed.date} ${closed.time}`;
 	// The detail shows the SETTLED result: the closure after its corrections.
 	const result = closureResult({ settled }, countDecimals(context.store.price_num_decimals));
+	// The title is the number on the paper; the store may have filed it under another (#4482).
+	const printedAs = printedAsLine(row, t);
 	return (
 		<>
 			{leading}
@@ -103,6 +108,11 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 						{String(row.breakdowns?.closed_by_name || t('register.unknown_cashier'))}
 					</Text>
 				</DialogDescription>
+				{printedAs && (
+					<Text testID="closure-printed-as" variant="key">
+						{printedAs}
+					</Text>
+				)}
 			</View>
 		</>
 	);

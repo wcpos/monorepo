@@ -21,6 +21,7 @@ import { useT } from '../../../../contexts/translations';
 import {
 	buildClosureDocument,
 	formatClosureDate,
+	withPrintedNumber,
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { incompleteLine } from '../../../../services/register-session/incomplete-line';
@@ -50,14 +51,20 @@ export function useClosureView(
 		() => readClosure(storeDB, { id: row.id, serverClosureId: row.server_closure_id ?? row.id }),
 		[storeDB, row.id, row.server_closure_id]
 	);
+	// The store's document, live or kept, has the store's number: show the paper's (#4482).
+	const formatReport = React.useCallback(
+		(doc: Record<string, unknown>) =>
+			withPrintedNumber(doc, { printed_number: row.printed_number }),
+		[row.printed_number]
+	);
 	const local = React.useMemo(
-		() =>
-			row.receipt_snapshot ? (JSON.parse(row.receipt_snapshot) as Record<string, unknown>) : null,
-		[row.receipt_snapshot]
+		() => (row.receipt_snapshot ? formatReport(JSON.parse(row.receipt_snapshot)) : null),
+		[row.receipt_snapshot, formatReport]
 	);
 	const doc = useReceiptDocument({
 		autoPrintAllowed: false,
 		isReprint,
+		formatReport,
 		getLocalClosure,
 		document: `closure:${row.server_closure_id ?? row.id}`,
 		documentLine: incompleteLine(row, t, context.formatMoney),

@@ -293,6 +293,29 @@ it('P4: the remote session card passes the last closure’s notice to the docume
 	);
 });
 
+// Revert: leave out `formatReport` or the number line on the remote card, or pass it for an X report.
+it('#4482 D12: the remote card prints a closure printed 5 and filed 6 with 5, and names both', async () => {
+	get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { id: 'remote', number: 6, printed_number: 5 },
+	}));
+	render(<RemoteSessionCard register={{ id: 'back', name: 'Back' }} storeId={2} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				document: 'closure:remote',
+				documentLine: 'Closure #6 was printed as #5',
+			})
+		)
+	);
+	const { formatReport } = documentHook.mock.lastCall![0] as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 6 }, fiscal: { receipt_number: '6' } })).toEqual({
+		closure: { number: 5 },
+		fiscal: { receipt_number: '5' },
+	});
+});
+
 // Revert: read the local last closure for a remote closed register.
 it.each([0, 2])(
 	'uses the remote last closure for a closed register in store %s',

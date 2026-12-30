@@ -1,3 +1,5 @@
+import type { ClosureRow } from '@wcpos/database';
+
 import { createTestT } from '../../../jest/translate';
 import { incompleteLine } from './incomplete-line';
 
@@ -76,4 +78,26 @@ it.each([
 	expect(incompleteLine({ breakdowns }, createTestT(), format)).toBe(
 		before + 'Running total not checked'
 	);
+});
+
+// Revert: drop the number line, put it after the notice, or show it when the two are the same.
+const twoNumbers = 'Closure #6 was printed as #5';
+const notFinal = { incomplete: { reason: 'no_answer', final: false } };
+it.each([
+	['D7: filed as printed', { number: 5, server_number: 5, printed_number: null }, undefined],
+	[
+		'D7: both numbers known and the same',
+		{ number: 5, server_number: 5, printed_number: 5 },
+		undefined,
+	],
+	['D8: not filed yet', { number: 6, printed_number: 5, sync_status: 'pending' }, undefined],
+	['D8: refused', { number: 6, printed_number: 5, sync_status: 'failed' }, undefined],
+	['D9: from the store’s list', { number: 7, printed_number: 5 }, 'Closure #7 was printed as #5'],
+	[
+		'D10: before the notice',
+		{ number: 6, server_number: 6, printed_number: 5, breakdowns: notFinal },
+		twoNumbers + ' The store has not confirmed these figures yet.',
+	],
+])('#4482 %s', (_, closure, expected) => {
+	expect(incompleteLine(closure as Partial<ClosureRow>, createTestT(), format)).toBe(expected);
 });

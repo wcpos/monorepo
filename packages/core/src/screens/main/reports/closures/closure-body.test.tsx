@@ -281,6 +281,20 @@ it('names the closer in bold and the opener beside Float in the store zone', () 
 	expect(screen.getByText('Visa')).toBeTruthy();
 });
 
+// Revert: leave the line off the heading, or show it for one number or a closure not filed yet.
+it('#4482 D11: the heading names the store’s number under the one on the paper', () => {
+	const heading = (closure: ClosureRow) => (
+		<ClosureHeading row={closure} settled={closure} blind={false} />
+	);
+	const view = render(heading(row));
+	expect(screen.getByText('Closure 8')).toBeTruthy();
+	expect(screen.getByTestId('closure-printed-as').textContent).toBe('Closure #7 was printed as #8');
+	view.rerender(heading({ ...row, number: 7, printed_number: null }));
+	expect(screen.queryByTestId('closure-printed-as')).toBeNull();
+	view.rerender(heading({ ...row, server_number: null, sync_status: 'pending' }));
+	expect(screen.queryByTestId('closure-printed-as')).toBeNull();
+});
+
 it('keeps both dates when the session crosses midnight in the store zone', () => {
 	render(
 		<ClosureHeading

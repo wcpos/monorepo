@@ -261,6 +261,16 @@ export function buildClosureDocument(row: ClosureRow, context: ClosureContext) {
 		context
 	);
 }
+/** The store's document has the store's number; a reprint keeps the one on its paper (#4482). */
+export function withPrintedNumber(doc: Values, { printed_number }: Partial<ClosureRow>): Values {
+	if (printed_number == null) return doc;
+	const { closure, fiscal } = doc as { closure?: Values; fiscal?: Values };
+	return {
+		...doc,
+		...(closure && { closure: { ...closure, number: printed_number } }),
+		...(fiscal && { fiscal: { ...fiscal, receipt_number: String(printed_number) } }),
+	};
+}
 export function buildXReportDocument(
 	session: RegisterSessionRow,
 	context: ClosureContext,

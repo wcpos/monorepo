@@ -20,6 +20,7 @@ import {
 	buildXReportDocument,
 	formatClosureDate,
 	resetDateFormatterCache,
+	withPrintedNumber,
 } from './closure-document';
 import { incompleteLine } from './incomplete-line';
 import { deriveSettled } from './settled-figures';
@@ -133,6 +134,22 @@ it('displays a reversal amount from its voided target, not the reversal', () => 
 		type: 'void',
 		amount_display: '$7.00',
 	});
+});
+// Revert: leave out either number, write into the store's document, or drop another field.
+it('#4482 D1: puts the number on the paper into the store’s document and nothing else', () => {
+	const document = buildClosureDocument({ ...row, number: 6 }, context);
+	const before = structuredClone(document);
+	expect(withPrintedNumber(document, { printed_number: 5 })).toEqual({
+		...before,
+		closure: { ...before.closure, number: 5 },
+		fiscal: { ...before.fiscal, receipt_number: '5' },
+	});
+	expect(document).toEqual(before);
+	expect(withPrintedNumber({ order: {} }, { printed_number: 5 })).toEqual({ order: {} });
+});
+it.each([{ printed_number: null }, {}])('#4482 D2: %j keeps the same document', (closure) => {
+	const document = buildClosureDocument({ ...row, number: 6 }, context);
+	expect(withPrintedNumber(document, closure)).toBe(document);
 });
 // Revert: pass local maps/ISO dates directly to Mustache, omit money companions, or mutate recorded data.
 it('maps a local snapshot into the server closure envelope and display companions', () => {
