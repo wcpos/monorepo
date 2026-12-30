@@ -32,7 +32,10 @@ import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 
 import { RegisterSessionBridge } from './bridge';
-import { remintRegister } from '../../../../query/src/register-session/register-document';
+import {
+	adoptCounters,
+	remintRegister,
+} from '../../../../query/src/register-session/register-document';
 import { closeSession, openSession } from '../../../../query/src/register-session/session-store';
 import { createEngineDatabase, createFakeEngine, engineOrder } from '../../../../query/src/testing';
 
@@ -116,6 +119,12 @@ beforeEach(async () => {
 	})) as unknown as UserDatabase;
 	dbs.push(userDB);
 	await remintRegister(userDB);
+	// This till has read its register: a closure leaves only once it has (#4420).
+	await adoptCounters(userDB, 'site', 'register', {
+		last_closure_number: 0,
+		perpetual_sales_total: '0',
+		perpetual_refunds_total: '0',
+	});
 	engineDB = await createEngineDatabase(['orders', 'refunds']);
 	await engineDB.addCollections({
 		recordMutations: { schema: recordMutationQueueSchema },

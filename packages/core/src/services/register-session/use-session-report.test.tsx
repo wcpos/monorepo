@@ -26,6 +26,7 @@ jest.mock('@wcpos/query/user-db', () => ({
 jest.mock('@wcpos/query/register-session', () => ({
 	closureReleased: jest.requireActual('@wcpos/query/register-session').closureReleased,
 	closureIncomplete: jest.requireActual('@wcpos/query/register-session').closureIncomplete,
+	closureTotalsUnread: jest.requireActual('@wcpos/query/register-session').closureTotalsUnread,
 	readClosure: jest.fn(),
 	recordRegisterFact: jest.fn(),
 }));

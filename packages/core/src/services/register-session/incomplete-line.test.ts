@@ -62,3 +62,18 @@ it('puts each release before the outstanding mark', () => {
 		].join(' ')
 	);
 });
+
+it.each([
+	['alone', {}, ''],
+	['after the other lines', { released: [payment] }, paymentLine + ' '],
+	[
+		'after the outstanding mark',
+		{ incomplete: { reason: 'no_answer', final: false } },
+		'The store has not confirmed these figures yet. ',
+	],
+])('#4420: says the running total was not checked, %s', (_, others, before) => {
+	const breakdowns = { ...others, totals_unread: true };
+	expect(incompleteLine({ breakdowns }, createTestT(), format)).toBe(
+		before + 'Running total not checked'
+	);
+});
