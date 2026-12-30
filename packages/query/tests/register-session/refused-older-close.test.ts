@@ -205,7 +205,13 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 	it('P3: a late sale and refund of A move the totals of both', async () => {
 		await refusedOlderClose(10, 20);
 		await sell('A', 200, '5', '3');
-		await closeAgain('112');
+		refused = null;
+		await close('A', '112');
+		// The later row is right on the till itself, not only once it is sent.
+		expect((await closure('B')).toJSON()).toMatchObject(running(135, 3));
+		expect(filed).toEqual([]);
+		await settle();
+		expect(filed[0]?.counted).toEqual({ cash: '112' });
 		const period = { period_sales_total: '15.0000', period_refunds_total: '3.0000' };
 		expect(filed[0]).toMatchObject(period);
 		await expectFiled(['A', 115, 3], ['B', 135, 3]);
