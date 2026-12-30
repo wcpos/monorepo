@@ -830,3 +830,188 @@ describe('coupons on lines built by the app', () => {
 		expect(settleSteps(cart, (figure) => roundHalfUp(figure, 2).toFixed(2))).toEqual(store);
 	});
 });
+
+describe('stored lines, step for step as the store takes them', () => {
+	interface StoredCase {
+		name: string;
+		settings: { inclusive: boolean; sequential: boolean; dp: number };
+		/** id rate priority class [compound] */
+		rates: string[];
+		coupons: StepsCase['coupons'];
+		/** product quantity class price/regular[/none] subtotal+subtotal_tax rateId:tax,… */
+		cart: string[];
+		/** total, tax, discount+tax */
+		order: string[];
+		rows: string[];
+		lines: string[];
+	}
+	const storedRate = (row: string): TaxRateInput => {
+		const [id, rate, priority, taxClass, compound] = row.split(' ');
+		const order = Number(priority);
+		return { id: Number(id), rate, compound: !!compound, order, priority: order, class: taxClass };
+	};
+	const storedLine = (row: string): LineItemInput => {
+		const [product, quantity, taxClass, prices, amounts, rateTaxes] = row.split(' ');
+		const [price, regular_price, tax_status = 'taxable'] = prices.split('/');
+		const [subtotal, subtotal_tax] = amounts.split('+');
+		const posData = { price, regular_price, tax_status };
+		return {
+			product_id: Number(product),
+			quantity: Number(quantity),
+			tax_class: taxClass === 'standard' ? '' : taxClass,
+			subtotal,
+			subtotal_tax,
+			total: subtotal,
+			total_tax: subtotal_tax,
+			taxes: (rateTaxes === '-' ? [] : rateTaxes.split(',')).map((entry) => {
+				const [id, tax] = entry.split(':');
+				return { id: Number(id), subtotal: tax, total: tax };
+			}),
+			meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify(posData) }],
+		};
+	};
+	const settleStored = ({ settings, rates, coupons, cart }: StoredCase) => {
+		const taxRates = rates.map(storedRate);
+		const config = createCartConfig({
+			rates: taxRates,
+			allRates: taxRates,
+			calcTaxes: true,
+			pricesIncludeTax: settings.inclusive,
+			taxRoundAtSubtotal: true,
+			dp: settings.dp,
+			shippingTaxClass: '',
+			taxClassSlugs: ['standard', 'reduced-rate', 'zero-rate'],
+			calcDiscountsSequentially: settings.sequential,
+		});
+		const configs = coupons.map((config, index) => ({ code: `c${index}`, ...config }));
+		const rows = configs.map(({ code }) => ({ code, discount: '0', discount_tax: '0' }));
+		const context: CouponContext = {
+			coupons: new Map(configs.map((config) => [config.code, config])),
+			productCategories: new Map(),
+		};
+		const snapshot: CartSnapshot = { line_items: cart.map(storedLine), coupon_lines: rows };
+		const result = settleCart(snapshot, config, { coupons: context });
+		if (!result.ok) throw new Error(`settleCart failed: ${JSON.stringify(result.error)}`);
+		return result.patch;
+	};
+	const numbers = (figures: string[]) => figures.map((figure) => figure.split('+').map(Number));
+
+	/** The app's own lines, and the answers of WooCommerce 11.2.2's discount class. */
+	it.each<StoredCase>([
+		{
+			name: 'fixed product, a stored net a millionth from the price (9501727)',
+			settings: { inclusive: true, sequential: true, dp: 2 },
+			rates: ['1 5.5 1 standard', '2 7 1 reduced-rate'],
+			coupons: [fixedProduct('8.91')],
+			cart: [
+				'1 2.5 standard 24/24 56.872038+3.127962 1:3.127962',
+				'2 1 standard 164.83/164.83 156.236967+8.593033 1:8.593033',
+				'3 5 reduced-rate 21.14/21.14 98.785048+6.914953 2:6.914953',
+				'4 2 standard 2.11/2.11 4+0.22 1:0.220000',
+				'5 1 reduced-rate 1574/1574 1471.028037+102.971963 2:102.971963',
+			],
+			order: ['1819.89', '116.48', '83.52+5.34'],
+			rows: ['83.521859+5.343141'],
+			lines: ['35.758294', '147.791469', '57.149534', '0', '1462.700934'],
+		},
+		{
+			name: 'fixed cart, a stored net a millionth from the price (9000262)',
+			settings: { inclusive: true, sequential: true, dp: 2 },
+			rates: ['1 13 1 standard', '2 9.975 2 standard compound', '3 8 1 reduced-rate'],
+			coupons: [fixedCart('35.95')],
+			cart: [
+				'1 0.75 standard 15/15 9.052742+2.197258 1:1.176856,2:1.020402',
+				'2 5 standard 18/18 72.42193+17.57807 1:9.414851,2:8.163219',
+				'3 12 reduced-rate 4.07/4.07/none 48.84+0 -',
+			],
+			order: ['114.14', '17.5', '33.67+2.28'],
+			rows: ['33.674734+2.280266'],
+			lines: ['7.825592', '64.254346', '24.56'],
+		},
+		{
+			name: 'fixed cart and fixed product, a stored net a millionth from the price (9007309)',
+			settings: { inclusive: true, sequential: false, dp: 2 },
+			rates: ['1 21 1 standard', '2 5.5 1 reduced-rate', '3 7 2 reduced-rate compound'],
+			coupons: [fixedCart('361.72'), { ...fixedProduct('13.54', 3), exclude_sale_items: true }],
+			cart: [
+				'1 1 zero-rate 1111.15/1111.15 1111.15+0 -',
+				'2 1 standard 28.61/28.61 23.644628+4.965372 1:4.965372',
+				'3 1 zero-rate 28.49/28.49 28.49+0 -',
+				'4 1.333 standard 112.17/112.17 123.572406+25.950205 1:25.950205',
+				'5 2 standard 41/54.3 67.768594+14.231405 1:14.231405',
+				'6 1 zero-rate 25.64/25.64/none 25.64+0 -',
+				'7 2.5 reduced-rate 11.35/11.35 25.1362+3.238799 2:1.382491,3:1.856308',
+			],
+			order: ['1060.47', '6.1', '351.03+42.29'],
+			rows: ['322.57145+39.15446', '28.45638+3.13244'],
+			lines: ['1025.33', '0', '0', '29.039571', '0', '0', '0.004428'],
+		},
+		{
+			name: 'three decimals, a stored net a millionth from the price (9009707)',
+			settings: { inclusive: true, sequential: false, dp: 3 },
+			rates: ['1 2.5 1 standard', '2 21 1 reduced-rate'],
+			coupons: [fixedCart('16.122'), fixedProduct('2', 4)],
+			cart: [
+				'1 5 reduced-rate 1.8729/1.8729 7.739255+1.625244 2:1.625244',
+				'2 2 standard 124.8/163.24 243.512196+6.087805 1:6.087805',
+			],
+			order: ['238.843', '5.826', '18.234+1.888'],
+			rows: ['14.332014+1.789986', '3.902439+0.097561'],
+			lines: ['0.000412', '233.016586'],
+		},
+		{
+			name: 'prices without tax, nets a millionth off and a free line at 0.000001 (6000962)',
+			settings: { inclusive: false, sequential: false, dp: 2 },
+			rates: ['1 20 1 standard', '2 21 1 reduced-rate'],
+			coupons: [fixedCart('25')],
+			cart: [
+				'1 4 standard 29.74/29.74 118.959999+23.792 1:23.792000',
+				'2 4.888 standard 0/1 0.000001+0 1:0.000000',
+				'3 1 standard 140.26/140.26 140.260001+28.052 1:28.052000',
+				'4 1 standard 14.34/14.34 14.339999+2.868 1:2.868000',
+				'5 1.5 zero-rate 8/11.4 12.000001+0 -',
+				'6 4 standard 12.86/12.86 51.439999+10.288 1:10.288000',
+				'7 11 standard 0/0 0+0 1:0.000000',
+			],
+			order: ['372.65', '60.65', '25.01+4.35'],
+			rows: ['25.005+4.35'],
+			lines: ['110.239999', '0.000001', '138.080001', '12.169999', '8.745001', '42.759999', '0'],
+		},
+		{
+			name: 'a fixed cart coupon for at most 3 items (164)',
+			settings: { inclusive: true, sequential: false, dp: 2 },
+			rates: ['1 0.5 1 standard', '2 7.5 1 reduced-rate'],
+			coupons: [fixedCart('6.16', 3)],
+			cart: [
+				'1 0.53 reduced-rate 7/7 3.451163+0.258837 2:0.258837',
+				'2 0.25 zero-rate 2.58/2.58 0.645+0 -',
+				'3 0.667 zero-rate 160.54/160.54 107.08018+0 -',
+			],
+			order: ['105.27', '0.09', '5.99+0.17'],
+			rows: ['5.991107+0.170093'],
+			lines: ['1.183256', '0', '104.00198'],
+		},
+		{
+			name: 'a fixed cart coupon whose only matching product is returned (4000105)',
+			settings: { inclusive: true, sequential: false, dp: 2 },
+			rates: ['1 6.25 1 standard', '2 19 2 standard', '3 9.975 1 reduced-rate'],
+			coupons: [percent('5', 4), { ...fixedCart('42.61'), product_ids: [2] }],
+			cart: [
+				'1 0.1 standard 132.66/132.66 10.591617+2.674383 1:0.661976,2:2.012407',
+				'2 -1 standard 26.5/26.5 -21.157685+-5.342315 1:-1.322355,2:-4.019960',
+			],
+			order: ['0', '0', '10.59+2.67'],
+			rows: ['0.526946+0.133054', '10.067864+2.542136'],
+			lines: ['0', '0'],
+		},
+	])('$name', (stored) => {
+		const { order, rows, lines } = stored;
+		const patch = settleStored(stored);
+		const discount = `${patch.discount_total}+${patch.discount_tax}`;
+		expect({
+			order: numbers([patch.total!, patch.total_tax!, discount]),
+			rows: patch.coupon_lines!.map((row) => [row.discount, row.discount_tax].map(Number)),
+			lines: patch.line_items!.map(({ total }) => [Number(total)]),
+		}).toEqual({ order: numbers(order), rows: numbers(rows), lines: numbers(lines) });
+	});
+});

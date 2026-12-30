@@ -85,7 +85,8 @@ export function calculateCouponDiscount(
 		return { totalDiscount: 0, perItem: [] };
 	}
 
-	const eligible = getEligibleItems(items, {
+	// WC validates products and categories on every line, a returned one included.
+	const eligible = getEligibleItems(lineItems, {
 		product_ids: config.product_ids,
 		excluded_product_ids: config.excluded_product_ids,
 		product_categories: config.product_categories,
@@ -102,7 +103,9 @@ export function calculateCouponDiscount(
 	// eligible.length === 0 early return above), not which items receive the discount.
 	// This matches WC_Discounts::get_items_to_apply_coupon() where is_valid_for_cart()
 	// returns true for fixed_cart, bypassing per-item product checks.
-	const lines = (config.discount_type === 'fixed_cart' ? items : eligible)
+	const receiving =
+		config.discount_type === 'fixed_cart' ? items : eligible.filter((item) => item.quantity > 0);
+	const lines = receiving
 		.map((item): DiscountLine => {
 			const cents = item.cents ?? addNumberPrecision(item.price * item.quantity, dp);
 			return { item, cents, open: remaining?.get(item.lineIndex ?? -1) ?? cents, given: 0 };
@@ -115,7 +118,7 @@ export function calculateCouponDiscount(
 			givePercent(ranked, amount, limit, sequential);
 			break;
 		case 'fixed_cart':
-			giveFixedCart(ranked, addNumberPrecision(amount, dp));
+			giveFixedCart(ranked, addNumberPrecision(amount, dp), limit);
 			break;
 		case 'fixed_product':
 			giveFixedProduct(ranked, addNumberPrecision(amount, dp), limit);
@@ -201,8 +204,8 @@ function giveFixedProduct(lines: DiscountLine[], amount: number, limit: number |
 	return given;
 }
 
-/** WC: apply_coupon_fixed_cart. What a used up line could not take goes round again. */
-function giveFixedCart(lines: DiscountLine[], amount: number): void {
+/** WC: apply_coupon_fixed_cart. What was not given goes round again, with the item limit afresh. */
+function giveFixedCart(lines: DiscountLine[], amount: number, limit: number | null): void {
 	const priced = lines.filter((line) => left(line) > 0);
 	if (priced.length === 0) return;
 	const perUnit = Math.floor(amount / priced.reduce((sum, { item }) => sum + item.quantity, 0));
@@ -210,8 +213,8 @@ function giveFixedCart(lines: DiscountLine[], amount: number): void {
 		giveSingleCents(priced, amount);
 		return;
 	}
-	const given = giveFixedProduct(priced, perUnit, null);
-	if (given > 0 && given < amount) giveFixedCart(priced, amount - given);
+	const given = giveFixedProduct(priced, perUnit, limit);
+	if (given > 0 && given < amount) giveFixedCart(priced, amount - given, limit);
 }
 
 /** WC: apply_coupon_remainder. One pass, a cent per unit; a part unit takes a whole cent. */

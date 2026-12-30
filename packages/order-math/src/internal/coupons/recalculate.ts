@@ -223,9 +223,10 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		(cl): cl is CouponLine & { code: string } => cl.code != null
 	);
 
-	// Step 1: Reset — set total to POS price × qty, unless the line keeps a stored net that
-	// neither its POS price nor its regular price gives (#4127: anchor, see anchoredUnitNet); that line takes the
-	// standard reset, matching WC's recalculate_coupons() $item->set_total($item->get_subtotal()).
+	// Step 1: Reset — set total to POS price × qty, unless the line keeps its stored net: one that
+	// neither its POS price nor its regular price gives (#4127: anchor, see anchoredUnitNet), or one that
+	// is its POS price's but for the last digit (#4472). That line takes the standard reset, matching
+	// WC's recalculate_coupons() $item->set_total($item->get_subtotal()).
 	const standardReset = (item: LineItem): LineItem => ({
 		...item,
 		total: item.subtotal,
@@ -302,6 +303,13 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 			) {
 				// total = subtotal, as the server's set_total(get_subtotal()) (no subtotal filter in
 				// woocommerce-pos a490fbc5): a legacy-shape line's POS discount is reset here, as there.
+				anchoredLines.add(index);
+				return standardReset(item);
+			}
+			// The store starts from the net it holds: a millionth beside the price's can move a cent (#4472).
+			const stored = parseFloat(String(item.subtotal));
+			const tolerance = Math.pow(10, 1 - getRoundingPrecision(dp));
+			if (stored > 0 && Math.abs(stored - exTaxTotal) <= tolerance) {
 				anchoredLines.add(index);
 				return standardReset(item);
 			}
