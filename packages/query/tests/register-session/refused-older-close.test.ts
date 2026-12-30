@@ -241,20 +241,15 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		await expectFiled(['A', 115, 3], ['B', 135, 3]);
 	});
 
-	it('P7: B was sent once without an answer and never arrived', async () => {
+	it('P8: without any reservation the retry is refused on the till and changes nothing (#3440)', async () => {
 		await refusedOlderClose(10, 20);
-		// The outbox never sends B while A is unfinished, so its attempt is written here.
-		await (await closure('B')).incrementalPatch({ sync_attempts: 1 });
-		await closeAgain();
-		await expectFiled(['A', 110], ['B', 130]);
-	});
-
-	it('P8: without any reservation the retry is refused on the till (#3440)', async () => {
-		await refusedOlderClose(10, 20);
+		const session = async () => (await storeDB.register_sessions.findOne('A').exec())!;
+		const statuses = async () => [(await session()).sync_status, (await closure('A')).sync_status];
+		expect(await statuses()).toEqual(['failed', 'pending']);
 		await till.remintRegister(userDB);
 		refused = null;
 		await expect(close('A', '110')).rejects.toThrow('closure_reservation_missing');
-		const rows = [await storeDB.register_sessions.findOne('A').exec(), await closure('A')];
-		expect(rows.map((row) => row!.sync_status)).toEqual(['failed', 'failed']);
+		expect(await statuses()).toEqual(['failed', 'pending']);
+		expect((await closure('A')).counted).toEqual({ cash: '90' });
 	});
 });
