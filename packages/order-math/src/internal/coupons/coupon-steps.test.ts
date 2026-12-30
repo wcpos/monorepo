@@ -7,6 +7,7 @@
  * `modelCases` hold the figures at full width, a line as total + tax. They agree with the store at
  * two decimals, except the last one, which comes from the model only.
  */
+import { calculateCartLine } from '../../cart-line';
 import { createCartConfig } from '../../config';
 import { settleCart } from '../../settle';
 import { roundHalfUp } from '../money/precision';
@@ -21,13 +22,26 @@ interface StepsCase {
 	name: string;
 	pricesIncludeTax?: boolean;
 	sequential?: boolean;
+	taxRoundAtSubtotal?: boolean;
 	rates: TaxRateInput[];
-	cart: { price: number; quantity: number; subtotal: string; tax: string; productId?: number }[];
+	cart: {
+		price: number;
+		quantity: number;
+		/** Without it the line is built the way the app does it */
+		subtotal?: string;
+		tax?: string;
+		productId?: number;
+		regularPrice?: number;
+		taxClass?: string;
+		untaxed?: boolean;
+	}[];
 	coupons: {
 		discount_type: Type;
 		amount: string;
 		limit_usage_to_x_items?: number;
 		product_ids?: number[];
+		excluded_product_ids?: number[];
+		exclude_sale_items?: boolean;
 	}[];
 	/** Rows and discount are discount + tax */
 	store: { lines: string[]; rows: string[]; discount: string; tax: string; total: string };
@@ -65,26 +79,47 @@ const fixedProduct = coupon('fixed_product');
 
 type StepsInput = Omit<StepsCase, 'name' | 'store'>;
 
-function buildSteps({ cart, coupons, rates, pricesIncludeTax, sequential }: StepsInput) {
+function buildSteps({ cart, coupons, rates, ...settings }: StepsInput) {
+	const config = createCartConfig({
+		rates,
+		allRates: rates,
+		calcTaxes: true,
+		pricesIncludeTax: settings.pricesIncludeTax ?? false,
+		taxRoundAtSubtotal: settings.taxRoundAtSubtotal ?? false,
+		dp: 2,
+		shippingTaxClass: '',
+		taxClassSlugs: ['standard', 'reduced-rate', 'zero-rate'],
+		calcDiscountsSequentially: settings.sequential ?? false,
+	});
 	const snapshot: CartSnapshot = {
-		line_items: cart.map(({ price, quantity, subtotal, tax, productId }, index) => {
-			const posData = { price: `${price}`, regular_price: `${price}`, tax_status: 'taxable' };
+		line_items: cart.map(({ price, quantity, subtotal, tax, ...options }, index) => {
+			const posData = {
+				price: `${price}`,
+				regular_price: `${options.regularPrice ?? price}`,
+				tax_status: options.untaxed ? 'none' : 'taxable',
+			};
+			const raw: LineItemInput = {
+				product_id: options.productId ?? index + 1,
+				quantity,
+				tax_class: options.taxClass ?? '',
+				meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify(posData) }],
+			};
+			if (subtotal === undefined) {
+				return calculateCartLine({ kind: 'line_item', line: raw }, config).line;
+			}
 			let taxed = Number(subtotal);
 			return {
-				product_id: productId ?? index + 1,
-				quantity,
+				...raw,
 				subtotal,
 				subtotal_tax: tax,
 				total: subtotal,
 				total_tax: tax,
-				tax_class: '',
 				taxes: rates.map(({ id, rate, compound }) => {
 					const amount = ((compound ? taxed : Number(subtotal)) * Number(rate)) / 100;
 					taxed += amount;
 					const rateTax = String(Number(amount.toFixed(6)));
 					return { id, subtotal: rateTax, total: rateTax };
 				}),
-				meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify(posData) }],
 			};
 		}),
 		coupon_lines: coupons.map((_, index) => ({
@@ -100,17 +135,6 @@ function buildSteps({ cart, coupons, rates, pricesIncludeTax, sequential }: Step
 		),
 		productCategories: new Map(),
 	};
-	const config = createCartConfig({
-		rates,
-		allRates: rates,
-		calcTaxes: true,
-		pricesIncludeTax: pricesIncludeTax ?? false,
-		taxRoundAtSubtotal: false,
-		dp: 2,
-		shippingTaxClass: '',
-		taxClassSlugs: ['standard', 'reduced-rate', 'zero-rate'],
-		calcDiscountsSequentially: sequential ?? false,
-	});
 	const settle = (from: CartSnapshot) => {
 		const result = settleCart(from, config, { coupons: context });
 		if (!result.ok) throw new Error(`settleCart failed: ${JSON.stringify(result.error)}`);
@@ -595,5 +619,170 @@ describe('a returned line while a coupon is on the order', () => {
 		expect(lines.map(money)).toEqual([
 			{ total: 24, total_tax: 2.4, subtotal: 0, subtotal_tax: 0, taxes: [[1, 0, 2.4]] },
 		]);
+	});
+});
+
+type SoldOptions = Omit<StepsCase['cart'][number], 'price' | 'quantity' | 'subtotal' | 'tax'>;
+const sold = (price: number, quantity: number, options?: SoldOptions) => ({
+	price,
+	quantity,
+	...options,
+});
+const standardAndReduced = [
+	...taxRates(['19']),
+	{ ...taxRates(['5'])[0], id: 2, class: 'reduced-rate' },
+];
+
+/**
+ * WooCommerce 11.2.2's own answer at two decimals, a line as total + tax. The first six are from a
+ * real store, the last three from WooCommerce's own functions.
+ */
+const builtCases: StepsCase[] = [
+	{
+		name: 'fixed cart: half a cent less than nothing left on the part quantity',
+		pricesIncludeTax: true,
+		rates: tax20,
+		cart: [sold(52.67, 1), sold(1.93, 2.5)],
+		coupons: [fixedCart('50')],
+		store: {
+			lines: ['6.24+1.25', '0.00+0.00'],
+			rows: ['41.67+8.33'],
+			discount: '41.67+8.33',
+			tax: '1.25',
+			total: '7.49',
+		},
+	},
+	{
+		name: 'fixed cart: the part quantity comes first',
+		pricesIncludeTax: true,
+		rates: tax20,
+		cart: [sold(12.07, 2.5), sold(60.97, 1)],
+		coupons: [fixedCart('75')],
+		store: {
+			lines: ['0.00+0.00', '13.46+2.69'],
+			rows: ['62.50+12.50'],
+			discount: '62.50+12.50',
+			tax: '2.69',
+			total: '16.15',
+		},
+	},
+	{
+		name: 'fixed cart: seven of a cheap product used up',
+		pricesIncludeTax: true,
+		rates: tax20,
+		cart: [sold(49.21, 7), sold(0.45, 7)],
+		coupons: [fixedCart('180.55')],
+		store: {
+			lines: ['140.16+28.03', '0.00+0.00'],
+			rows: ['150.46+30.09'],
+			discount: '149.53+29.90',
+			tax: '28.03',
+			total: '168.19',
+		},
+	},
+	{
+		name: 'fixed cart, tax rounded on the order',
+		pricesIncludeTax: true,
+		taxRoundAtSubtotal: true,
+		rates: tax20,
+		cart: [sold(52.67, 1), sold(1.93, 2.5)],
+		coupons: [fixedCart('50')],
+		store: {
+			lines: ['8.44+1.69', '0.00+0.00'],
+			rows: ['41.67+8.33'],
+			discount: '39.47+7.89',
+			tax: '1.69',
+			total: '10.13',
+		},
+	},
+	{
+		name: 'fixed cart over two tax classes, a tenth of an expensive product',
+		pricesIncludeTax: true,
+		rates: standardAndReduced,
+		cart: [
+			sold(31.09, 2.5, { taxClass: 'reduced-rate' }),
+			sold(174.2, 2),
+			sold(1990.5, 0.1, { taxClass: 'reduced-rate' }),
+		],
+		coupons: [fixedCart('512.61')],
+		store: {
+			lines: ['0.00+0.00', '0.00+0.00', '107.20+5.36'],
+			rows: ['449.16+63.45'],
+			discount: '449.16+63.45',
+			tax: '5.36',
+			total: '112.56',
+		},
+	},
+	{
+		name: 'two lines at one price, one in a class without a rate: percent, then limited fixed product',
+		pricesIncludeTax: true,
+		taxRoundAtSubtotal: true,
+		sequential: true,
+		rates: taxRates(['10']),
+		cart: [sold(35.76, 1, { taxClass: 'reduced-rate' }), sold(35.76, 5)],
+		coupons: [percent('90'), fixedProduct('42.92', 3)],
+		store: {
+			lines: ['3.58+0.00', '0.00+0.00'],
+			rows: ['178.47+14.63', '16.25+1.63'],
+			discount: '194.73+16.25',
+			tax: '0.00',
+			total: '3.58',
+		},
+	},
+	{
+		name: 'percent with two rates, an untaxed line and a line on sale',
+		pricesIncludeTax: true,
+		rates: taxRates(['6.25'], ['1.75']),
+		cart: [sold(101.27, 0.667, { untaxed: true }), sold(1.67, 1, { regularPrice: 3.09 })],
+		coupons: [percent('25')],
+		store: {
+			lines: ['50.66+0.00', '1.16+0.09'],
+			rows: ['17.28+0.03'],
+			discount: '17.28+0.03',
+			tax: '0.09',
+			total: '51.91',
+		},
+	},
+	{
+		name: 'the cents left are kept across a coupon that covers nothing',
+		rates: tax20,
+		cart: [sold(10, 1), sold(8, 1)],
+		coupons: [fixedCart('12'), { ...percent('50'), product_ids: [999] }, fixedCart('5')],
+		store: {
+			lines: ['1.00+0.20', '0.00+0.00'],
+			rows: ['12.00+2.40', '0.00+0.00', '5.00+1.00'],
+			discount: '17.00+3.40',
+			tax: '0.20',
+			total: '1.20',
+		},
+	},
+	{
+		name: 'the discount of the order a hair under half a cent, prices without tax',
+		taxRoundAtSubtotal: true,
+		sequential: true,
+		rates: taxRates(['19']),
+		cart: [
+			sold(85.81, 0.05, { taxClass: 'reduced-rate' }),
+			sold(53.71, 0.25),
+			sold(38.88, 1.333),
+			sold(38.88, 0.1, { regularPrice: 49.6 }),
+		],
+		coupons: [
+			{ ...fixedProduct('15', 5), exclude_sale_items: true },
+			{ ...percent('12.5'), excluded_product_ids: [2] },
+		],
+		store: {
+			lines: ['3.10+0.00', '9.68+1.84', '27.84+5.29', '3.41+0.65'],
+			rows: ['24.50+4.51', '4.91+0.85'],
+			discount: '29.41+5.36',
+			tax: '7.78',
+			total: '51.80',
+		},
+	},
+];
+
+describe('coupons on lines built by the app', () => {
+	it.each(builtCases)('$name', ({ store, ...cart }) => {
+		expect(settleSteps(cart, (figure) => roundHalfUp(figure, 2).toFixed(2))).toEqual(store);
 	});
 });

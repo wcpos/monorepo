@@ -310,7 +310,7 @@ export function calculateOrderTotals(
 		/**
 		 * These properties are stored on the order document
 		 */
-		discount_total: String(roundHalfUp(discount_total, dp)),
+		discount_total: String(roundHalfUp(roundHalfUp(discount_total, WC_NORMALIZE_PRECISION), dp)),
 		discount_tax: String(
 			roundTaxTotal(roundHalfUp(discount_tax, WC_NORMALIZE_PRECISION), dp, pricesIncludeTax)
 		),

@@ -342,14 +342,11 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		});
 	}
 
-	// Step 2: Build CouponLineItems using tax-inclusive POS price as the coupon base.
+	// Step 2: Build CouponLineItems on the amount the store has for the line.
 	//
-	// WC_Discounts::set_items_from_order() uses get_subtotal() + get_subtotal_tax()
-	// (tax-inclusive) and calculates/caps discounts on the inclusive amount. The tax
-	// portion is then extracted by set_coupon_discount_amounts() afterward.
-	//
-	// We mirror this: use inclusive prices here, and convertDiscountsToExTax handles
-	// the tax extraction for ALL discount types.
+	// WC_Discounts::set_items_from_order() uses get_subtotal() + get_subtotal_tax(): the net at
+	// 6 decimals plus the tax worked out from that net, not price x quantity. Half a cent of
+	// difference moves a whole coupon round (#4472). The tax is taken out of the discounts later.
 	const buildCouponLineItems = (items: typeof resetItems): CouponLineItem[] =>
 		items
 			.map((item, lineIndex) => ({ item, lineIndex }))
@@ -358,12 +355,15 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 				const qty = item.quantity ?? 1;
 				const posData = parsePosData(item);
 
-				// Use tax-inclusive POS price as the coupon base (matches WC); an anchored line
-				// (#4127) keeps its stored money, which is what the server bases the coupon on.
+				// Prices with tax: net + its tax, as the store. An anchored line (#4127) keeps its
+				// stored money, which is what the server bases the coupon on.
 				let basePrice: number;
 				const posPriceParsed = posData?.price != null ? parseFloat(String(posData.price)) : NaN;
 				if (!anchoredLines.has(lineIndex) && Number.isFinite(posPriceParsed)) {
-					basePrice = posPriceParsed * qty;
+					const taxes = (item.taxes || []).map((tax) => Number(tax.total));
+					basePrice = pricesIncludeTax
+						? Number(item.total) + sumStoredLineTax(taxes, dp, pricesIncludeTax, taxRoundAtSubtotal)
+						: posPriceParsed * qty;
 				} else {
 					const subtotal = parseFloat(item.subtotal || '0');
 					const subtotalTax = parseFloat(item.subtotal_tax || '0');
@@ -384,7 +384,11 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 
 	// Step 3: Apply each coupon in order
 	const allPerItemDiscounts: PerItemDiscount[][] = [];
-	const currentItems = buildCouponLineItems(resetItems);
+	const taxOptions = { pricesIncludeTax, taxRoundAtSubtotal, dp, statusOf };
+	// The reset took the tax out of the gross price; the store works it out from the net.
+	const currentItems = buildCouponLineItems(
+		pricesIncludeTax ? rederiveOrderItemTaxes(resetItems, taxRates, taxOptions) : resetItems
+	);
 
 	// Track the cents left per line item after the coupons so far.
 	// WC's WC_Discounts::get_discounted_price_in_cents() caps each coupon's
