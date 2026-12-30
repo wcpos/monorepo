@@ -2600,6 +2600,16 @@ describe('a join first learned by the close', () => {
 						expect(bodies('closures')).toEqual([]);
 						expect((await closure('B')).breakdowns.incomplete).toEqual(incomplete);
 					});
+
+					it('K20: a closure held for a join drops the receipt data printed before it', async () => {
+						await otherTill();
+						await setClosureReceiptSnapshot(storeDB, 'B', '{"total":"5.0000"}');
+						await drain();
+						expect(bodies('closures')).toEqual([]);
+						const held = await closure('B');
+						expect(closureIncomplete(held)).toMatchObject({ final: false });
+						expect(held.receipt_snapshot).toBeUndefined();
+					});
 				});
 			});
 		});
