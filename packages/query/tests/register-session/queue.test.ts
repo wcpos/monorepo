@@ -61,6 +61,7 @@ import {
 	markReservationDelivered,
 	readLiveSession,
 	recordLiveSession,
+	type RegisterCounters,
 	type RegisterDocument,
 	remintRegister,
 	reviseClosureReservation,
@@ -5564,6 +5565,16 @@ describe('#2016: retry and abandon keep the closure row', () => {
 describe('sessions closed offline on one register (#4397)', () => {
 	type Request = { step: string; body: Record<string, unknown> };
 	type ServerSession = Record<string, unknown> & { id: string; status: string };
+	type ClosureNumbers = {
+		registers: Record<string, RegisterCounters>;
+		/** Reading this register answers 404; its closures are still filed. */
+		removed?: string;
+		/** Reads of a register get a 503 while this was the last step. */
+		busyAfter?: string;
+		/** These closure requests, counted from 1, get no answer and file nothing. */
+		loses?: number[];
+		refusesAll?: boolean;
+	};
 
 	/** A session opened offline under a readable id, so the expected lists read as they are sent. */
 	const openedOffline = (id: string, openedAt: string, registerId = 'register') =>
@@ -5598,13 +5609,21 @@ describe('sessions closed offline on one register (#4397)', () => {
 		refuses,
 		noAnswer,
 		refusesClose,
+		counters,
+		numbers,
 	}: {
-		refuses?: string;
-		noAnswer?: { id: string; lost: 'request' | 'answer' };
+		refuses?: string | string[];
+		/** Only the first open of it, or with `always` every one. */
+		noAnswer?: { id: string; lost: 'request' | 'answer'; always?: boolean };
 		/** The close of this session is refused until `takeClose`; the session stays at counting. */
 		refusesClose?: { id: string; status: number; code: string };
+		/** Its totals for the register; without them that read is refused. */
+		counters?: RegisterCounters;
+		/** It keeps closure numbers as the plugin does (#4433). */
+		numbers?: ClosureNumbers;
 	} = {}) {
 		const requests: Request[] = [];
+		const filed = new Map<string, Record<string, unknown>>();
 		const sessions = new Map<string, ServerSession>();
 		const cash: ServerMovementRow[] = [];
 		const closures = new Map<unknown, Record<string, unknown>>();
@@ -5625,9 +5644,10 @@ describe('sessions closed offline on one register (#4397)', () => {
 		};
 		function openAtStore(body: Record<string, unknown>) {
 			const id = String(body.id);
-			if (id === refuses) throw refusal(400, 'rest_invalid_param');
+			if ([refuses].flat().includes(id)) throw refusal(400, 'rest_invalid_param');
 			const silent =
-				id === noAnswer?.id && steps().filter((step) => step === `open ${id}`).length === 1;
+				id === noAnswer?.id &&
+				(noAnswer.always || steps().filter((step) => step === `open ${id}`).length === 1);
 			if (silent && noAnswer?.lost === 'request') throw new Error('Network Error');
 			const busy = [...sessions.values()].find(
 				(other) =>
@@ -5647,6 +5667,32 @@ describe('sessions closed offline on one register (#4397)', () => {
 			if (status === 'closed') Object.assign(session, { closed_at_gmt: at, counted });
 			return session;
 		}
+		function fileClosure(kept: ClosureNumbers, body: Record<string, unknown>) {
+			const id = String(body.id);
+			const count = steps().filter((step) => step.startsWith('closure ')).length;
+			if (kept.loses?.includes(count)) throw new Error('Network Error');
+			if (filed.has(id)) return { status: 200, data: filed.get(id) };
+			// Only the id: has the store got it?
+			if (!body.session_id) throw refusal(404, 'wcpos_closure_not_found');
+			const registerId = String(sessionById(String(body.session_id)).register_id);
+			const register = kept.registers[registerId];
+			const sent = Number(body.number);
+			const used = [...filed.values()].some(
+				(row) => row.register_id === registerId && row.number === sent
+			);
+			if (kept.refusesAll || (sent <= register.last_closure_number && !used))
+				throw refusal(409, 'wcpos_closure_number_invalid');
+			const number = used ? register.last_closure_number + 1 : sent;
+			const add = (total: string, period: unknown) => (Number(total) + Number(period)).toFixed(4);
+			const totals = {
+				perpetual_sales_total: add(register.perpetual_sales_total, body.period_sales_total),
+				perpetual_refunds_total: add(register.perpetual_refunds_total, body.period_refunds_total),
+			};
+			Object.assign(register, { ...totals, last_closure_number: number });
+			const printed_number = used ? sent : null;
+			filed.set(id, { ...body, ...totals, number, printed_number, register_id: registerId });
+			return { status: 201, data: filed.get(id) };
+		}
 		/** What the store holds for a register: its last closure number and its running totals. */
 		function countersOf(registerId: string) {
 			const held = [...closures.values()].filter(
@@ -5662,6 +5708,12 @@ describe('sessions closed offline on one register (#4397)', () => {
 		}
 		http.get.mockImplementation(async (url: string, options) => {
 			const [route, id] = url.split('/');
+			if (counters && route === 'registers') return { data: { counters } };
+			if (numbers && route === 'registers') {
+				if (numbers.busyAfter && steps().at(-1) === numbers.busyAfter) throw refusal(503, 'busy');
+				if (id === numbers.removed) throw refusal(404, 'wcpos_register_not_found');
+				return { data: { counters: { ...numbers.registers[id] } } };
+			}
 			if (route === 'registers') return { data: { counters: countersOf(id) } };
 			if (id) {
 				const session = sessionById(id);
@@ -5691,12 +5743,14 @@ describe('sessions closed offline on one register (#4397)', () => {
 				return { data: cash[cash.length - 1] };
 			}
 			requests.push({ step: `closure ${body.session_id}`, body });
+			if (numbers) return fileClosure(numbers, body);
 			closures.set(body.id, body);
 			return { data: body };
 		});
+		const takeOpen = () => (refuses = undefined);
 		const takeClose = () => (refusesClose = undefined);
 		const forget = (id: string) => sessions.delete(id);
-		return { requests, steps, receive, takeClose, forget };
+		return { requests, steps, receive, takeOpen, takeClose, forget, filed };
 	}
 
 	/** Rounds of sending and refreshing, each after the wait a failed request asked for. */
@@ -5882,14 +5936,380 @@ describe('sessions closed offline on one register (#4397)', () => {
 		await closedOffline('s2', day(12));
 		const store = storeIsBack({ refuses: 's1' });
 		await settle();
-		expect(store.steps()).toEqual(['open s1', 'open s2', 'counting s2', 'closed s2']);
-		// A separate, older gap with its own issue: the refused session's closure stays pending for
-		// good, and the closure after it waits for its number.
-		expect(await unsent()).toEqual([
-			'session s1 failed',
-			'closure s1 pending',
-			'closure s2 pending',
-		]);
+		expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+		expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+	});
+
+	describe('the closure of a session the store refused to open (#4398)', () => {
+		/** The mark a close made offline writes. */
+		const incomplete = {
+			reason: 'no_answer',
+			order_ids: [],
+			refund_ids: [],
+			ledger_row_ids: [],
+			tries: 0,
+			next_try_at: null,
+			final: false,
+		};
+		async function hold(id: string) {
+			const closure = (await db.closures.findOne(id).exec())!;
+			await closure.incrementalPatch({ breakdowns: { ...closure.breakdowns, incomplete } });
+			return closure;
+		}
+
+		it('F2: held, as an offline close writes it: the second is sent, the first stays held', async () => {
+			await closedOffline('s1', day(11));
+			const first = await hold('s1');
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+			expect(first.getLatest().toJSON().breakdowns.incomplete).toEqual(incomplete);
+		});
+
+		it('F3: the second closure is held too: its own hold still counts', async () => {
+			await closedOffline('s1', day(11));
+			await hold('s1');
+			await closedOffline('s2', day(12));
+			await hold('s2');
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', 'open s2', 'counting s2', 'closed s2']);
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
+
+		it('F4: sent again once the store takes the first: it follows whole', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			store.takeOpen();
+			await requeueClose(db, 's1');
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2'), ...whole('s1')]);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('F5: the refused session has a cash movement: it fails, and the second is sent', async () => {
+			await closedOffline('s1', day(11));
+			const movement = await recordMovement(db, {
+				sessionId: 's1',
+				type: 'paid_in',
+				amount: '10',
+				reason: 'Change',
+				actor: 7,
+			});
+			const closure = (await db.closures.findOne('s1').exec())!;
+			await closure.incrementalPatch({ movement_ids: [movement.id] });
+			await closedOffline('s2', day(12));
+			const store = storeIsBack({ refuses: 's1' });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			expect(await unsent()).toEqual([
+				'session s1 failed',
+				`movement ${movement.id} failed`,
+				'closure s1 pending',
+			]);
+		});
+
+		it('F6: two after it, the open of the second gets no answer: the third waits for the second', async () => {
+			for (const [index, id] of ['s1', 's2', 's3'].entries())
+				await closedOffline(id, day(11 + index));
+			const store = storeIsBack({ refuses: 's1', noAnswer: { id: 's2', lost: 'request' } });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', 'open s2', ...whole('s2'), ...whole('s3')]);
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 pending']);
+		});
+
+		it('F7: the store never answers the first: that is no refusal, and the second waits', async () => {
+			await closedOffline('s1', day(11));
+			await closedOffline('s2', day(12));
+			const noAnswer = { id: 's1', lost: 'request', always: true } as const;
+			const store = storeIsBack({ noAnswer });
+			await settle();
+			// One try in each round of `settle`.
+			expect(store.steps()).toEqual(Array(8).fill('open s1'));
+			expect(await unsent()).toEqual([
+				'session s1 pending',
+				'session s2 pending',
+				'closure s1 pending',
+				'closure s2 pending',
+			]);
+		});
+
+		it('F9: the store joined the first to another session: its closure is withdrawn and the second is sent', async () => {
+			await closedOffline('s1', day(11));
+			const first = (await db.register_sessions.findOne('s1').exec())!;
+			await first.incrementalPatch({ sync_status: 'failed', sync_error: SESSION_JOINED });
+			await closedOffline('s2', day(12));
+			const store = storeIsBack();
+			await settle();
+			expect(store.steps()).toEqual(whole('s2'));
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 superseded']);
+		});
+
+		it('F10: the second is sent without the period of the first, and the till keeps both', async () => {
+			const totals = (sales: string, refunds: string) => ({
+				perpetual_sales_total: sales,
+				perpetual_refunds_total: refunds,
+			});
+			const first = { period_sales_total: '30', period_refunds_total: '4' };
+			const second = { period_sales_total: '10', period_refunds_total: '1' };
+			for (const [index, period] of [first, second].entries()) {
+				const id = `s${index + 1}`;
+				await closedOffline(id, day(11 + index));
+				const row = (await db.closures.findOne(id).exec())!;
+				const revised = { ...row.toJSON(), ...period };
+				const reserved = await reviseClosureReservation(userDB, 'site', 'register', revised);
+				const { perpetual_sales_total, perpetual_refunds_total } = reserved;
+				await row.incrementalPatch({ ...period, perpetual_sales_total, perpetual_refunds_total });
+			}
+			const counters = { last_closure_number: 0, ...totals('100.0000', '10.0000') };
+			const store = storeIsBack({ refuses: 's1', counters });
+			await settle();
+			expect(store.steps()).toEqual(['open s1', ...whole('s2')]);
+			const { body } = store.requests.find(({ step }) => step === 'closure s2')!;
+			expect(body).toMatchObject({ number: 2, ...totals('110.0000', '11.0000') });
+			const unsentRow = await db.closures.findOne('s1').exec();
+			expect(unsentRow).toMatchObject({ number: 1, sync_status: 'pending', ...first });
+			const { register } = (await readRegister(userDB))!.sites.site.registers!;
+			expect(register).toMatchObject(totals('140.0000', '15.0000'));
+		});
+	});
+
+	describe('a closure number that is used up again (#4433)', () => {
+		type Store = ReturnType<typeof storeIsBack>;
+		const at = (last_closure_number: number): RegisterCounters => ({
+			last_closure_number,
+			perpetual_sales_total: '500.0000',
+			perpetual_refunds_total: '20.0000',
+		});
+		const periods: Record<string, [sales: string, refunds: string]> = {
+			s1: ['100', '10'],
+			s2: ['40', '4'],
+			s3: ['7', '0'],
+			s4: ['60', '0'],
+		};
+		const totalsOf = (row: Partial<RegisterCounters>) => [
+			row.perpetual_sales_total,
+			row.perpetual_refunds_total,
+		];
+		/** The store and the till, both at number 5. */
+		async function start(refuses: string[], options: Partial<ClosureNumbers> = {}) {
+			await adoptCounters(userDB, 'site', 'register', at(5));
+			const numbers: ClosureNumbers = { registers: { register: at(5) }, ...options };
+			return { numbers, store: storeIsBack({ refuses, numbers }) };
+		}
+		/** Closed offline, each with its period. */
+		async function closedWithPeriod(...ids: string[]) {
+			for (const id of ids) {
+				await closedOffline(id, day(10 + Number(id.slice(1))));
+				const row = (await db.closures.findOne(id).exec())!;
+				const [period_sales_total, period_refunds_total] = periods[id];
+				const period = { period_sales_total, period_refunds_total };
+				const revised = { ...row.toJSON(), ...period };
+				const reserved = await reviseClosureReservation(userDB, 'site', 'register', revised);
+				const { perpetual_sales_total, perpetual_refunds_total } = reserved;
+				await row.incrementalPatch({ ...period, perpetual_sales_total, perpetual_refunds_total });
+			}
+		}
+		/** Drains, each after the wait of every closure is over. */
+		async function rounds(count = 8) {
+			for (let round = 0; round < count; round++) {
+				for (const row of await db.closures.find().exec())
+					await row.incrementalPatch({ sync_next_at: null });
+				await drain();
+			}
+		}
+		async function retry(store: Store, ...ids: string[]) {
+			store.takeOpen();
+			for (const id of ids) await requeueClose(db, id);
+		}
+		/** Each closure request with its number, or `?` when it only asks for the closure. */
+		const closureRequests = ({ requests }: Store) =>
+			requests
+				.filter(({ step }) => step.startsWith('closure '))
+				.map(({ body }) => `${body.id} ${body.number ?? '?'}`);
+		const filedAs = ({ filed }: Store) =>
+			[...filed.values()].map(({ id, number }) => `${id} ${number}`);
+		const closureRow = async (id: string) => (await db.closures.findOne(id).exec())!.toJSON();
+		/** Everything is filed, and the store and the till hold the same totals. */
+		async function endsAt(numbers: ClosureNumbers, totals: [string, string]) {
+			expect(await unsent()).toEqual([]);
+			expect(totalsOf(numbers.registers.register)).toEqual(totals);
+			const till = (await readRegister(userDB))!.sites.site.registers!.register;
+			expect(totalsOf(till)).toEqual(totals);
+		}
+
+		it('M1: the first is overtaken by the second after the request with its new number was lost', async () => {
+			const { store, numbers } = await start(['s1', 's2'], { loses: [3] });
+			await closedWithPeriod('s1', 's2', 's3');
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s3 8']);
+			await retry(store, 's1', 's2');
+			await rounds();
+			expect(closureRequests(store)).toEqual([
+				's3 8',
+				's1 6',
+				's1 9',
+				's2 7',
+				's2 10',
+				's1 ?',
+				's1 9',
+				's1 11',
+			]);
+			expect(filedAs(store)).toEqual(['s3 8', 's2 10', 's1 11']);
+			await endsAt(numbers, ['647.0000', '34.0000']);
+		});
+
+		it('M2: a later good one waits at its number while the first overtakes it', async () => {
+			const { store, numbers } = await start(['s1', 's2'], { loses: [3, 7] });
+			await closedWithPeriod('s1', 's2', 's3');
+			await rounds();
+			await closedWithPeriod('s4');
+			await retry(store, 's1', 's2');
+			await rounds();
+			expect(closureRequests(store)).toEqual([
+				's3 8',
+				's1 6',
+				's1 10',
+				's2 7',
+				's2 11',
+				's4 9',
+				's4 12',
+				's1 ?',
+				's1 10',
+				's1 13',
+				's4 ?',
+				's4 12',
+				's4 14',
+			]);
+			expect(filedAs(store)).toEqual(['s3 8', 's2 11', 's1 13', 's4 14']);
+			await endsAt(numbers, ['707.0000', '34.0000']);
+		});
+
+		it.each([
+			{ lost: 3, last: ['s1 ?', 's1 10', 's1 13'], filed: ['s4 9', 's2 11', 's3 12', 's1 13'] },
+			{ lost: 5, last: ['s2 ?', 's2 11', 's2 13'], filed: ['s4 9', 's1 10', 's3 12', 's2 13'] },
+		])('M3: three refused, closure request $lost is lost', async ({ lost, last, filed }) => {
+			const { store, numbers } = await start(['s1', 's2', 's3'], { loses: [lost] });
+			await closedWithPeriod('s1', 's2', 's3', 's4');
+			await rounds();
+			await retry(store, 's1', 's2', 's3');
+			await rounds();
+			expect(closureRequests(store)).toEqual([
+				's4 9',
+				's1 6',
+				's1 10',
+				's2 7',
+				's2 11',
+				's3 8',
+				's3 12',
+				...last,
+			]);
+			expect(filedAs(store)).toEqual(filed);
+			await endsAt(numbers, ['707.0000', '34.0000']);
+		});
+
+		it('M4: the first printed number is kept through both new numbers', async () => {
+			// The request after each new number of the first is lost, so its row is read before it is filed.
+			const { store, numbers } = await start(['s1', 's2'], { loses: [3, 8] });
+			await closedWithPeriod('s1', 's2', 's3');
+			const first = (await db.closures.findOne('s1').exec())!;
+			await first.incrementalPatch({ printed_at: day(11) });
+			await rounds();
+			await retry(store, 's1', 's2');
+			const waiting = { sync_status: 'pending', printed_number: 6 };
+			await rounds(1);
+			expect(await closureRow('s1')).toMatchObject({ ...waiting, number: 9 });
+			await rounds(1);
+			expect(await closureRow('s1')).toMatchObject({ ...waiting, number: 11 });
+			await rounds();
+			expect(filedAs(store)).toEqual(['s3 8', 's2 10', 's1 11']);
+			await endsAt(numbers, ['647.0000', '34.0000']);
+		});
+
+		/** `s1` will be refused with 6, since `s2` is filed as 7; `b` of another register comes after it. */
+		async function registerRemoved() {
+			const { store, numbers } = await start(['s1']);
+			await adoptCounters(userDB, 'site', 'other', at(8));
+			numbers.registers.other = at(8);
+			await closedWithPeriod('s1', 's2');
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s2 7']);
+			await closedOffline('b', day(13), 'other');
+			await retry(store, 's1');
+			numbers.removed = 'register';
+			return { store, numbers };
+		}
+
+		it("M5: the register cannot be read: the till's own next number, and the pass goes on (#4446)", async () => {
+			const { store } = await registerRemoved();
+			await drain();
+			expect(closureRequests(store)).toEqual(['s2 7', 's1 6', 's1 8', 'b 9']);
+			expect(filedAs(store)).toEqual(['s2 7', 's1 8', 'b 9']);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('M6: that number is refused too: it waits, and is filed when the register is back', async () => {
+			const { store, numbers } = await registerRemoved();
+			// Another till went on to 20.
+			numbers.registers.register.last_closure_number = 20;
+			const before = Date.now();
+			await drain();
+			const requests = ['s2 7', 's1 6', 's1 8', 'b 9'];
+			expect(closureRequests(store)).toEqual(requests);
+			expect(filedAs(store)).toEqual(['s2 7', 'b 9']);
+			const row = await closureRow('s1');
+			expect(row).toMatchObject({ number: 8, sync_status: 'pending', sync_attempts: 0 });
+			expect(row.sync_next_at).toBeGreaterThan(before);
+			numbers.removed = undefined;
+			await rounds();
+			expect(closureRequests(store)).toEqual([...requests, 's1 8', 's1 21']);
+			expect(filedAs(store)).toEqual(['s2 7', 'b 9', 's1 21']);
+			expect(await unsent()).toEqual([]);
+		});
+
+		it('M7: a store that refuses numbers above its own last one gets one new number, then it fails', async () => {
+			const { store } = await start([], { refusesAll: true });
+			await closedWithPeriod('s1');
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s1 6', 's1 7']);
+			expect(await closureRow('s1')).toMatchObject({
+				number: 7,
+				sync_status: 'failed',
+				sync_next_at: null,
+				sync_error: 'wcpos_closure_number_invalid',
+			});
+		});
+
+		it('M10: the register read after the refusal gets no answer: it waits with its number, and gets the new one later', async () => {
+			const { store, numbers } = await start(['s1']);
+			await closedWithPeriod('s1', 's2');
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s2 7']);
+			await retry(store, 's1');
+			numbers.busyAfter = 'closure s1';
+			await expect(drain()).rejects.toMatchObject({ response: { status: 503 } });
+			expect(closureRequests(store)).toEqual(['s2 7', 's1 6']);
+			expect(await closureRow('s1')).toMatchObject({
+				number: 6,
+				sync_status: 'pending',
+				sync_attempts: 0,
+				sync_next_at: null,
+			});
+			numbers.busyAfter = undefined;
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s2 7', 's1 6', 's1 6', 's1 8']);
+			expect(filedAs(store)).toEqual(['s2 7', 's1 8']);
+			await endsAt(numbers, ['640.0000', '34.0000']);
+		});
 	});
 
 	it.each([
