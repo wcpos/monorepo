@@ -4421,6 +4421,13 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			sync_error: null,
 		};
 		const json = (row: { getLatest(): { toJSON(): object } }) => row.getLatest().toJSON() as Row;
+		/** The row as its first send leaves it: without the old print and the mark of #4420. */
+		const asFirstSent = (row: ClosureDocument) => {
+			const { receipt_snapshot: _snapshot, breakdowns, ...saved } = json(row);
+			const { totals_unread, ...rest } = breakdowns as Row;
+			expect(totals_unread).toBe(true);
+			return { ...saved, breakdowns: rest };
+		};
 		const accepted = () =>
 			logger.info.mock.calls
 				.map(([, options]) => options?.context as Row | undefined)
@@ -4456,7 +4463,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		it.each(rowsOf('A'))('%s is no answer to a closure', async (_, data) => {
 			const [row] = await offline(first);
 			await readStore();
-			const { receipt_snapshot: _snapshot, ...saved } = json(row);
+			const saved = asFirstSent(row);
 			const before = Date.now();
 			answerWrongly(data);
 			await drain();
@@ -4483,7 +4490,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		it('A7: an empty object, though the closure arrived', async () => {
 			const [row] = await offline(first);
 			await readStore();
-			const { receipt_snapshot: _snapshot, ...saved } = json(row);
+			const saved = asFirstSent(row);
 			http.post.mockImplementationOnce(async (_url, body) => {
 				await file(body);
 				return { status: 200, data: {} };
