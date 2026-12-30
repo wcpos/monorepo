@@ -577,4 +577,23 @@ describe('a returned line while a coupon is on the order', () => {
 		const lines = removeCoupons(steps, line_items!, coupon_lines!);
 		expect(money(lines[1])).toEqual(nothing);
 	});
+
+	it('R9 a line marked as deleted keeps its amount under a coupon', () => {
+		const { snapshot, settle } = buildSteps(r7);
+		const [first, second] = snapshot.line_items!;
+		const { line_items } = settle({
+			...snapshot,
+			line_items: [first, { ...second, product_id: null }],
+		});
+		expect(line_items!.map(money)).toEqual([money(first), returned]);
+	});
+
+	it('R10 a sold line with a saved subtotal of 0 keeps it when the coupons are recalculated', () => {
+		const steps = buildSteps({ ...r1, cart: [line(24, 1, '0', '0')] });
+		const { line_items, coupon_lines } = steps.snapshot;
+		const lines = removeCoupons(steps, [...line_items!], [...coupon_lines!]);
+		expect(lines.map(money)).toEqual([
+			{ total: 24, total_tax: 2.4, subtotal: 0, subtotal_tax: 0, taxes: [[1, 0, 2.4]] },
+		]);
+	});
 });
