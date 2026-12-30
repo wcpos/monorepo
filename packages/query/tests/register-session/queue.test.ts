@@ -6040,19 +6040,15 @@ describe('sessions closed offline on one register (#4397)', () => {
 			]);
 		});
 
-		it('F9: the store joined the first to another session: the second closure still waits', async () => {
+		it('F9: the store joined the first to another session: its closure is withdrawn and the second is sent', async () => {
 			await closedOffline('s1', day(11));
 			const first = (await db.register_sessions.findOne('s1').exec())!;
 			await first.incrementalPatch({ sync_status: 'failed', sync_error: SESSION_JOINED });
 			await closedOffline('s2', day(12));
 			const store = storeIsBack();
 			await settle();
-			expect(store.steps()).toEqual(['open s2', 'counting s2', 'closed s2']);
-			expect(await unsent()).toEqual([
-				'session s1 failed',
-				'closure s1 pending',
-				'closure s2 pending',
-			]);
+			expect(store.steps()).toEqual(whole('s2'));
+			expect(await unsent()).toEqual(['session s1 failed', 'closure s1 superseded']);
 		});
 
 		it('F10: the second is sent without the period of the first, and the till keeps both', async () => {
