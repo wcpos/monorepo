@@ -17,6 +17,7 @@ import {
 	markReservationDelivered,
 	markSeededIn,
 	mintClosureNumber,
+	mintUuid,
 	nextSaleCounter,
 	readBoundRegister,
 	readCarriedFrom,
@@ -109,6 +110,13 @@ it('caches the register identity and mints v4 with random bytes when randomUUID 
 	expect(getRegisterId()).toBe(register.id);
 	expect(await readRegister(db)).toEqual(register);
 	expect(getRegisterId()).toBe(register.id);
+});
+
+it('mints in lower case where randomUUID returns capitals', () => {
+	jest
+		.spyOn(globalThis.crypto, 'randomUUID')
+		.mockReturnValue('ABCDEF00-0000-4000-8000-00000000ABCD');
+	expect(mintUuid()).toBe('abcdef00-0000-4000-8000-00000000abcd');
 });
 
 it('binds and unbinds independently per site without changing counters or the till', async () => {
