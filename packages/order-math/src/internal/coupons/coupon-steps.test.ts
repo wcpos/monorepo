@@ -41,6 +41,7 @@ interface StepsCase {
 		limit_usage_to_x_items?: number;
 		product_ids?: number[];
 		excluded_product_ids?: number[];
+		product_categories?: number[];
 		exclude_sale_items?: boolean;
 	}[];
 	/** Rows and discount are discount + tax */
@@ -829,6 +830,13 @@ describe('coupons on lines built by the app', () => {
 	it.each(builtCases)('$name', ({ store, ...cart }) => {
 		expect(settleSteps(cart, (figure) => roundHalfUp(figure, 2).toFixed(2))).toEqual(store);
 	});
+
+	it('gives a fixed cart coupon for at most 1 item in 2000 rounds', () => {
+		const cart = [sold(100, 2000, { taxClass: 'zero-rate' })];
+		const input = { rates: tax20, cart, coupons: [fixedCart('10000', 1)] };
+		const store = { total: '190000', tax: '0', discount: '10000+0' };
+		expect(settleSteps(input, String)).toMatchObject(store);
+	});
 });
 
 describe('stored lines, step for step as the store takes them', () => {
@@ -840,6 +848,7 @@ describe('stored lines, step for step as the store takes them', () => {
 		coupons: StepsCase['coupons'];
 		/** product quantity class price/regular[/none] subtotal+subtotal_tax rateId:tax,… */
 		cart: string[];
+		categories?: number[][];
 		/** total, tax, discount+tax */
 		order: string[];
 		rows: string[];
@@ -870,7 +879,7 @@ describe('stored lines, step for step as the store takes them', () => {
 			meta_data: [{ key: '_woocommerce_pos_data', value: JSON.stringify(posData) }],
 		};
 	};
-	const settleStored = ({ settings, rates, coupons, cart }: StoredCase) => {
+	const settleStored = ({ settings, rates, coupons, cart, categories = [] }: StoredCase) => {
 		const taxRates = rates.map(storedRate);
 		const config = createCartConfig({
 			rates: taxRates,
@@ -887,7 +896,7 @@ describe('stored lines, step for step as the store takes them', () => {
 		const rows = configs.map(({ code }) => ({ code, discount: '0', discount_tax: '0' }));
 		const context: CouponContext = {
 			coupons: new Map(configs.map((config) => [config.code, config])),
-			productCategories: new Map(),
+			productCategories: new Map(categories.map((ids, i) => [i + 1, ids.map((id) => ({ id }))])),
 		};
 		const snapshot: CartSnapshot = { line_items: cart.map(storedLine), coupon_lines: rows };
 		const result = settleCart(snapshot, config, { coupons: context });
@@ -1003,6 +1012,55 @@ describe('stored lines, step for step as the store takes them', () => {
 			order: ['0', '0', '10.59+2.67'],
 			rows: ['0.526946+0.133054', '10.067864+2.542136'],
 			lines: ['0', '0'],
+		},
+		{
+			name: 'percent, a product list and a category list (8003981)',
+			settings: { inclusive: true, sequential: true, dp: 2 },
+			rates: [
+				'1 13 1 standard',
+				'2 6.25 2 standard',
+				'3 13 1 reduced-rate',
+				'4 7.5 2 reduced-rate',
+			],
+			coupons: [{ ...percent('12.5', 5), product_ids: [1, 3], product_categories: [11] }],
+			cart: [
+				'1 3 standard 25/33.5 62.893082+12.106919 1:8.176101,2:3.930818',
+				'2 1 zero-rate 344.84/344.84 344.84+0 -',
+				'3 3.596 standard 2.64/2.64 7.960956+1.532484 1:1.034924,2:0.497560',
+			],
+			categories: [[12], [11, 12], [11]],
+			order: ['376.52', '12.07', '51.24+1.57'],
+			rows: ['51.244172+1.565828'],
+			lines: ['55.027254', '301.73', '7.692612'],
+		},
+		{
+			name: 'fixed_product, a product list and a category list (8000093)',
+			settings: { inclusive: true, sequential: false, dp: 2 },
+			rates: ['1 12.5 1 standard', '2 9.975 1 reduced-rate'],
+			coupons: [{ ...fixedProduct('13.28'), product_ids: [2, 3], product_categories: [12] }],
+			cart: [
+				'1 4 standard 29.31/29.31 104.213333+13.026667 1:13.026667',
+				'2 2 standard 8.84/8.84 15.715556+1.964445 1:1.964445',
+				'3 3.068 zero-rate 23.54/23.54 72.22072+0 -',
+			],
+			categories: [[12], [11], [13]],
+			order: ['95.6', '7.12', '103.68+7.87'],
+			rows: ['103.676374+7.866666'],
+			lines: ['56.995555', '0', '31.47768'],
+		},
+		{
+			name: 'fixed_cart, a product list and a category list (8000686)',
+			settings: { inclusive: false, sequential: true, dp: 2 },
+			rates: ['1 25 1 standard', '2 5 2 standard', '3 7 1 reduced-rate'],
+			coupons: [{ ...fixedCart('9'), product_ids: [1], product_categories: [12] }],
+			cart: [
+				'1 6 reduced-rate 45.59/45.59 273.54+19.1478 3:19.147800',
+				'2 6 reduced-rate 3.8919/3.8919 23.3514+1.634598 3:1.634598',
+			],
+			categories: [[], [11, 12]],
+			order: ['308.04', '20.15', '9+0.63'],
+			rows: ['9+0.63'],
+			lines: ['269.04', '18.8514'],
 		},
 	])('$name', (stored) => {
 		const { order, rows, lines } = stored;

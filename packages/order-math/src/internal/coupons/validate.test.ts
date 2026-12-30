@@ -781,6 +781,28 @@ describe('coupon-validation', () => {
 				const result = validateCoupon(coupon, context);
 				expect(result.valid).toBe(true);
 			});
+
+			const line = (product_id: number, id: number, on_sale = false, quantity = 1) =>
+				createItem({ product_id, categories: [{ id }], on_sale, quantity });
+			const [one, two] = [line(1, 200), line(2, 100)];
+			const no = { valid: false, rejection: { code: 'not_applicable_to_cart' } };
+			it.each([
+				[[line(1, 100)], {}, [true, true, true]],
+				[[one, two], {}, [true, true, true]],
+				[[one], {}, [false, false, false]],
+				[[two], {}, [false, false, false]],
+				[[one, two, line(3, 200)], { excluded_product_ids: [3] }, [true, true, false]],
+				[[one, two, line(3, 300)], { excluded_product_categories: [300] }, [true, true, false]],
+				[[one, line(2, 100, true)], { exclude_sale_items: true }, [false, false, false]],
+				[[line(1, 200, true), two], { exclude_sale_items: true }, [true, true, false]],
+				[[line(1, 200, false, -1), two], {}, [true, true, true]],
+			])('a product list and a category list, cart %#', (lineItems, extra, valid) => {
+				const coupon = { product_ids: [1], product_categories: [100], ...extra };
+				const results = ['percent', 'fixed_product', 'fixed_cart'].map((discount_type) =>
+					validateCoupon(createCoupon({ ...coupon, discount_type }), createContext({ lineItems }))
+				);
+				expect(results).toEqual(valid.map((yes) => (yes ? { valid: true } : no)));
+			});
 		});
 
 		// ---------------------------------------------------------------

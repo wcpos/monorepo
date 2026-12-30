@@ -299,6 +299,14 @@ describe('coupon-helpers', () => {
 		});
 
 		describe('combined restrictions', () => {
+			it('should keep a line on the product list or in a listed category', () => {
+				const items = [200, 100, 200].map((id, index) =>
+					createItem({ product_id: index + 1, categories: [{ id }] })
+				);
+				const restrictions = { ...noRestrictions, product_ids: [1], product_categories: [100] };
+				expect(getEligibleItems(items, restrictions)).toEqual(items.slice(0, 2));
+			});
+
 			it('should apply product inclusion and category exclusion together', () => {
 				const items = [
 					createItem({ product_id: 1, categories: [{ id: 100 }] }),

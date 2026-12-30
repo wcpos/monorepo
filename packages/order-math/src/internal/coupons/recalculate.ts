@@ -223,10 +223,9 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		(cl): cl is CouponLine & { code: string } => cl.code != null
 	);
 
-	// Step 1: Reset — set total to POS price × qty, unless the line keeps its stored net: one that
-	// neither its POS price nor its regular price gives (#4127: anchor, see anchoredUnitNet), or one that
-	// is its POS price's but for the last digit (#4472). That line takes the standard reset, matching
-	// WC's recalculate_coupons() $item->set_total($item->get_subtotal()).
+	// Step 1: Reset — set total to POS price × qty, unless the line keeps a stored net that
+	// neither its POS price nor its regular price gives (#4127: anchor, see anchoredUnitNet); that line takes the
+	// standard reset, matching WC's recalculate_coupons() $item->set_total($item->get_subtotal()).
 	const standardReset = (item: LineItem): LineItem => ({
 		...item,
 		total: item.subtotal,
@@ -309,14 +308,11 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 			// The store starts from the net it holds: a millionth beside the price's can move a cent (#4472).
 			const stored = parseFloat(String(item.subtotal));
 			const tolerance = Math.pow(10, 1 - getRoundingPrecision(dp));
-			if (stored > 0 && Math.abs(stored - exTaxTotal) <= tolerance) {
-				anchoredLines.add(index);
-				return standardReset(item);
-			}
+			const kept = stored > 0 && Math.abs(stored - exTaxTotal) <= tolerance;
 
 			// The subtotal of a returned line is 0 here when step 4 zeroed it under a coupon.
 			const wasZeroed = exTaxTotal < 0 && parseFloat(String(item.subtotal)) === 0;
-			const total = String(round(exTaxTotal, 6));
+			const total = String(kept ? stored : round(exTaxTotal, 6));
 			const total_tax = String(round(taxTotal, 6));
 
 			// Per-rate taxes from calculateTaxes (already decomposed correctly)

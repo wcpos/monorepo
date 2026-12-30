@@ -206,15 +206,13 @@ function giveFixedProduct(lines: DiscountLine[], amount: number, limit: number |
 
 /** WC: apply_coupon_fixed_cart. What was not given goes round again, with the item limit afresh. */
 function giveFixedCart(lines: DiscountLine[], amount: number, limit: number | null): void {
-	const priced = lines.filter((line) => left(line) > 0);
-	if (priced.length === 0) return;
-	const perUnit = Math.floor(amount / priced.reduce((sum, { item }) => sum + item.quantity, 0));
-	if (perUnit === 0) {
-		giveSingleCents(priced, amount);
-		return;
+	for (let open = amount, given = amount; given > 0 && open > 0; open -= given) {
+		const priced = lines.filter((line) => left(line) > 0);
+		if (priced.length === 0) return;
+		const perUnit = Math.floor(open / priced.reduce((sum, { item }) => sum + item.quantity, 0));
+		if (perUnit === 0) return giveSingleCents(priced, open);
+		given = giveFixedProduct(priced, perUnit, limit);
 	}
-	const given = giveFixedProduct(priced, perUnit, limit);
-	if (given > 0 && given < amount) giveFixedCart(priced, amount - given, limit);
 }
 
 /** WC: apply_coupon_remainder. One pass, a cent per unit; a part unit takes a whole cent. */

@@ -1,4 +1,4 @@
-import { type CouponLineItem, getEligibleItems } from './helpers';
+import { type CouponLineItem, type CouponRestrictions, getEligibleItems } from './helpers';
 
 import type { CouponRejection, CouponRejectionCode } from '../../types';
 
@@ -158,6 +158,34 @@ export function validateCoupon(coupon: any, context: CouponValidationContext): V
 
 	if (hasRestrictions && eligible.length === 0) {
 		return { valid: false, rejection: { code: 'not_applicable_to_cart' } };
+	}
+
+	// 9a. With both lists WooCommerce wants a line on the product list and a line in a listed category,
+	// which may be two lines, and refuses a fixed_cart coupon when ANY line is excluded.
+	if (coupon.product_ids?.length > 0 && coupon.product_categories?.length > 0) {
+		const countEligible = (restrictions: Partial<CouponRestrictions>) =>
+			getEligibleItems(context.lineItems, {
+				product_ids: [],
+				excluded_product_ids: [],
+				product_categories: [],
+				excluded_product_categories: [],
+				exclude_sale_items: false,
+				...restrictions,
+			}).length;
+		if (
+			countEligible({ product_ids: coupon.product_ids }) === 0 ||
+			countEligible({
+				product_categories: coupon.product_categories,
+				exclude_sale_items: coupon.exclude_sale_items || false,
+			}) === 0 ||
+			(coupon.discount_type === 'fixed_cart' &&
+				countEligible({
+					excluded_product_ids: coupon.excluded_product_ids || [],
+					excluded_product_categories: coupon.excluded_product_categories || [],
+				}) < context.lineItems.length)
+		) {
+			return { valid: false, rejection: { code: 'not_applicable_to_cart' } };
+		}
 	}
 
 	// 9b. WooCommerce: fixed_cart + exclude_sale_items rejects the entire coupon

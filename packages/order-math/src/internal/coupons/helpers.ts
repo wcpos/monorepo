@@ -54,10 +54,12 @@ export function getEligibleItems(
 	restrictions: CouponRestrictions
 ): CouponLineItem[] {
 	return items.filter((item) => {
-		// Product ID inclusion filter
+		// WC: is_valid_for_product. On the product list or in a listed category, either will do.
+		const { product_ids, product_categories } = restrictions;
 		if (
-			restrictions.product_ids.length > 0 &&
-			!restrictions.product_ids.includes(item.product_id)
+			(product_ids.length > 0 || product_categories.length > 0) &&
+			!product_ids.includes(item.product_id) &&
+			!item.categories.some(({ id }) => product_categories.includes(id))
 		) {
 			return false;
 		}
@@ -65,14 +67,6 @@ export function getEligibleItems(
 		// Product ID exclusion filter
 		if (restrictions.excluded_product_ids.includes(item.product_id)) {
 			return false;
-		}
-
-		// Category inclusion filter
-		if (restrictions.product_categories.length > 0) {
-			const itemCategoryIds = item.categories.map((c) => c.id);
-			if (!restrictions.product_categories.some((catId) => itemCategoryIds.includes(catId))) {
-				return false;
-			}
 		}
 
 		// Category exclusion filter
