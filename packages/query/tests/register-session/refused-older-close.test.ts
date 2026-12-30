@@ -241,15 +241,18 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		await expectFiled(['A', 115, 3], ['B', 135, 3]);
 	});
 
-	it('P8: without any reservation the retry is refused on the till and changes nothing (#3440)', async () => {
+	it('P8: without any reservation the retry is refused on the till, and the closure stays as it was (#3440)', async () => {
 		await refusedOlderClose(10, 20);
 		const session = async () => (await storeDB.register_sessions.findOne('A').exec())!;
 		const statuses = async () => [(await session()).sync_status, (await closure('A')).sync_status];
-		expect(await statuses()).toEqual(['failed', 'pending']);
+		expect(await statuses()).toEqual(['synced', 'pending']);
 		await till.remintRegister(userDB);
 		refused = null;
 		await expect(close('A', '110')).rejects.toThrow('closure_reservation_missing');
+		// Held out of the outbox until its closure is rewritten.
 		expect(await statuses()).toEqual(['failed', 'pending']);
 		expect((await closure('A')).counted).toEqual({ cash: '90' });
+		await settle();
+		expect(filed).toEqual([]);
 	});
 });
