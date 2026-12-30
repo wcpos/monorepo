@@ -378,7 +378,13 @@ const test = authenticatedTest.extend<{ freeLicense: boolean; probe: Probe }>({
 							},
 						};
 						corrections.push(correction);
-						return route.fulfill({ headers, status: 201, json: correction });
+						const json = {
+							id: correction.id,
+							type: 'recount',
+							closure_id: probe.ids[1],
+							source_id: body.id,
+						};
+						return route.fulfill({ headers, status: 200, json });
 					}
 					// Fail closed for unexpected financial writes; never fall through to the store.
 					if (request.method() !== 'GET') {
@@ -686,7 +692,7 @@ for (const viewport of viewports) {
 			);
 			await page.getByTestId('recount-save').click();
 			const savedResponse = await recountResponse;
-			expect(savedResponse.status()).toBe(201);
+			expect(savedResponse.status()).toBe(200);
 			const savedCorrection = (await savedResponse.json()) as Correction;
 			expect(probe.recounts).toEqual([
 				{ id: expect.any(String), counted: { cash: '181', card: '120' }, reason: recountReason },

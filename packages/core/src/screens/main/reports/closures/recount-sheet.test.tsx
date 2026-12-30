@@ -203,6 +203,10 @@ const row = {
 	perpetual_refunds_total: '0',
 	sync_status: 'synced',
 };
+// The plugin answers with the recount's record: its own row id, and the sent id as `source_id`.
+const record = (sourceId: string) => ({
+	data: { id: 41, type: 'recount', closure_id: 'server-closure', source_id: sourceId },
+});
 const done = jest.fn();
 const close = jest.fn();
 const mount = () => render(<RecountSheet row={row as never} onSaved={done} onOpenChange={close} />);
@@ -217,7 +221,7 @@ beforeEach(() => {
 	unknownCapabilities = false;
 	currentCurrency = 'USD';
 	online = 'online-website-available';
-	post.mockResolvedValue({ data: { id: 'server-closure' } });
+	post.mockResolvedValue(record('client-uuid'));
 });
 // Revert: close the session instead of appending a recount, omit reason, or use the losing local uuid.
 it('submits the entered tenders and reason to the closure, then reloads', async () => {
@@ -290,7 +294,8 @@ it.each([
 	['an empty body', { data: '' }],
 	['a page', { data: '<html>Sign in</html>' }],
 	['a body without an id', { data: {} }],
-	['another closure', { data: { id: 'another-closure' } }],
+	['another recount', record('another-uuid')],
+	['the closure itself', { data: { id: 'server-closure' } }],
 ])('keeps the sheet open with everything typed on %s', async (_name, answer) => {
 	post.mockResolvedValue(answer);
 	mount();
@@ -310,6 +315,7 @@ it.each([
 it('sends the same recount again after a page answered, then closes', async () => {
 	mockMint.mockReturnValueOnce('first');
 	post.mockResolvedValueOnce({ data: '<html>Sign in</html>' });
+	post.mockResolvedValueOnce(record('first'));
 	mount();
 	fillCount();
 	fireEvent.click(screen.getByTestId('recount-save'));
@@ -320,9 +326,18 @@ it('sends the same recount again after a page answered, then closes', async () =
 	expect(done).toHaveBeenCalledTimes(1);
 });
 
-// Revert: compare the answer with server_closure_id alone, refusing a closure that has only its own id.
+// Revert: compare the answer with the id as sent; the store keeps it in lower case.
+it('takes the answer in lower case for an id with capital letters', async () => {
+	mockMint.mockReturnValueOnce('CLIENT-UUID');
+	mount();
+	fillCount();
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+	expect(post.mock.calls[0][1].id).toBe('CLIENT-UUID');
+});
+
+// Revert: build the URL from server_closure_id alone, losing a closure that has only its own id.
 it('takes the answer for a closure without a server id', async () => {
-	post.mockResolvedValue({ data: { id: 'closure' } });
 	render(
 		<RecountSheet
 			row={{ ...row, server_closure_id: null } as never}
