@@ -3985,9 +3985,9 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				.sort((a, b) => a.at - b.at)
 				.map(({ request }) => request);
 		const read = 'read registers/register';
-		const firstSend = [read, 'send closures'];
+		const firstSend = (sessionId: string) => [read, `read sessions/${sessionId}`, 'send closures'];
 		const repeat = ['ask closures', read];
-		const resend = ['ask closures', ...firstSend];
+		const resend = (sessionId: string) => ['ask closures', ...firstSend(sessionId)];
 		/** The row as it was, but for the try. */
 		const tried = (saved: object) => ({
 			...saved,
@@ -4050,11 +4050,11 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(await till()).toEqual(at130);
 			await readStore();
 			expect(await till()).toEqual(at130);
-			expect(requests()).toEqual(firstSend);
+			expect(requests()).toEqual(firstSend(row.session_id));
 			expect([...filed.keys()]).toEqual([]);
 
 			await again(row);
-			expect(requests()).toEqual([...firstSend, ...resend]);
+			expect(requests()).toEqual([...firstSend(row.session_id), ...resend(row.session_id)]);
 			expect(sent()).toEqual([at130, at130]);
 			expect(statuses([row])).toEqual(['synced']);
 			expect([...filed.keys()]).toEqual([row.id]);
@@ -4078,7 +4078,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(await till()).toEqual(at130);
 
 			await again(row);
-			expect(requests()).toEqual([...firstSend, ...repeat]);
+			expect(requests()).toEqual([...firstSend(row.session_id), ...repeat]);
 			expect(sent()).toEqual([at130]);
 			expect(statuses([row])).toEqual(['synced']);
 			expect([...filed.keys()]).toEqual([row.id]);
@@ -4091,13 +4091,17 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			const waiting = json(b);
 			answerWrongly(nothing);
 			await drain();
-			expect(requests()).toEqual(firstSend);
+			expect(requests()).toEqual(firstSend(a.session_id));
 			expect(json(a)).toMatchObject(tried({}));
 			expect(json(b)).toEqual(waiting);
 			expect(await till()).toEqual(at140);
 
 			await again(a);
-			expect(requests()).toEqual([...firstSend, ...resend, ...firstSend]);
+			expect(requests()).toEqual([
+				...firstSend(a.session_id),
+				...resend(a.session_id),
+				...firstSend(b.session_id),
+			]);
 			expect(sent()).toEqual([at130, at130, at140]);
 			expect(statuses([a, b])).toEqual(['synced', 'synced']);
 			expect([...filed.keys()]).toEqual([a.id, b.id]);
@@ -4145,7 +4149,12 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(json(row)).toEqual(waiting);
 
 			await again(session);
-			expect(requests()).toEqual([`send ${url}`, `send ${url}`, `send ${url}`, ...firstSend]);
+			expect(requests()).toEqual([
+				`send ${url}`,
+				`send ${url}`,
+				`send ${url}`,
+				...firstSend(session.id),
+			]);
 			expect(steps().slice(1, 3)).toEqual([
 				[url, 'counting'],
 				[url, 'closed'],
@@ -4169,7 +4178,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(json(row)).toEqual(waiting);
 
 			await again(session);
-			expect(requests().slice(2)).toEqual([`send ${url}`, ...firstSend]);
+			expect(requests().slice(2)).toEqual([`send ${url}`, ...firstSend(session.id)]);
 			expect(http.post.mock.calls[2]).toEqual(http.post.mock.calls[1]);
 			expect(held.get(session.id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
 			expect(json(session)).toMatchObject({ ...delivered, server_status: 'closed' });
@@ -4214,7 +4223,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			await drain();
 			const step = `send sessions/${session.id}/status`;
 			const opened = ['send sessions', 'send movements'];
-			expect(requests()).toEqual([...opened, step, step, ...firstSend]);
+			expect(requests()).toEqual([...opened, step, step, ...firstSend(session.id)]);
 			expect(json(session)).toMatchObject({
 				...delivered,
 				server_status: 'closed',
