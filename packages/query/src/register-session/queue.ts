@@ -576,7 +576,14 @@ async function drain(deps: Deps) {
 				!sessionUnreachable(other)
 			);
 		});
-		if (!due(row) || row.server_status || closingPredecessor || openAtStore) continue;
+		// An unsent closure names it as joined: the store has it, so asking again changes nothing there (#4468).
+		const joinedAlready = unfiled.some((closure) =>
+			((closure.getLatest().breakdowns.joined_session_ids ?? []) as readonly string[]).includes(
+				row.id
+			)
+		);
+		if (!due(row) || row.server_status) continue;
+		if (!joinedAlready && (closingPredecessor || openAtStore)) continue;
 		await send(row, 'sessions', async () => {
 			const response = await deliver(row.id, 'sessions', {
 				id: row.id,
