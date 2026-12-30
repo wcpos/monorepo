@@ -295,10 +295,12 @@ describe('a running total left too high by app 2.0.0 to 2.0.7 (#3526)', () => {
 		await read(pat);
 		expect(await register()).toMatchObject(running(207, 21));
 		expect((await register()).totals_read).toBeUndefined();
+		expect(logged()).toEqual([]);
 		await outbox(pat);
 		expect(filed).toMatchObject([{ id: 'A', ...running(157, 16) }]);
 		if (row.startsWith('I4')) expect(filed[0].till).toEqual(running(157, 16));
 		expect(await register()).toMatchObject({ ...running(157, 16), totals_read: true });
+		expect(logged()).toHaveLength(1);
 	});
 	it('I6: a read by a cashier counting blind takes nothing, the next full one does', async () => {
 		await inflateAndUpdate();
@@ -365,6 +367,15 @@ describe('a running total left too high by app 2.0.0 to 2.0.7 (#3526)', () => {
 		await read(pat);
 		await read(pat);
 		const before = { sales: '200.0000', refunds: '20.0000' };
+		const after = { sales: '150.0000', refunds: '15.0000' };
+		expect(logged()).toEqual([[LOWERED, { context: { registerId: 'register', before, after } }]]);
+	});
+	it('L2: refunds alone that were too high are logged too', async () => {
+		await rewrite((found) => (found.perpetual_refunds_total = money(20)));
+		await update();
+		await read(pat);
+		expect(await register()).toMatchObject(running(150, 15));
+		const before = { sales: '150.0000', refunds: '20.0000' };
 		const after = { sales: '150.0000', refunds: '15.0000' };
 		expect(logged()).toEqual([[LOWERED, { context: { registerId: 'register', before, after } }]]);
 	});
