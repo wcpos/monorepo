@@ -318,6 +318,7 @@ async function closeOnce(
 		awaitingOrderIds,
 		refundRecords: accounting.refundRecords,
 		incomplete,
+		joinedSessionIds: joined.map(({ id }) => id),
 		revise: true,
 	});
 	if (shown)

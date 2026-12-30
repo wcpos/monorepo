@@ -595,7 +595,8 @@ it('B10: bound to Back in the same store, completes and sends the Front closure 
 	await waitFor(() => expect(closure.getLatest().sync_status).toBe('synced'), { timeout: 3000 });
 	await waitFor(() => expect(sessionReads('register-b')).toHaveLength(2));
 	view.unmount();
-	expect(http.get.mock.calls.filter(([url]) => url === `sessions/${id}`)).toHaveLength(1);
+	// The completing close reads it once, and the closure's first send once more for joins (#4376).
+	expect(http.get.mock.calls.filter(([url]) => url === `sessions/${id}`)).toHaveLength(2);
 	const figures = {
 		session_id: id,
 		period_sales_total: '25.0000',

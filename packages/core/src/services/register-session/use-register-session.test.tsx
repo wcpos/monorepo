@@ -366,6 +366,17 @@ it.each([
 	expect(result.current.unsyncedCount).toBe(count);
 });
 
+it.each([
+	['a next try is set', 1, true],
+	['none is set', null, false],
+])('closureWaitsForStore follows the drawer when %s', async (_name, sync_next_at, waits) => {
+	const closure = { id: session.id, session_id: session.id, number: 1, order_ids: [] };
+	closureRows = [{ ...closure, sync_status: 'pending', sync_next_at }];
+	const result = await settled();
+	expect(result.current.lastClosure?.id).toBe(session.id);
+	expect(result.current.closureWaitsForStore).toBe(waits);
+});
+
 describe('refusedMovements', () => {
 	const refused = { ...movement, sync_status: 'failed', sync_error: 'rest_invalid_param' };
 	// A session that has been counted and written: the hook stops treating it as current.
