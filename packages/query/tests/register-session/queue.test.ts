@@ -5087,6 +5087,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 		registers: Record<string, RegisterCounters>;
 		/** Reading this register answers 404; its closures are still filed. */
 		removed?: string;
+		/** Reads of a register get a 503 while this was the last step. */
+		busyAfter?: string;
 		/** These closure requests, counted from 1, get no answer and file nothing. */
 		loses?: number[];
 		refusesAll?: boolean;
@@ -5212,6 +5214,7 @@ describe('sessions closed offline on one register (#4397)', () => {
 			if (counters && url.startsWith('registers/')) return { data: { counters } };
 			if (numbers && url.startsWith('registers/')) {
 				const registerId = url.split('/')[1];
+				if (numbers.busyAfter && steps().at(-1) === numbers.busyAfter) throw refusal(503, 'busy');
 				if (registerId === numbers.removed) throw refusal(404, 'wcpos_register_not_found');
 				return { data: { counters: { ...numbers.registers[registerId] } } };
 			}
@@ -5789,6 +5792,28 @@ describe('sessions closed offline on one register (#4397)', () => {
 				sync_next_at: null,
 				sync_error: 'wcpos_closure_number_invalid',
 			});
+		});
+
+		it('M10: the register read after the refusal gets no answer: it waits with its number, and gets the new one later', async () => {
+			const { store, numbers } = await start(['s1']);
+			await closedWithPeriod('s1', 's2');
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s2 7']);
+			await retry(store, 's1');
+			numbers.busyAfter = 'closure s1';
+			await expect(drain()).rejects.toMatchObject({ response: { status: 503 } });
+			expect(closureRequests(store)).toEqual(['s2 7', 's1 6']);
+			expect(await closureRow('s1')).toMatchObject({
+				number: 6,
+				sync_status: 'pending',
+				sync_attempts: 0,
+				sync_next_at: null,
+			});
+			numbers.busyAfter = undefined;
+			await rounds();
+			expect(closureRequests(store)).toEqual(['s2 7', 's1 6', 's1 6', 's1 8']);
+			expect(filedAs(store)).toEqual(['s2 7', 's1 8']);
+			await endsAt(numbers, ['640.0000', '34.0000']);
 		});
 	});
 
