@@ -382,10 +382,20 @@ it('#4482 D3, D6: online the document has the paper’s number; the kept copy st
 it.each([
 	['D4: a kept copy', { ...filed, receipt_snapshot: JSON.stringify(store) }, 5, 6],
 	['D5: never fetched', filed, 5, 6],
-	['D7: filed as printed', { ...row, number: 5, server_number: 5, printed_number: null }, 5],
-	['D8: not filed yet', { ...filed, server_number: null, sync_status: 'pending' as const }, 5],
+	[
+		'D7: filed as printed',
+		{ ...row, number: 5, server_number: 5, printed_number: null },
+		5,
+		undefined,
+	],
+	[
+		'D8: not filed yet',
+		{ ...filed, server_number: null, sync_status: 'pending' as const },
+		5,
+		undefined,
+	],
 	['D9: from the store’s list', { ...row, number: 7, printed_number: 5 }, 5, 7],
-])('#4482 %s, offline', (_, closure, paper, other?: number) => {
+])('#4482 %s, offline', (_, closure, paper, other: number | undefined) => {
 	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
 	const line = other && `Closure #${other} was printed as #${paper}`;
 	expect(shown()).toEqual([paper, String(paper), line]);

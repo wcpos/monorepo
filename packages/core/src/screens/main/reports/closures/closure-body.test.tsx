@@ -295,6 +295,19 @@ it('#4482 D11: the heading names the store’s number under the one on the paper
 	expect(screen.queryByTestId('closure-printed-as')).toBeNull();
 });
 
+// Revert: pass the row with its printed number, so the warning box repeats the heading's line.
+it('#4482: the warning box leaves the paper’s number to the heading', () => {
+	const props = { doc, ...deriveSettled(row, []), corrections: [], blind: false, context };
+	const view = render(<ClosureBody row={row} {...props} />);
+	expect(screen.queryByTestId('closure-incomplete')).toBeNull();
+	const incomplete = { reason: 'no_answer', final: false };
+	const marked = { ...row, breakdowns: { ...row.breakdowns, incomplete } };
+	view.rerender(<ClosureBody row={marked} {...props} />);
+	const box = screen.getByTestId('closure-incomplete').textContent;
+	expect(box).toContain('The store has not confirmed these figures yet.');
+	expect(box).not.toContain('was printed as');
+});
+
 it('keeps both dates when the session crosses midnight in the store zone', () => {
 	render(
 		<ClosureHeading

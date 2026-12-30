@@ -142,7 +142,8 @@ export function ClosureBody({
 	paperOpen = false,
 }: BodyProps) {
 	const t = useT();
-	const incomplete = incompleteLine(row, t, context.formatMoney);
+	// Without the paper's number: the heading already names it (#4482).
+	const incomplete = incompleteLine({ ...row, printed_number: null }, t, context.formatMoney);
 	const [preview, setPreview] = React.useState(!!paperOpen && !blind);
 	const format = (value: number) => context.formatMoney(String(value));
 	const counted = settled.counted.cash ?? '0',
