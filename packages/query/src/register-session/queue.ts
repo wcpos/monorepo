@@ -29,6 +29,7 @@ import {
 	markReservationDelivered,
 	mintClosureNumber,
 	readCounters,
+	readRegister,
 	type RegisterCounters,
 	totalsToSend,
 } from './register-document';
@@ -321,7 +322,7 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 
 /** 201 for a new closure. On a 200 the store already had it, with the totals of that day (#4400). */
 function closureAnswer({ data, status }: Awaited<ReturnType<SessionHttp['post']>>) {
-	type Server = ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
+	type Server = ClosureRow & { findings?: Record<string, unknown> };
 	return { server: data as Server, repeated: status === 200 };
 }
 
@@ -765,15 +766,31 @@ async function drain(deps: Deps) {
 				}
 			};
 			const firstSend = async (tried: number) => {
-				await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
+				let gone = false;
+				const read = await fetchFloor(row.register_id).catch((error) => {
+					const { status, errorCode } = failureFacts(error);
+					gone = status === 404 && errorCode === 'wcpos_register_not_found';
+					return onReadError(error);
+				});
+				await adoptFloor(row.register_id, read);
 				const latest = row.getLatest();
 				if (!due(latest) || closureHeld(latest)) return;
+				// Never read: the till's own totals may lack what the store already holds. Asked again
+				// as a store that was not reached, with nothing counted or sent (#4420).
+				// A register removed at the store never has totals to read, and the store files its closure.
+				const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[
+					row.register_id
+				];
+				const unread = !read && !register?.totals_read;
+				if (unread && !gone) throw new Error('register_totals_unread');
 				// Saved before the request, so an app killed during it finds the closure as sent and asks
 				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
 					const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
-					if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
-					Object.assign(local, totals);
+					const { totals_unread: _unread, ...breakdowns } = local.breakdowns;
+					const checked = { ...totals, breakdowns: unread ? local.breakdowns : breakdowns };
+					if (!deepEqual({ ...local, ...checked }, local)) delete local.receipt_snapshot;
+					Object.assign(local, checked);
 					local.sync_attempts = tried + 1;
 					return local;
 				});
@@ -795,7 +812,7 @@ async function drain(deps: Deps) {
 					last_sale_counter,
 					software_version,
 					printed_at,
-					breakdowns,
+					breakdowns: { totals_unread: _unread, ...breakdowns },
 				} = current;
 				const answer = closureAnswer(
 					await deliver(id, 'closures', {
@@ -826,7 +843,7 @@ async function drain(deps: Deps) {
 				const answer = (tried && (await ask(tried))) || (await firstSend(tried));
 				if (!answer) return;
 				const { current, server, repeated } = answer;
-				const floor = repeated ? await totalsOfNow(row) : readCounters(server.counters);
+				const floor = repeated ? await totalsOfNow(row) : null;
 				await row.incrementalPatch({
 					...synced,
 					server_number: server.number,

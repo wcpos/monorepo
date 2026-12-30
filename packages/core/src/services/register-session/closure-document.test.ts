@@ -1,8 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { ClosureRow, RegisterSessionRow } from '@wcpos/database';
+import { of } from 'rxjs';
+import { addRxPlugin, createRxDatabase } from 'rxdb';
+import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+
+import type { ClosureRow, RegisterSessionRow, StoreDatabase, UserDatabase } from '@wcpos/database';
+import { closeRegister } from '@wcpos/query/register-session';
 import { renderLogiclessTemplate } from '@wcpos/receipt-renderer/render-template';
+import { recordMutationQueueSchema } from '@wcpos/sync-core';
+import { schedulerTaskStateSchema } from '@wcpos/sync-engine/testing';
+import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-movements';
+import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
+import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 
 import {
 	buildClosureDocument,
@@ -10,6 +21,20 @@ import {
 	formatClosureDate,
 	resetDateFormatterCache,
 } from './closure-document';
+import { incompleteLine } from './incomplete-line';
+import { deriveSettled } from './settled-figures';
+import { createTestT } from '../../../jest/translate';
+import { remintRegister } from '../../../../query/src/register-session/register-document';
+import { openSession } from '../../../../query/src/register-session/session-store';
+import { createEngineDatabase, createFakeEngine } from '../../../../query/src/testing';
+
+addRxPlugin(RxDBLocalDocumentsPlugin);
+// close.ts imports the reads file by path, so the fake site's populate$ is mocked there.
+jest.mock('../../../../query/src/user-db/reads', () => ({
+	...jest.requireActual('../../../../query/src/user-db/reads'),
+	observeSiteCredentials: (site: { populate$: () => unknown }) => site.populate$(),
+}));
+
 // Copied key contract from plugin templates/gallery/preview-data/closure.json (closure-template).
 const dateKeys = [
 	'datetime',
@@ -621,5 +646,90 @@ describe('formatClosureDate formatter cache', () => {
 		formatClosureDate('2026-09-11T08:00:00Z', zone);
 		// One construction per Intl key (13) for the first call, none for the repeat.
 		expect(spy.mock.calls.filter(([locale]) => locale === 'en-GB')).toHaveLength(13);
+	});
+});
+
+describe('#4420: a closure made before the till has read the store totals', () => {
+	const notChecked = 'Running total not checked';
+	const expectNoRunningTotal = (closure: ReturnType<typeof buildClosureDocument>['closure']) => {
+		expect(closure).toMatchObject({
+			has_perpetual: false,
+			perpetual_sales_total_display: '',
+			perpetual_refunds_total_display: '',
+		});
+		expect(closure).not.toHaveProperty('perpetual_sales_total');
+		expect(closure).not.toHaveProperty('perpetual_refunds_total');
+	};
+
+	it('U1: closes with no network and prints without a running total', async () => {
+		const options = { storage: getRxStorageMemory(), localDocuments: true, multiInstance: false };
+		const storeDB = await createRxDatabase({ ...options, name: 'u1store' });
+		const userDB = (await createRxDatabase({
+			...options,
+			name: 'u1user',
+		})) as unknown as UserDatabase;
+		const engineDB = await createEngineDatabase(['orders', 'refunds']);
+		try {
+			await storeDB.addCollections({
+				closures: { schema: closuresLiteral, autoMigrate: false },
+				register_sessions: { schema: registerSessionsLiteral, autoMigrate: false },
+				cash_movements: { schema: cashMovementsLiteral, autoMigrate: false },
+			});
+			await engineDB.addCollections({
+				recordMutations: { schema: recordMutationQueueSchema },
+				schedulerTaskStates: { schema: schedulerTaskStateSchema },
+			});
+			await remintRegister(userDB);
+			const { id } = await openSession(storeDB as unknown as StoreDatabase, {
+				registerId: 'r',
+				expectedFloat: null,
+				countedFloat: '100',
+				openedBy: 7,
+				businessDay: { year: 2026, month: 12, day: 29 },
+			});
+			const offline = () => Promise.reject(new Error('Network Error'));
+			const { closure } = await closeRegister(
+				{
+					storeDB: storeDB as unknown as StoreDatabase,
+					userDB,
+					siteUuid: 'site',
+					actor: { id: '7', name: 'Pat' },
+					engine: createFakeEngine(engineDB),
+					http: { get: offline, post: offline },
+					site: { populate$: () => of([]) } as never,
+					credentials: { id: 7, display_name: 'Pat' },
+					timezone: 'device',
+					registerName: 'Front',
+				},
+				id,
+				{ counted: { cash: '100' } }
+			);
+			const written = closure.getLatest().toMutableJSON();
+			expect(written).toMatchObject({ number: 1, sync_status: 'pending' });
+			expectNoRunningTotal(buildClosureDocument(written, context).closure);
+			expect(incompleteLine(written, createTestT(), String)).toContain(notChecked);
+			expect(written.breakdowns.totals_unread).toBe(true);
+		} finally {
+			await Promise.all([storeDB.remove(), userDB.remove(), engineDB.close()]);
+		}
+	});
+
+	it('late sales put no running total back', () => {
+		const unread = { ...row, breakdowns: { ...row.breakdowns, totals_unread: true } };
+		const { settled } = deriveSettled(unread, [
+			{
+				id: 1,
+				type: 'late_sale',
+				created_at: '2026-09-12T10:00:00Z',
+				actor: { id: 1, name: 'Alex' },
+				approver: null,
+				reason: '',
+				figures: { expected_delta: { cash: '10' }, sales_delta: '10', refunds_delta: '0' },
+			},
+		]);
+		expect(settled.period_sales_total).toBe('260.0000');
+		const { closure } = buildClosureDocument({ ...unread, ...settled }, context);
+		expect(closure.period_sales_total_display).toBe('$260.00');
+		expectNoRunningTotal(closure);
 	});
 });

@@ -68,6 +68,8 @@ export interface RegisterDocument {
 					closure_reservation?: ClosureReservation;
 					/** The total may hold a period twice: the next read of the store's replaces it. */
 					retake_totals?: boolean;
+					/** The store's totals have been taken once. Absent: no closure is sent yet (#4420). */
+					totals_read?: boolean;
 					/** Keep each closure's latest figures so a stopped write cannot restore stale totals. */
 					closure_corrections?: Record<string, ClosureCorrection>;
 				}
@@ -460,24 +462,34 @@ export async function totalsToSend(
 		(total, period) => toMinor(base[total], 4) - unsentPeriod(register, rows, period, omit)
 	);
 }
+/** How often the store was found to have a closure already, per site and register, in this run. */
+const deliveries = new Map<string, number>();
+export const closuresDelivered = (siteUuid: string, registerId: string) =>
+	deliveries.get(`${siteUuid}:${registerId}`) ?? 0;
 export async function adoptCounters(
 	userDB: UserDatabase,
 	siteUuid: string,
 	registerId: string,
 	counters: RegisterCounters,
-	/** `delivered`: that closure's row as it was before the store's answer was written to it. */
+	/**
+	 * `delivered`: that closure's row as it was before the store's answer was written to it.
+	 * `asked`: `closuresDelivered` when these counters were asked for; older ones are ignored.
+	 */
 	options: {
 		deliveredClosureId?: string;
 		delivered?: Closure;
 		storeDB?: RegisterStoreDatabase;
+		asked?: number;
 	} = {}
 ) {
 	const doc = await userDB.getLocal<RegisterDocument>('register');
 	if (!doc) throw new Error('Register is not initialized');
-	const { delivered, storeDB } = options;
+	const { asked, delivered, storeDB } = options;
 	const deliveredId = delivered?.id ?? options.deliveredClosureId;
 	const store = storeDB && registerCollections(storeDB);
 	const updated = await doc.incrementalModify(async (data) => {
+		// Asked before the till learned the store has a closure: they may lack its period (#4420).
+		if (asked !== undefined && asked !== closuresDelivered(siteUuid, registerId)) return data;
 		const bucket = data.sites[siteUuid] ?? { sale_counter: 0 };
 		const found = bucket.registers?.[registerId] ?? {};
 		const register = markDelivered(found, deliveredId);
@@ -516,6 +528,7 @@ export async function adoptCounters(
 					counters.perpetual_sales_total != null && {
 						...totals,
 						retake_totals: false,
+						totals_read: true,
 						...(slot && {
 							closure_reservation: { ...slot, applied, row: { ...slot.row, ...raised } },
 						}),
@@ -542,6 +555,8 @@ export async function markReservationDelivered(
 	registerId: string,
 	closureId: string
 ) {
+	// Before the write, so a read that answers during it is already an old one.
+	deliveries.set(`${siteUuid}:${registerId}`, closuresDelivered(siteUuid, registerId) + 1);
 	const doc = await userDB.getLocal<RegisterDocument>('register');
 	if (!doc) return;
 	const updated = await doc.incrementalModify((data) => {
@@ -581,6 +596,15 @@ function closureFigures(row: ClosureCorrection): ClosureCorrection {
 		period_refunds_total: row.period_refunds_total,
 		perpetual_sales_total: row.perpetual_sales_total,
 		perpetual_refunds_total: row.perpetual_refunds_total,
+	};
+}
+
+/** The closure, flagged for as long as this till has not read the store's totals (#4420). */
+function flagUnread(closure: Closure, register: Register): Closure {
+	const { totals_unread: _unread, ...breakdowns } = closure.breakdowns ?? {};
+	return {
+		...closure,
+		breakdowns: register.totals_read ? breakdowns : { ...breakdowns, totals_unread: true },
 	};
 }
 
@@ -638,7 +662,7 @@ export async function mintClosureNumber(
 		const reservation = closure
 			? {
 					row: {
-						...closure,
+						...flagUnread(closure, register),
 						number,
 						perpetual_sales_total: fromMinor(sales, 4),
 						perpetual_refunds_total: fromMinor(refunds, 4),
@@ -702,7 +726,7 @@ export async function reviseClosureReservation(
 			(old ? toMinor(old.period_refunds_total, 4) : 0) +
 			toMinor(closure.period_refunds_total, 4);
 		row = {
-			...closure,
+			...flagUnread(closure, register),
 			number: reservation.row.number,
 			number_retried: reservation.row.number_retried ?? false,
 			perpetual_sales_total: fromMinor(sales, 4),
