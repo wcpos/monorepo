@@ -4,6 +4,7 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	adoptCounters,
 	bindRegister,
+	closuresDelivered,
 	getBoundRegister,
 	readBoundRegister,
 	readCounters,
@@ -193,6 +194,8 @@ async function adoptFromServer(
 	// own row is debug, so this is the one row that names the fallback — and which step failed.
 	const logger = getLogger(['wcpos', 'register']);
 	let counters: RegisterCounters | null;
+	// Before the request: an answer older than a closure the store turned out to have is ignored.
+	const asked = closuresDelivered(siteUuid, registerId);
 	try {
 		const row = (await http.get(`registers/${registerId}`)).data as Register;
 		counters = readCounters(row?.counters);
@@ -204,7 +207,7 @@ async function adoptFromServer(
 	}
 	if (!counters) return;
 	try {
-		await adoptCounters(userDB, siteUuid, registerId, counters, { storeDB });
+		await adoptCounters(userDB, siteUuid, registerId, counters, { storeDB, asked });
 	} catch (error) {
 		logger.info(
 			"Register counters from the store could not be saved on this device; using this device's counters",
