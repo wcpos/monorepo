@@ -90,10 +90,10 @@ const detail = {
 	movements: [payment, reversal],
 };
 
-function refresh(rows: object[], answer = detail) {
+function refresh(rows: unknown, answer: unknown = detail, register: string = registerId) {
 	return refreshSessions({
 		storeDB: db,
-		registerId,
+		registerId: register,
 		http: {
 			get: async (url) => ({ data: url === 'sessions' ? rows : answer }),
 			post: async () => {
@@ -246,13 +246,6 @@ it('recovers and prunes a refused local session served closed after expiry', asy
 	expect(logger.info).toHaveBeenCalledWith('Register session pruned', expect.anything());
 });
 
-it('stores an expired session from another register', async () => {
-	await refresh([{ ...expired, register_id: 'other' }]);
-	expect(await db.register_sessions.findOne(expired.id).exec()).toMatchObject({
-		register_id: 'other',
-	});
-});
-
 it('stores an open session with an old closed_at_gmt', async () => {
 	await refresh([{ ...open, closed_at_gmt: expired.closed_at_gmt }]);
 	expect(await db.register_sessions.findOne(open.id).exec()).toMatchObject({ status: 'open' });
@@ -353,4 +346,97 @@ it('announces a joined list only when it changes, no entry being an empty one', 
 	await refresh([open]);
 	expect(seen).toHaveBeenCalledTimes(2);
 	expect(joinedSessions.value.get(open.id)).toEqual([]);
+});
+
+describe('an answer that is not the store’s (#4473)', () => {
+	const opened_at_gmt = '2026-01-01T09:00:00.000Z';
+	const joined = [{ id: 'A', opened_at_gmt }];
+	/** The store's own list row. Its note is news to the device, so taking the row is a write. */
+	const listed = { ...open, count_note: 'Recounted' };
+	const page = '<html>Sign in</html>';
+	const { id: _id, ...nameless } = detail;
+	const wrong: [string, unknown][] = [
+		['a login page', page],
+		['an empty object', {}],
+		['an empty array', []],
+		['a session without id', nameless],
+		['a session with id null', { ...detail, id: null }],
+		['null', null],
+	];
+	const foreign = { ...detail, id: 'foreign', joined_sessions: [{ id: 'B', opened_at_gmt }] };
+	let before: Record<string, object>;
+
+	const held = async () =>
+		Object.fromEntries(
+			(await db.register_sessions.find().exec()).map((row) => [row.id, row.toJSON()])
+		);
+	/** A write under `id: null` never settles: such a case fails here instead of hanging the file. */
+	async function ends<T>(work: Promise<T>): Promise<T> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('the refresh did not end in 2 seconds')), 2000);
+		});
+		return Promise.race([work, late]).finally(() => clearTimeout(timer));
+	}
+
+	beforeEach(async () => {
+		const session = { ...open, opened_at_gmt, server_status: 'open', ...synced } as const;
+		await db.register_sessions.bulkInsert([
+			{ ...session, id: 'aaa', register_id: 'other', server_expected: { cash: '50.0000' } },
+			{ ...session, server_expected: { cash: '70.0000' } },
+		]);
+		joinedSessions.next(new Map([[open.id, joined]]));
+		before = await held();
+		expect(Object.keys(before)).toEqual(['aaa', open.id]);
+		writes.length = 0;
+	});
+	afterEach(() => joinedSessions.next(new Map()));
+
+	it.each([...wrong, ['another session', foreign] as [string, unknown]])(
+		'D1–D7: %s for the session asked for ends the refresh and is not written',
+		async (_, answer) => {
+			await expect(ends(refresh([listed], answer))).rejects.toThrow('store_answer_unknown');
+			expect(await held()).toEqual({
+				...before,
+				[open.id]: { ...before[open.id], count_note: listed.count_note },
+			});
+			expect(await db.cash_movements.find().exec()).toEqual([]);
+			expect(joinedSessions.value.get(open.id)).toEqual(joined);
+		}
+	);
+
+	it.each([
+		...wrong.map(([name, row]): [string, unknown] => [`${name} after a good row`, [listed, row]]),
+		['a session of another register', [listed, { ...listed, id: 'aaa', register_id: 'other' }]],
+		['a login page', page],
+		['an object', {}],
+		['null', null],
+	] as [string, unknown][])(
+		'L1–L10: a list that is or holds %s writes nothing',
+		async (_, list) => {
+			await expect(ends(refresh(list))).rejects.toThrow('store_answer_unknown');
+			expect(writes).toEqual([]);
+			expect(await held()).toEqual(before);
+		}
+	);
+
+	it('L11: an empty list is an answer, and writes nothing', async () => {
+		await ends(refresh([]));
+		expect(writes).toEqual([]);
+	});
+
+	it('R1: the next refresh takes the store’s figures', async () => {
+		await expect(ends(refresh([listed], page))).rejects.toThrow('store_answer_unknown');
+		await ends(refresh([listed]));
+		expect((await held())[open.id]).toMatchObject({ server_expected: detail.expected });
+	});
+
+	it('C1: a register id held in capitals takes the store’s rows in lower case', async () => {
+		await ends(refresh([listed], detail, registerId.toUpperCase()));
+		expect((await held())[open.id]).toMatchObject({
+			register_id: registerId,
+			count_note: listed.count_note,
+			server_expected: detail.expected,
+		});
+	});
 });
