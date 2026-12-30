@@ -6,6 +6,8 @@ import { readTillAnchor, writeTillAnchor } from '@wcpos/database/till-anchor';
 import { AppInfo } from '@wcpos/utils/app-info';
 import { getLogger } from '@wcpos/utils/logger';
 
+import { registerCollections, type RegisterStoreDatabase } from './store-database';
+
 import type { DeepReadonly } from 'rxdb';
 
 const registerLogger = getLogger(['wcpos', 'app', 'hydration']);
@@ -35,6 +37,8 @@ type CarriedFrom = {
 /** `delivered`: the server has the closure, so its counters carry the period (#3307). */
 type ClosureReservation = { row: DeepReadonly<ClosureRow>; applied: boolean; delivered?: boolean };
 
+type PerpetualTotals = Pick<ClosureRow, 'perpetual_sales_total' | 'perpetual_refunds_total'>;
+
 export interface RegisterDocument {
 	id: string;
 	name: string;
@@ -58,6 +62,8 @@ export interface RegisterDocument {
 					/** The session another till closed while this device held it live; cleared by the next open. */
 					closed_elsewhere?: { session_id: string; at: string };
 					closure_reservation?: ClosureReservation;
+					/** The total may hold a period twice: the next read of the store's replaces it. */
+					retake_totals?: boolean;
 				}
 			>;
 			register_id?: string | null;
@@ -392,35 +398,102 @@ export type RegisterCounters = {
 	perpetual_refunds_total: string;
 	counters_started_at?: string | null;
 };
+type Register = NonNullable<RegisterDocument['sites'][string]['registers']>[string];
+type Closure = DeepReadonly<ClosureRow>;
+/** A closure's latest figures: its reservation, else its row. */
+const latestFigures = (register: Register, row: Closure) =>
+	register.closure_reservation?.row.id === row.id ? register.closure_reservation.row : row;
+type Period = 'period_sales_total' | 'period_refunds_total';
+/** Both running totals from one rule; amounts in minor units. */
+const runningTotals = (rule: (total: keyof PerpetualTotals, period: Period) => number) => ({
+	perpetual_sales_total: fromMinor(rule('perpetual_sales_total', 'period_sales_total'), 4),
+	perpetual_refunds_total: fromMinor(rule('perpetual_refunds_total', 'period_refunds_total'), 4),
+});
+/** Sent, no answer. A refused movement raises the attempts too, with nothing sent. */
+async function unansweredIds(rows: Closure[], db?: ReturnType<typeof registerCollections> | null) {
+	const failed = { selector: { sync_status: 'failed' as const } };
+	const refused = (await db?.cash_movements.find(failed).exec()) ?? [];
+	const pending = rows.filter((row) => row.sync_status === 'pending' && row.sync_attempts > 0);
+	return pending
+		.filter(({ movement_ids }) => !refused.some(({ id }) => movement_ids.includes(id)))
+		.map(({ id }) => id);
+}
+/**
+ * The periods of the closures the store has not got, as the register's total holds them (#4400).
+ * `rows`: every closure of the register here; a reservation not among them is another cashier's.
+ */
+function unsentPeriod(register: Register, rows: readonly Closure[], key: Period, omit: string[]) {
+	const slot = register.closure_reservation;
+	const unsent = rows.filter((row) => ['pending', 'failed'].includes(row.sync_status));
+	if (slot && !rows.some(({ id }) => id === slot.row.id)) unsent.push(slot.row);
+	return unsent
+		.filter(({ id }) => !omit.includes(id))
+		.filter(({ id }) => id !== slot?.row.id || (slot.applied && !slot.delivered))
+		.reduce((sum, row) => sum + toMinor(latestFigures(register, row)[key], 4), 0);
+}
+/** The store's totals once it has this closure: the register's without the other unsent ones. */
+export async function totalsToSend(
+	userDB: UserDatabase,
+	storeDB: RegisterStoreDatabase,
+	siteUuid: string,
+	closure: Closure
+): Promise<PerpetualTotals> {
+	const { id, register_id } = closure;
+	// The rows first: a closure written in between is then found in the reservation.
+	const rows = await registerCollections(storeDB)
+		.closures.find({ selector: { register_id } })
+		.exec();
+	const omit = [id, ...(await unansweredIds(rows, registerCollections(storeDB)))];
+	const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[register_id] ?? {};
+	const slot = register.closure_reservation;
+	const base = slot?.applied === false && slot.row.id === id ? slot.row : register;
+	if (base.perpetual_sales_total == null) return closure;
+	return runningTotals(
+		(total, period) => toMinor(base[total], 4) - unsentPeriod(register, rows, period, omit)
+	);
+}
 export async function adoptCounters(
 	userDB: UserDatabase,
 	siteUuid: string,
 	registerId: string,
 	counters: RegisterCounters,
-	options: { deliveredClosureId?: string } = {}
+	/** `delivered`: that closure's row as it was before the store's answer was written to it. */
+	options: {
+		deliveredClosureId?: string;
+		delivered?: Closure;
+		storeDB?: RegisterStoreDatabase;
+	} = {}
 ) {
 	const doc = await userDB.getLocal<RegisterDocument>('register');
 	if (!doc) throw new Error('Register is not initialized');
-	const updated = await doc.incrementalModify((data) => {
+	const { delivered, storeDB } = options;
+	const deliveredId = delivered?.id ?? options.deliveredClosureId;
+	const store = storeDB && registerCollections(storeDB);
+	const updated = await doc.incrementalModify(async (data) => {
 		const bucket = data.sites[siteUuid] ?? { sale_counter: 0 };
 		const found = bucket.registers?.[registerId] ?? {};
-		const register = markDelivered(found, options.deliveredClosureId);
-		// A closure already applied locally but not yet on the server sits on top of the
-		// adopted floor: take its period out before the max and put it back after.
-		const applied = register.closure_reservation?.applied ? register.closure_reservation.row : null;
-		const carried = applied && !register.closure_reservation?.delivered ? applied : null;
-		const periodSales = carried ? toMinor(carried.period_sales_total, 4) : 0;
-		const periodRefunds = carried ? toMinor(carried.period_refunds_total, 4) : 0;
-		const sales =
-			Math.max(
-				toMinor(register.perpetual_sales_total ?? '0', 4) - periodSales,
-				toMinor(counters.perpetual_sales_total, 4)
-			) + periodSales;
-		const refunds =
-			Math.max(
-				toMinor(register.perpetual_refunds_total ?? '0', 4) - periodRefunds,
-				toMinor(counters.perpetual_refunds_total, 4)
-			) + periodRefunds;
+		const register = markDelivered(found, deliveredId);
+		const slot = register.closure_reservation;
+		const selector = { register_id: registerId };
+		const rows: Closure[] = (await store?.closures.find({ selector }).exec()) ?? [];
+		const unanswered = (await unansweredIds(rows, store)).some((id) => id !== deliveredId);
+		// The closures the store has not got sit on top of the adopted floor: take their periods
+		// out before the max and put them back after, without the one just delivered.
+		const before = rows.map((row) => (delivered && row.id === delivered.id ? delivered : row));
+		const totals = runningTotals(
+			(total, period) =>
+				Math.max(
+					found.retake_totals
+						? 0
+						: toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period, []),
+					toMinor(counters[total], 4)
+				) + unsentPeriod(found, before, period, deliveredId === undefined ? [] : [deliveredId])
+		);
+		// The store has a delivered closure, so its total holds the period: nothing is left to apply.
+		const applied = !!slot && (slot.applied || !!slot.delivered);
+		const raised = runningTotals(
+			(total, period) => toMinor(totals[total], 4) + (applied ? 0 : toMinor(slot?.row[period], 4))
+		);
 		const registers = {
 			...bucket.registers,
 			[registerId]: {
@@ -429,21 +502,16 @@ export async function adoptCounters(
 					register.last_closure_number ?? 0,
 					counters.last_closure_number
 				),
-				perpetual_sales_total: fromMinor(sales, 4),
-				perpetual_refunds_total: fromMinor(refunds, 4),
 				counters_started_at: register.counters_started_at ?? counters.counters_started_at ?? null,
-				...(applied && register.closure_reservation
-					? {
-							closure_reservation: {
-								...register.closure_reservation,
-								row: {
-									...applied,
-									perpetual_sales_total: fromMinor(sales, 4),
-									perpetual_refunds_total: fromMinor(refunds, 4),
-								},
-							},
-						}
-					: {}),
+				// A cashier who counts blind gets no totals from the store: the register's stay.
+				...(!unanswered &&
+					counters.perpetual_sales_total != null && {
+						...totals,
+						retake_totals: false,
+						...(slot && {
+							closure_reservation: { ...slot, applied, row: { ...slot.row, ...raised } },
+						}),
+					}),
 			},
 		};
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
@@ -459,7 +527,7 @@ function markDelivered<T extends { closure_reservation?: ClosureReservation }>(
 	if (!reservation || reservation.delivered || reservation.row.id !== closureId) return register;
 	return { ...register, closure_reservation: { ...reservation, delivered: true } };
 }
-/** The server has this closure (#3307): its period is in the counters, not on top of them. */
+/** The server's counters hold this period (#3307). The total may hold it twice, so it is marked. */
 export async function markReservationDelivered(
 	userDB: UserDatabase,
 	siteUuid: string,
@@ -471,8 +539,8 @@ export async function markReservationDelivered(
 	const updated = await doc.incrementalModify((data) => {
 		const bucket = data.sites[siteUuid];
 		const register = bucket?.registers?.[registerId];
-		const marked = register && markDelivered(register, closureId);
-		if (!marked || marked === register) return data;
+		if (!register) return data;
+		const marked = { ...markDelivered(register, closureId), retake_totals: true };
 		const registers = { ...bucket.registers, [registerId]: marked };
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
 	});
@@ -528,12 +596,15 @@ export async function mintClosureNumber(
 		number = (register.last_closure_number ?? 0) + 1;
 		// A re-mint of a closure whose period was already applied to the register must not
 		// add it again: the register totals already carry it.
+		// So does a renumbered one (#4400), also when a later closure holds the reservation.
 		const applied =
 			closure &&
 			register.closure_reservation?.row.id === closure.id &&
 			register.closure_reservation.applied
 				? register.closure_reservation.row
-				: null;
+				: closure?.number_retried
+					? closure
+					: null;
 		const sales = closure
 			? toMinor(register.perpetual_sales_total ?? '0', 4) -
 				(applied ? toMinor(applied.period_sales_total, 4) : 0) +
@@ -552,7 +623,7 @@ export async function mintClosureNumber(
 						perpetual_sales_total: fromMinor(sales, 4),
 						perpetual_refunds_total: fromMinor(refunds, 4),
 					},
-					applied: !!applied || !!closure.number_retried,
+					applied: !!applied,
 				}
 			: register.closure_reservation;
 		const registers = {
@@ -655,19 +726,15 @@ export async function advancePerpetual(
 					: {}),
 				perpetual_sales_total: fromMinor(
 					period.closureId && reservation
-						? Math.max(
-								toMinor(register.perpetual_sales_total ?? '0', 4),
-								toMinor(reservation.row.perpetual_sales_total, 4)
-							)
+						? toMinor(register.perpetual_sales_total ?? '0', 4) +
+								toMinor(reservation.row.period_sales_total, 4)
 						: toMinor(register.perpetual_sales_total ?? '0', 4) + toMinor(period.sales, 4),
 					4
 				),
 				perpetual_refunds_total: fromMinor(
 					period.closureId && reservation
-						? Math.max(
-								toMinor(register.perpetual_refunds_total ?? '0', 4),
-								toMinor(reservation.row.perpetual_refunds_total, 4)
-							)
+						? toMinor(register.perpetual_refunds_total ?? '0', 4) +
+								toMinor(reservation.row.period_refunds_total, 4)
 						: toMinor(register.perpetual_refunds_total ?? '0', 4) + toMinor(period.refunds, 4),
 					4
 				),
