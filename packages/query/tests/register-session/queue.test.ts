@@ -3854,7 +3854,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				sync_status: 'pending',
 				sync_attempts: 2,
 				sync_next_at: expect.any(Number),
-				sync_error: 'closure_answer_unknown',
+				sync_error: 'store_answer_unknown',
 			});
 			expect(a.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(2));
 			expect(printed(a)).toEqual(at130);
@@ -4317,6 +4317,358 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(http.get).toHaveBeenCalledTimes(1);
 			expect(closurePosts()).toEqual([]);
 			expect(row.getLatest()).toMatchObject({ ...unsent, sync_error: null, sync_next_at: null });
+		});
+	});
+
+	describe('#4432: only an answer that names the row counts', () => {
+		type Row = Record<string, unknown>;
+		const foreign = {
+			id: 'foreign',
+			status: 'open',
+			number: 9,
+			period_sales_total: '1',
+			period_refunds_total: '1',
+			perpetual_sales_total: '999',
+			perpetual_refunds_total: '99',
+		};
+		/** Each is given the row the store would have answered with. */
+		const wrong: [string, (right: Row) => unknown][] = [
+			['a login page', () => '<html>login</html>'],
+			['an empty body', () => ''],
+			['an empty object', () => ({})],
+			['null', () => null],
+			['another row', (right) => ({ ...right, ...foreign })],
+			['an array holding the right row', (right) => [right]],
+		];
+		const rowsOf = (letter: string) =>
+			wrong.map(([name, answer], i): [string, (right: Row) => unknown] => [
+				`${letter}${i + 1}: ${name}`,
+				answer,
+			]);
+		const nothing = () => ({});
+
+		/** The sessions and the cash the store holds, by id. */
+		let held: Map<string, Row>;
+		/** What a cashier who counts blind is not shown. */
+		let hidden: string[];
+		const shown = (row: Row) =>
+			Object.fromEntries(Object.entries(row).filter(([key]) => !hidden.includes(key)));
+		/** The row as the store has it after this request. */
+		const rowFor = (url: string, body: Row): Row => {
+			if (url === 'closures') return body;
+			if (url === 'sessions') {
+				const { opened_at, ...rest } = body;
+				const later = { counted: null, counting_by: null, closure_id: null };
+				const times = { counting_started_at_gmt: null, closed_at_gmt: null };
+				return { ...rest, ...later, ...times, opened_at_gmt: opened_at, status: 'open' };
+			}
+			if (url === 'movements') {
+				const { created_at, ...rest } = body;
+				return { ...rest, created_at_gmt: created_at, actor: 7, voids: null, voided_by: null };
+			}
+			const session = held.get(url.split('/')[1])!;
+			const { status, at, counted } = body;
+			return status === 'counting'
+				? { ...session, status, counting_started_at_gmt: at }
+				: { ...session, status, counted, closed_at_gmt: at };
+		};
+		const answer = async (url: string, body: Body & { id: string }) => {
+			if (url === 'closures') {
+				const { status, data } = await file(body);
+				return { status, data: shown(data!) };
+			}
+			const row = rowFor(url, body);
+			const status = held.has(row.id as string) ? 200 : 201;
+			held.set(row.id as string, row);
+			return { status, data: shown(row) };
+		};
+		/** The next request does not reach the store: something before it answers 200. */
+		const answerWrongly = (data: (right: Row) => unknown) =>
+			http.post.mockImplementationOnce(async (url, body) => ({
+				status: 200,
+				data: data(rowFor(url, body)),
+			}));
+		/** Every request in the order it was made. */
+		const requests = () =>
+			[
+				...http.get.mock.calls.map(([url], i) => ({
+					at: http.get.mock.invocationCallOrder[i],
+					request: `read ${url}`,
+				})),
+				...http.post.mock.calls.map(([url, body], i) => ({
+					at: http.post.mock.invocationCallOrder[i],
+					request: `${url === 'closures' && !body.session_id ? 'ask' : 'send'} ${url}`,
+				})),
+			]
+				.sort((a, b) => a.at - b.at)
+				.map(({ request }) => request);
+		const read = 'read registers/register';
+		const firstSend = [read, 'send closures'];
+		const repeat = ['ask closures', read];
+		const resend = ['ask closures', ...firstSend];
+		/** The row as it was, but for the try. */
+		const tried = (saved: object) => ({
+			...saved,
+			sync_status: 'pending',
+			sync_attempts: 1,
+			sync_next_at: expect.any(Number),
+			sync_error: 'store_answer_unknown',
+		});
+		const delivered = {
+			sync_status: 'synced',
+			sync_attempts: 0,
+			sync_next_at: null,
+			sync_error: null,
+		};
+		const json = (row: { getLatest(): { toJSON(): object } }) => row.getLatest().toJSON() as Row;
+		const accepted = () =>
+			logger.info.mock.calls
+				.map(([, options]) => options?.context as Row | undefined)
+				.filter((context) => context?.type === 'register.movement-accepted')
+				.map((context) => context!.movementId);
+		const again = async (row: {
+			getLatest(): { incrementalPatch(patch: { sync_next_at: null }): Promise<unknown> };
+		}) => {
+			await row.getLatest().incrementalPatch({ sync_next_at: null });
+			await drain();
+		};
+		/** Opened at the store, then closed at the till with its closure. */
+		async function closing() {
+			const session = await open();
+			await drain();
+			await closeSession(db, session.id, { counted: { cash: '100' } });
+			await seedClosure(session.id);
+			const row = (await db.closures.findOne(session.id).exec())!;
+			http.post.mockClear();
+			http.get.mockClear();
+			return { session, row };
+		}
+		const cashIn = (sessionId: string) =>
+			recordMovement(db, { sessionId, type: 'paid_in', amount: '5', reason: 'Float', actor: 7 });
+
+		beforeEach(() => {
+			held = new Map();
+			hidden = [];
+			http.get.mockImplementation(answers);
+			http.post.mockImplementation(answer);
+		});
+
+		it.each(rowsOf('A'))('%s is no answer to a closure', async (_, data) => {
+			const [row] = await offline(first);
+			await readStore();
+			const { receipt_snapshot: _snapshot, ...saved } = json(row);
+			const before = Date.now();
+			answerWrongly(data);
+			await drain();
+			const [perpetual_sales_total, perpetual_refunds_total] = at130;
+			expect(json(row)).toEqual(
+				tried({ ...saved, perpetual_sales_total, perpetual_refunds_total })
+			);
+			expect(row.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(1));
+			expect(await till()).toEqual(at130);
+			await readStore();
+			expect(await till()).toEqual(at130);
+			expect(requests()).toEqual(firstSend);
+			expect([...filed.keys()]).toEqual([]);
+
+			await again(row);
+			expect(requests()).toEqual([...firstSend, ...resend]);
+			expect(sent()).toEqual([at130, at130]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect([...filed.keys()]).toEqual([row.id]);
+			expect(printed(row)).toEqual(at130);
+			expect(await till()).toEqual(at130);
+		});
+
+		it('A7: an empty object, though the closure arrived', async () => {
+			const [row] = await offline(first);
+			await readStore();
+			const { receipt_snapshot: _snapshot, ...saved } = json(row);
+			http.post.mockImplementationOnce(async (_url, body) => {
+				await file(body);
+				return { status: 200, data: {} };
+			});
+			await drain();
+			const [perpetual_sales_total, perpetual_refunds_total] = at130;
+			expect(json(row)).toEqual(
+				tried({ ...saved, perpetual_sales_total, perpetual_refunds_total })
+			);
+			expect(await till()).toEqual(at130);
+
+			await again(row);
+			expect(requests()).toEqual([...firstSend, ...repeat]);
+			expect(sent()).toEqual([at130]);
+			expect(statuses([row])).toEqual(['synced']);
+			expect([...filed.keys()]).toEqual([row.id]);
+			expect(await till()).toEqual(at130);
+		});
+
+		it('A8: a second closure waits for the first', async () => {
+			const [a, b] = await offline(first, second);
+			await readStore();
+			const waiting = json(b);
+			answerWrongly(nothing);
+			await drain();
+			expect(requests()).toEqual(firstSend);
+			expect(json(a)).toMatchObject(tried({}));
+			expect(json(b)).toEqual(waiting);
+			expect(await till()).toEqual(at140);
+
+			await again(a);
+			expect(requests()).toEqual([...firstSend, ...resend, ...firstSend]);
+			expect(sent()).toEqual([at130, at130, at140]);
+			expect(statuses([a, b])).toEqual(['synced', 'synced']);
+			expect([...filed.keys()]).toEqual([a.id, b.id]);
+			expect([a, b].map(printed)).toEqual([at130, at140]);
+			expect(await till()).toEqual(at140);
+		});
+
+		it.each(rowsOf('B'))('%s is no answer to an opening', async (_, data) => {
+			const row = await open();
+			const saved = json(row);
+			const before = Date.now();
+			answerWrongly(data);
+			await drain();
+			expect(json(row)).toEqual(tried(saved));
+			expect(saved).toMatchObject({ status: 'open', counted_float: '100' });
+			expect(row.getLatest().server_status ?? null).toBeNull();
+			expect(row.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(1));
+			expect(requests()).toEqual(['send sessions']);
+			expect([...held.keys()]).toEqual([]);
+
+			await again(row);
+			expect(requests()).toEqual(['send sessions', 'send sessions']);
+			expect(http.post.mock.calls[1]).toEqual(http.post.mock.calls[0]);
+			expect([...held.keys()]).toEqual([row.id]);
+			expect(json(row)).toMatchObject({
+				...delivered,
+				status: 'open',
+				server_status: 'open',
+				counted_float: '100',
+				opened_at_gmt: saved.opened_at_gmt,
+			});
+		});
+
+		it('B7: an empty object is no answer to the counting step', async () => {
+			const { session, row } = await closing();
+			const [saved, waiting] = [json(session), json(row)];
+			const url = `sessions/${session.id}/status`;
+			const steps = () => http.post.mock.calls.map(([to, { status }]) => [to, status]);
+			answerWrongly(nothing);
+			await drain();
+			expect(json(session)).toEqual(tried(saved));
+			expect(saved.server_status).toBe('open');
+			expect(steps()).toEqual([[url, 'counting']]);
+			expect(held.get(session.id)).toMatchObject({ status: 'open' });
+			expect(json(row)).toEqual(waiting);
+
+			await again(session);
+			expect(requests()).toEqual([`send ${url}`, `send ${url}`, `send ${url}`, ...firstSend]);
+			expect(steps().slice(1, 3)).toEqual([
+				[url, 'counting'],
+				[url, 'closed'],
+			]);
+			expect(held.get(session.id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
+			expect(json(session)).toMatchObject({ ...delivered, server_status: 'closed' });
+			expect(statuses([row])).toEqual(['synced']);
+		});
+
+		it('B8: an empty object is no answer to the closed step', async () => {
+			const { session, row } = await closing();
+			const [saved, waiting] = [json(session), json(row)];
+			const url = `sessions/${session.id}/status`;
+			http.post.mockImplementationOnce(answer);
+			answerWrongly(nothing);
+			await drain();
+			expect(json(session)).toEqual(tried({ ...saved, server_status: 'counting' }));
+			expect(saved).toMatchObject({ pending_status: 'closed', counted: { cash: '100' } });
+			expect(requests()).toEqual([`send ${url}`, `send ${url}`]);
+			expect(held.get(session.id)).toMatchObject({ status: 'counting' });
+			expect(json(row)).toEqual(waiting);
+
+			await again(session);
+			expect(requests().slice(2)).toEqual([`send ${url}`, ...firstSend]);
+			expect(http.post.mock.calls[2]).toEqual(http.post.mock.calls[1]);
+			expect(held.get(session.id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
+			expect(json(session)).toMatchObject({ ...delivered, server_status: 'closed' });
+			expect(statuses([row])).toEqual(['synced']);
+		});
+
+		it.each(rowsOf('C'))('%s is no answer to a cash movement', async (_, data) => {
+			const session = await open();
+			await drain();
+			const row = await cashIn(session.id);
+			const saved = json(row);
+			const before = Date.now();
+			answerWrongly(data);
+			await drain();
+			expect(json(row)).toEqual(tried(saved));
+			expect(row.getLatest().sync_next_at).toBeGreaterThanOrEqual(before + backoffMs(1));
+			expect(accepted()).toEqual([]);
+			expect(requests()).toEqual(['send sessions', 'send movements']);
+			expect([...held.keys()]).toEqual([session.id]);
+
+			await again(row);
+			expect(requests()).toEqual(['send sessions', 'send movements', 'send movements']);
+			expect(http.post.mock.calls[2]).toEqual(http.post.mock.calls[1]);
+			expect([...held.keys()]).toEqual([session.id, row.id]);
+			expect(json(row)).toEqual({ ...saved, ...delivered, voids: null, voided_by: null });
+			expect(accepted()).toEqual([row.id]);
+		});
+
+		it('D1: every answer to a cashier who counts blind still counts', async () => {
+			hidden = [
+				...['expected_float', 'opening_variance', 'counted_float', 'amount', 'reason'],
+				...['expected', 'variance', 'period_sales_total', 'period_refunds_total'],
+				...['perpetual_sales_total', 'perpetual_refunds_total'],
+			];
+			const session = await open();
+			await drain();
+			const movement = await cashIn(session.id);
+			await drain();
+			await closeSession(db, session.id, { counted: { cash: '105' } });
+			await seedClosure(session.id);
+			const row = (await db.closures.findOne(session.id).exec())!;
+			await drain();
+			const step = `send sessions/${session.id}/status`;
+			const opened = ['send sessions', 'send movements'];
+			expect(requests()).toEqual([...opened, step, step, ...firstSend]);
+			expect(json(session)).toMatchObject({
+				...delivered,
+				server_status: 'closed',
+				counted_float: '100',
+			});
+			expect(json(movement)).toMatchObject({ ...delivered, amount: '5', reason: 'Float' });
+			expect(json(row)).toMatchObject({ ...delivered, server_closure_id: row.id });
+			expect([...filed.keys()]).toEqual([row.id]);
+		});
+
+		it('D2: a repeat answered with 200 counts for a session and a movement', async () => {
+			const loseThis = () =>
+				http.post.mockImplementationOnce(async (url, body) => {
+					await answer(url, body);
+					throw new Error('Network Error');
+				});
+			const session = await open();
+			loseThis();
+			await drain();
+			await again(session);
+			const movement = await cashIn(session.id);
+			loseThis();
+			await drain();
+			await again(movement);
+			expect(requests()).toEqual([
+				'send sessions',
+				'send sessions',
+				'send movements',
+				'send movements',
+			]);
+			const { results } = http.post.mock;
+			expect(await results[1].value).toMatchObject({ status: 200, data: { id: session.id } });
+			expect(await results[3].value).toMatchObject({ status: 200, data: { id: movement.id } });
+			expect(json(session)).toMatchObject({ ...delivered, server_status: 'open' });
+			expect(json(movement)).toMatchObject({ ...delivered, amount: '5' });
+			expect(accepted()).toEqual([movement.id]);
 		});
 	});
 });

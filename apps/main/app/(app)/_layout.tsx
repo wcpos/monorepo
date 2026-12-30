@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native';
 import { Stack } from 'expo-router';
 
 import { ErrorBoundary } from '@wcpos/components/error-boundary';
+import { FallbackScreen } from '@wcpos/components/error-boundary/fallback-screen';
 import { PortalHost } from '@wcpos/components/portal';
 import { useStoreSession } from '@wcpos/core/contexts/app-state';
 import { useT } from '@wcpos/core/contexts/translations';
@@ -263,52 +264,60 @@ function AppStack() {
 				<SearchWarmupBridge />
 				{/* Downloads the screens outside the POS once the till has rendered (web only). */}
 				<RestWarmupBridge />
-				<UISettingsProvider>
-					{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
-					<WithheldFieldsProvider>
-						<CompatGate site={site}>
-							<UpdateRequiredGate site={wpApiUrl}>
-								<ScanHubProvider>
-									<View
-										className="bg-background flex-1"
-										onStartShouldSetResponderCapture={captureUserActivity}
-									>
-										<Stack
-											screenOptions={{
-												headerShown: false,
-												contentStyle: { backgroundColor: screenBackgroundColor },
-											}}
+				{/* The screens' own last resort, BELOW the bridges above. A screen that throws
+				    (a route chunk that cannot be fetched offline) used to reach the boundary
+				    in HydrationProviders, which unmounted this whole stack: the payment taken
+				    offline was not re-sent on reconnect until a reload (dev-pro 393429,
+				    2026-12-29). Same fallback as that boundary, so the cashier sees the same
+				    screen; a bridge's own throw still reaches it. */}
+				<ErrorBoundary FallbackComponent={FallbackScreen}>
+					<UISettingsProvider>
+						{/* Cost and other withheld fields leave every table, tile and report here (roadmap#624). */}
+						<WithheldFieldsProvider>
+							<CompatGate site={site}>
+								<UpdateRequiredGate site={wpApiUrl}>
+									<ScanHubProvider>
+										<View
+											className="bg-background flex-1"
+											onStartShouldSetResponderCapture={captureUserActivity}
 										>
-											<Stack.Screen name="(drawer)" />
-											<Stack.Screen
-												name="(modals)/tax-rates"
-												options={{
-													presentation: 'containedTransparentModal',
-													animation: 'fade',
-													contentStyle: { backgroundColor: 'transparent' },
+											<Stack
+												screenOptions={{
+													headerShown: false,
+													contentStyle: { backgroundColor: screenBackgroundColor },
 												}}
-											/>
-											<Stack.Screen
-												name="(modals)/filter-bar"
-												options={{
-													presentation: 'containedTransparentModal',
-													animation: 'fade',
-													contentStyle: { backgroundColor: 'transparent' },
-												}}
-											/>
-										</Stack>
-										{/**
-										 * We need to have a PortalHost inside the UISettingsProvider
-										 */}
-										<ErrorBoundary>
-											<PortalHost />
-										</ErrorBoundary>
-									</View>
-								</ScanHubProvider>
-							</UpdateRequiredGate>
-						</CompatGate>
-					</WithheldFieldsProvider>
-				</UISettingsProvider>
+											>
+												<Stack.Screen name="(drawer)" />
+												<Stack.Screen
+													name="(modals)/tax-rates"
+													options={{
+														presentation: 'containedTransparentModal',
+														animation: 'fade',
+														contentStyle: { backgroundColor: 'transparent' },
+													}}
+												/>
+												<Stack.Screen
+													name="(modals)/filter-bar"
+													options={{
+														presentation: 'containedTransparentModal',
+														animation: 'fade',
+														contentStyle: { backgroundColor: 'transparent' },
+													}}
+												/>
+											</Stack>
+											{/**
+											 * We need to have a PortalHost inside the UISettingsProvider
+											 */}
+											<ErrorBoundary>
+												<PortalHost />
+											</ErrorBoundary>
+										</View>
+									</ScanHubProvider>
+								</UpdateRequiredGate>
+							</CompatGate>
+						</WithheldFieldsProvider>
+					</UISettingsProvider>
+				</ErrorBoundary>
 			</ExtraDataProvider>
 		</QueryProvider>
 	);

@@ -140,7 +140,7 @@ beforeEach(async () => {
 			post: async (url, body) => {
 				if (url.startsWith('sessions/')) {
 					const status = body as { at: string };
-					return { data: { ...status, closed_at_gmt: status.at } };
+					return { data: { ...status, id: url.split('/')[1], closed_at_gmt: status.at } };
 				}
 				if (url !== 'closures') throw new Error(`Unexpected post to ${url}`);
 				const row = body as ClosureRow;

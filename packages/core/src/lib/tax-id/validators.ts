@@ -18,7 +18,7 @@ const PATTERNS: Record<TaxIdType, RegExp> = {
 	au_abn: /^\d{11}$/,
 	br_cpf: /^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/,
 	br_cnpj: /^\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}$/,
-	in_gst: /^\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d]$/i,
+	in_gst: /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/i,
 	it_cf: /^[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]$/i,
 	it_piva: /^\d{11}$/,
 	es_nif: /^[A-Z0-9]\d{7}[A-Z0-9]$/i,
