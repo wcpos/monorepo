@@ -53,7 +53,7 @@ interface DiscountLine {
  * All calculations take the steps of WooCommerce's WC_Discounts class, in cents.
  *
  * @param dp - Price decimal places (wc_get_price_decimals), default 2
- * @param remaining - Cents left per lineIndex; a line not in the map has price * quantity left
+ * @param remaining - Cents left per lineIndex; a line not in the map has its `cents`, else price * quantity
  * @param sequential - Coupons apply one after another: a percentage is of what is left
  */
 export function calculateCouponDiscount(
