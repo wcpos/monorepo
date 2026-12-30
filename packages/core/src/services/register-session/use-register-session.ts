@@ -219,6 +219,7 @@ export function useRegisterSession() {
 		releasableClosure: data?.releasableClosure ?? null,
 		lastClosure: data?.lastClosure ?? null,
 		heldClosureOrderIds: data?.heldClosureOrderIds ?? [],
+		closureWaitsForStore: data?.closureWaitsForStore ?? false,
 		lastClosed: data?.lastClosed ?? null,
 		actions: {
 			openSession: async (input: { expectedFloat: string | null; countedFloat: string }) => {

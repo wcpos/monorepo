@@ -91,6 +91,7 @@ let mockRefusedClose = false;
 let mockUnreachable = false;
 const mockSetAside = jest.fn(async () => undefined);
 let mockHasClosure = true;
+let mockWaitsForStore = false;
 let mockClosureOverrides: Record<string, unknown> = {};
 jest.mock('../../reports/closures/closure-panel', () => ({
 	ClosurePanel: ({
@@ -183,6 +184,7 @@ jest.mock('../../../../services/register-session/use-register-session', () => ({
 		refusedMovements,
 		refusedCash: [],
 		heldClosureOrderIds: mockHasClosure && syncStatus === 'pending' ? ['a', 'b'] : [],
+		closureWaitsForStore: mockWaitsForStore,
 		lastClosure: mockHasClosure
 			? {
 					id: 'c',
@@ -518,6 +520,7 @@ beforeEach(() => {
 	syncStatus = 'pending';
 	mockRefusedOrderIds.clear();
 	mockUnansweredOrderIds.clear();
+	mockWaitsForStore = false;
 	mockReleasable = null;
 	jest.clearAllMocks();
 });
@@ -1050,6 +1053,37 @@ it('P4: a blind cashier sees the waiting line and no money', () => {
 	render(<RegisterPanel open onOpenChange={jest.fn()} />);
 	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
 		'register.closure_waits_for_sale'
+	);
+	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
+});
+
+it('P10: a closure that waits for the store says so beside the Unsynced badge', () => {
+	mockWaitsForStore = true;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	const closure = within(screen.getByTestId('register-panel-last-closure'));
+	expect(closure.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_store'
+	);
+	expect(closure.getByTestId('register-panel-closure-result').textContent).toBe(
+		'register.unsynced'
+	);
+});
+
+it('P11: a refused sale wins over the wait for the store', () => {
+	mockWaitsForStore = true;
+	mockRefusedOrderIds.add('b');
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_sale'
+	);
+});
+
+it('P12: a blind cashier sees the wait for the store and no money', () => {
+	blind = true;
+	mockWaitsForStore = true;
+	render(<RegisterPanel open onOpenChange={jest.fn()} />);
+	expect(screen.getByTestId('register-panel-closure-waiting').textContent).toBe(
+		'register.closure_waits_for_store'
 	);
 	expect(screen.getByTestId('register-panel').textContent).not.toContain('£');
 });

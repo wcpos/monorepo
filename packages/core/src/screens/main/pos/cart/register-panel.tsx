@@ -90,6 +90,7 @@ export function RegisterPanel({
 		sessionUnreachable,
 		lastClosure,
 		heldClosureOrderIds,
+		closureWaitsForStore,
 		releasableClosure,
 		canManageClosures,
 		actions,
@@ -142,6 +143,10 @@ export function RegisterPanel({
 	// The sheet shows only its own print failure, never a panel action's leftover message.
 	const [printError, setPrintError] = React.useState('');
 	const t = useT();
+	let waitingText = closureWaitsForStore ? t('register.closure_waits_for_store') : '';
+	if (waitsForPayment) waitingText = t('register.closure_waits_for_payment');
+	if (refusedPayment) waitingText = t('register.closure_waits_for_refused_payment');
+	if (waitsForSale) waitingText = t('register.closure_waits_for_sale');
 	const movementNames = {
 		paid_in: t('register.paid_in'),
 		paid_out: t('register.paid_out'),
@@ -675,17 +680,13 @@ export function RegisterPanel({
 										: lastClosure.sync_error}
 								</Text>
 							)}
-							{(waitsForSale || waitsForPayment) && (
+							{!!waitingText && (
 								<Text
 									testID="register-panel-closure-waiting"
 									variant="key"
 									className="text-warning-text px-2.5 py-1"
 								>
-									{waitsForSale
-										? t('register.closure_waits_for_sale')
-										: refusedPayment
-											? t('register.closure_waits_for_refused_payment')
-											: t('register.closure_waits_for_payment')}
+									{waitingText}
 								</Text>
 							)}
 							{canManageClosures && releasableClosure && waitsForPayment && !waitsForSale && (

@@ -242,6 +242,26 @@ it.each(['synced', 'failed'] as const)(
 	}
 );
 
+const unanswered = (final: boolean) => ({
+	breakdowns: { incomplete: { reason: 'no_answer', final } },
+});
+it.each<[string, Partial<ClosureRow>, Partial<ClosureRow> | null, boolean]>([
+	['pending, nothing else set', {}, null, false],
+	['pending with a next try', { sync_next_at: 1 }, null, true],
+	['pending and held', unanswered(false), null, true],
+	['pending and out of tries', unanswered(true), null, false],
+	['pending, an earlier one with a next try', {}, { sync_next_at: 1 }, true],
+	['synced, an earlier one with a next try', { sync_status: 'synced' }, { sync_next_at: 1 }, false],
+])('H3: last closure %s', async (_name, last, earlier, waits) => {
+	await storeDB.closures.insert({ ...closure('s2', 'pending'), number: 2, ...last });
+	if (earlier)
+		await storeDB.closures.insert({
+			...closure('s1', 'pending', '2026-10-27T18:00:00.000Z'),
+			...earlier,
+		});
+	expect((await drawer()).closureWaitsForStore).toBe(waits);
+});
+
 describe('the current session', () => {
 	// Moved from bridge.test.tsx with its assertions: the rule is query's now.
 	it('recovers only an interrupted local close; imported history and written closures are never current', () => {
