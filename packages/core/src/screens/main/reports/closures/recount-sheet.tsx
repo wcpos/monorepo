@@ -103,14 +103,17 @@ export function RecountSheet({
 		setError('');
 		const key = JSON.stringify([row.id, amounts, reason.trim(), username.trim(), password]);
 		if (request.current?.key !== key) request.current = { key, id: mintUuid() };
+		const closureId = row.server_closure_id ?? row.id;
 		let recorded = false;
 		try {
-			await http.post(`closures/${row.server_closure_id ?? row.id}/recount`, {
+			const response = await http.post(`closures/${closureId}/recount`, {
 				id: request.current.id,
 				counted: amounts,
 				reason: reason.trim(),
 				...(!manager ? { approval: { username: username.trim(), password } } : {}),
 			});
+			// A 200 can come from something else, such as a Wi-Fi login page. The store names the closure (#4466).
+			if (response?.data?.id !== closureId) throw new Error('store_answer_unknown');
 			recorded = true;
 			await onSaved();
 			request.current = null;
