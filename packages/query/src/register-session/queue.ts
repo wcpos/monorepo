@@ -1,6 +1,8 @@
 import { Subject } from 'rxjs';
+import { deepEqual } from 'rxdb/plugins/utils';
 
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
+import { getLogger } from '@wcpos/utils/logger';
 import { ERROR_CODES, type ErrorCode } from '@wcpos/utils/logger/generated/error-codes.generated';
 import type { RxdbSyncEngine } from '@wcpos/sync-engine';
 import type {
@@ -27,12 +29,14 @@ import {
 	markReservationDelivered,
 	mintClosureNumber,
 	readCounters,
-	readRegister,
 	type RegisterCounters,
+	totalsToSend,
 } from './register-document';
 import { failureFacts } from './failure-facts';
 import { recordRegisterFact } from './audit';
 import { SESSION_SET_ASIDE, sessionUnreachable } from './drawer-rules';
+
+const logger = getLogger(['wcpos', 'registerSession']);
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -125,9 +129,10 @@ export type SessionHttp = {
 		url: string,
 		options?: { params: Record<string, string | number> }
 	) => Promise<{ data: unknown; headers?: Record<string, unknown> }>;
-	post: (url: string, body: unknown) => Promise<{ data: unknown }>;
+	post: (url: string, body: unknown) => Promise<{ data: unknown; status?: number }>;
 };
 type Deps = {
+	storeDB: RegisterStoreDatabase;
 	closures: ClosureCollection;
 	userDB: UserDatabase;
 	siteUuid: string;
@@ -190,6 +195,7 @@ export const synced = {
 const pending = { ...synced, sync_status: 'pending' } as const;
 /** A set-aside session the store served again as open or counting was undone (#3753). */
 export const sessionRestored = new Subject<{ sessionId: string; registerId: string }>();
+const retryable = (status?: number) => !status || status >= 500 || status === 408 || status === 429;
 const due = (row: { sync_status: string; sync_next_at?: number | null }) =>
 	row.sync_status === 'pending' && (!row.sync_next_at || row.sync_next_at <= Date.now());
 /**
@@ -254,6 +260,7 @@ export function drainRegisterSessionQueue({
 	} = registerCollections(storeDB);
 	const deps: Deps = {
 		...input,
+		storeDB,
 		sessions,
 		movements,
 		closures,
@@ -265,7 +272,33 @@ export function drainRegisterSessionQueue({
 	inFlight.set(deps.sessions, promise);
 	return promise;
 }
-async function drain({ sessions, movements, closures, userDB, siteUuid, orders, http }: Deps) {
+
+/** 201 for a new closure. On a 200 the store already had it, with the totals of that day (#4400). */
+function closureAnswer({ data, status }: Awaited<ReturnType<SessionHttp['post']>>) {
+	type Server = ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
+	return { server: data as Server, repeated: status === 200 };
+}
+
+async function drain(deps: Deps) {
+	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
+	async function fetchFloor(registerId: string) {
+		const response = await http.get(`registers/${registerId}`);
+		return readCounters((response?.data as { counters?: unknown })?.counters);
+	}
+	function adoptFloor(id: string, floor?: RegisterCounters | null) {
+		if (floor) return adoptCounters(userDB, siteUuid, id, floor, { storeDB });
+	}
+	// A store that refuses the read gives no totals. One that cannot be reached is asked again.
+	function onReadError(error: unknown): undefined {
+		if (retryable(failureFacts(error).status)) throw error;
+	}
+	// The store already had this closure, so only its totals of now hold every period once (#4400).
+	async function totalsOfNow({ id: closureId, register_id }: ClosureDocument) {
+		await markReservationDelivered(userDB, siteUuid, register_id, closureId);
+		const floor = await fetchFloor(register_id).catch(onReadError);
+		if (!floor) logger.warn('Register totals could not be checked', { context: { closureId } });
+		return floor;
+	}
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
 		endpoint: string,
@@ -285,29 +318,29 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 			if (doc.collection === closures && status === 409) {
 				const closure = doc as ClosureDocument;
 				if (body?.code === 'wcpos_closure_exists' && body.data?.closure_id) {
-					await markReservationDelivered(userDB, siteUuid, closure.register_id, closure.id);
-					await closure.incrementalPatch({
-						...synced,
-						sync_status: 'superseded',
-						server_closure_id: body.data.closure_id,
+					const server_closure_id = body.data.closure_id;
+					await send(closure, endpoint, async () => {
+						const floor = await totalsOfNow(closure);
+						await closure.incrementalPatch({
+							...synced,
+							sync_status: 'superseded',
+							server_closure_id,
+						});
+						// The store's totals hold this period under the other id (#4400).
+						await adoptFloor(closure.register_id, floor);
 					});
 					return;
 				}
 				if (body?.code === 'wcpos_closure_number_invalid' && !closure.getLatest().number_retried) {
-					const response = await http.get(`registers/${closure.register_id}`);
-					const floor = readCounters((response.data as { counters?: unknown })?.counters);
-					if (floor) await adoptCounters(userDB, siteUuid, closure.register_id, floor);
+					// An answer: the store has not got it, so the next send is a first one (#4400).
+					await closure.incrementalPatch({ sync_attempts: 0 });
+					await adoptFloor(closure.register_id, await fetchFloor(closure.register_id));
 					const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
 						...closure.toJSON(),
 						number_retried: true,
 					});
-					const reserved = (await readRegister(userDB))!.sites[siteUuid].registers![
-						closure.register_id
-					].closure_reservation!.row;
 					await closure.incrementalPatch({
 						number,
-						perpetual_sales_total: reserved.perpetual_sales_total,
-						perpetual_refunds_total: reserved.perpetual_refunds_total,
 						number_retried: true,
 						printed_number: closure.printed_at ? closure.number : null,
 					});
@@ -344,9 +377,13 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 				return;
 			}
 			// 4xx is permanent except the two throttle codes, which the server asks us to retry.
-			const retry = !status || status >= 500 || status === 408 || status === 429;
+			const retry = retryable(status);
 			const before = doc.getLatest();
-			const attempts = before.sync_attempts + 1;
+			// A closure is counted before its request; one marked synced had its count reset (#4400).
+			const attempts =
+				doc.collection === closures && before.sync_status !== 'synced'
+					? before.sync_attempts
+					: before.sync_attempts + 1;
 			// A set aside made while this request was in flight wins over its reply (#3753).
 			await (doc as RegisterSessionDocument).incrementalModify((local) => {
 				if (local.sync_error === SESSION_SET_ASIDE) return local;
@@ -593,7 +630,21 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 		}
 		if (due(row) && rowsSynced) {
 			await send(row, 'closures', async () => {
-				const current = row.getLatest();
+				if (!row.getLatest().sync_attempts) {
+					await adoptFloor(row.register_id, await fetchFloor(row.register_id).catch(onReadError));
+					if (!due(row.getLatest())) return;
+				}
+				// Saved before the request, so an app killed during it finds the closure as sent. A later
+				// send repeats the totals: the store may have filed them (#4400).
+				const current = await row.incrementalModify(async (local) => {
+					if (!local.sync_attempts) {
+						const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
+						if (!deepEqual({ ...local, ...totals }, local)) delete local.receipt_snapshot;
+						Object.assign(local, totals);
+					}
+					local.sync_attempts += 1;
+					return local;
+				});
 				const {
 					id,
 					session_id,
@@ -614,7 +665,7 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 					printed_at,
 					breakdowns,
 				} = current;
-				const server = (
+				const { server, repeated } = closureAnswer(
 					await http.post('closures', {
 						id,
 						session_id,
@@ -635,18 +686,8 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 						printed_at,
 						breakdowns,
 					})
-				).data as ClosureRow & { findings?: Record<string, unknown>; counters?: RegisterCounters };
-				await adoptCounters(
-					userDB,
-					siteUuid,
-					row.register_id,
-					readCounters(server.counters) ?? {
-						last_closure_number: server.number,
-						perpetual_sales_total: server.perpetual_sales_total,
-						perpetual_refunds_total: server.perpetual_refunds_total,
-					},
-					{ deliveredClosureId: id }
 				);
+				const floor = repeated ? await totalsOfNow(row) : readCounters(server.counters);
 				await row.incrementalPatch({
 					...synced,
 					server_number: server.number,
@@ -672,6 +713,15 @@ async function drain({ sessions, movements, closures, userDB, siteUuid, orders, 
 					// An offline print is not on the server yet; never lose it.
 					print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
 				});
+				// After the row is synced, so no read of the totals in between counts it as unsent.
+				await adoptCounters(
+					userDB,
+					siteUuid,
+					row.register_id,
+					floor ??
+						({ ...(!repeated && server), last_closure_number: server.number } as RegisterCounters),
+					{ storeDB, delivered: current }
+				);
 			});
 		}
 		if (
