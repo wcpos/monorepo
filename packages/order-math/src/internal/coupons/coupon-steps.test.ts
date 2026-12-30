@@ -635,7 +635,7 @@ const standardAndReduced = (standard: string, reduced: string) => [
 
 /**
  * WooCommerce 11.2.2's own answer at two decimals, a line as total + tax. The first six are from a
- * real store, the last five from WooCommerce's own functions.
+ * real store, the last six from WooCommerce's own functions.
  */
 const builtCases: StepsCase[] = [
 	{
@@ -807,6 +807,20 @@ const builtCases: StepsCase[] = [
 			discount: '70.00+9.70',
 			tax: '31.15',
 			total: '202.52',
+		},
+	},
+	{
+		name: 'percent off five of six: exactly half a cent goes down',
+		pricesIncludeTax: false,
+		rates: tax20,
+		cart: [sold(10.7, 6)],
+		coupons: [percent('55', 5)],
+		store: {
+			lines: ['34.78+6.96'],
+			rows: ['29.42+5.88'],
+			discount: '29.42+5.88',
+			tax: '6.96',
+			total: '41.74',
 		},
 	},
 ];
