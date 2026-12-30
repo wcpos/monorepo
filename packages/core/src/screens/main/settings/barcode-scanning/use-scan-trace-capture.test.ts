@@ -89,6 +89,32 @@ describe('useScanTraceCapture', () => {
 		expect(result.current.currentKeys.map((entry) => entry.key).join('')).toBe('73');
 	});
 
+	it('records when a web key was made, beside when it was handled (#4425)', () => {
+		const { useHotkeys } = jest.requireMock('@wcpos/hooks/use-hotkeys');
+		const { result } = renderHook(() => useScanTraceCapture());
+		const listener = useHotkeys.mock.lastCall[1];
+
+		act(() => {
+			jest.setSystemTime(1040);
+			listener({ key: '9', timeStamp: 520 });
+		});
+
+		expect(result.current.currentKeys).toEqual([{ key: '9', timeMs: 1040, madeMs: 520 }]);
+	});
+
+	it('records no made time for a native key press (#4425)', () => {
+		const { result } = renderHook(() => useScanTraceCapture());
+
+		act(() => {
+			result.current.onKeyPress({
+				timeStamp: 520,
+				nativeEvent: { key: '7', timestamp: 520 },
+			} as never);
+		});
+
+		expect(result.current.currentKeys).toEqual([{ key: '7', timeMs: 0 }]);
+	});
+
 	it('reset clears attempts and the current trace', () => {
 		const { result } = renderHook(() => useScanTraceCapture());
 
