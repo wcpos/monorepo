@@ -509,6 +509,20 @@ const returnCases: StepsCase[] = [
 			total: '38.50',
 		},
 	},
+	{
+		name: 'R11 percent on every line, a whole line returned',
+		sequential: true,
+		rates: [],
+		cart: [line(100, 1, '100', '0'), line(20, -1, '-20', '0')],
+		coupons: [percent('10')],
+		store: {
+			lines: ['90.00+0.00', '0.00+0.00'],
+			rows: ['10.00+0.00'],
+			discount: '10.00+0.00',
+			tax: '0.00',
+			total: '90.00',
+		},
+	},
 ];
 
 describe('a returned line while a coupon is on the order', () => {
@@ -876,7 +890,16 @@ describe("a returned line and a coupon's maximum spend (#4472)", () => {
 		['X8 prices with tax, one cent less', cartB, '919.29', [0], '1016.83'],
 		['X9 tax rounded on the order, equal', orderRoundedB, '919.31', [-90.305556], '919.30'],
 		['X10 tax rounded on the order, one cent less', orderRoundedB, '919.30', [0], '1016.83'],
-	])('%s', (_name, input, maximum, returned, total, taxes) => {
+		['X14 tax on top is not counted, equal to the cart with 0', taxedA, '244.96', [0, 0], '279.10'],
+		[
+			'X15 tax on top is not counted, equal to the cart with the returns',
+			taxedA,
+			'8.48',
+			negative,
+			'2.32',
+			[-24.80263, -15.495041],
+		],
+	])('%s', (_name, input, maximum, returned, total, ...[taxes]) => {
 		const { snapshot, settle } = buildSteps(withMaximum(input, maximum));
 		const patch = settle(snapshot);
 		expect({ returned: subtotals(patch), total: Number(patch.total).toFixed(2) }).toEqual({
