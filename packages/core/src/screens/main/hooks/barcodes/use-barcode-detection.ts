@@ -144,14 +144,14 @@ export const useBarcodeDetection = (
 	 * Shared logic for handling key input. The detector is created lazily at
 	 * event time (render must not touch refs or call impure factories).
 	 */
-	const handleKeyInput = React.useCallback((key: string) => {
+	const handleKeyInput = React.useCallback((key: string, madeMs?: number) => {
 		if (detectorRef.current === null) {
 			detectorRef.current = createWedgeDetector({
 				getSettings: () => settingsRef.current,
 				onScan: (code, meta) => emitRef.current(code, meta.terminated, meta.startedAtMs),
 			});
 		}
-		return detectorRef.current.handleKey(key);
+		return detectorRef.current.handleKey(key, undefined, madeMs);
 	}, []);
 
 	/**
@@ -167,7 +167,7 @@ export const useBarcodeDetection = (
 				detectorRef.current?.dispose();
 				detectorRef.current = null;
 			} else {
-				if (handleKeyInput(e.key)) {
+				if (handleKeyInput(e.key, e.timeStamp)) {
 					e.preventDefault();
 					e.stopPropagation();
 				}
