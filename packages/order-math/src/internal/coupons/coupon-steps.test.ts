@@ -43,6 +43,7 @@ interface StepsCase {
 		excluded_product_ids?: number[];
 		product_categories?: number[];
 		exclude_sale_items?: boolean;
+		maximum_amount?: string;
 	}[];
 	/** Rows and discount are discount + tax */
 	store: { lines: string[]; rows: string[]; discount: string; tax: string; total: string };
@@ -836,6 +837,121 @@ describe('coupons on lines built by the app', () => {
 		const input = { rates: tax20, cart, coupons: [fixedCart('10000', 1)] };
 		const store = { total: '190000', tax: '0', discount: '10000+0' };
 		expect(settleSteps(input, String)).toMatchObject(store);
+	});
+});
+
+describe("a returned line and a coupon's maximum spend (#4472)", () => {
+	const cartA: StepsInput = {
+		sequential: true,
+		taxRoundAtSubtotal: true,
+		rates: [],
+		cart: [sold(29.11, -5), sold(90.93, -1), sold(122.48, 2)],
+		coupons: [fixedProduct('3.25')],
+	};
+	const cartB: StepsInput = {
+		pricesIncludeTax: true,
+		rates: taxRates(['0.5'], ['7.5']),
+		cart: [sold(130.04, -0.75), sold(1524.49, 0.667)],
+		coupons: [fixedProduct('0.01', 6)],
+	};
+	const taxedA = { ...cartA, rates: taxRates(['8.875'], ['7.5', true]) };
+	const orderRoundedB = { ...cartB, taxRoundAtSubtotal: true };
+	const withMaximum = (input: StepsInput, maximum_amount: string): StepsInput => ({
+		...input,
+		coupons: input.coupons.map((config) => ({ ...config, maximum_amount })),
+	});
+	type Patch = ReturnType<ReturnType<typeof buildSteps>['settle']>;
+	const returnedLines = (patch: Patch) => patch.line_items!.filter((item) => item.quantity! < 0);
+	const subtotals = (patch: Patch) => returnedLines(patch).map((item) => Number(item.subtotal));
+	const negative = [-145.55, -90.93];
+
+	it.each<[string, StepsInput, string, number[], string, number[]?]>([
+		['X1 over with 0, within as sent', cartA, '194.12', negative, '1.98'],
+		['X2 equal to the cart with 0', cartA, '244.96', [0, 0], '238.46'],
+		['X3 one cent less than the cart with 0', cartA, '244.95', negative, '1.98'],
+		['X4 equal to the cart with the returns', cartA, '8.48', negative, '1.98'],
+		['X5 one cent less than the cart with the returns', cartA, '8.47', [0, 0], '238.46'],
+		['X6 with a compound tax', taxedA, '194.12', negative, '2.32', [-24.80263, -15.495041]],
+		['X7 prices with tax, equal', cartB, '919.30', [-90.305556], '919.30', [-7.22]],
+		['X8 prices with tax, one cent less', cartB, '919.29', [0], '1016.83'],
+		['X9 tax rounded on the order, equal', orderRoundedB, '919.31', [-90.305556], '919.30'],
+		['X10 tax rounded on the order, one cent less', orderRoundedB, '919.30', [0], '1016.83'],
+	])('%s', (_name, input, maximum, returned, total, taxes) => {
+		const { snapshot, settle } = buildSteps(withMaximum(input, maximum));
+		const patch = settle(snapshot);
+		expect({ returned: subtotals(patch), total: Number(patch.total).toFixed(2) }).toEqual({
+			returned,
+			total,
+		});
+		if (taxes) {
+			expect(returnedLines(patch).map((item) => Number(item.subtotal_tax))).toEqual(taxes);
+		}
+	});
+
+	it('X1 sends the whole request as app 2.0.7 does', () => {
+		const { snapshot, settle } = buildSteps(withMaximum(cartA, '194.12'));
+		const patch = settle(snapshot);
+		const figures = patch.line_items!.map(({ subtotal, subtotal_tax, total, total_tax }) =>
+			[subtotal, subtotal_tax, total, total_tax].map(Number)
+		);
+		expect(figures).toEqual([
+			[-145.55, 0, -145.55, 0],
+			[-90.93, 0, -90.93, 0],
+			[244.96, 0, 238.46, 0],
+		]);
+		expect(patch.coupon_lines!.map((row) => Number(row.discount))).toEqual([6.5]);
+		expect(Number(patch.total)).toBe(1.98);
+	});
+
+	it('X11 counts the returned lines as 0 once the store has answered with the coupon', () => {
+		const { snapshot, settle } = buildSteps(withMaximum(cartA, '194.12'));
+		const coupon_lines = snapshot.coupon_lines!.map((row) => ({ ...row, id: 7 }));
+		const patch = settle({ ...snapshot, coupon_lines });
+		expect(subtotals(patch)).toEqual([0, 0]);
+		expect(Number(patch.total)).toBe(238.46);
+	});
+
+	it('X12 settles to the same patch a second time', () => {
+		const { snapshot, settle } = buildSteps(withMaximum(cartA, '194.12'));
+		const first = settle(snapshot);
+		expect(subtotals(first)).toEqual(negative);
+		expect(settle({ ...snapshot, ...first })).toEqual(first);
+	});
+
+	it.each([
+		['8.48', negative],
+		['8.47', [0, 0]],
+	])(
+		'X13 a second coupon with a maximum of %s after an answered one',
+		(maximum_amount, returned) => {
+			const coupons = [fixedProduct('3.25'), { ...percent('10'), maximum_amount }];
+			const { snapshot, settle } = buildSteps({ ...cartA, coupons });
+			const [first, second] = snapshot.coupon_lines!;
+			const patch = settle({ ...snapshot, coupon_lines: [{ ...first, id: 7 }, second] });
+			expect(subtotals(patch)).toEqual(returned);
+		}
+	);
+
+	it('takes a second coupon on what the returned lines at 0 were worth', () => {
+		const { snapshot, config, settle } = buildSteps(cartA);
+		const first = settle(snapshot);
+		expect(subtotals(first)).toEqual([0, 0]);
+		const enterSecond = (maximum_amount: string) =>
+			settleCart({ ...snapshot, ...first }, config, {
+				coupons: {
+					coupons: new Map([
+						['coupon-0', { code: 'coupon-0', ...fixedProduct('3.25') }],
+						['second', { code: 'second', ...percent('10'), maximum_amount }],
+					]),
+					productCategories: new Map(),
+				},
+				validate: { codes: ['second'], now: 0 },
+			});
+		expect(enterSecond('8.47')).toMatchObject({
+			ok: false,
+			error: { code: 'invalid_coupon', rejection: { code: 'maximum_spend_exceeded' } },
+		});
+		expect(enterSecond('8.48')).toMatchObject({ ok: true });
 	});
 });
 

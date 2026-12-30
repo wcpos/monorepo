@@ -48,6 +48,7 @@ export interface RecalculateInput {
 	dp?: number;
 	/** The store calculates taxes (default true); with taxes off no line anchors (#4127). */
 	calcTaxes?: boolean;
+	keepReturned?: boolean; // leave returned lines negative instead of at 0 (#4472)
 }
 
 export interface RecalculateResult {
@@ -199,6 +200,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 		taxRoundAtSubtotal = false,
 		dp = 2,
 		calcTaxes = true,
+		keepReturned = false,
 	} = input;
 
 	const statusOf = (item: LineItem): TaxStatus =>
@@ -497,7 +499,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 	// set_total(max(0, total - discount)) makes a returned line's total 0, and set_total lowers
 	// the subtotal with it ("Subtotal cannot be less than total").
 	const flooredLineItems = discountedLineItems.map((item) =>
-		item.product_id != null && parseFloat(String(item.total)) < 0
+		!keepReturned && item.product_id != null && parseFloat(String(item.total)) < 0
 			? {
 					...item,
 					total: '0',

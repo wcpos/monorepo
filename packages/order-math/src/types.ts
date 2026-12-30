@@ -54,6 +54,7 @@ export interface ShippingLineInput {
 }
 
 export interface CouponLineInput {
+	id?: number; // the store's, once it has answered with this coupon
 	code?: string | null; // null/undefined ⇒ tombstone (loose != null)
 	discount?: string;
 	discount_tax?: string;

@@ -6,6 +6,7 @@ import { couponValidationContext, resolveCouponReplay } from './internal/coupons
 import { validateCoupon } from './internal/coupons/validate';
 import { calculateOrderTotals, type OrderTotals } from './internal/order-totals';
 import { extractFeeLineData } from './internal/lines/pos-data';
+import { roundHalfUp } from './internal/money/precision';
 import { fromMinor, toMinor } from './payments/money';
 import {
 	isActiveCouponLine,
@@ -278,6 +279,14 @@ function settleOverLines(args: {
 	return { patch, totals };
 }
 
+/** What WC_Discounts::get_object_subtotal() compares with a coupon's spend limits. */
+function spend(patch: SettlePatch, config: CartConfig): number {
+	const round = (value: number) => roundHalfUp(value, config.dp);
+	const nets = (patch.line_items ?? []).map((line) => Number(line.subtotal ?? 0));
+	const net = (config.taxRoundAtSubtotal ? nets : nets.map(round)).reduce((a, b) => a + b, 0);
+	return round(round(net) + (config.pricesIncludeTax ? Number(patch.total_tax) : 0));
+}
+
 // ===== entry point 1: settleCart =====
 
 /**
@@ -289,7 +298,8 @@ function settleOverLines(args: {
 export function settleCart(
 	snapshot: CartSnapshot,
 	config: CartConfig,
-	options?: SettleOptions
+	options?: SettleOptions,
+	keepReturned = false
 ): SettleResult {
 	const warnings: EngineWarning[] = [];
 
@@ -404,6 +414,7 @@ export function settleCart(
 			taxRoundAtSubtotal: config.taxRoundAtSubtotal,
 			dp: config.dp,
 			calcTaxes: config.calcTaxes,
+			keepReturned,
 		});
 		postReplayLineItems = replay.lineItems;
 		postReplayCouponLines = replay.couponLines;
@@ -428,6 +439,17 @@ export function settleCart(
 	if (postReplayLineItems && postReplayCouponLines) {
 		patch.line_items = postReplayLineItems;
 		patch.coupon_lines = postReplayCouponLines;
+	}
+
+	// The store checks a new coupon's maximum spend before it sets returned lines to 0. Only when that
+	// decides, they stay negative until the store has answered with the coupon (#4472).
+	const maximums = activeCouponLines
+		.filter((line) => line.id == null)
+		.map((line) => parseFloat(coupons.coupons.get(line.code.toLowerCase())!.maximum_amount || '0'));
+	const over = (sent: SettlePatch) => maximums.some((max) => max > 0 && spend(sent, config) > max);
+	if (!keepReturned && over(patch)) {
+		const kept = settleCart(snapshot, config, options, true);
+		if (kept.ok && !over(kept.patch)) return kept;
 	}
 
 	return { ok: true, changed: computeChanged(snapshot, patch), patch, totals, warnings };

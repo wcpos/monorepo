@@ -427,6 +427,18 @@ describe('coupon-validation', () => {
 					rejection: { code: 'maximum_spend_exceeded', params: { amount: '200' } },
 				});
 			});
+
+			it('should count returned lines that stand at 0 at their own price, for the maximum only', () => {
+				const context = createContext({ cartSubtotal: 244.96, zeroedReturns: -236.48 });
+				const check = (limits: Record<string, string>) =>
+					validateCoupon(createCoupon(limits), context);
+				expect(check({ maximum_amount: '8.47' })).toEqual({
+					valid: false,
+					rejection: { code: 'maximum_spend_exceeded', params: { amount: '8.47' } },
+				});
+				expect(check({ minimum_amount: '100' })).toEqual({ valid: true });
+				expect(check({ maximum_amount: '8.48' })).toEqual({ valid: true });
+			});
 		});
 
 		// ---------------------------------------------------------------

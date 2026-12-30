@@ -1,3 +1,4 @@
+import { roundHalfUp } from '../money/precision';
 import { type CouponLineItem, type CouponRestrictions, getEligibleItems } from './helpers';
 
 import type { CouponRejection, CouponRejectionCode } from '../../types';
@@ -9,6 +10,7 @@ export interface CouponValidationContext {
 	appliedCoupons: string[];
 	appliedCouponsWithIndividualUse?: string[];
 	cartSubtotal: number;
+	zeroedReturns?: number; // what returned lines that stand at 0 were worth (negative)
 	customerEmail: string;
 	customerId: number | null;
 	/** Epoch ms — the package's only clock input (SPEC §4: no Date.now() inside the engine). */
@@ -88,7 +90,8 @@ export function validateCoupon(coupon: any, context: CouponValidationContext): V
 
 	// 6. Maximum amount
 	if (coupon.maximum_amount && parseFloat(coupon.maximum_amount) > 0) {
-		if (context.cartSubtotal > parseFloat(coupon.maximum_amount)) {
+		const spend = roundHalfUp(context.cartSubtotal + (context.zeroedReturns ?? 0), 6);
+		if (spend > parseFloat(coupon.maximum_amount)) {
 			return {
 				valid: false,
 				rejection: { code: 'maximum_spend_exceeded', params: { amount: coupon.maximum_amount } },

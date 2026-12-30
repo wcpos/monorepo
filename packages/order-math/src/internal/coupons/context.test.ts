@@ -83,6 +83,25 @@ it.each([0, null, undefined])(
 	}
 );
 
+it.each([
+	['0', 244.96, -145.55],
+	['-145.55', 99.41, 0],
+])(
+	'couponValidationContext: a returned line with subtotal %s (#4472)',
+	(subtotal, cartSubtotal, zeroedReturns) => {
+		const context = couponValidationContext({
+			lineItems: [
+				{ product_id: 1, quantity: -5, price: 29.11, subtotal },
+				{ product_id: 2, quantity: 2, price: 122.48, subtotal: '244.96' },
+			],
+			appliedCouponLines: [],
+			coupons,
+		});
+		expect(context.cartSubtotal).toBeCloseTo(cartSubtotal, 6);
+		expect(context.zeroedReturns).toBeCloseTo(zeroedReturns, 6);
+	}
+);
+
 it('non-finite POS prices are not on sale in validation or replay', () => {
 	for (const [price, regular_price] of [
 		['18', 'Infinity'],

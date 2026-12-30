@@ -73,6 +73,10 @@ export function couponValidationContext(args: {
 
 	const cartSubtotal = lineItems.reduce((sum, item) => sum + parseFloat(item.subtotal || '0'), 0);
 
+	// Returned lines that a coupon has set to 0 still count for a further coupon's maximum (#4472).
+	const zeroedReturns = lineItems
+		.filter((item) => (item.quantity ?? 0) < 0 && parseFloat(item.subtotal || '0') === 0)
+		.reduce((sum, item) => sum + (item.price ?? 0) * item.quantity!, 0);
 	const appliedCoupons = appliedCouponLines.map((cl) => cl.code);
 	const appliedCouponsWithIndividualUse: string[] = [];
 	for (const cl of appliedCouponLines) {
@@ -87,6 +91,7 @@ export function couponValidationContext(args: {
 		appliedCoupons,
 		appliedCouponsWithIndividualUse,
 		cartSubtotal,
+		zeroedReturns,
 		// Guest usage is checked by email, not customer ID.
 		customerEmail: billing?.email || '',
 		customerId: customer_id == null || isGuestCustomer(customer_id) ? null : customer_id,
