@@ -882,6 +882,34 @@ describe('reviseClosureReservation (#3304)', () => {
 		});
 	});
 
+	describe('the store refused the retried number too (#4433)', () => {
+		const refused = closure('10', { number: 6, number_retried: true });
+		beforeEach(async () => {
+			await reserved(true);
+			await mintClosureNumber(db, 'site', 'a', closure('10', { number_retried: true }));
+			expect(await bucket()).toMatchObject({
+				closure_reservation: { applied: true, row: { number: 6, number_retried: true } },
+			});
+		});
+
+		it('M8: mints the next one and holds the period once', async () => {
+			expect(await mintClosureNumber(db, 'site', 'a', refused)).toBe(7);
+			const totals = { perpetual_sales_total: '30.0000', perpetual_refunds_total: '0.0000' };
+			expect(await bucket()).toMatchObject({
+				...totals,
+				last_closure_number: 7,
+				closure_reservation: { applied: true, row: { ...totals, number: 7, number_retried: true } },
+			});
+		});
+
+		it('M9: hands the new one back when the row write was lost', async () => {
+			expect(await mintClosureNumber(db, 'site', 'a', refused)).toBe(7);
+			const before = await bucket();
+			expect(await mintClosureNumber(db, 'site', 'a', refused)).toBe(7);
+			expect(await bucket()).toEqual(before);
+		});
+	});
+
 	it.each([
 		['missing', () => remintRegister(db)],
 		['foreign', () => reserved(true)],

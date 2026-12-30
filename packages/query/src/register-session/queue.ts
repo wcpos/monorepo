@@ -398,6 +398,7 @@ async function drain(deps: Deps) {
 			// the movement is already there, and "trying again" would tell the merchant it
 			// never arrived. Those rows keep their message and no event type.
 			const persist = (error as { stage?: string })?.stage === 'persist';
+			let floorUnknown = false;
 			if (doc.collection === closures && status === 409) {
 				const closure = doc as ClosureDocument;
 				if (body?.code === 'wcpos_closure_exists' && body.data?.closure_id) {
@@ -414,21 +415,27 @@ async function drain(deps: Deps) {
 					});
 					return;
 				}
-				if (body?.code === 'wcpos_closure_number_invalid' && !closure.getLatest().number_retried) {
+				if (body?.code === 'wcpos_closure_number_invalid') {
 					// An answer: the store has not got it, so the next send is a first one (#4400).
 					await closure.incrementalPatch({ sync_attempts: 0 });
-					await adoptFloor(closure.register_id, await fetchFloor(closure.register_id));
-					const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
-						...closure.toJSON(),
-						number_retried: true,
-					});
-					await closure.incrementalPatch({
-						number,
-						number_retried: true,
-						printed_number: closure.printed_at ? closure.number : null,
-					});
-					await send(closure, endpoint, task);
-					return;
+					const floor = await fetchFloor(closure.register_id).catch(onReadError);
+					await adoptFloor(closure.register_id, floor);
+					const latest = closure.getLatest();
+					// Again only when the store's last number is above the refused one, or it would never end (#4433).
+					if (!latest.number_retried || (floor && floor.last_closure_number > latest.number)) {
+						const number = await mintClosureNumber(userDB, siteUuid, closure.register_id, {
+							...latest.toJSON(),
+							number_retried: true,
+						});
+						await closure.incrementalPatch({
+							number,
+							number_retried: true,
+							printed_number: latest.printed_number ?? (latest.printed_at ? latest.number : null),
+						});
+						await send(closure, endpoint, task);
+						return;
+					}
+					floorUnknown = !floor;
 				}
 			}
 			if (statusTransition && body?.code === 'wcpos_override_refused') {
@@ -460,7 +467,7 @@ async function drain(deps: Deps) {
 				return;
 			}
 			// 4xx is permanent except the two throttle codes, which the server asks us to retry.
-			const retry = retryable(status);
+			const retry = retryable(status) || floorUnknown;
 			const refused = status === 409 && body?.code === 'wcpos_session_already_open';
 			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
 			const reason = errorCode ?? body?.message ?? message ?? String(status);
@@ -724,6 +731,11 @@ async function drain(deps: Deps) {
 			session?.register_id
 		);
 	}
+	// A session the store refused to open never sends its closure, so no later one waits for it (#4398).
+	const failed = await sessions.find({ selector: { sync_status: 'failed' } }).exec();
+	const neverOpened = new Set(
+		failed.filter((row) => !row.server_status && !sessionJoined(row)).map(({ id }) => id)
+	);
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
@@ -742,7 +754,8 @@ async function drain(deps: Deps) {
 				(previous) =>
 					previous.register_id === row.register_id &&
 					previous.number < row.number &&
-					previous.getLatest().sync_status === 'pending'
+					previous.getLatest().sync_status === 'pending' &&
+					!neverOpened.has(previous.session_id)
 			)
 		)
 			continue;
