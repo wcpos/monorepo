@@ -727,8 +727,10 @@ const ordersWriteFacet = createWriteFacet({
 	// skipped while a successor is queued, so without this the resident — and
 	// every push built from it — keeps posting ID-LESS lines and duplicates the
 	// cart. Editable values stay local; server-owned money facts replace local meta.
-	// The display-field strip re-applies for payloads predating it (#885/#890).
-	graftAckIdentity: (payload, source, options) => {
+	// The meta strip re-applies, before any read, for payloads predating it (#885/#890, #4434).
+	graftAckIdentity: (rawPayload, rawSource, options) => {
+		const payload = stripNonStringMetaDisplayFields(rawPayload);
+		const source = stripNonStringMetaDisplayFields(rawSource);
 		const sourceMeta = (Array.isArray(source.meta_data) ? source.meta_data : []).filter((entry) =>
 			SERVER_OWNED_ORDER_META_KEYS.includes(entry.key)
 		);
@@ -740,7 +742,7 @@ const ordersWriteFacet = createWriteFacet({
 		const whole = carriesWholeOrder(source);
 		const carried = new Set(sourceMeta.map(({ key }) => key));
 		const localMeta = Array.isArray(payload.meta_data) ? payload.meta_data : [];
-		return stripNonStringMetaDisplayFields({
+		return {
 			...graftServerLineIdentity(payload, source, options),
 			// Even with a successor, the server owns these facts; editable intent stays local.
 			meta_data: keepUnansweredOfflineRows(
@@ -755,7 +757,7 @@ const ordersWriteFacet = createWriteFacet({
 				],
 				options.orderUuid
 			),
-		});
+		};
 	},
 	upsert: async (db, document, context) => {
 		await new EngineOrderRepository(db.collections as never).upsertMany(
