@@ -4335,7 +4335,10 @@ describe('#4400: every unsent closure is in the running total once', () => {
 				throw refused;
 			});
 			await drain();
-			expect(http.get).toHaveBeenCalledTimes(1);
+			expect(http.get.mock.calls.map(([url]) => url)).toEqual([
+				'registers/register',
+				`sessions/${row.session_id}`,
+			]);
 			expect(closurePosts()).toEqual([]);
 			expect(row.getLatest()).toMatchObject({ ...unsent, sync_error: null, sync_next_at: null });
 		});
