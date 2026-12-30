@@ -378,16 +378,13 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 
 	// Step 3: Apply each coupon in order
 	const allPerItemDiscounts: PerItemDiscount[][] = [];
-	let currentItems = buildCouponLineItems(resetItems);
+	const currentItems = buildCouponLineItems(resetItems);
 
-	// Sort by price descending (WC behavior)
-	currentItems.sort((a, b) => b.price - a.price);
-
-	// Track cumulative inclusive-price discounts per line item.
+	// Track the cents left per line item after the coupons so far.
 	// WC's WC_Discounts::get_discounted_price_in_cents() caps each coupon's
 	// actual allocation by the remaining item value after prior coupons,
 	// regardless of sequential mode.
-	const cumulativeDiscounts = new Map<number, number>();
+	let remaining: ReadonlyMap<number, number> | undefined;
 
 	const updatedCouponLines = activeCouponLines.map((cl) => {
 		const config = couponConfigs.get(cl.code.toLowerCase());
@@ -399,36 +396,16 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 			};
 		}
 
-		// In sequential mode the prices are already reduced, so price * quantity IS what is left.
-		const remaining = new Map<number, number>();
-		for (const item of calcDiscountsSequentially ? [] : currentItems) {
-			const idx = item.lineIndex ?? -1;
-			remaining.set(idx, item.price * item.quantity - (cumulativeDiscounts.get(idx) || 0));
-		}
-		const discountResult = calculateCouponDiscount(config, currentItems, dp, remaining);
-		for (const entry of discountResult.perItem) {
-			const idx = entry.lineIndex ?? -1;
-			cumulativeDiscounts.set(idx, (cumulativeDiscounts.get(idx) || 0) + entry.discount);
-		}
+		const discountResult = calculateCouponDiscount(
+			config,
+			currentItems,
+			dp,
+			remaining,
+			calcDiscountsSequentially
+		);
+		remaining = discountResult.remaining ?? remaining;
 
 		allPerItemDiscounts.push(discountResult.perItem);
-
-		// In sequential mode, also reduce item prices so the next coupon's
-		// discount *calculation* (not just allocation) uses the reduced price.
-		if (calcDiscountsSequentially) {
-			currentItems = currentItems.map((item) => {
-				const discount =
-					item.lineIndex != null
-						? discountResult.perItem.find((d) => d.lineIndex === item.lineIndex)
-						: discountResult.perItem.find((d) => d.product_id === item.product_id);
-				if (!discount || discount.discount <= 0) return item;
-				const qty = item.quantity || 1;
-				return {
-					...item,
-					price: Math.max(0, item.price - discount.discount / qty),
-				};
-			});
-		}
 
 		const { discount, discount_tax } = calculateCouponDiscountTaxSplit(
 			// WC calculates coupon-line tax from discounts in the store's price basis.

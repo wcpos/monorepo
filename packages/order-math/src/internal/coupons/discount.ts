@@ -1,4 +1,9 @@
-import { addNumberPrecision, removeNumberPrecision, roundDiscount } from '../money/precision';
+import {
+	addNumberPrecision,
+	removeNumberPrecision,
+	roundDiscount,
+	roundHalfUp,
+} from '../money/precision';
 import { getEligibleItems } from './helpers';
 
 import type { CouponLineItem } from './helpers';
@@ -24,6 +29,19 @@ export interface PerItemDiscount {
 export interface DiscountResult {
 	totalDiscount: number;
 	perItem: PerItemDiscount[];
+	/** Cents left per lineIndex after this coupon, not rounded: the next coupon's `remaining` */
+	remaining?: ReadonlyMap<number, number>;
+}
+
+/** A line while a coupon works through it; every amount is in cents. */
+interface DiscountLine {
+	item: CouponLineItem;
+	/** The full line, never lowered by an earlier coupon */
+	cents: number;
+	/** What the earlier coupons left of it */
+	open: number;
+	/** What this coupon takes */
+	given: number;
 }
 
 /**
@@ -32,17 +50,18 @@ export interface DiscountResult {
  * - fixed_cart: fixed amount distributed proportionally across eligible items
  * - fixed_product: fixed amount per unit of each eligible item
  *
- * All calculations use cent-precision math with Math.floor() and penny distribution
- * to match WooCommerce's WC_Discounts class exactly.
+ * All calculations take the steps of WooCommerce's WC_Discounts class, in cents.
  *
  * @param dp - Price decimal places (wc_get_price_decimals), default 2
- * @param remaining - Money left per lineIndex; a line not in the map has price * quantity left
+ * @param remaining - Cents left per lineIndex; a line not in the map has price * quantity left
+ * @param sequential - Coupons apply one after another: a percentage is of what is left
  */
 export function calculateCouponDiscount(
 	config: CouponDiscountConfig,
 	lineItems: CouponLineItem[],
 	dp = 2,
-	remaining?: ReadonlyMap<number, number>
+	remaining?: ReadonlyMap<number, number>,
+	sequential = false
 ): DiscountResult {
 	// WC: WC_Discounts::get_items_to_apply_coupon skips `0 >= $item->quantity`, so a returned
 	// line (a negative quantity) is never discounted, counted toward a unit limit or given a
@@ -50,8 +69,6 @@ export function calculateCouponDiscount(
 	const items = lineItems.filter((item) => item.quantity > 0);
 	const amount = parseFloat(config.amount) || 0;
 	const limit = config.limit_usage_to_x_items;
-	const leftCents = (item: CouponLineItem) =>
-		addNumberPrecision(remaining?.get(item.lineIndex ?? -1) ?? item.price * item.quantity, dp);
 	if (amount === 0 || items.length === 0) {
 		return { totalDiscount: 0, perItem: [] };
 	}
@@ -75,252 +92,137 @@ export function calculateCouponDiscount(
 		excluded_product_categories: config.excluded_product_categories,
 		exclude_sale_items: config.exclude_sale_items,
 	});
-	// WC skips a line whose remaining price rounds to 0 cents; it still counts as eligible below.
-	const targets = eligible.filter((item) => leftCents(item) >= 0.5);
 
 	if (eligible.length === 0) {
 		return { totalDiscount: 0, perItem: [] };
 	}
 
+	// WC: fixed_cart distributes across ALL items, not just category-eligible ones.
+	// product_categories/product_ids restrictions only affect validation (the
+	// eligible.length === 0 early return above), not which items receive the discount.
+	// This matches WC_Discounts::get_items_to_apply_coupon() where is_valid_for_cart()
+	// returns true for fixed_cart, bypassing per-item product checks.
+	const lines = (config.discount_type === 'fixed_cart' ? items : eligible)
+		.map((item): DiscountLine => {
+			const cents = addNumberPrecision(item.price * item.quantity, dp);
+			return { item, cents, open: remaining?.get(item.lineIndex ?? -1) ?? cents, given: 0 };
+		})
+		.filter((line) => left(line) > 0);
+	const ranked = [...lines].sort((a, b) => rank(b) - rank(a));
+
 	switch (config.discount_type) {
 		case 'percent':
-			return calculatePercentDiscount(amount, targets, limit, leftCents, dp);
+			givePercent(ranked, amount, limit, sequential);
+			break;
 		case 'fixed_cart':
-			// WC: fixed_cart distributes across ALL items, not just category-eligible ones.
-			// product_categories/product_ids restrictions only affect validation (the
-			// eligible.length === 0 early return above), not which items receive the discount.
-			// This matches WC_Discounts::get_items_to_apply_coupon() where is_valid_for_cart()
-			// returns true for fixed_cart, bypassing per-item product checks.
-			return calculateFixedCartDiscount(amount, items, leftCents, dp);
+			giveFixedCart(ranked, addNumberPrecision(amount, dp));
+			break;
 		case 'fixed_product':
-			return calculateFixedProductDiscount(amount, targets, limit, leftCents, dp);
-		default:
-			return { totalDiscount: 0, perItem: [] };
+			giveFixedProduct(ranked, addNumberPrecision(amount, dp), limit);
+			break;
 	}
+
+	const perItem = lines
+		.filter((line) => line.given > 0)
+		.map(({ item, given }) => ({
+			product_id: item.product_id,
+			discount: removeNumberPrecision(given, dp),
+			lineIndex: item.lineIndex,
+		}));
+	const nextRemaining = new Map(remaining);
+	for (const { item, open, given } of lines) {
+		if (item.lineIndex != null) nextRemaining.set(item.lineIndex, open - given);
+	}
+
+	return {
+		totalDiscount: roundDiscount(
+			perItem.reduce((sum, { discount }) => sum + discount, 0),
+			dp
+		),
+		perItem,
+		remaining: nextRemaining,
+	};
 }
 
-/**
- * Select the top N highest-ranked units from the given items, as WooCommerce does:
- * a part quantity counts as itself (0.25 kg is 0.25 of an item), and a line of 1 or
- * less ranks by its total, any other line by its unit price.
- * Returns the original items unchanged when no limit applies.
- */
-function selectTopPricedUnits(
-	items: CouponLineItem[],
-	limitToXItems: number | null
-): CouponLineItem[] {
-	if (limitToXItems === null || limitToXItems <= 0) {
-		return items;
-	}
+/** Drops float noise before a cut, as WC does: 1606.4999999999998 is 1606.5. */
+const significant = (cents: number) => Number(cents.toPrecision(15));
 
-	const rank = (item: CouponLineItem) => item.price * (item.quantity > 1 ? 1 : item.quantity);
-	const taken = items.map(() => 0);
+/** WC: sort_by_price. A line of 1 or less ranks by its total, any other by its unit price. */
+const rank = ({ item, cents }: DiscountLine) => (item.quantity > 1 ? cents / item.quantity : cents);
+
+/**
+ * WC: get_discounted_price_in_cents
+ *
+ * WC drops the sign (absint): a line with half a cent too much taken has 1 cent left.
+ */
+const left = ({ open, given }: DiscountLine) => Math.abs(roundHalfUp(significant(open - given), 0));
+
+/** The units a coupon takes of each line; a part quantity counts as itself. 0 is no limit. */
+function takeUnits(lines: DiscountLine[], limit: number | null) {
 	let applied = 0;
-	for (const index of [...items.keys()].sort((a, b) => rank(items[b]) - rank(items[a]))) {
-		taken[index] = Math.max(0, Math.min(limitToXItems - applied, items[index].quantity));
-		applied += taken[index];
-	}
-
-	return items
-		.map((item, index) => ({ ...item, quantity: taken[index] }))
-		.filter((item) => item.quantity > 0);
+	return lines.map((line) => {
+		const { quantity } = line.item;
+		const units = limit ? Math.max(0, Math.min(limit - applied, quantity)) : quantity;
+		applied += units;
+		return { line, units };
+	});
 }
 
-/**
- * WC: WC_Discounts::apply_coupon_percent
- *
- * Percentage discount: shift to cents, floor() per-item, cap at what is left, then hand out the rest
- * 1 cent at a time to most-expensive items first.
- */
-function calculatePercentDiscount(
+/** WC: apply_coupon_percent */
+function givePercent(
+	lines: DiscountLine[],
 	percent: number,
-	items: CouponLineItem[],
-	limitToXItems: number | null,
-	leftCents: (item: CouponLineItem) => number,
-	dp: number
-): DiscountResult {
-	const targetItems = selectTopPricedUnits(items, limitToXItems);
-
-	// Compute per-item discount in cents using floor
-	const itemDiscountsCents: { item: CouponLineItem; discountCents: number; index: number }[] = [];
-	let totalDiscountCents = 0;
-
-	for (let i = 0; i < targetItems.length; i++) {
-		const item = targetItems[i];
-		const itemTotalCents = addNumberPrecision(item.price * item.quantity, dp);
-		const discountCents = Math.floor(itemTotalCents * (percent / 100));
-		const cappedCents = Math.min(discountCents, leftCents(item));
-		itemDiscountsCents.push({ item, discountCents: cappedCents, index: i });
-		totalDiscountCents += cappedCents;
-	}
-
-	// Calculate exact total discount and distribute remainder
-	const exactTotalCents = targetItems.reduce((sum, item) => {
-		const itemTotalCents = addNumberPrecision(item.price * item.quantity, dp);
-		return sum + itemTotalCents * (percent / 100);
-	}, 0);
-	const expectedTotalCents = roundDiscount(exactTotalCents, 0);
-
-	applyCouponRemainder(itemDiscountsCents, expectedTotalCents - totalDiscountCents, leftCents);
-
-	// Convert back from cents
-	const perItem: PerItemDiscount[] = [];
-	let totalDiscount = 0;
-	for (const { item, discountCents } of itemDiscountsCents) {
-		const discount = removeNumberPrecision(discountCents, dp);
-		perItem.push({ product_id: item.product_id, discount, lineIndex: item.lineIndex });
-		totalDiscount += discount;
-	}
-
-	return { totalDiscount: roundDiscount(totalDiscount, dp), perItem };
-}
-
-/**
- * WC: WC_Discounts::apply_coupon_fixed_cart
- *
- * Fixed cart discount: floor(amountInCents / itemCount) per item,
- * then distribute remainder via applyCouponRemainder.
- */
-function calculateFixedCartDiscount(
-	amount: number,
-	items: CouponLineItem[],
-	leftCents: (item: CouponLineItem) => number,
-	dp: number
-): DiscountResult {
-	// WC filters out items with nothing left before counting (apply_coupon_fixed_cart)
-	const discountableItems = items.filter((item) => leftCents(item) >= 0.5);
-	if (discountableItems.length === 0) {
-		return { totalDiscount: 0, perItem: [] };
-	}
-
-	// Not clipped to what is left on the cart: WC divides the full amount by the unit count
-	const amountCents = addNumberPrecision(amount, dp);
-
-	// Count total discountable units (WC: array_sum(wp_list_pluck($items_to_apply, 'quantity')))
-	const totalItemCount = discountableItems.reduce((sum, item) => sum + item.quantity, 0);
-
-	// Per-item discount = floor(amount in cents / total item count)
-	const perItemCents = Math.floor(amountCents / totalItemCount);
-
-	const itemDiscountsCents: { item: CouponLineItem; discountCents: number; index: number }[] = [];
-	let totalDiscountCents = 0;
-
-	for (let i = 0; i < discountableItems.length; i++) {
-		const item = discountableItems[i];
-		const discountCents = Math.min(perItemCents * item.quantity, leftCents(item));
-		itemDiscountsCents.push({ item, discountCents, index: i });
-		totalDiscountCents += discountCents;
-	}
-
-	// Distribute remainder
-	applyCouponRemainder(itemDiscountsCents, amountCents - totalDiscountCents, leftCents, true);
-
-	// Convert back from cents
-	const perItem: PerItemDiscount[] = [];
-	let totalDiscount = 0;
-	for (const { item, discountCents } of itemDiscountsCents) {
-		const discount = removeNumberPrecision(discountCents, dp);
-		perItem.push({ product_id: item.product_id, discount, lineIndex: item.lineIndex });
-		totalDiscount += discount;
-	}
-
-	return { totalDiscount: roundDiscount(totalDiscount, dp), perItem };
-}
-
-/**
- * WC: WC_Discounts::apply_coupon_fixed_product
- *
- * Fixed product discount: floor(perUnitInCents * qty) per line item up to what is left.
- */
-function calculateFixedProductDiscount(
-	amount: number,
-	items: CouponLineItem[],
-	limitToXItems: number | null,
-	leftCents: (item: CouponLineItem) => number,
-	dp: number
-): DiscountResult {
-	const targetItems = selectTopPricedUnits(items, limitToXItems);
-
-	const amountCents = addNumberPrecision(amount, dp);
-
-	const itemDiscountsCents: { item: CouponLineItem; discountCents: number }[] = [];
-
-	for (let i = 0; i < targetItems.length; i++) {
-		const item = targetItems[i];
-		const itemPriceCents = addNumberPrecision(item.price, dp);
-		const perUnitCents = Math.min(amountCents, itemPriceCents);
-		const discountCents = Math.min(Math.floor(perUnitCents * item.quantity), leftCents(item));
-		itemDiscountsCents.push({ item, discountCents });
-	}
-
-	// Convert back from cents
-	const perItem: PerItemDiscount[] = [];
-	let totalDiscount = 0;
-	for (const { item, discountCents } of itemDiscountsCents) {
-		const discount = removeNumberPrecision(discountCents, dp);
-		perItem.push({ product_id: item.product_id, discount, lineIndex: item.lineIndex });
-		totalDiscount += discount;
-	}
-
-	return { totalDiscount: roundDiscount(totalDiscount, dp), perItem };
-}
-
-/**
- * WC: WC_Discounts::apply_coupon_remainder
- *
- * After floor(), total discount may be less than the intended amount.
- * Distribute the remainder 1 cent at a time to the most expensive items first.
- *
- * One pass of a cent per unit, or with `repeat` (fixed cart) a pass for as long as a cent per
- * unit is left: when a cheap item is used up, the excess flows back to items with remaining
- * capacity. With less than a cent per unit left there is one last pass, and what the items
- * cannot take in it is lost. This mirrors WC's recursive apply_coupon_fixed_cart(), which
- * ends in apply_coupon_remainder().
- */
-function applyCouponRemainder(
-	itemDiscounts: { item: CouponLineItem; discountCents: number; index: number }[],
-	remainderCents: number,
-	leftCents: (item: CouponLineItem) => number,
-	repeat = false
+	limit: number | null,
+	sequential: boolean
 ): void {
-	if (remainderCents <= 0) return;
+	let base = 0;
+	let given = 0;
+	for (const { line, units } of takeUnits(lines, limit)) {
+		const available = left(line);
+		const full = sequential ? available : roundHalfUp(significant(line.cents), 0);
+		const lineBase = (full / line.item.quantity) * units;
+		const discount = Math.min(Math.floor(lineBase * (percent / 100)), available);
+		line.given += discount;
+		base += lineBase;
+		given += discount;
+	}
+	giveSingleCents(lines, roundDiscount(significant(base * (percent / 100)), 0) - given);
+}
 
-	let remaining = remainderCents;
+/** WC: apply_coupon_fixed_product. Returns the cents given. */
+function giveFixedProduct(lines: DiscountLine[], amount: number, limit: number | null): number {
+	let given = 0;
+	for (const { line, units } of takeUnits(lines, limit)) {
+		const perUnit = limit ? Math.min(amount, line.cents / line.item.quantity) : amount;
+		const discount = Math.min(perUnit * units, left(line));
+		line.given += discount;
+		given += discount;
+	}
+	return given;
+}
 
-	// Iterative redistribution: keep distributing until remainder = 0,
-	// the last pass is done or no item can absorb more.
-	while (remaining > 0) {
-		// Filter to items with remaining capacity, sorted by price descending
-		const withCapacity = [...itemDiscounts]
-			.filter((entry) => entry.discountCents < leftCents(entry.item))
-			.sort((a, b) => b.item.price - a.item.price);
+/** WC: apply_coupon_fixed_cart. What a used up line could not take goes round again. */
+function giveFixedCart(lines: DiscountLine[], amount: number): void {
+	const priced = lines.filter((line) => left(line) > 0);
+	if (priced.length === 0) return;
+	const perUnit = Math.floor(amount / priced.reduce((sum, { item }) => sum + item.quantity, 0));
+	if (perUnit === 0) {
+		giveSingleCents(priced, amount);
+		return;
+	}
+	const given = giveFixedProduct(priced, perUnit, null);
+	if (given > 0 && given < amount) giveFixedCart(priced, amount - given);
+}
 
-		if (withCapacity.length === 0) break;
-
-		const units = withCapacity.reduce((sum, entry) => sum + entry.item.quantity, 0);
-		const lastPass = !repeat || remaining < units;
-		let distributed = false;
-
-		for (const entry of withCapacity) {
-			const maxCents = leftCents(entry.item);
-			const original = itemDiscounts.find((d) => d.index === entry.index);
-			if (!original) continue;
-
-			for (let unit = 0; unit < entry.item.quantity; unit++) {
-				if (remaining <= 0) return;
-
-				if (original.discountCents < maxCents) {
-					const addCent = Math.min(1, remaining);
-					original.discountCents = Math.min(original.discountCents + addCent, maxCents);
-					remaining -= addCent;
-					distributed = true;
-				}
-
-				if (remaining <= 0) return;
-			}
+/** WC: apply_coupon_remainder. One pass, a cent per unit; a part unit takes a whole cent. */
+function giveSingleCents(lines: DiscountLine[], amount: number): void {
+	let given = 0;
+	for (const line of lines) {
+		for (let unit = 0; unit < Math.ceil(line.item.quantity); unit++) {
+			if (given >= amount) return;
+			const discount = Math.min(left(line), 1);
+			line.given += discount;
+			given += discount;
 		}
-
-		// If a full pass distributed nothing, no item can absorb more
-		if (lastPass || !distributed) break;
 	}
 }
