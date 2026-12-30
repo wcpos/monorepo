@@ -619,7 +619,7 @@ describe('trashed orders', () => {
 		expect(closure.breakdowns).not.toHaveProperty('incomplete');
 		expect(await engineDB.collections.orders.find().exec()).toEqual([]);
 		http.post
-			.mockResolvedValueOnce({ data: { status: 'closed' } })
+			.mockResolvedValueOnce({ data: { id: 's1', status: 'closed' } })
 			.mockResolvedValueOnce({ data: closure });
 		await drainRegisterSessionQueue({ ...ctx, scopeId: 'test-scope' });
 		expect(http.post).toHaveBeenCalledWith(
