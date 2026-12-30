@@ -10,6 +10,7 @@ import {
 	compressToUpcE,
 	deriveBarcodeFromPayload,
 	expandUpcE,
+	mapBarcodeEditToPayload,
 	type ResolveBarcodeResponse,
 	resolveScan,
 	type ScanEvent,
@@ -33,6 +34,19 @@ describe('deriveBarcodeFromPayload', () => {
 		expect(
 			deriveBarcodeFromPayload({ global_unique_id: 123 }, ['global_unique_id'])
 		).toBeUndefined();
+	});
+});
+
+describe('M9: a null entry in product meta_data (#4434)', () => {
+	const payload = { meta_data: [null, { key: '_ean', value: '123' }] };
+
+	it('derives the barcode from the entry after it', () => {
+		expect(deriveBarcodeFromPayload(payload, ['meta_data:_ean'])).toBe('123');
+	});
+
+	it('maps an edit onto the carrier and keeps the null in place', () => {
+		const edited = mapBarcodeEditToPayload({ ...payload, barcode: '456' }, ['meta_data:_ean']);
+		expect(edited.meta_data).toEqual([null, { key: '_ean', value: '456' }]);
 	});
 });
 

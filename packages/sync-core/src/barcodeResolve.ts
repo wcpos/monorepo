@@ -52,7 +52,7 @@ export function deriveBarcodeFromPayload(
 			? (rawPayload.meta_data as { key?: unknown; value?: unknown }[])
 			: [];
 		const value = selector.startsWith('meta_data:')
-			? metadata.find(({ key }) => key === selector.slice('meta_data:'.length))?.value
+			? metadata.find((entry) => entry?.key === selector.slice('meta_data:'.length))?.value
 			: rawPayload[selector];
 		if (typeof value !== 'string') continue;
 		const barcode = value.trim();
@@ -76,7 +76,7 @@ export function mapBarcodeEditToPayload(
 	}
 	const key = selector.slice('meta_data:'.length);
 	const metadata = Array.isArray(mapped.meta_data) ? [...mapped.meta_data] : [];
-	const index = metadata.findIndex((entry) => entry.key === key);
+	const index = metadata.findIndex((entry) => entry?.key === key);
 	const carrier = { key, value: barcode };
 	if (index === -1) metadata.push(carrier);
 	else metadata[index] = { ...metadata[index], ...carrier };

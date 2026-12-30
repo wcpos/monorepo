@@ -44,8 +44,10 @@ import {
 	SESSION_SET_ASIDE,
 	sessionJoined,
 	sessionUnreachable,
+	unaccepted,
 } from './drawer-rules';
-import { retryMovement } from './session-store';
+import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
+import { retryMovement, withdrawClosurePeriod } from './session-store';
 
 const logger = getLogger(['wcpos', 'registerSession']);
 
@@ -309,8 +311,8 @@ export async function repairJoined(storeDB: RegisterStoreDatabase, joined: reado
 	const { register_sessions: sessions, cash_movements: movements } = registerCollections(storeDB);
 	const held = await sessions.findByIds([...joined]).exec();
 	for (const session of held.values()) {
-		const { id, status, sync_status, sync_error } = session;
-		if (status === 'closed' || sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
+		const { id, sync_status, sync_error } = session;
+		if (sync_status !== 'failed' || sync_error !== ALREADY_OPEN) continue;
 		const refused = await movements
 			.find({ selector: { session_id: id, sync_status: 'failed', sync_error: ALREADY_OPEN } })
 			.exec();
@@ -339,6 +341,11 @@ async function drain(deps: Deps) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
 	}
+	/** The sessions the store lists as joined to this one; none when it does not say. */
+	async function fetchJoined(sessionId: string) {
+		const response = await http.get(`sessions/${sessionId}`);
+		return (response?.data as { joined_sessions?: JoinedSession[] })?.joined_sessions;
+	}
 	function adoptFloor(id: string, floor?: RegisterCounters | null) {
 		if (floor) return adoptCounters(userDB, siteUuid, id, floor, { storeDB });
 	}
@@ -352,6 +359,28 @@ async function drain(deps: Deps) {
 		const floor = await fetchFloor(register_id).catch(onReadError);
 		if (!floor) logger.warn('Register totals could not be checked', { context: { closureId } });
 		return floor;
+	}
+	/** Holds an unsent closure that lacks a session joined to its own, to be worked out again (#4376). */
+	async function heldForJoined(closure: ClosureDocument, joined: readonly { id: string }[]) {
+		const row = closure.getLatest();
+		const contained = (row.breakdowns.joined_session_ids ?? []) as readonly string[];
+		if (
+			row.sync_status !== 'pending' ||
+			row.sync_attempts > 0 ||
+			joined.every(({ id }) => contained.includes(id)) ||
+			closureIncomplete(row)?.final ||
+			!countRecorded(await sessions.findOne(row.session_id).exec())
+		)
+			return false;
+		if (!closureHeld(row))
+			await row.incrementalModify(({ receipt_snapshot: _snapshot, ...current }) => ({
+				...current,
+				breakdowns: {
+					...current.breakdowns,
+					incomplete: { ...waitingMark('sale', null), reason: 'no_answer' },
+				},
+			}));
+		return true;
 	}
 	async function send(
 		doc: RegisterSessionDocument | CashMovementDocument | ClosureDocument,
@@ -441,6 +470,9 @@ async function drain(deps: Deps) {
 				doc.collection === closures && before.sync_status !== 'synced'
 					? before.sync_attempts
 					: before.sync_attempts + 1;
+			// Before the refused session is marked, so an interrupted run repeats.
+			const taker = joined && (await closures.findOne(body.data?.session_id ?? '').exec());
+			if (taker) await heldForJoined(taker, [before]);
 			// A set aside made while this request was in flight wins over its reply (#3753).
 			await (doc as RegisterSessionDocument).incrementalModify((local) => {
 				if (local.sync_error === SESSION_SET_ASIDE) return local;
@@ -688,6 +720,15 @@ async function drain(deps: Deps) {
 	const closureRows = (await closures.find().exec()).sort((a, b) => a.number - b.number);
 	for (const snapshot of closureRows) {
 		const row = snapshot.getLatest();
+		const session = await sessions.findOne(row.session_id).exec();
+		// The store refuses a joined session's own closure for good, and its cash is counted by the
+		// closure of the session it was joined to. Checked before the hold: held, it blocks the next.
+		if (unaccepted(row) && session?.status === 'closed' && sessionJoined(session)) {
+			// Marked last, so an interrupted run repeats (#4391).
+			await withdrawClosurePeriod({ storeDB, userDB, siteUuid }, row);
+			await row.incrementalPatch({ ...synced, sync_status: 'superseded' });
+			continue;
+		}
 		if (closureHeld(row)) continue;
 		if (
 			closureRows.some(
@@ -698,7 +739,6 @@ async function drain(deps: Deps) {
 			)
 		)
 			continue;
-		const session = await sessions.findOne(row.session_id).exec();
 		const entries = await movements.find({ selector: { id: { $in: row.movement_ids } } }).exec();
 		const dependencies = await Promise.all(
 			row.order_ids.map((id) => orders?.findOne(id).exec() ?? null)
@@ -760,6 +800,14 @@ async function drain(deps: Deps) {
 					return onReadError(error);
 				});
 				await adoptFloor(row.register_id, read);
+				const listed = await fetchJoined(row.session_id).catch(onReadError);
+				let joined: JoinedSession[] = [];
+				try {
+					joined = answeredRows(listed, 'joined_sessions');
+				} catch {
+					logger.warn('Joined sessions could not be checked', { context: { closureId: row.id } });
+				}
+				if (await heldForJoined(row, joined)) return setJoinedSessions(row.session_id, joined);
 				const latest = row.getLatest();
 				if (!due(latest) || closureHeld(latest)) return;
 				// Never read: the till's own totals may lack what the store already holds. Asked again

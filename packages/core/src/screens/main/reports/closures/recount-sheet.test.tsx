@@ -203,6 +203,10 @@ const row = {
 	perpetual_refunds_total: '0',
 	sync_status: 'synced',
 };
+// The plugin answers with the recount's record: its own row id, and the sent id as `source_id`.
+const record = (sourceId: string) => ({
+	data: { id: 41, type: 'recount', closure_id: 'server-closure', source_id: sourceId },
+});
 const done = jest.fn();
 const close = jest.fn();
 const mount = () => render(<RecountSheet row={row as never} onSaved={done} onOpenChange={close} />);
@@ -217,7 +221,7 @@ beforeEach(() => {
 	unknownCapabilities = false;
 	currentCurrency = 'USD';
 	online = 'online-website-available';
-	post.mockResolvedValue({ data: {} });
+	post.mockResolvedValue(record('client-uuid'));
 });
 // Revert: close the session instead of appending a recount, omit reason, or use the losing local uuid.
 it('submits the entered tenders and reason to the closure, then reloads', async () => {
@@ -282,6 +286,69 @@ it('coalesces repeated submit taps and surfaces a refusal without retrying', asy
 	await waitFor(() => expect(screen.getByTestId('recount-error')).toBeTruthy());
 	expect(post).toHaveBeenCalledTimes(1);
 	expect(done).not.toHaveBeenCalled();
+});
+
+// Revert: take any 200 as recorded, closing the sheet and losing the count and the reason (#4466).
+it.each([
+	['no answer', undefined],
+	['an empty body', { data: '' }],
+	['a page', { data: '<html>Sign in</html>' }],
+	['a body without an id', { data: {} }],
+	['another recount', record('another-uuid')],
+	['the closure itself', { data: { id: 'server-closure' } }],
+])('keeps the sheet open with everything typed on %s', async (_name, answer) => {
+	post.mockResolvedValue(answer);
+	mount();
+	fillCount();
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() =>
+		expect(screen.getByTestId('recount-error').textContent).toBe('Recount failed. Try again.')
+	);
+	expect(done).not.toHaveBeenCalled();
+	expect(close).not.toHaveBeenCalled();
+	expect((screen.getByTestId('recount-cash') as HTMLInputElement).value).toBe('101.25');
+	expect((screen.getByTestId('recount-card') as HTMLInputElement).value).toBe('4');
+	expect((screen.getByTestId('recount-reason') as HTMLInputElement).value).toBe('Found notes');
+});
+
+// Revert: drop the id after an unknown answer, so sending again can add a second recount.
+it('sends the same recount again after a page answered, then closes', async () => {
+	mockMint.mockReturnValueOnce('first');
+	post.mockResolvedValueOnce({ data: '<html>Sign in</html>' });
+	post.mockResolvedValueOnce(record('first'));
+	mount();
+	fillCount();
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() => expect(screen.getByTestId('recount-error')).toBeTruthy());
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+	expect(post.mock.calls.map(([, body]) => body.id)).toEqual(['first', 'first']);
+	expect(done).toHaveBeenCalledTimes(1);
+});
+
+// Revert: compare the answer with the id as sent; the store keeps it in lower case.
+it('takes the answer in lower case for an id with capital letters', async () => {
+	mockMint.mockReturnValueOnce('CLIENT-UUID');
+	mount();
+	fillCount();
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+	expect(post.mock.calls[0][1].id).toBe('CLIENT-UUID');
+});
+
+// Revert: build the URL from server_closure_id alone, losing a closure that has only its own id.
+it('takes the answer for a closure without a server id', async () => {
+	render(
+		<RecountSheet
+			row={{ ...row, server_closure_id: null } as never}
+			onSaved={done}
+			onOpenChange={close}
+		/>
+	);
+	fillCount();
+	fireEvent.click(screen.getByTestId('recount-save'));
+	await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+	expect(post).toHaveBeenCalledWith('closures/closure/recount', expect.anything());
 });
 
 // Revert: show the generic retry line to a manager the server has locked out.

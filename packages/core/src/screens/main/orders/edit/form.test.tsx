@@ -86,6 +86,20 @@ const statusForm = {
 };
 const identityForm = { control: {} };
 
+let mockEngineListener: ((event: object) => void) | undefined;
+const mockRuntime = {
+	engine: {
+		events: (listener: (event: object) => void) => {
+			mockEngineListener = listener;
+			return () => undefined;
+		},
+	},
+};
+jest.mock('@wcpos/query', () => ({
+	...jest.requireActual('@wcpos/query'),
+	useQueryRuntime: () => mockRuntime,
+}));
+
 jest.mock('../commands/use-order-record', () => {
 	const actual = jest.requireActual('../commands/use-order-record');
 	return {
@@ -625,6 +639,25 @@ describe('EditOrderForm autosave', () => {
 			},
 			{ stampTill: false }
 		);
+	});
+
+	it('a tax ID the store refused gives way to the record’s, and the rest of the draft stays', async () => {
+		const stored = [{ type: 'eu_vat', value: 'DE333333333' }];
+		draft.customer_note = 'typed';
+		draft.tax_ids = [{ type: 'eu_vat', value: 'DE111111111' }];
+		Object.assign(orderPayload, { tax_ids: stored });
+		render(<EditOrderForm order={order} />);
+		await act(async () =>
+			mockEngineListener!({
+				type: 'write-acknowledged',
+				collection: 'orders',
+				recordId: order.uuid,
+				refused: [{ code: 'wcpos_tax_id_saved_elsewhere', kept: false }],
+			})
+		);
+		orderPayload.tax_ids = [];
+		expect(form.reset).toHaveBeenCalledTimes(1);
+		expect(draft).toEqual(expect.objectContaining({ customer_note: 'typed', tax_ids: stored }));
 	});
 
 	it('does not mark an edit when its local patch fails', async () => {
