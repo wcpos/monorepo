@@ -28,6 +28,7 @@ import type {
 
 import {
 	advancePerpetual,
+	correctEarlierClosure,
 	isoGmt,
 	mintClosureNumber,
 	mintUuid,
@@ -738,6 +739,35 @@ export async function writeClosure({
 	};
 	let row: ClosureDocument;
 	if (existing) {
+		const registerId = session.register_id;
+		const site = (await readRegister(userDB))?.sites[siteUuid];
+		const reservation = site?.registers?.[registerId]?.closure_reservation;
+		// A later close took the reservation while the store refused this one (#3361).
+		if (reservation && reservation.row.id !== existing.id) {
+			// Save the correction first; the refused close is sent again only once every row has it.
+			const selector = {
+				register_id: registerId,
+				number: { $gt: existing.number },
+				sync_status: 'pending',
+			} as const;
+			const later = await closures.find({ selector }).exec();
+			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
+				existing,
+				...later,
+			]);
+			for (const pendingRow of later)
+				if (!pendingRow.sync_attempts) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
+				...previous,
+				...draft,
+				printed_at: existing.printed_at,
+				print_count: existing.print_count,
+				printed_number: existing.printed_number,
+				number: previous.number,
+				...totals[existing.id],
+			}));
+			return row;
+		}
 		// A refused close's retry (#3304) rewrites its closure under the same number, reservation
 		// first: a crash before the row leaves the session held, and the next retry takes the
 		// reserved period out of the totals, so the period is still counted once.
