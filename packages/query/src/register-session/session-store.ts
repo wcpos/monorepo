@@ -2,6 +2,7 @@ import { tz } from '@date-fns/tz';
 import { format } from 'date-fns/format';
 import { parseISO } from 'date-fns/parseISO';
 import { firstValueFrom } from 'rxjs';
+import { deepEqual } from 'rxdb/plugins/utils';
 
 import { hasPendingLocalWork } from '@wcpos/sync-engine';
 import {
@@ -464,10 +465,13 @@ export async function writeClosure({
 	denominations = [],
 	incomplete,
 	released = [],
+	joinedSessionIds = [],
 	revise = false,
 }: {
 	incomplete?: ClosureIncomplete | null;
 	released?: ReleasedPayment[];
+	/** The sessions joined to this one that the figures contain (#4376). */
+	joinedSessionIds?: string[];
 	timezone?: string;
 	/** Rewrite an unaccepted closure with these figures (a refused close's retry, #3304). */
 	revise?: boolean;
@@ -692,6 +696,7 @@ export async function writeClosure({
 		breakdowns: {
 			...(incomplete ? { incomplete } : {}),
 			...(released.length ? { released } : {}),
+			...(joinedSessionIds.length ? { joined_session_ids: joinedSessionIds } : {}),
 			...labels,
 			opened_by: session.opened_by ?? null,
 			approved_by: session.approved_by ?? null,
@@ -781,18 +786,7 @@ export async function writeClosure({
 		// A re-mint drops a held closure's reservation but keeps it in the totals, so correct it like an earlier one.
 		if (reservation ? reservation.row.id !== existing.id : closureHeld(existing)) {
 			// Save the correction first and leave this closure held until every later row has it.
-			const selector = {
-				register_id: registerId,
-				number: { $gt: existing.number },
-				sync_status: 'pending',
-			} as const;
-			const later = await closures.find({ selector }).exec();
-			const totals = await correctEarlierClosure(userDB, siteUuid, registerId, draft, [
-				existing,
-				...later,
-			]);
-			for (const pendingRow of later)
-				if (!pendingRow.sync_attempts) await pendingRow.incrementalPatch(totals[pendingRow.id]);
+			const totals = await correctPeriod({ storeDB, userDB, siteUuid }, existing, draft);
 			row = await existing.incrementalModify(({ receipt_snapshot: _snapshot, ...previous }) => ({
 				...previous,
 				...revision,
@@ -802,7 +796,7 @@ export async function writeClosure({
 					...(!site?.registers?.[registerId]?.totals_read && { totals_unread: true }),
 				},
 				number: previous.number,
-				...totals[existing.id],
+				...totals,
 			}));
 			return row;
 		}
@@ -831,6 +825,50 @@ export async function writeClosure({
 		closureId: row.id,
 	});
 	return row;
+}
+
+type PeriodTotals = Pick<ClosureRow, 'period_sales_total' | 'period_refunds_total'>;
+type RegisterContext = { storeDB: RegisterStoreDatabase; userDB: UserDatabase; siteUuid: string };
+
+/** Correct a closure's period in the register's totals, then in every later row; returns its own totals. */
+async function correctPeriod(
+	{ storeDB, userDB, siteUuid }: RegisterContext,
+	closure: ClosureDocument,
+	{ period_sales_total, period_refunds_total }: PeriodTotals
+) {
+	const { id, register_id, number } = closure;
+	const later = await registerCollections(storeDB)
+		.closures.find({
+			selector: {
+				register_id,
+				number: { $gt: number },
+				sync_status: { $in: ['pending', 'failed'] },
+			},
+		})
+		.exec();
+	const period = { id, period_sales_total, period_refunds_total };
+	const totals = await correctEarlierClosure(userDB, siteUuid, register_id, period, [
+		closure,
+		...later,
+	]);
+	// One already sent keeps its totals: the store may have filed them (#4400).
+	for (const row of later)
+		await row.incrementalModify((current) => {
+			const corrected = { ...current, ...totals[row.id] };
+			if (current.sync_attempts || deepEqual(corrected, current)) return current;
+			// The receipt snapshot holds the old totals.
+			delete corrected.receipt_snapshot;
+			return corrected;
+		});
+	return totals[id];
+}
+
+/** Take a given-up closure's period out: the closure of the session it was joined to has it (#4391). */
+export async function withdrawClosurePeriod(ctx: RegisterContext, closure: ClosureDocument) {
+	const site = (await readRegister(ctx.userDB))?.sites[ctx.siteUuid];
+	// No totals here to correct, and a throw would stop the whole outbox.
+	if (!site?.registers?.[closure.register_id]) return;
+	await correctPeriod(ctx, closure, { period_sales_total: '0', period_refunds_total: '0' });
 }
 
 /** The reserved closure as the local row; a concurrent writer's row is the row. */

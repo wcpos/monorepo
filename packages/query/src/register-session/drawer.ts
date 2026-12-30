@@ -207,6 +207,8 @@ function deriveDrawer(
 			if (reason === 'payment' || reason === 'sale') return row.order_ids;
 			return row.order_ids.filter((id) => !closureReleased(row).some((r) => r.order_uuid === id));
 		}),
+		/** A closure is held, or a failed send is tried again: the last one, or an unsent one ahead of it. */
+		closureWaitsForStore: pending.some((row) => closureHeld(row) || row.sync_next_at != null),
 		releasableClosure:
 			pending
 				.filter((row) => closureHeld(row) && closureIncomplete(row)?.reason === 'payment')

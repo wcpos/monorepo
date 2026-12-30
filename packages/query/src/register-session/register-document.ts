@@ -786,15 +786,22 @@ export async function correctEarlierClosure(
 				...(row.id === id ? { period_sales_total, period_refunds_total } : {}),
 			};
 		}
+		const reserved = reservation?.row.id === id;
 		const next = {
 			...register,
-			...adjust(register),
+			// The register's own totals never received the period of an unapplied reservation.
+			...(reserved && !reservation.applied ? {} : adjust(register)),
 			closure_corrections: corrections,
 		};
 		if (reservation)
 			next.closure_reservation = {
 				...reservation,
-				row: { ...reservation.row, ...adjust(reservation.row) },
+				row: {
+					...reservation.row,
+					...adjust(reservation.row),
+					// The next correction and `adoptCounters` read the period from here.
+					...(reserved ? { period_sales_total, period_refunds_total } : {}),
+				},
 			};
 		const registers = { ...bucket.registers, [registerId]: next };
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
