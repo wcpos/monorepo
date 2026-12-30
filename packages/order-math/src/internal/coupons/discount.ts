@@ -144,8 +144,8 @@ export function calculateCouponDiscount(
 	};
 }
 
-/** Drops float noise before a cut, as WC does: 1606.4999999999998 is 1606.5. */
-const significant = (cents: number) => Number(cents.toPrecision(15));
+/** WC: NumberUtil::round rounds to 6 decimals before any other cut: 1606.4999999999998 is 1606.5. */
+const normalized = (cents: number) => roundHalfUp(cents, 6);
 
 /** WC: sort_by_price. A line of 1 or less ranks by its total, any other by its unit price. */
 const rank = ({ item, cents }: DiscountLine) => (item.quantity > 1 ? cents / item.quantity : cents);
@@ -155,7 +155,7 @@ const rank = ({ item, cents }: DiscountLine) => (item.quantity > 1 ? cents / ite
  *
  * WC drops the sign (absint): a line with half a cent too much taken has 1 cent left.
  */
-const left = ({ open, given }: DiscountLine) => Math.abs(roundHalfUp(significant(open - given), 0));
+const left = ({ open, given }: DiscountLine) => Math.abs(roundHalfUp(normalized(open - given), 0));
 
 /** The units a coupon takes of each line; a part quantity counts as itself. 0 is no limit. */
 function takeUnits(lines: DiscountLine[], limit: number | null) {
@@ -179,14 +179,14 @@ function givePercent(
 	let given = 0;
 	for (const { line, units } of takeUnits(lines, limit)) {
 		const available = left(line);
-		const full = sequential ? available : roundHalfUp(significant(line.cents), 0);
+		const full = sequential ? available : roundHalfUp(normalized(line.cents), 0);
 		const lineBase = (full / line.item.quantity) * units;
 		const discount = Math.min(Math.floor(lineBase * (percent / 100)), available);
 		line.given += discount;
 		base += lineBase;
 		given += discount;
 	}
-	giveSingleCents(lines, roundDiscount(significant(base * (percent / 100)), 0) - given);
+	giveSingleCents(lines, roundDiscount(normalized(base * (percent / 100)), 0) - given);
 }
 
 /** WC: apply_coupon_fixed_product. Returns the cents given. */

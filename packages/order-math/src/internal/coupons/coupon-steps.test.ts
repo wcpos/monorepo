@@ -4,7 +4,8 @@
  * Several coupons on one cart, spare cents and traces of a cent, through `settleCart` (#4472).
  *
  * `storeCases` hold WooCommerce 11.2.2's own answer over REST: two decimals, and no tax per line.
- * `modelCases` hold the figures at full width, a line as total + tax.
+ * `modelCases` hold the figures at full width, a line as total + tax. They agree with the store at
+ * two decimals, except the last one, which comes from the model only.
  */
 import { createCartConfig } from '../../config';
 import { settleCart } from '../../settle';
@@ -276,19 +277,14 @@ const twoFixedCartPart: Omit<StepsCase, 'name' | 'sequential'> = {
 };
 
 const modelCases: StepsCase[] = [
-	// store check pending
 	{
 		name: 'sequential, two fixed cart, whole (1840000286)',
 		sequential: true,
 		...twoFixedCartWhole,
 	},
-	// store check pending
 	{ name: 'sequential, two fixed cart, part (1840000762)', sequential: true, ...twoFixedCartPart },
-	// store check pending
 	{ name: 'not sequential, two fixed cart, whole (1840000286)', ...twoFixedCartWhole },
-	// store check pending
 	{ name: 'not sequential, two fixed cart, part (1840000762)', ...twoFixedCartPart },
-	// store check pending
 	{
 		name: 'percent, then limited fixed product, whole (1840003795)',
 		pricesIncludeTax: true,
@@ -303,7 +299,6 @@ const modelCases: StepsCase[] = [
 			total: '23.48',
 		},
 	},
-	// store check pending
 	{
 		name: 'percent, then limited fixed product, part (1840000608)',
 		pricesIncludeTax: true,
@@ -318,7 +313,6 @@ const modelCases: StepsCase[] = [
 			total: '18.94',
 		},
 	},
-	// store check pending
 	{
 		name: 'one fixed cart, spare cents, whole (1840000008)',
 		pricesIncludeTax: true,
@@ -333,7 +327,6 @@ const modelCases: StepsCase[] = [
 			total: '39.7',
 		},
 	},
-	// store check pending
 	{
 		name: 'one fixed cart, spare cents, part (1840000016)',
 		rates: tax8875,
@@ -347,7 +340,6 @@ const modelCases: StepsCase[] = [
 			total: '45.57',
 		},
 	},
-	// store check pending
 	{
 		name: 'percent, then limited percent, part (1840001692)',
 		sequential: true,
@@ -362,7 +354,6 @@ const modelCases: StepsCase[] = [
 			total: '55.44',
 		},
 	},
-	// store check pending
 	{
 		name: 'a trace of a cent left takes no units (1620000543)',
 		sequential: true,
@@ -383,7 +374,6 @@ const modelCases: StepsCase[] = [
 			total: '206.94',
 		},
 	},
-	// store check pending
 	{
 		name: 'half a cent below 0 counts as 1 cent (1620000404)',
 		sequential: true,
@@ -402,6 +392,25 @@ const modelCases: StepsCase[] = [
 			discount: '563.45+50.01',
 			tax: '4.22',
 			total: '51.73',
+		},
+	},
+	{
+		name: 'a hair off half a cent is cut at 6 decimals first',
+		sequential: true,
+		rates: tax8875,
+		cart: [
+			line(0.02, 7, '0.14', '0.01'),
+			line(77.24, 1, '77.24', '6.86'),
+			line(90.39, 3.245, '293.31555', '26.03'),
+			line(9.99, 1.5, '14.985', '1.33'),
+		],
+		coupons: [fixedCart('390.04'), percent('75', 5), fixedCart('4.48')],
+		store: {
+			lines: ['0+0', '0+0', '0+0', '0+0'],
+			rows: ['390.04005+34.62', '3.27+0.29', '4.48115+0.4'],
+			discount: '385.69+34.23',
+			tax: '0',
+			total: '0',
 		},
 	},
 ];
