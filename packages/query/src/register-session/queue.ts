@@ -327,6 +327,13 @@ function closureAnswer({ data, status }: Awaited<ReturnType<SessionHttp['post']>
 
 async function drain(deps: Deps) {
 	const { storeDB, sessions, movements, closures, userDB, siteUuid, orders, http } = deps;
+	// A 200 can come from something else, such as a Wi-Fi login page. The store names the row (#4432).
+	async function deliver(id: string, url: string, body: object) {
+		const response = await http.post(url, body);
+		const answer = response?.data as { id?: unknown } | null | undefined;
+		if (answer?.id !== id) throw new Error('store_answer_unknown');
+		return response;
+	}
 	async function fetchFloor(registerId: string) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
@@ -538,7 +545,7 @@ async function drain(deps: Deps) {
 		});
 		if (!due(row) || row.server_status || closingPredecessor || openAtStore) continue;
 		await send(row, 'sessions', async () => {
-			const response = await http.post('sessions', {
+			const response = await deliver(row.id, 'sessions', {
 				id: row.id,
 				register_id: row.register_id,
 				opened_at: row.opened_at_gmt,
@@ -587,13 +594,13 @@ async function drain(deps: Deps) {
 			STATUS_ENDPOINT,
 			async () => {
 				if (row.pending_status === 'closed' && row.server_status === 'open') {
-					await http.post(`sessions/${row.id}/status`, {
+					await deliver(row.id, `sessions/${row.id}/status`, {
 						status: 'counting',
 						at: row.counting_started_at_gmt,
 					});
 					await row.incrementalPatch({ server_status: 'counting' });
 				}
-				const response = await http.post(`sessions/${row.id}/status`, {
+				const response = await deliver(row.id, `sessions/${row.id}/status`, {
 					status: row.pending_status,
 					at: row.status_at,
 					...(row.pending_status === 'closed'
@@ -644,7 +651,7 @@ async function drain(deps: Deps) {
 			row,
 			'movements',
 			async () => {
-				const response = await http.post('movements', {
+				const response = await deliver(row.id, 'movements', {
 					id: row.id,
 					session_id: row.session_id,
 					type: row.type,
@@ -742,9 +749,7 @@ async function drain(deps: Deps) {
 			const ask = async (tried: number) => {
 				const current = await row.incrementalPatch({ sync_attempts: tried + 1 });
 				try {
-					const { server } = closureAnswer(await http.post('closures', { id: row.id }));
-					// A 200 can come from something else, such as a Wi-Fi login page. The store names the closure.
-					if (server?.id !== row.id) throw new Error('closure_answer_unknown');
+					const { server } = closureAnswer(await deliver(row.id, 'closures', { id: row.id }));
 					return { current, server, repeated: true };
 				} catch (error) {
 					const { status, errorCode } = failureFacts(error);
@@ -786,7 +791,7 @@ async function drain(deps: Deps) {
 					breakdowns,
 				} = current;
 				const answer = closureAnswer(
-					await http.post('closures', {
+					await deliver(id, 'closures', {
 						id,
 						session_id,
 						number,

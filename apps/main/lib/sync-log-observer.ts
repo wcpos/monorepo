@@ -20,7 +20,7 @@ export type PersistLogRow = (
 	message: string,
 	context: Record<string, unknown>,
 	terminal?: LogTerminalFields,
-	toast?: { title: string; description?: string },
+	toast?: { description?: string },
 	code?: ErrorCode
 ) => void;
 
@@ -50,12 +50,12 @@ type Conformance<T extends SyncEventType = SyncEventType> = {
 	 */
 	level?: RowLevel | ((event: SyncEvent, fields: SyncEventFieldsBase) => RowLevel);
 	/**
-	 * Request a cashier-facing toast for this row. Returns the toast content
-	 * separately from `message`: the persisted row message is forensic (record
-	 * ids, HTTP codes, repeat-collapse discrimination) while a snackbar has to
-	 * read as a sentence the cashier acts on.
+	 * Request a cashier-facing toast for this row; `{}` requests one too. The
+	 * title comes from the row's `code`, translated, and so does the second line
+	 * when there is no `description`. Never `message`: that is forensic (record
+	 * ids, HTTP codes, repeat-collapse discrimination).
 	 */
-	toast?(event: SyncEvent, fields: SyncEventFieldsBase): { title: string; description?: string };
+	toast?(event: SyncEvent, fields: SyncEventFieldsBase): { description?: string };
 	/** Return false to route this occurrence to the check ring instead of a row
 	 *  (idle work). Omit to always persist. */
 	didWork?(fields: SyncEventFields<T>): boolean;
@@ -648,12 +648,7 @@ export const CONFORMANCE_TABLE = {
 			// edit this resource.", localized by WP) over the machine code.
 			const reason = sanitizeReason(fields.serverMessage) ?? sanitizeReason(fields.reason);
 			const detail = reason === undefined || reason.endsWith('.') ? reason : `${reason}.`;
-			return {
-				title: 'Change rejected by your store — reverted',
-				description: detail
-					? `${detail} See Store health for details.`
-					: 'See Store health for details.',
-			};
+			return detail ? { description: detail } : {};
 		},
 		message: recordMessage('change reverted to server value; see Store health'),
 	},
