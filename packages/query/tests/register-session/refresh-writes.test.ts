@@ -407,12 +407,13 @@ describe('an answer that is not the store’s (#4473)', () => {
 
 	it.each([
 		...wrong.map(([name, row]): [string, unknown] => [`${name} after a good row`, [listed, row]]),
+		['a session with a number as id after a good row', [listed, { ...listed, id: 7 }]],
 		['a session of another register', [listed, { ...listed, id: 'aaa', register_id: 'other' }]],
 		['a login page', page],
 		['an object', {}],
 		['null', null],
 	] as [string, unknown][])(
-		'L1–L10: a list that is or holds %s writes nothing',
+		'L1–L11: a list that is or holds %s writes nothing',
 		async (_, list) => {
 			await expect(ends(refresh(list))).rejects.toThrow('store_answer_unknown');
 			expect(writes).toEqual([]);
@@ -420,7 +421,7 @@ describe('an answer that is not the store’s (#4473)', () => {
 		}
 	);
 
-	it('L11: an empty list is an answer, and writes nothing', async () => {
+	it('L12: an empty list is an answer, and writes nothing', async () => {
 		await ends(refresh([]));
 		expect(writes).toEqual([]);
 	});
