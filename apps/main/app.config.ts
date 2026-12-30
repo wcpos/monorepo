@@ -303,9 +303,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 				'expo-router',
 				{
 					sitemap: false,
-					// Every route in the entry bundle on web: a till that loses its connection can
-					// still open checkout and the receipt. Native keeps the router's default.
-					asyncRoutes: { web: false },
 				},
 			],
 			[
