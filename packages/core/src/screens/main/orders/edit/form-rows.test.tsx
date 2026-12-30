@@ -152,6 +152,7 @@ jest.mock('../../components/currency-select', () => ({ CurrencySelect: () => nul
 jest.mock('../../components/customer-select', () => ({ CustomerSelect: () => null }));
 jest.mock('../../components/order/order-status-select', () => ({ OrderStatusSelect: () => null }));
 jest.mock('../../components/form-errors', () => ({ FormErrors: () => null }));
+jest.mock('../../components/use-store-tax-ids', () => ({ useStoreTaxIds: () => {} }));
 jest.mock('../../components/use-record-autosave', () => ({
 	useRecordAutosave: (options: Autosave) => {
 		mockHarness.autosave = options;

@@ -12,6 +12,7 @@ import { useT } from '../../../../contexts/translations';
 import { useAppInfo } from '../../../../hooks/use-app-info';
 import { asShipping } from '../../components/customer/address-rows';
 import { useRecordAutosave } from '../../components/use-record-autosave';
+import { useStoreTaxIds } from '../../components/use-store-tax-ids';
 import { CustomerForm, customerFormSchema } from '../../components/customer/customer-form';
 import { useCustomerRecord } from '../commands/use-customer-record';
 import { DeleteCustomerDialog, useCustomerActions } from '../customer-actions';
@@ -92,6 +93,7 @@ function EditCustomerFormFields({ customer }: Props) {
 			};
 		},
 	});
+	useStoreTaxIds({ collection: 'customers', record: customer, form, flush });
 	// Sync flushes pending edits before taking the store's copy.
 	const actions = useCustomerActions(customer, {
 		onDeleted: close,
