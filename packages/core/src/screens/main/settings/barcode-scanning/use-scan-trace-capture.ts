@@ -35,12 +35,12 @@ export function useScanTraceCapture() {
 	}, []);
 
 	const recordKey = React.useCallback(
-		(key: string, timeMs: number) => {
+		(key: string, timeMs: number, madeMs?: number) => {
 			const last = currentRef.current[currentRef.current.length - 1];
 			if (last && timeMs - last.timeMs > ATTEMPT_GAP_MS) {
 				finalizeAttempt();
 			}
-			currentRef.current = [...currentRef.current, { key, timeMs }];
+			currentRef.current = [...currentRef.current, { key, timeMs, madeMs }];
 			setCurrentKeys(currentRef.current);
 
 			if (settleTimerRef.current) {
@@ -55,7 +55,7 @@ export function useScanTraceCapture() {
 		(keyboardEvent: KeyboardEvent) => {
 			const key = getKeyFromEvent(keyboardEvent as unknown as RNKeyboardEvent);
 			if (key !== null) {
-				recordKey(key, Date.now());
+				recordKey(key, Date.now(), keyboardEvent.timeStamp);
 			}
 		},
 		[recordKey]
