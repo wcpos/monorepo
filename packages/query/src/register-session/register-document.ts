@@ -420,7 +420,10 @@ const runningTotals = (rule: (total: keyof PerpetualTotals, period: Period) => n
 	perpetual_refunds_total: fromMinor(rule('perpetual_refunds_total', 'period_refunds_total'), 4),
 });
 /** Sent, no answer. A refused movement raises the attempts too, with nothing sent. */
-async function unansweredIds(rows: Closure[], db?: ReturnType<typeof registerCollections> | null) {
+export async function unansweredIds(
+	rows: Closure[],
+	db?: ReturnType<typeof registerCollections> | null
+) {
 	const failed = { selector: { sync_status: 'failed' as const } };
 	const refused = (await db?.cash_movements.find(failed).exec()) ?? [];
 	const pending = rows.filter((row) => row.sync_status === 'pending' && row.sync_attempts > 0);
