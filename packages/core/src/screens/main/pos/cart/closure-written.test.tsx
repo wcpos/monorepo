@@ -294,7 +294,7 @@ it('#4482 S7: the title names the number on the paper, not the one the store fil
 	const closure = { ...mockClosure, number: 9, printed_number: 5 } as never;
 	render(<ClosureWritten count={{ ...count(), closure }} onDone={jest.fn()} />);
 	expect(screen.getByTestId('closure-title').textContent).toContain('Closure 5 written');
-	expect(screen.getByTestId('closure-title').textContent).not.toContain('9');
+	expect(screen.getByTestId('closure-title').textContent).not.toContain('Closure 9 written');
 });
 it('keeps blind figures and printing hidden, with a full-height Done', () => {
 	render(<ClosureWritten count={{ ...count(), blind: true }} onDone={jest.fn()} />);

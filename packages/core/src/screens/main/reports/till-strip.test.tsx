@@ -761,6 +761,18 @@ describe('#4482 the strip keeps the number on this till’s paper', () => {
 		mockLocal.next(local);
 		await showStore({ number: 9, printed_number: 5 });
 		expect(known()).toMatchObject({ number: 9, printed_number: 5 });
+		// The scheduled read answers anew while the local row is already there.
+		const again = { ...data.lastClosure, id: 'B', number: 9, printed_number: 5, server_number: 9 };
+		get.mockClear();
+		get.mockImplementation((path: string) =>
+			Promise.resolve({ data: path === 'sessions' ? [] : { ...again, counted: { cash: '413' } } })
+		);
+		await act(async () => {
+			jest.advanceTimersByTime(60_000);
+		});
+		await waitFor(() => expect(known()).toMatchObject({ counted: { cash: '413' } }));
+		expect(get).toHaveBeenCalledWith('closures/last', expect.anything());
+		expect(known()).toMatchObject({ number: 9, printed_number: 5 });
 	});
 	// Revert: read the local row once with the answer instead of watching it.
 	it('#4482 S4: a note that arrives after the answer is taken without a new request', async () => {
