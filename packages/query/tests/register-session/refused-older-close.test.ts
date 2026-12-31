@@ -234,6 +234,40 @@ describe('retrying a refused close once a later one holds the reservation (#3361
 		await expectFiled(['A', 110], ['B', 130]);
 	});
 
+	it("E2: the corrected closure of A is answered with another row's id: A, then B (#4432)", async () => {
+		await refusedOlderClose(10, 20);
+		refused = null;
+		await close('A', '110');
+		const store = http.post.getMockImplementation()!;
+		const closuresSent: Row[] = [];
+		http.post.mockImplementation(async (url: string, body: Row) => {
+			if (url !== 'closures') return store(url, body);
+			closuresSent.push(body);
+			if (closuresSent.length > 1) return store(url, body);
+			return { status: 200, data: { ...body, id: 'foreign', ...running(999, 99) } };
+		});
+		// The second round finds A waiting for its next try: B's session goes, its closure does not.
+		await drainRegisterSessionQueue({ ...ctx, http });
+		await drainRegisterSessionQueue({ ...ctx, http });
+		expect(closuresSent.map(({ id }) => id)).toEqual(['A']);
+		expect(filed).toEqual([]);
+		expect((await closure('A')).toJSON()).toMatchObject({
+			sync_status: 'pending',
+			sync_attempts: 1,
+			sync_error: 'store_answer_unknown',
+			counted: { cash: '110' },
+			...running(110, 0),
+		});
+		const waiting = { sync_status: 'pending', sync_attempts: 0, ...running(130, 0) };
+		expect((await closure('B')).toJSON()).toMatchObject(waiting);
+		expect(await register()).toMatchObject(running(130, 0));
+		await settle();
+		expect(closuresSent.map(({ id }) => id)).toEqual(['A', 'A', 'B']);
+		expect(closuresSent[1]).toEqual(closuresSent[0]);
+		expect(filed[0].counted).toEqual({ cash: '110' });
+		await expectFiled(['A', 110], ['B', 130]);
+	});
+
 	it('P3: a late sale and refund of A move the totals of both', async () => {
 		await refusedOlderClose(10, 20);
 		await sell('A', 200, '5', '3');
