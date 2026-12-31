@@ -273,14 +273,14 @@ it.each([
 	await expectClosed(following, at, 105);
 });
 
-it.each(['movements', 'counting'])('S5: earlier cash is stored once, %s lost', async (step) => {
+it('S5: earlier cash is stored once, movements lost', async () => {
 	const id = await start();
-	store.faults.set(step, 'answer');
+	store.faults.set('movements', 'answer');
 	await cash(id, '5');
 	await pass();
 	await count(id);
 	// While the cash waits for its answer the count is held back, so it needs one run more.
-	await pass(step === 'movements' ? 2 : 1);
+	await pass(2);
 	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
 	await sell(id);
 	await cash(id, '10');
@@ -363,5 +363,50 @@ it('S11: the repeated close needs an approval: back at counting', async () => {
 	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
 	const recount = { status: 'counting', pending_status: null, approval_required: true };
 	expect(await till(id)).toMatchObject(recount);
+	expect(store.closures.size).toBe(0);
+});
+
+// Red when `reopenForCash` no longer asks for `server_status` `counting` before it sends `open`.
+it.each([
+	['the outbox runs once', false],
+	['after Retry', true],
+])('S13: a count here does not undo the count another till made: %s', async (_, retried) => {
+	const id = await start();
+	store.move(id, { status: 'counting', at: new Date().toISOString() });
+	const counting = { ...store.sessions.get(id) };
+	const paid = await cash(id, '10');
+	const refused = { sync_status: 'failed', sync_error: NOT_OPEN };
+	if (retried) {
+		await pass();
+		expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	}
+	await count(id);
+	if (retried) await cashier.retryMovement(db, paid.id);
+	await pass(2);
+	expect(store.sent).not.toContain('open');
+	expect(store.sessions.get(id)).toEqual(counting);
+	expect(counting).toMatchObject({ status: 'counting' });
+	store.move(id, { status: 'closed', at: new Date().toISOString(), counted: { cash: '100' } });
+	expect(store.sessions.get(id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
+	expect(store.movements.size).toBe(0);
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+});
+
+it('S14: the answer to the first count was lost too: the cash stays refused', async () => {
+	const id = await start();
+	await cash(id, '5');
+	await pass();
+	store.faults.set('counting', 'answer');
+	await count(id);
+	await pass();
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
+	expect(await till(id)).toMatchObject({ server_status: 'open' });
+	await sell(id);
+	const paid = await cash(id, '10');
+	await close(id, '115');
+	await pass(2);
+	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
+	expect(store.sent).not.toContain('open');
+	expect([...store.movements.values()].map((row) => row.amount)).toEqual(['5']);
 	expect(store.closures.size).toBe(0);
 });

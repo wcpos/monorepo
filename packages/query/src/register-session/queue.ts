@@ -341,11 +341,13 @@ async function drain(deps: Deps) {
 		const { status, errorCode } = failureFacts(error);
 		return status === 409 && errorCode === code;
 	};
-	/** The store refused this cash for want of this till's "back to selling" (#4474): send it, or throw. */
+	/** The store refused this cash for want of this till's "back to selling" (#4474): send it, or throw.
+	 * The store must have confirmed a count to this till, or the count may be another till's. */
 	async function reopenForCash(row: CashMovementDocument, refusal: unknown) {
 		const session = (await sessions.findOne(row.session_id).exec())?.getLatest();
 		const step = session && !sessionJoined(session) && session.pending_status;
-		const beforeCount = row.created_at_gmt < (session?.counting_started_at_gmt ?? '');
+		const ownCount = session?.server_status === 'counting' && session.counting_started_at_gmt;
+		const beforeCount = ownCount && row.created_at_gmt < ownCount;
 		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, 'wcpos_session_not_open'))
 			throw refusal;
 		const body = { status: 'open', at: session.status_at };
