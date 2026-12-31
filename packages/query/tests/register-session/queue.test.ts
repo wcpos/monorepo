@@ -2364,15 +2364,26 @@ describe('#4482: a print is marked while the closure is being sent', () => {
 		const row = await refusedOnce();
 		const getLocal = userDB.getLocal.bind(userDB);
 		let marked = false;
+		const spies: { mockRestore(): void }[] = [];
 		const spy = jest.spyOn(userDB, 'getLocal').mockImplementation(async (id) => {
-			if (!marked && new Error().stack?.includes('mintClosureNumber')) {
-				marked = true;
-				await recordClosurePrint(row, 1, printedAt, false, 5);
-			}
-			return getLocal(id);
+			const doc = await getLocal(id);
+			if (!doc || jest.isMockFunction(doc.incrementalModify)) return doc;
+			const modify = doc.incrementalModify.bind(doc);
+			const write = jest.spyOn(doc, 'incrementalModify').mockImplementation(async (change) => {
+				const written = await modify(change);
+				// Only the mint sets 6: the new number is reserved, the row not yet written.
+				if (!marked && written.get('sites.site.registers.register.last_closure_number') === 6) {
+					marked = true;
+					await recordClosurePrint(row, 1, printedAt, false, 5);
+				}
+				return written;
+			});
+			spies.push(write);
+			return doc;
 		});
+		spies.push(spy);
 		await drain();
-		spy.mockRestore();
+		spies.forEach((each) => each.mockRestore());
 		expect(marked).toBe(true);
 		expect(row.getLatest()).toMatchObject(filed);
 	});
