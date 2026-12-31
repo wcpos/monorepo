@@ -1,5 +1,12 @@
 import { of } from 'rxjs';
-import { addRxPlugin, createRxDatabase, type RxDatabase } from 'rxdb';
+import {
+	addRxPlugin,
+	createRevision,
+	createRxDatabase,
+	flatCloneDocWithMeta,
+	now,
+	type RxDatabase,
+} from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
@@ -376,6 +383,34 @@ describe('a running total left too high by app 2.0.0 to 2.0.7 (#3526)', () => {
 		await read(pat);
 		expect(await register()).toMatchObject(running(150, 15));
 		const before = { sales: '150.0000', refunds: '20.0000' };
+		const after = { sales: '150.0000', refunds: '15.0000' };
+		expect(logged()).toEqual([[LOWERED, { context: { registerId: 'register', before, after } }]]);
+	});
+	// Revert: without the reset in the modifier the row says 200.0000 before.
+	it('L3: a write that met a newer one logs the figures of the write that was kept', async () => {
+		await inflateAndUpdate();
+		// The other write goes to the storage itself: RxDB would queue it behind this one.
+		const { originalStorageInstance: storage } = [...userDB.storageInstances].find(
+			({ collectionName }) => collectionName === 'plugin-local-documents-'
+		)!;
+		const write = storage.bulkWrite.bind(storage);
+		const writes = jest.spyOn(storage, 'bulkWrite');
+		writes.mockImplementationOnce(async (rows, context) => {
+			const previous = rows[0].previous!;
+			const document = flatCloneDocWithMeta(previous);
+			document.data = JSON.parse(JSON.stringify(previous.data));
+			document.data.sites.site.registers.register.perpetual_sales_total = money(230);
+			document._meta.lwt = now();
+			document._rev = createRevision('other', previous);
+			expect(await write([{ previous, document }], 'other')).toEqual({ error: [] });
+			return write(rows, context);
+		});
+		await read(pat);
+		const answers = await Promise.all(writes.mock.results.map(({ value }) => value));
+		const conflict = { documentId: 'register', status: 409 };
+		expect(answers).toMatchObject([{ error: [conflict] }, { error: [] }]);
+		expect(await register()).toMatchObject(running(150, 15));
+		const before = { sales: '230.0000', refunds: '20.0000' };
 		const after = { sales: '150.0000', refunds: '15.0000' };
 		expect(logged()).toEqual([[LOWERED, { context: { registerId: 'register', before, after } }]]);
 	});
