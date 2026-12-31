@@ -427,11 +427,12 @@ async function drain(deps: Deps) {
 							...latest.toJSON(),
 							number_retried: true,
 						});
-						await closure.incrementalPatch({
+						await closure.incrementalModify((local) => ({
+							...local,
 							number,
 							number_retried: true,
-							printed_number: latest.printed_number ?? (latest.printed_at ? latest.number : null),
-						});
+							printed_number: local.printed_number ?? (local.printed_at ? local.number : null),
+						}));
 						await send(closure, endpoint, task);
 						return;
 					}
@@ -899,12 +900,13 @@ async function drain(deps: Deps) {
 				if (!answer) return;
 				const { current, server, repeated } = answer;
 				const floor = repeated ? await totalsOfNow(row) : null;
-				await row.incrementalPatch({
+				await row.incrementalModify((local) => ({
+					...local,
 					...synced,
 					server_number: server.number,
 					server_closure_id: server.id,
 					// The till's own note first: the store knows the number it was sent, not the paper's (#4482).
-					printed_number: row.getLatest().printed_number ?? server.printed_number ?? null,
+					printed_number: local.printed_number ?? server.printed_number ?? null,
 					server_findings: server.findings ?? null,
 					// Redacted for a cashier counting blind, the four totals too; keep the local figures
 					// rather than patching required fields with undefined.
@@ -923,8 +925,8 @@ async function drain(deps: Deps) {
 						? {}
 						: { perpetual_refunds_total: server.perpetual_refunds_total }),
 					// An offline print is not on the server yet; never lose it.
-					print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
-				});
+					print_count: Math.max(local.print_count ?? 0, server.print_count ?? 0),
+				}));
 				// After the row is synced, so no read of the totals in between counts it as unsent.
 				await adoptCounters(
 					userDB,

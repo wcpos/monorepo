@@ -854,7 +854,12 @@ describe('print intent through checkout and reprint receipt documents', () => {
 		jest
 			.spyOn(jest.requireMock('./hooks/use-resolved-printer'), 'useResolvedPrinter')
 			.mockReturnValue({ useSystemDialog: true });
-		let localRow = { print_count: 0, printed_at: null as string | null, counted: { cash: '99' } };
+		let localRow = {
+			number: 1,
+			print_count: 0,
+			printed_at: null as string | null,
+			counted: { cash: '99' },
+		};
 		const localClosure = {
 			getLatest: () => localRow,
 			incrementalModify: async (update: (row: typeof localRow) => typeof localRow) => {
@@ -879,6 +884,7 @@ describe('print intent through checkout and reprint receipt documents', () => {
 		expect(mockGet.mock.calls.every(([, options]) => !options.params.intent)).toBe(true);
 		expect(mockHtmlPrint.mock.calls[0][0]).toContain('Selected COPY 1');
 		expect(localRow).toEqual({
+			number: 1,
 			print_count: 2,
 			printed_at: '2026-09-17T12:00:00.000Z',
 			counted: { cash: '99' },
@@ -982,7 +988,7 @@ describe('print intent through checkout and reprint receipt documents', () => {
 	// Revert: skip local closure counting, mutate recorded figures, or post offline.
 	it('marks offline closure copies and commits only the local count after dispatch', async () => {
 		mockOnline = false;
-		let row = { print_count: 1, printed_at: 'first', counted: { cash: '99' } };
+		let row = { number: 1, print_count: 1, printed_at: 'first', counted: { cash: '99' } };
 		const closure = {
 			getLatest: () => row,
 			incrementalModify: async (fn: (r: typeof row) => typeof row) => {
@@ -1009,7 +1015,12 @@ describe('print intent through checkout and reprint receipt documents', () => {
 			is_reprint: true,
 			reprint_count: 1,
 		});
-		expect(row).toEqual({ print_count: 2, printed_at: 'first', counted: { cash: '99' } });
+		expect(row).toEqual({
+			number: 1,
+			print_count: 2,
+			printed_at: 'first',
+			counted: { cash: '99' },
+		});
 		expect(mockPost).not.toHaveBeenCalled();
 		expect(mockGet).not.toHaveBeenCalled();
 	});
@@ -1027,6 +1038,35 @@ describe('print intent through checkout and reprint receipt documents', () => {
 		mockThermalPrint.mockImplementationOnce(async () => {
 			row = { ...row, number: 9 };
 		});
+		const { result } = renderHook(() =>
+			useReceiptDocument({
+				autoPrintAllowed: false,
+				document: 'closure:c',
+				templateType: 'closure',
+				getLocalClosure: async () => closure as never,
+				localReport: {
+					order: { currency: 'USD' },
+					closure: { number: 5 },
+					fiscal: { document_type: 'closure' },
+				},
+			})
+		);
+		await act(async () => {
+			expect(await result.current.print()).toBe(true);
+		});
+		expect(row).toMatchObject({ number: 9, printed_number: 5, print_count: 1 });
+	});
+
+	// Revert: take the paper's number from the row when printing starts, not from the document.
+	it('#4482 O4: a refusal the document has not shown yet leaves the paper’s number on the row', async () => {
+		mockOnline = false;
+		let row = { print_count: 0, printed_at: null as string | null, number: 9 };
+		const closure = {
+			getLatest: () => row,
+			incrementalModify: async (fn: (r: typeof row) => typeof row) => {
+				row = fn(row);
+			},
+		};
 		const { result } = renderHook(() =>
 			useReceiptDocument({
 				autoPrintAllowed: false,
@@ -1084,7 +1124,7 @@ describe('print intent through checkout and reprint receipt documents', () => {
 	// Revert: mark the close-session flow's very first print as a copy.
 	it('keeps the first close-session print original while counting it locally', async () => {
 		mockOnline = false;
-		let row = { print_count: 0, printed_at: null as string | null };
+		let row = { number: 1, print_count: 0, printed_at: null as string | null };
 		const closure = {
 			getLatest: () => row,
 			incrementalModify: async (fn: (r: typeof row) => typeof row) => {

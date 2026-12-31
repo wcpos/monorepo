@@ -142,7 +142,6 @@ function closureQuery(closures: RxCollection<ClosureRow>, identity: ClosureIdent
 
 /** The live form of `readClosure`: the closure of this identity, or null. */
 export function observeClosure(storeDB: RegisterStoreDatabase, identity: ClosureIdentity) {
-	if (!storeDB?.collections.closures) return of(null);
 	return observeFollowedCollection<ClosureRow>(storeDB, 'closures').pipe(
 		switchMap((closures) => (closures ? closureQuery(closures, identity) : of(null)))
 	);

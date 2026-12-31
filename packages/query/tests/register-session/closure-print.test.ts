@@ -50,16 +50,34 @@ const base = {
 it.each([
 	['a renumbered row takes the paper’s number', { number: 9 }, 5, 5],
 	['a row that still has the paper’s number takes none', { number: 5 }, 5, null],
-	['a note already there stays', { number: 9, printed_number: 4 }, 5, 4],
+	['a note already there stays', { number: 9, printed_number: 4, printed_at: 'then' }, 5, 4],
 	['no paper number given changes nothing', { number: 9 }, undefined, null],
 	['a filed row printed with the store’s number', { number: 5, server_number: 9 }, 9, null],
 ])('#4482 S8: %s', async (_, row, paper, note) => {
 	const closure = await db.collections.closures.insert({ ...base, ...row });
 	await recordClosurePrint(closure as never, 1, () => 'now', false, paper);
 	expect(closure.getLatest().toJSON()).toMatchObject({
+		printed_at: 'now',
 		...row,
 		printed_number: note,
 		print_count: 1,
-		printed_at: 'now',
+	});
+});
+
+// Reverts, by row: let any note stay (drop `|| !row.printed_at`); let the paper win on a row that was
+// printed (drop the guard); clear an unprinted row's note instead of deciding it from the paper.
+it.each([
+	['the store’s note gives way to the paper', { printed_at: null }, 5, 5],
+	['a note on a printed row stays', { printed_at: 'then' }, 5, 9],
+	['the store’s note was right', { printed_at: null }, 9, 9],
+])('#4482 O3: %s', async (_, printed, paper, note) => {
+	const row = { ...base, ...printed, number: 9, server_number: 10, printed_number: 9 };
+	const closure = await db.collections.closures.insert(row);
+	await recordClosurePrint(closure as never, 1, () => 'now', false, paper);
+	expect(closure.getLatest().toJSON()).toMatchObject({
+		number: 9,
+		server_number: 10,
+		printed_number: note,
+		printed_at: printed.printed_at ?? 'now',
 	});
 });

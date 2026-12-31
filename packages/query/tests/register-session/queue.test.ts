@@ -38,6 +38,7 @@ import {
 	pending,
 	readCurrentSession,
 	recordApproval,
+	recordClosurePrint,
 	recordMovement,
 	recoverClosureReservation,
 	requeueClose,
@@ -2326,6 +2327,82 @@ it.each([
 		number: refused ? 6 : 5,
 		server_number: files?.number ?? (refused ? 6 : 5),
 		printed_number: paper,
+	});
+});
+
+describe('#4482: a print is marked while the closure is being sent', () => {
+	const printedAt = () => '2026-09-11T17:00:00.000Z';
+	/** Closure #5, which the store refuses and files under the next number. */
+	async function refusedOnce(onRefiled?: () => void) {
+		await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+		const { session, row } = await closure();
+		await session.incrementalPatch({
+			sync_status: 'synced',
+			server_status: 'closed',
+			pending_status: null,
+		});
+		http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number: 5 } } });
+		const response = { status: 409, data: { code: 'wcpos_closure_number_invalid' } };
+		http.post.mockImplementation(async (_url, body) => {
+			if (body.number === 5) throw Object.assign(new Error('refused'), { response });
+			onRefiled?.();
+			return { status: 201, data: body };
+		});
+		return row;
+	}
+	const filed = {
+		sync_status: 'synced',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		print_count: 1,
+		printed_at: printedAt(),
+	};
+
+	// Revert: decide the refused row's note from `latest`, read before the new number was minted.
+	it('#4482 O1: between the refusal’s read of the row and its write', async () => {
+		const row = await refusedOnce();
+		const getLocal = userDB.getLocal.bind(userDB);
+		let marked = false;
+		const spy = jest.spyOn(userDB, 'getLocal').mockImplementation(async (id) => {
+			if (!marked && new Error().stack?.includes('mintClosureNumber')) {
+				marked = true;
+				await recordClosurePrint(row, 1, printedAt, false, 5);
+			}
+			return getLocal(id);
+		});
+		await drain();
+		spy.mockRestore();
+		expect(marked).toBe(true);
+		expect(row.getLatest()).toMatchObject(filed);
+	});
+
+	// Revert: read `printed_number` or `print_count` from `row.getLatest()` before the filing is queued.
+	it('#4482 O2: its write is still under way when the filing starts', async () => {
+		let mark: Promise<void> | undefined;
+		let marked = false;
+		let overlapped = false;
+		const row = await refusedOnce(() => {
+			const queue = db.closures.incrementalWriteQueue;
+			const addWrite = queue.addWrite.bind(queue);
+			const bulkWrite = queue.storageInstance.bulkWrite.bind(queue.storageInstance);
+			let release!: () => void;
+			const filing = new Promise<void>((resolve) => (release = resolve));
+			jest
+				.spyOn(queue.storageInstance, 'bulkWrite')
+				.mockImplementationOnce(async (...args) => filing.then(() => bulkWrite(...args)));
+			mark = recordClosurePrint(row, 1, printedAt, false, 5).then(() => void (marked = true));
+			// The next write queued is the filing's: only then may the mark's reach the storage.
+			jest.spyOn(queue, 'addWrite').mockImplementationOnce((...args) => {
+				overlapped = !marked;
+				release();
+				return addWrite(...args);
+			});
+		});
+		await drain();
+		await mark;
+		expect(overlapped).toBe(true);
+		expect(row.getLatest()).toMatchObject(filed);
 	});
 });
 
