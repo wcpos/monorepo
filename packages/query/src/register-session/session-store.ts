@@ -1016,11 +1016,16 @@ export async function recordClosurePrint(
 	closure: ReadonlyClosureDocument,
 	count: number,
 	printedAt: () => string,
-	server = false
+	server = false,
+	paperNumber?: number
 ) {
 	await (closure as ClosureDocument).incrementalModify((row) => ({
 		...row,
 		print_count: Math.max(row.print_count + (server ? 1 : 0), count),
 		printed_at: row.printed_at ?? printedAt(),
+		// A refusal may have renumbered the row while the paper printed (#4482).
+		...(paperNumber != null &&
+			row.printed_number == null &&
+			paperNumber !== (row.server_number ?? row.number) && { printed_number: paperNumber }),
 	}));
 }

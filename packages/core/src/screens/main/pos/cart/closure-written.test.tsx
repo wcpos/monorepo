@@ -289,6 +289,13 @@ it('follows the server number after acknowledgement', () => {
 		mockClosure = previous;
 	}
 });
+// Revert: name the title from `server_number ?? number` alone.
+it('#4482 S7: the title names the number on the paper, not the one the store filed', () => {
+	const closure = { ...mockClosure, number: 9, printed_number: 5 } as never;
+	render(<ClosureWritten count={{ ...count(), closure }} onDone={jest.fn()} />);
+	expect(screen.getByTestId('closure-title').textContent).toContain('Closure 5 written');
+	expect(screen.getByTestId('closure-title').textContent).not.toContain('9');
+});
 it('keeps blind figures and printing hidden, with a full-height Done', () => {
 	render(<ClosureWritten count={{ ...count(), blind: true }} onDone={jest.fn()} />);
 	expect(screen.getByTestId('closure-figure-counted')).toBeTruthy();

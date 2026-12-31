@@ -2,7 +2,7 @@
 import * as React from 'react';
 
 import { act, fireEvent, render as renderTree, screen, waitFor } from '@testing-library/react';
-import { of } from 'rxjs';
+import { BehaviorSubject, of } from 'rxjs';
 
 import { ReportsDirectoriesProvider } from './scope';
 import { TillStrip } from './till-strip';
@@ -709,3 +709,73 @@ it.each([false, true])('opens the shown closure (authoritative: %s)', async (rem
 jest.mock('../receipt/receipt-body', () => ({
 	ReceiptBody: () => <div data-testid="sheet-preview" />,
 }));
+
+/** This till's own row, as `observeClosure` emits it. */
+const mockLocal = new BehaviorSubject<object | null>(null);
+const mockObserveClosure = jest.fn((..._args: unknown[]) => mockLocal);
+jest.mock('@wcpos/query/register-session', () => ({
+	...jest.requireActual('@wcpos/query/register-session'),
+	observeClosure: (...args: unknown[]) => mockObserveClosure(...args),
+}));
+describe('#4482 the strip keeps the number on this till’s paper', () => {
+	beforeEach(() => mockLocal.next(null));
+	/** The strip online with the till closed, once the store has answered with closure B. */
+	const showStore = async (row: { number: number; printed_number?: number }) => {
+		data.session = null;
+		online = true;
+		const closure = { ...data.lastClosure, ...row, id: 'B', server_number: row.number };
+		get.mockImplementation((path: string) =>
+			Promise.resolve({ data: path === 'sessions' ? [] : closure })
+		);
+		const onOpenClosure = jest.fn();
+		render(<TillStrip onOpenClosure={onOpenClosure} />);
+		await waitFor(() =>
+			expect(screen.getByTestId('till-last-closure').textContent).toContain(`#${row.number}`)
+		);
+		await act(async () => {});
+		return onOpenClosure;
+	};
+	const known = () => report.mock.lastCall?.[2];
+
+	// Revert: return the store's answer from `useLastClosure` as it came, or take the whole local row.
+	it('#4482 S1: prints and opens the store’s closure with the number on the paper', async () => {
+		mockLocal.next({ id: 'B', number: 9, printed_number: 5, counted: { cash: '1' } });
+		const onOpenClosure = await showStore({ number: 9 });
+		const expected = { id: 'B', number: 9, printed_number: 5, counted: { cash: '412' } };
+		expect(known()).toMatchObject(expected);
+		expect(mockObserveClosure).toHaveBeenLastCalledWith(undefined, { serverClosureId: 'B' });
+		fireEvent.click(screen.getByTestId('till-last-closure'));
+		expect(onOpenClosure).toHaveBeenCalledWith(expect.objectContaining(expected));
+	});
+	// Revert: prefer the store's `printed_number` to the local one, or match on the local id alone.
+	it('#4482 S2: the local note wins over the number the store was told', async () => {
+		mockLocal.next({ id: 'L', server_closure_id: 'B', number: 9, printed_number: 5 });
+		await showStore({ number: 10, printed_number: 9 });
+		expect(known()).toMatchObject({ number: 10, printed_number: 5 });
+	});
+	// Revert: write the local `printed_number` over the store's when the local row has none.
+	it.each([
+		['the local row has no note', { id: 'B', number: 9, printed_number: null }],
+		['there is no local row', null],
+	])('#4482 S3: the store’s note stays when %s', async (_, local) => {
+		mockLocal.next(local);
+		await showStore({ number: 9, printed_number: 5 });
+		expect(known()).toMatchObject({ number: 9, printed_number: 5 });
+	});
+	// Revert: read the local row once with the answer instead of watching it.
+	it('#4482 S4: a note that arrives after the answer is taken without a new request', async () => {
+		await showStore({ number: 9 });
+		expect(known()).not.toHaveProperty('printed_number');
+		const reads = get.mock.calls.length;
+		act(() => mockLocal.next({ id: 'B', number: 9, printed_number: 5 }));
+		expect(known()).toMatchObject({ number: 9, printed_number: 5 });
+		expect(get).toHaveBeenCalledTimes(reads);
+	});
+	// Revert: drop the identity check on the watched row.
+	it('#4482 S5: the note of another closure is not taken', async () => {
+		mockLocal.next({ id: 'A', number: 8, printed_number: 5 });
+		await showStore({ number: 9 });
+		expect(known()).toMatchObject({ id: 'B', number: 9 });
+		expect(known()).not.toHaveProperty('printed_number');
+	});
+});

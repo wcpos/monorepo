@@ -1014,6 +1014,38 @@ describe('print intent through checkout and reprint receipt documents', () => {
 		expect(mockGet).not.toHaveBeenCalled();
 	});
 
+	// Revert: read the paper's number after the dispatch, or leave it out of `recordClosurePrint`.
+	it('#4482 S9: a refusal during the print leaves the number that was printed on the row', async () => {
+		mockOnline = false;
+		let row = { print_count: 0, printed_at: null as string | null, number: 5 };
+		const closure = {
+			getLatest: () => row,
+			incrementalModify: async (fn: (r: typeof row) => typeof row) => {
+				row = fn(row);
+			},
+		};
+		mockThermalPrint.mockImplementationOnce(async () => {
+			row = { ...row, number: 9 };
+		});
+		const { result } = renderHook(() =>
+			useReceiptDocument({
+				autoPrintAllowed: false,
+				document: 'closure:c',
+				templateType: 'closure',
+				getLocalClosure: async () => closure as never,
+				localReport: {
+					order: { currency: 'USD' },
+					closure: { number: 5 },
+					fiscal: { document_type: 'closure' },
+				},
+			})
+		);
+		await act(async () => {
+			expect(await result.current.print()).toBe(true);
+		});
+		expect(row).toMatchObject({ number: 9, printed_number: 5, print_count: 1 });
+	});
+
 	// Revert: let legacy URL printing bypass copy marking or print a generic order receipt without a closure template.
 	it.each([
 		{ document: 'closure:c', templates: [] },

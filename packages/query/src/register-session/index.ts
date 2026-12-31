@@ -45,6 +45,7 @@ export { CLOSURE_DOCUMENT_LIMIT } from '@wcpos/database/collections/schemas/clos
 
 export {
 	observeRegisterSessionAvailability,
+	observeClosure,
 	readClosure,
 	readSessionSales,
 	observeClosures,

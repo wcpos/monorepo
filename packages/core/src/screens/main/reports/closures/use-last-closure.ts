@@ -1,10 +1,17 @@
 import * as React from 'react';
 
 import get from 'lodash/get';
+import { useObservableState } from 'observable-hooks';
+import { of } from 'rxjs';
 
 import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
-import type { ClosureRow, RegisterSessionRow } from '@wcpos/query/register-session';
+import {
+	type ClosureRow,
+	observeClosure,
+	type RegisterSessionRow,
+} from '@wcpos/query/register-session';
 
+import { useStoreSession } from '../../../../contexts/app-state';
 import { useT } from '../../../../contexts/translations';
 import { useRestHttpClient } from '../../hooks/use-rest-http-client';
 
@@ -44,7 +51,25 @@ export function useLastClosure(
 		[key]
 	);
 	const [localData, setData] = React.useState<SessionCardData & { key: string }>(idle);
-	const data = summary ?? (localData.key === key ? localData : idle);
+	const answer = summary ?? (localData.key === key ? localData : idle);
+	// Only the till's own row knows the number on its paper; every figure stays the store's (#4482).
+	const { storeDB } = useStoreSession();
+	const closureId = answer.closure?.id;
+	const local$ = React.useMemo(
+		() => (closureId ? observeClosure(storeDB, { serverClosureId: closureId }) : of(null)),
+		[storeDB, closureId]
+	);
+	const local = useObservableState(local$, null);
+	// For one render after a change the watched row may still be the previous closure's.
+	const own = (local?.server_closure_id ?? local?.id) === closureId;
+	const printed_number = own ? local?.printed_number : null;
+	const data = React.useMemo(
+		() =>
+			answer.closure && printed_number != null
+				? { ...answer, closure: { ...answer.closure, printed_number } }
+				: answer,
+		[answer, printed_number]
+	);
 	// Only the latest request may settle: a slow read overtaken by the next scheduled one
 	// must not put the older answer over the newer.
 	const latest = React.useRef(0);

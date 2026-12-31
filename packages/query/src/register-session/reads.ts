@@ -140,6 +140,14 @@ function closureQuery(closures: RxCollection<ClosureRow>, identity: ClosureIdent
 	).$ as unknown as Observable<ReadonlyClosureDocument | null>;
 }
 
+/** The live form of `readClosure`: the closure of this identity, or null. */
+export function observeClosure(storeDB: RegisterStoreDatabase, identity: ClosureIdentity) {
+	if (!storeDB?.collections.closures) return of(null);
+	return observeFollowedCollection<ClosureRow>(storeDB, 'closures').pipe(
+		switchMap((closures) => (closures ? closureQuery(closures, identity) : of(null)))
+	);
+}
+
 /**
  * Fresh one-shot answer for print callbacks: the first ANSWERED query of the collection that
  * is current when it answers. A reset landing before the first answer moves the lookup to the
@@ -147,13 +155,7 @@ function closureQuery(closures: RxCollection<ClosureRow>, identity: ClosureIdent
  * for "no such closure" (CodeRabbit, #2700).
  */
 export function readClosure(storeDB: RegisterStoreDatabase, identity: ClosureIdentity) {
-	if (!storeDB?.collections.closures) return Promise.resolve(null);
-	return firstValueFrom(
-		observeFollowedCollection<ClosureRow>(storeDB, 'closures').pipe(
-			switchMap((closures) => (closures ? closureQuery(closures, identity) : of(null)))
-		),
-		{ defaultValue: null }
-	);
+	return firstValueFrom(observeClosure(storeDB, identity), { defaultValue: null });
 }
 
 /** Absent → null (unavailable), not [] (loaded empty); the Reports list is unscoped. */

@@ -2,7 +2,7 @@
 import * as React from 'react';
 
 import { act, fireEvent, render as renderTree, screen, waitFor } from '@testing-library/react';
-import { of } from 'rxjs';
+import { BehaviorSubject, of } from 'rxjs';
 
 import { RemoteSessionCard, SessionCard, type SessionCardData } from './session-card';
 import { Closures } from './index';
@@ -314,6 +314,43 @@ it('#4482 D12: the remote card prints a closure printed 5 and filed 6 with 5, an
 		closure: { number: 5 },
 		fiscal: { receipt_number: '5' },
 	});
+});
+
+/** This till's own row, as `observeClosure` emits it. */
+const mockLocal = new BehaviorSubject<object | null>(null);
+jest.mock('@wcpos/query/register-session', () => ({
+	...jest.requireActual('@wcpos/query/register-session'),
+	observeClosure: () => mockLocal,
+}));
+afterEach(() => mockLocal.next(null));
+// Revert: return the store's answer, or the batch `summary`, from `useLastClosure` as it came.
+it.each([
+	['with', true],
+	['without', false],
+])('#4482 S6: this till’s card %s a summary keeps the number on its paper', async (_, batched) => {
+	mockLocal.next({ id: 'own', number: 9, printed_number: 5 });
+	const closure = { id: 'own', number: 9 };
+	get.mockImplementation(async (url) => ({ data: url === 'sessions' ? [] : closure }));
+	const summary = { session: null, closure, status: 'ready' } as unknown as SessionCardData;
+	render(
+		<RemoteSessionCard
+			register={{ id: 'front', name: 'Front' }}
+			storeId={1}
+			summary={batched ? summary : undefined}
+		/>
+	);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				document: 'closure:own',
+				documentLine: 'Closure #9 was printed as #5',
+			})
+		)
+	);
+	const { formatReport } = documentHook.mock.lastCall![0] as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 9 } })).toMatchObject({ closure: { number: 5 } });
 });
 
 // Revert: read the local last closure for a remote closed register.

@@ -321,9 +321,12 @@ export function useReceiptDocument({
 				if (getLocalClosure) {
 					const closure = await getLocalClosure();
 					if (!closure) throw new Error('Local closure unavailable');
-					const count = closure.getLatest().print_count + 1;
+					const { print_count, printed_number, server_number, number } = closure.getLatest();
+					const count = print_count + 1;
+					const paperNumber = printed_number ?? server_number ?? number;
 					commit = async () => {
-						await recordClosurePrint(closure, count, () => new Date().toISOString());
+						const printedAt = () => new Date().toISOString();
+						await recordClosurePrint(closure, count, printedAt, false, paperNumber);
 					};
 					return count;
 				}

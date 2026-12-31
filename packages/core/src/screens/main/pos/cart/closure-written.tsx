@@ -40,7 +40,7 @@ export function ClosureWritten({ count, onDone }: { count: ClosureCount; onDone:
 	const names = useRegisterNames(row.store_id ?? undefined);
 	const printed = !!row.printed_at || printCount > 0;
 	const marked = closureIncomplete(row);
-	const n = row.server_number ?? row.number;
+	const n = row.printed_number ?? row.server_number ?? row.number;
 	const title = marked
 		? closureHeld(row)
 			? t('register.register_closed')
