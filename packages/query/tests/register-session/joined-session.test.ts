@@ -28,6 +28,7 @@ import { asOneSession, joinedSessions } from '../../src/register-session/joined'
 import {
 	drainRegisterSessionQueue,
 	type ServerMovementRow,
+	sessionAlreadyOpen,
 } from '../../src/register-session/queue';
 import { readSessionSales } from '../../src/register-session/reads';
 import { refreshSessions } from '../../src/register-session/refresh';
@@ -46,6 +47,7 @@ import {
 	retryMovement,
 	setAsideSession,
 	setClosureReceiptSnapshot,
+	startCounting,
 } from '../../src/register-session/session-store';
 import { claimRoute, markSent, releaseClaim } from '../../src/store-local/money-commands';
 import {
@@ -2704,6 +2706,8 @@ describe('a join first learned by the close', () => {
 							},
 						],
 					])('the answer to X’s opening is lost, then %s', async (_, before, total, closeB) => {
+						const notice = jest.fn();
+						const subscription = sessionAlreadyOpen.subscribe(notice);
 						await answerLost(before);
 						await closeB();
 						await ends(2, ['35', '4'], total);
@@ -2714,6 +2718,77 @@ describe('a join first learned by the close', () => {
 						});
 						sentBefore('movements in-X', 'sessions/B/status');
 						expect(bodies('closures').filter(({ id }) => id === 'X')).toEqual([]);
+						subscription.unsubscribe();
+						// N1: B was closed on this till, not left open on another (#4494).
+						expect(notice).not.toHaveBeenCalled();
+					});
+
+					it.each([
+						['N3: B is still open here', async () => {}],
+						['N4: B is being counted here', () => startCounting(storeDB, 'B')],
+					])(
+						'the answer to X’s opening is lost, then the till is told once: %s',
+						async (_, then) => {
+							const notice = jest.fn();
+							const subscription = sessionAlreadyOpen.subscribe(notice);
+							await answerLost();
+							await then();
+							await retryX();
+							await cycles();
+							subscription.unsubscribe();
+							expect(notice).toHaveBeenCalledTimes(1);
+							expect(notice).toHaveBeenCalledWith(
+								expect.objectContaining({
+									sessionId: 'B',
+									joined: true,
+									refused: expect.objectContaining({ id: 'X' }),
+								})
+							);
+						}
+					);
+
+					it('N5: B’s close was refused by the store, so B is open again and the till is told once', async () => {
+						const notice = jest.fn();
+						const subscription = sessionAlreadyOpen.subscribe(notice);
+						// X has no cash in, or B's close would wait for it.
+						await answerLost(undefined, () => openHere('X'));
+						await closeNamingX(1, ['5', '0']);
+						const post = http.post.getMockImplementation()!;
+						http.post.mockImplementation(async (url: string, body: Body) => {
+							if (url !== 'sessions/B/status') return post(url, body);
+							throw { response: { status: 422, data: { code: 'refused' } } };
+						});
+						await drain();
+						http.post.mockImplementation(post);
+						expect(await session('B')).toMatchObject({ status: 'closed', sync_status: 'failed' });
+						expect(notice).not.toHaveBeenCalled();
+						await retryX();
+						subscription.unsubscribe();
+						expect(notice).toHaveBeenCalledTimes(1);
+						expect(await session('B')).toMatchObject({ status: 'open', sync_status: 'synced' });
+					});
+
+					it('K32: K24 and B’s closure is failed, X’s opening is sent all the same', async () => {
+						await answerLost();
+						await closeNamingX();
+						store.loses = 'X';
+						await retryX();
+						const refused = {
+							sync_status: 'failed',
+							sync_attempts: 6,
+							sync_error: 'refused',
+						} as const;
+						await (await storeDB.closures.findOne('B').exec())!.incrementalPatch(refused);
+						const openings = () =>
+							http.post.mock.calls.filter(([url]) => url === 'sessions').length;
+						const before = openings();
+						await retryX();
+						expect(openings()).toBe(before + 1);
+						expect(await session('X')).toMatchObject({
+							sync_status: 'failed',
+							sync_error: SESSION_JOINED,
+						});
+						expect(await closure('B')).toMatchObject(refused);
 					});
 
 					it('K26 (guard): B is closed here while the store cannot be reached', async () => {
@@ -2746,6 +2821,8 @@ describe('a join first learned by the close', () => {
 					});
 
 					it('K28: X is still open here with only its cash in', async () => {
+						const notice = jest.fn();
+						const subscription = sessionAlreadyOpen.subscribe(notice);
 						await answerLost(undefined, async () => {
 							await openHere('X');
 							await paidIn('in-X', 'X', 'pending');
@@ -2759,6 +2836,9 @@ describe('a join first learned by the close', () => {
 						const left = { selector: { sync_status: 'pending' } } as const;
 						expect(await storeDB.closures.find(left).exec()).toEqual([]);
 						expect(await storeDB.cash_movements.find(left).exec()).toEqual([]);
+						subscription.unsubscribe();
+						// N2: B was closed on this till (#4494).
+						expect(notice).not.toHaveBeenCalled();
 					});
 
 					it('K30: B’s closure names another till’s session before X', async () => {
@@ -2774,7 +2854,7 @@ describe('a join first learned by the close', () => {
 						expect(bodies('closures').filter(({ id }) => id === 'X')).toEqual([]);
 					});
 
-					it('K29: a join found by the read before the send, on a till that never read the totals', async () => {
+					it('K29 (guards #4392’s rule, passes without #4468’s change): a join found by the read before the send, on a till that never read the totals', async () => {
 						const doc = await userDB.getLocal<RegisterDocument>('register');
 						await doc!.incrementalModify((data) => {
 							delete data.sites.site.registers!.register.totals_read;
