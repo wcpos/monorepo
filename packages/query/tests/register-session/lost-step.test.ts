@@ -8,6 +8,7 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 
+import { SESSION_JOINED } from '../../src/register-session/drawer-rules';
 import { drainRegisterSessionQueue } from '../../src/register-session/queue';
 import { remintRegister } from '../../src/register-session/register-document';
 import * as cashier from '../../src/register-session/session-store';
@@ -30,13 +31,25 @@ function createStore() {
 	const movements = new Map<string, Row>();
 	const closures = new Map<string, Row>();
 	const faults = new Map<string, Lost>();
+	/** Movement ids another session already holds as late movements. */
+	const reused = new Set<string>();
 	const sent: string[] = [];
-	const rules = { needsApproval: false };
+	/** `joins`: until it is rolled back, the plugin is a later one, which joins a second session. */
+	const rules = { needsApproval: false, joins: false };
 	function open({ opened_at, ...body }: Row) {
 		const empty = { counted: null, counting_by: null, counting_started_at_gmt: null };
 		const times = { opened_at_gmt: gmt(opened_at), closed_at_gmt: null, closure_id: null };
 		const id = String(body.id);
+		const first = [...sessions.values()].find((row) => row.id !== id && row.status !== 'closed');
 		if (!sessions.has(id)) sessions.set(id, { ...body, ...empty, ...times, status: 'open' });
+		if (rules.joins && first) {
+			// Kept as closed, counted at the moment it joined.
+			const at = gmt(new Date().toISOString());
+			const joined = { status: 'closed', counting_started_at_gmt: at, closed_at_gmt: at };
+			Object.assign(sessions.get(id)!, joined);
+			const data = { status: 409, session_id: first.id, joined: true };
+			throw { response: { status: 409, data: { code: 'wcpos_session_already_open', data } } };
+		}
 		return sessions.get(id)!;
 	}
 	function move(id: string, { status, at, counted }: Row) {
@@ -56,6 +69,7 @@ function createStore() {
 		const created_at_gmt = gmt(created_at);
 		if (session.status !== 'open' && !(created_at_gmt < String(session.counting_started_at_gmt)))
 			throw refusal(409, NOT_OPEN);
+		if (reused.has(id)) throw refusal(409, 'wcpos_movement_id_reused');
 		movements.set(id, { ...body, created_at_gmt, actor: 7, voids: null, voided_by: null });
 		return movements.get(id)!;
 	}
@@ -96,7 +110,7 @@ function createStore() {
 			return { data, status };
 		},
 	};
-	return { sessions, movements, closures, faults, sent, rules, move, http };
+	return { sessions, movements, closures, faults, reused, sent, rules, move, http };
 }
 
 /** Only the clock is a stand-in; the database needs its timers. */
@@ -410,4 +424,54 @@ it('S14: the answer to the first count was lost too: the cash stays refused', as
 	expect(store.sent).not.toContain('open');
 	expect([...store.movements.values()].map((row) => row.amount)).toEqual(['5']);
 	expect(store.closures.size).toBe(0);
+});
+
+// Red when `reopenForCash` no longer leaves out a joined session before it sends `open`.
+it('S15: cash of a joined session sends no step of its own', async () => {
+	const opened_at = new Date().toISOString();
+	const other = { id: 'other', register_id: 'register', opened_at, counted_float: '100' };
+	await store.http.post('sessions', other);
+	// Offline, this till opens too, takes cash, counts and goes back to selling.
+	store.faults.set('sessions', 'request');
+	const id = await start();
+	const paid = await cash(id, '10');
+	await count(id);
+	await sell(id);
+	store.rules.joins = true;
+	await pass();
+	expect(paid.getLatest().sync_status).toBe('synced');
+	const joined = { sync_error: SESSION_JOINED, pending_status: 'open', server_status: null };
+	expect(await till(id)).toMatchObject(joined);
+	// The plugin is rolled back. New cash goes to the other session; an Undo stays with this one.
+	store.rules.joins = false;
+	store.sent.length = 0;
+	later();
+	const undo = await cashier.voidMovement(db, paid.id, 7);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(undo.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
+	expect(await till(id)).toMatchObject(joined);
+});
+
+// Red when `reopenForCash` takes any 409 for the refusal of a store that still counts.
+it('S16: cash refused for another reason does not send "back to selling"', async () => {
+	const id = await start();
+	// From before the count, so the store looks past the count and refuses the id.
+	const paid = await cash(id, '10');
+	const refused = { sync_status: 'failed', sync_error: 'wcpos_movement_id_reused' };
+	store.reused.add(paid.id);
+	await pass();
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	await count(id);
+	await pass();
+	const counting = { ...store.sessions.get(id) };
+	expect(counting).toMatchObject({ status: 'counting' });
+	store.sent.length = 0;
+	await sell(id);
+	await cashier.retryMovement(db, paid.id);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(store.sessions.get(id)).toEqual(counting);
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	expect(store.movements.size).toBe(0);
 });
