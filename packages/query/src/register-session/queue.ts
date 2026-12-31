@@ -534,7 +534,9 @@ async function drain(deps: Deps) {
 					sessionId: server.id,
 					registerId: server.register_id,
 				});
-				if (server.status !== 'closed') {
+				// Closed here, but its close is not sent yet: no other till has it open (#4494).
+				const own = await sessions.findOne(server.id).exec();
+				if (server.status !== 'closed' && own?.status !== 'closed') {
 					const { id, opened_at_gmt } = before as RegisterSessionRow;
 					sessionAlreadyOpen.next({
 						joined,
