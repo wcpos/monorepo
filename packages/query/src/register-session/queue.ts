@@ -816,19 +816,6 @@ async function drain(deps: Deps) {
 				}
 			};
 			const firstSend = async (tried: number) => {
-				// The totals count a closure sent without an answer as filed: ask if the store has it (#4495).
-				const others = await closures.find({ selector: { register_id: row.register_id } }).exec();
-				for (const id of await unansweredIds(others, registerCollections(storeDB))) {
-					if (id === row.id) continue;
-					try {
-						await deliver(id, 'closures', { id });
-					} catch (error) {
-						const { status, errorCode } = failureFacts(error);
-						if (status !== 404 || errorCode !== 'wcpos_closure_not_found') onReadError(error);
-						else
-							await others.find((other) => other.id === id)!.incrementalPatch({ sync_attempts: 0 });
-					}
-				}
 				let gone = false;
 				const read = await fetchFloor(row.register_id).catch((error) => {
 					const { status, errorCode } = failureFacts(error);
@@ -854,10 +841,20 @@ async function drain(deps: Deps) {
 				];
 				const unread = !read && !register?.totals_read;
 				if (unread && !gone) throw new Error('register_totals_unread');
+				// The totals count a closure sent without an answer as filed: ask if the store has it.
+				// "Not here" holds for this send only, because the request may still arrive (#4495).
+				const absent: string[] = [];
+				const others = await closures.find({ selector: { register_id: row.register_id } }).exec();
+				for (const id of await unansweredIds(others, registerCollections(storeDB)))
+					await deliver(id, 'closures', { id }).catch((error) => {
+						const { status, errorCode } = failureFacts(error);
+						if (status === 404 && errorCode === 'wcpos_closure_not_found') absent.push(id);
+						else onReadError(error);
+					});
 				// Saved before the request, so an app killed during it finds the closure as sent and asks
 				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
-					const totals = await totalsToSend(userDB, storeDB, siteUuid, local);
+					const totals = await totalsToSend(userDB, storeDB, siteUuid, absent, local);
 					const { totals_unread: _unread, ...breakdowns } = local.breakdowns;
 					const checked = { ...totals, breakdowns: unread ? local.breakdowns : breakdowns };
 					if (!deepEqual({ ...local, ...checked }, local)) delete local.receipt_snapshot;

@@ -449,6 +449,8 @@ export async function totalsToSend(
 	userDB: UserDatabase,
 	storeDB: RegisterStoreDatabase,
 	siteUuid: string,
+	/** Sent without an answer, and the store has just said it has not got them (#4495). */
+	absent: string[],
 	closure: Closure
 ): Promise<PerpetualTotals> {
 	const { id, register_id } = closure;
@@ -456,7 +458,8 @@ export async function totalsToSend(
 	const rows = await registerCollections(storeDB)
 		.closures.find({ selector: { register_id } })
 		.exec();
-	const omit = [id, ...(await unansweredIds(rows, registerCollections(storeDB)))];
+	const unanswered = await unansweredIds(rows, registerCollections(storeDB));
+	const omit = [id, ...unanswered.filter((other) => !absent.includes(other))];
 	const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[register_id] ?? {};
 	const slot = register.closure_reservation;
 	const base = slot?.applied === false && slot.row.id === id ? slot.row : register;
