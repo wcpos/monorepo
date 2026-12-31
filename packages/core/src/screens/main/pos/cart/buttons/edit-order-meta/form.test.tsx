@@ -964,13 +964,15 @@ describe('the hand-over box', () => {
 		expect(selectProps('order-meta-register-select')!.value).toBe('r6');
 		await act(async () => fireEvent.click(send()));
 		await confirm();
-		expect(mockPatch).toHaveBeenCalledTimes(2);
-		expect(selectProps('order-meta-store-select')!.value).toBe('2');
-		expect(selectProps('order-meta-register-select')!.value).toBe('register');
-		expect(send().disabled).toBe(true);
-		expect(screen.getByTestId('order-meta-hand-over-summary').textContent).toBe(
-			'pos_cart.stays_in_this_cart'
-		);
+		await waitFor(() => {
+			expect(mockPatch).toHaveBeenCalledTimes(2);
+			expect(selectProps('order-meta-store-select')!.value).toBe('2');
+			expect(selectProps('order-meta-register-select')!.value).toBe('register');
+			expect(send().disabled).toBe(true);
+			expect(screen.getByTestId('order-meta-hand-over-summary').textContent).toBe(
+				'pos_cart.stays_in_this_cart'
+			);
+		});
 	});
 
 	it('a staged register that is not one of the target store’s own cannot be sent', async () => {
