@@ -393,6 +393,7 @@ it.each([
 });
 
 it('S14: the answer to the first count was lost too: the cash stays refused', async () => {
+	// This pins a limit, not a wish: a repair that covers this case may change it.
 	const id = await start();
 	await cash(id, '5');
 	await pass();

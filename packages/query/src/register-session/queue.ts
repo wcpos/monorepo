@@ -342,7 +342,9 @@ async function drain(deps: Deps) {
 		return status === 409 && errorCode === code;
 	};
 	/** The store refused this cash for want of this till's "back to selling" (#4474): send it, or throw.
-	 * The store must have confirmed a count to this till, or the count may be another till's. */
+	 * Unless that step still waits here, this till must have seen the store at `counting`: a count it
+	 * never heard of may be another till's. Known limit: a count of its own on top of another till's
+	 * count, which it did see, still passes this check. */
 	async function reopenForCash(row: CashMovementDocument, refusal: unknown) {
 		const session = (await sessions.findOne(row.session_id).exec())?.getLatest();
 		const step = session && !sessionJoined(session) && session.pending_status;
