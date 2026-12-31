@@ -6575,6 +6575,21 @@ describe('sessions closed offline on one register (#4397)', () => {
 				expectTotalsRight(store);
 				await endsAt(numbers, ['647.0000', '34.0000']);
 			});
+
+			it('R16: a closure set aside during the question stays unsent', async () => {
+				const setAside = async () => {
+					const second = (await db.closures.findOne('s2').exec())!;
+					await second.incrementalPatch({ sync_status: 'failed' });
+					throw refusal(404, 'wcpos_closure_not_found');
+				};
+				const { store } = await overtaken({ loses: [3], answers: { 4: setAside } });
+				await rounds(1);
+				// The second question is the first closure's own, in its own turn.
+				expect(closureRequests(store)).toEqual([...before, 's1 ?', 's1 ?', 's1 9']);
+				expect(await closureRow('s2')).toMatchObject({ sync_status: 'failed', sync_attempts: 0 });
+				expect(filedAs(store)).toEqual(['s3 8', 's1 9']);
+				expectTotalsRight(store);
+			});
 		});
 	});
 

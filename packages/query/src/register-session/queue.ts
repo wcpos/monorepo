@@ -831,16 +831,6 @@ async function drain(deps: Deps) {
 					logger.warn('Joined sessions could not be checked', { context: { closureId: row.id } });
 				}
 				if (await heldForJoined(row, joined)) return setJoinedSessions(row.session_id, joined);
-				const latest = row.getLatest();
-				if (!due(latest) || closureHeld(latest)) return;
-				// Never read: the till's own totals may lack what the store already holds. Asked again
-				// as a store that was not reached, with nothing counted or sent (#4420).
-				// A register removed at the store never has totals to read, and the store files its closure.
-				const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[
-					row.register_id
-				];
-				const unread = !read && !register?.totals_read;
-				if (unread && !gone) throw new Error('register_totals_unread');
 				// The totals count a closure sent without an answer as filed: ask if the store has it.
 				// "Not here" holds for this send only, because the request may still arrive (#4495).
 				const absent: string[] = [];
@@ -851,6 +841,16 @@ async function drain(deps: Deps) {
 						if (status === 404 && errorCode === 'wcpos_closure_not_found') absent.push(id);
 						else onReadError(error);
 					});
+				const latest = row.getLatest();
+				if (!due(latest) || closureHeld(latest)) return;
+				// Never read: the till's own totals may lack what the store already holds. Asked again
+				// as a store that was not reached, with nothing counted or sent (#4420).
+				// A register removed at the store never has totals to read, and the store files its closure.
+				const register = (await readRegister(userDB))?.sites[siteUuid]?.registers?.[
+					row.register_id
+				];
+				const unread = !read && !register?.totals_read;
+				if (unread && !gone) throw new Error('register_totals_unread');
 				// Saved before the request, so an app killed during it finds the closure as sent and asks
 				// the store for it. The count goes on from `tried`, so the waits keep growing (#4401).
 				const current = await row.incrementalModify(async (local) => {
