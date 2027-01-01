@@ -27,7 +27,11 @@ import {
 } from '../../../../services/register-session/closure-document';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
 import { closureResult, resultWord } from '../../../../services/register-session/closure-result';
-import { incompleteLine } from '../../../../services/register-session/incomplete-line';
+import {
+	incompleteLine,
+	printedAsLine,
+	titleNumber,
+} from '../../../../services/register-session/incomplete-line';
 import {
 	countDecimals,
 	varianceAmount,
@@ -52,12 +56,14 @@ type HeadingProps = {
 	row: ClosureRow;
 	settled: RecordedFigures;
 	blind: boolean;
+	document?: unknown;
 	title?: string;
 	leading?: React.ReactNode;
 	testID?: string;
 };
 
-export function ClosureHeading({ row, settled, blind, title, leading, testID }: HeadingProps) {
+export function ClosureHeading(props: HeadingProps) {
+	const { row, settled, blind, document, title, leading, testID } = props;
 	const t = useT();
 	const store = useViewedStore(row.store_id ?? 0);
 	const storeName = useDocField(store, (value) => value.name);
@@ -73,6 +79,8 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 			: `${opened.date} ${opened.time} → ${closed.date} ${closed.time}`;
 	// The detail shows the SETTLED result: the closure after its corrections.
 	const result = closureResult({ settled }, countDecimals(context.store.price_num_decimals));
+	// The title has the number of the paper shown; the store may have filed it under another (#4482).
+	const printedAs = printedAsLine(row, t);
 	return (
 		<>
 			{leading}
@@ -80,8 +88,7 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 			<View testID={testID} className="min-w-0 flex-1 gap-1">
 				<View className="flex-row items-center gap-2">
 					<DialogTitle>
-						{title ??
-							t('reports.closure_n', { n: row.printed_number ?? row.server_number ?? row.number })}
+						{title ?? t('reports.closure_n', { n: titleNumber(row, document) })}
 					</DialogTitle>
 					{row.reason === 'store_switch' && (
 						<Badge tinted variant="info" size="sm" testID="closure-carried-badge">
@@ -103,6 +110,11 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 						{String(row.breakdowns?.closed_by_name || t('register.unknown_cashier'))}
 					</Text>
 				</DialogDescription>
+				{printedAs && (
+					<Text testID="closure-printed-as" variant="key">
+						{printedAs}
+					</Text>
+				)}
 			</View>
 		</>
 	);
@@ -132,7 +144,8 @@ export function ClosureBody({
 	paperOpen = false,
 }: BodyProps) {
 	const t = useT();
-	const incomplete = incompleteLine(row, t, context.formatMoney);
+	// Without the paper's number: the heading already names it (#4482).
+	const incomplete = incompleteLine({ ...row, printed_number: null }, t, context.formatMoney);
 	const [preview, setPreview] = React.useState(!!paperOpen && !blind);
 	const format = (value: number) => context.formatMoney(String(value));
 	const counted = settled.counted.cash ?? '0',

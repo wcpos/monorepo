@@ -64,6 +64,22 @@ export const closureHeld = (
 export const unaccepted = (closure: { sync_status: string } | null | undefined) =>
 	!!closure && !['synced', 'superseded'].includes(closure.sync_status);
 
+type FiledClosure = { closed_at?: string; counted?: Readonly<Record<string, string>> | null };
+/** Is the store's closure of this id the till's own? Another device can close the same session (#4482).
+ *  Both are compared: two devices can count the same, or close in the same second. */
+export function ownClosure(
+	closure: FiledClosure,
+	server: FiledClosure & { closed_at_gmt?: string | null; till_closed_at_gmt?: string | null }
+): boolean {
+	const [mine, theirs] = [closure.counted, server.counted];
+	const differs = (tender: string) => toMinor(mine?.[tender], 4) !== toMinor(theirs?.[tender], 4);
+	if (mine && theirs && Object.keys({ ...mine, ...theirs }).some(differs)) return false;
+	const second = (time?: string | null) => time?.slice(0, 19).replace(' ', 'T');
+	const closed = second(closure.closed_at);
+	const filed = second(server.till_closed_at_gmt ?? server.closed_at_gmt);
+	return !closed || !filed || closed === filed;
+}
+
 /** The marker a set-aside row carries (#3753): kept on the device, never sent again. */
 export const SESSION_SET_ASIDE = 'set_aside:wcpos_session_not_found';
 export const SESSION_JOINED = 'joined:wcpos_session_already_open';

@@ -38,6 +38,7 @@ import {
 	pending,
 	readCurrentSession,
 	recordApproval,
+	recordClosurePrint,
 	recordMovement,
 	recoverClosureReservation,
 	requeueClose,
@@ -2273,6 +2274,338 @@ it('adopts the floor and re-mints only once, including across drains, before dea
 		sync_error: 'wcpos_closure_number_invalid',
 	});
 	expect((await readRegister(userDB))?.sites.site.registers?.register.last_closure_number).toBe(9);
+});
+
+// Revert: take the store's printed number first, or drop the one the till noted when it renumbered.
+// P3 (the store renumbers a closure the till did not) is "adopts server number, totals and findings".
+it.each([
+	{ name: 'P1: filed under the new number', printed: true, refused: true, paper: 5 },
+	{
+		name: 'P2: the store renumbers it again',
+		printed: true,
+		refused: true,
+		files: { number: 7, printed_number: 6 },
+		paper: 5,
+	},
+	{ name: 'P4: the answer lost, then found', printed: true, refused: true, lost: true, paper: 5 },
+	{ name: 'P5: printed and filed as 5', printed: true, refused: false, paper: null },
+	{ name: 'P6: never printed, renumbered', printed: false, refused: true, paper: null },
+])('#4482 $name', async ({ printed, refused, files, lost, paper }) => {
+	await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	if (printed) await row.incrementalPatch({ printed_at: '2026-09-11T17:00:00.000Z' });
+	const last_closure_number = refused ? 5 : 4;
+	http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number } } });
+	const refuse = (status: number, code: string) =>
+		Object.assign(new Error(code), { response: { status, data: { code } } });
+	let held: object | undefined;
+	http.post.mockImplementation(async (_url, body) => {
+		if (Object.keys(body).length === 1) {
+			if (!held) throw refuse(404, 'wcpos_closure_not_found');
+			return { status: 200, data: held };
+		}
+		if (refused && body.number === 5) throw refuse(409, 'wcpos_closure_number_invalid');
+		held = { ...body, ...files };
+		if (lost) throw new Error('Network Error');
+		return { status: 201, data: held };
+	});
+	await drain();
+	if (lost) {
+		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', number: 6, printed_number: 5 });
+		await row.incrementalPatch({ sync_next_at: null });
+		await drain();
+		expect(http.post).toHaveBeenLastCalledWith('closures', { id: row.id });
+	}
+	const { sync_status, number, server_number, printed_number } = row.getLatest();
+	expect({ sync_status, number, server_number, printed_number }).toEqual({
+		sync_status: 'synced',
+		number: refused ? 6 : 5,
+		server_number: files?.number ?? (refused ? 6 : 5),
+		printed_number: paper,
+	});
+});
+
+// Revert, by row: take the store's print count alone; take the till's alone.
+it.each([
+	{ till: 2, store: 1, kept: 2 },
+	{ till: 1, store: 3, kept: 3 },
+])('#4482 T8: printed $till here and $store at the store: $kept', async ({ till, store, kept }) => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ print_count: till, printed_at: '2026-09-11T17:00:00.000Z' });
+	http.post.mockImplementation(async (_url, body) => ({
+		status: 201,
+		data: { ...body, print_count: store },
+	}));
+	await drain();
+	expect(row.getLatest()).toMatchObject({ sync_status: 'synced', print_count: kept });
+});
+
+// Revert: clear the note, or take the other device's number, when the row is superseded.
+it('#4482 T9: a renumbered closure another device filed first keeps its own numbers', async () => {
+	await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ printed_at: '2026-09-11T17:00:00.000Z' });
+	http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number: 5 } } });
+	const exists = { code: 'wcpos_closure_exists', data: { closure_id: 'other' } };
+	http.post.mockImplementation(async (_url, body) => {
+		const data = body.number === 5 ? { code: 'wcpos_closure_number_invalid' } : exists;
+		throw Object.assign(new Error('refused'), { response: { status: 409, data } });
+	});
+	await drain();
+	expect(http.post.mock.calls.map(([, body]) => body.number)).toEqual([5, 6]);
+	expect(row.getLatest()).toMatchObject({
+		sync_status: 'superseded',
+		server_closure_id: 'other',
+		number: 6,
+		printed_number: 5,
+	});
+});
+
+describe('#4482: the store holds a closure under the id this till sent', () => {
+	/** Closure #5, refused and renumbered to 6; the second post is lost and the store has nothing. */
+	async function lost(printed = true) {
+		await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+		const { session, row } = await closure();
+		await session.incrementalPatch({
+			sync_status: 'synced',
+			server_status: 'closed',
+			pending_status: null,
+		});
+		await row.incrementalPatch({
+			closed_at: '2026-09-11T17:00:00.123Z',
+			printed_at: printed ? '2026-09-11T17:00:01.000Z' : null,
+		});
+		http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number: 5 } } });
+		const refuse = (status: number, code: string) =>
+			Object.assign(new Error(code), { response: { status, data: { code } } });
+		let held: object | undefined;
+		http.post.mockImplementation(async (_url, body) => {
+			if (Object.keys(body).length === 1) {
+				if (!held) throw refuse(404, 'wcpos_closure_not_found');
+				return { status: 200, data: held };
+			}
+			if (body.number === 5) throw refuse(409, 'wcpos_closure_number_invalid');
+			throw new Error('Network Error');
+		});
+		await drain();
+		expect(http.post.mock.calls.map(([, body]) => body.number)).toEqual([5, 6]);
+		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', number: 6 });
+		/** The till's closing time as the store writes it, some seconds later. */
+		const at = (seconds: number) =>
+			new Date(Date.parse(row.getLatest().closed_at) + seconds * 1000)
+				.toISOString()
+				.slice(0, 19)
+				.replace('T', ' ');
+		const sendAgain = async () => {
+			await row.getLatest().incrementalPatch({ sync_next_at: null });
+			await drain();
+			expect(http.post).toHaveBeenLastCalledWith('closures', { id: row.id });
+		};
+		/** The store files `filed` under the same id, and the till sends again. */
+		const finds = async (filed: object) => {
+			const { closed_at: _closed, ...sent } = row.getLatest().toJSON();
+			const times = { closed_at_gmt: at(0), till_closed_at_gmt: null };
+			held = { ...sent, ...times, printed_number: null, findings: {}, ...filed };
+			await sendAgain();
+		};
+		return { row, at, finds, sendAgain };
+	}
+	const blind = Object.fromEntries(
+		[
+			...['expected', 'variance', 'findings', 'breakdowns'],
+			...['period_sales_total', 'period_refunds_total'],
+			...['perpetual_sales_total', 'perpetual_refunds_total'],
+		].map((key) => [key, undefined])
+	);
+
+	// Reverts, by row: take any answer as the till's own (1, 6); compare the times alone (2); compare
+	// whole units only (3); compare the counts alone (4); read `closed_at_gmt` first (5, 10); compare
+	// only the till's tenders (7); compare only the store's tenders (8); compare the values as text
+	// (9); compare `expected` too, which a blind answer lacks (11).
+	it.each([
+		{ name: 'another count and time', number: 10, cash: '80.0000', closed: 60 },
+		{ name: 'another count, the same second', number: 10, cash: '80.0000' },
+		{ name: 'a count one cent apart, the same second', number: 10, cash: '100.0100' },
+		{ name: 'the same count, another time', number: 10, closed: 1 },
+		{ name: 'the same count, another till time', number: 10, till: 60 },
+		{ name: 'the number this till had picked', number: 6, cash: '80.0000', closed: 60 },
+		{ name: 'a second tender only the store has', number: 10, others: { card: '5.0000' } },
+		{ name: 'a second tender only this till has', number: 10, mine: { card: '5.0000' } },
+		{ name: 'the till’s own', number: 6, own: true },
+		{ name: 'the till’s own, closed first elsewhere', number: 6, closed: 60, till: 0, own: true },
+		{ name: 'the till’s own, counted blind', number: 6, hidden: blind, own: true },
+	])(
+		'#4482 T10: $name',
+		async ({ number, cash = '100.0000', others, mine, closed = 0, till, hidden, own }) => {
+			const { row, at, finds } = await lost();
+			if (mine) {
+				const counted = { ...row.getLatest().toJSON().counted, ...mine };
+				await row.getLatest().incrementalPatch({ counted });
+			}
+			await finds({
+				number,
+				counted: { cash, ...others },
+				closed_at_gmt: at(closed),
+				till_closed_at_gmt: till === undefined ? null : at(till),
+				...hidden,
+			});
+			const { sync_status, server_number, server_closure_id, printed_number } = row.getLatest();
+			expect({
+				sync_status,
+				number: row.getLatest().number,
+				server_number,
+				server_closure_id,
+				printed_number,
+			}).toEqual({
+				sync_status: own ? 'synced' : 'superseded',
+				number: 6,
+				server_number: number,
+				server_closure_id: row.id,
+				printed_number: 5,
+			});
+		}
+	);
+
+	const another = { number: 10, counted: { cash: '80.0000' } };
+	// Revert: take the store's `printed_number` whatever closure it is on.
+	it('#4482 T11: another device’s printed number is not taken', async () => {
+		const { row, finds } = await lost(false);
+		await finds({ ...another, printed_number: 7 });
+		const { sync_status, printed_number } = row.getLatest();
+		expect({ sync_status, printed_number }).toEqual({
+			sync_status: 'superseded',
+			printed_number: null,
+		});
+	});
+
+	// Revert: keep the till's own figures on a superseded row.
+	it('#4482 T12: the store’s figures are taken as before', async () => {
+		const { row, finds } = await lost();
+		const figures = { expected: { cash: '75.0000' }, perpetual_sales_total: '300.0000' };
+		await finds({ ...another, ...figures });
+		expect(row.getLatest().toJSON()).toMatchObject({ sync_status: 'superseded', ...figures });
+	});
+
+	// Revert: let only a `synced` row count one more try in `send`'s catch.
+	it('#4482 T13: asks again when the totals cannot be saved after the answer', async () => {
+		const { row, finds, sendAgain } = await lost();
+		let atAdoption: string | undefined;
+		// The store's totals are read after the answer; the next read of the register is their write.
+		http.get.mockImplementationOnce(async () => {
+			jest.spyOn(userDB, 'getLocal').mockImplementationOnce(async () => {
+				atAdoption = row.getLatest().sync_status;
+				throw new Error('register not saved');
+			});
+			return { data: { counters: { ...counters, last_closure_number: 10 } } };
+		});
+		await finds(another);
+		expect(atAdoption).toBe('superseded');
+		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
+		await sendAgain();
+		expect(row.getLatest()).toMatchObject({ sync_status: 'superseded', printed_number: 5 });
+	});
+});
+
+describe('#4482: a print is marked while the closure is being sent', () => {
+	const printedAt = () => '2026-09-11T17:00:00.000Z';
+	/** Closure #5, which the store refuses and files under the next number. */
+	async function refusedOnce(onRefiled?: () => void) {
+		await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+		const { session, row } = await closure();
+		await session.incrementalPatch({
+			sync_status: 'synced',
+			server_status: 'closed',
+			pending_status: null,
+		});
+		http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number: 5 } } });
+		const response = { status: 409, data: { code: 'wcpos_closure_number_invalid' } };
+		http.post.mockImplementation(async (_url, body) => {
+			if (body.number === 5) throw Object.assign(new Error('refused'), { response });
+			onRefiled?.();
+			return { status: 201, data: body };
+		});
+		return row;
+	}
+	const filed = {
+		sync_status: 'synced',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		print_count: 1,
+		printed_at: printedAt(),
+	};
+
+	// Revert: decide the refused row's note from `latest`, read before the new number was minted.
+	it('#4482 O1: between the refusal’s read of the row and its write', async () => {
+		const row = await refusedOnce();
+		const getLocal = userDB.getLocal.bind(userDB);
+		let marked = false;
+		const spies: { mockRestore(): void }[] = [];
+		const spy = jest.spyOn(userDB, 'getLocal').mockImplementation(async (id) => {
+			const doc = await getLocal(id);
+			if (!doc || jest.isMockFunction(doc.incrementalModify)) return doc;
+			const modify = doc.incrementalModify.bind(doc);
+			const write = jest.spyOn(doc, 'incrementalModify').mockImplementation(async (change) => {
+				const written = await modify(change);
+				// Only the mint sets 6: the new number is reserved, the row not yet written.
+				if (!marked && written.get('sites.site.registers.register.last_closure_number') === 6) {
+					marked = true;
+					await recordClosurePrint(row, 1, printedAt, false, 5);
+				}
+				return written;
+			});
+			spies.push(write);
+			return doc;
+		});
+		spies.push(spy);
+		await drain();
+		spies.forEach((each) => each.mockRestore());
+		expect(marked).toBe(true);
+		expect(row.getLatest()).toMatchObject(filed);
+	});
+
+	// Revert: read `printed_number` or `print_count` from `row.getLatest()` before the filing is queued.
+	it('#4482 O2: its write is still under way when the filing starts', async () => {
+		let mark: Promise<void> | undefined;
+		let marked = false;
+		let overlapped = false;
+		const row = await refusedOnce(() => {
+			const queue = db.closures.incrementalWriteQueue;
+			const addWrite = queue.addWrite.bind(queue);
+			const bulkWrite = queue.storageInstance.bulkWrite.bind(queue.storageInstance);
+			let release!: () => void;
+			const filing = new Promise<void>((resolve) => (release = resolve));
+			jest
+				.spyOn(queue.storageInstance, 'bulkWrite')
+				.mockImplementationOnce(async (...args) => filing.then(() => bulkWrite(...args)));
+			mark = recordClosurePrint(row, 1, printedAt, false, 5).then(() => void (marked = true));
+			// The next write queued is the filing's: only then may the mark's reach the storage.
+			jest.spyOn(queue, 'addWrite').mockImplementationOnce((...args) => {
+				overlapped = !marked;
+				release();
+				return addWrite(...args);
+			});
+		});
+		await drain();
+		await mark;
+		expect(overlapped).toBe(true);
+		expect(row.getLatest()).toMatchObject(filed);
+	});
 });
 
 it('blocks a failed named movement and dead-letters the closure after six due attempts', async () => {

@@ -354,6 +354,99 @@ it('P2: a complete closure has no notice in preview or print', () => {
 	);
 });
 
+const filed = { ...row, number: 6, server_number: 6, printed_number: 5 };
+const store = { closure: { ...row, number: 6 }, fiscal: { receipt_number: '6' }, order: {} };
+/** What the panel hands the receipt hook: the line, and the document online or offline. */
+const shown = () => {
+	const { localReport, formatReport, documentLine } = mockDocument.mock.calls.at(
+		-1
+	)![0] as unknown as {
+		localReport: typeof store;
+		formatReport: (data: object) => typeof store;
+		documentLine?: string;
+	};
+	const { closure, fiscal } = mockRemote ? formatReport(mockRemote) : localReport;
+	return [closure.number, fiscal.receipt_number, documentLine];
+};
+// Revert: leave out `formatReport`, show the kept copy as it is, or store it with the paper's number.
+it('#4482 D3, D6: online the document has the paper’s number; the kept copy stays the store’s', async () => {
+	mockRemote = store;
+	const view = render(<ClosurePanel row={filed} onClose={jest.fn()} />);
+	expect(shown()).toEqual([5, '5', 'Closure #6 was printed as #5']);
+	const { formatReport } = mockDocument.mock.lastCall![0] as { formatReport?: unknown };
+	view.rerender(<ClosurePanel row={filed} onClose={jest.fn()} />);
+	expect(mockDocument.mock.lastCall![0]).toHaveProperty('formatReport', formatReport);
+	await waitFor(() => expect(mockPatch).toHaveBeenCalled());
+	expect(JSON.parse(mockPatch.mock.calls[0][0].receipt_snapshot)).toEqual(store);
+});
+it.each([
+	['D4: a kept copy', { ...filed, receipt_snapshot: JSON.stringify(store) }, 5, 6],
+	['D5: never fetched', filed, 5, 6],
+	[
+		'D7: filed as printed',
+		{ ...row, number: 5, server_number: 5, printed_number: null },
+		5,
+		undefined,
+	],
+	[
+		'D8: not filed yet',
+		{ ...filed, server_number: null, sync_status: 'pending' as const },
+		5,
+		undefined,
+	],
+	['D9: from the store’s list', { ...row, number: 7, printed_number: 5 }, 5, 7],
+])('#4482 %s, offline', (_, closure, paper, other: number | undefined) => {
+	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	const line = other && `Closure #${other} was printed as #${paper}`;
+	expect(shown()).toEqual([paper, String(paper), line]);
+});
+const superseded = {
+	...row,
+	number: 9,
+	printed_number: 5,
+	server_number: null,
+	server_closure_id: 'other',
+	sync_status: 'superseded' as const,
+};
+const others = { closure: { ...row, number: 3 }, fiscal: { receipt_number: '3' }, order: {} };
+const tenth = { closure: { ...row, number: 10 }, fiscal: { receipt_number: '10' }, order: {} };
+const sameId = { server_closure_id: 'c', server_number: 10 };
+// Reverts: leave `sync_status` out of what `formatReport` passes on, or title the row by its own
+// printed number (all but the third row); title it `server_number ?? number` (the first three).
+it.each([
+	['online', others, superseded, 3],
+	['offline, kept copy', null, { ...superseded, receipt_snapshot: JSON.stringify(others) }, 3],
+	['offline, no kept copy: the till’s own document', null, superseded, 5],
+	['online, under the same id', tenth, { ...superseded, ...sameId }, 10],
+])('#4482 T5: a superseded row, %s', (_, remote, closure, number) => {
+	mockRemote = remote;
+	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(shown()).toEqual([number, String(number), undefined]);
+	expect(screen.getByText(`Closure ${number}`)).toBeTruthy();
+});
+// Revert: leave `sync_status` out of the `formatReport` callback's dependency list.
+it('#4482: a closure superseded while its panel is open gives the store’s number back', () => {
+	const synced = { ...row, number: 9, server_number: 9, printed_number: 5 };
+	const view = render(<ClosurePanel row={synced} onClose={jest.fn()} />);
+	const turned = { ...synced, server_number: 10, sync_status: 'superseded' as const };
+	view.rerender(<ClosurePanel row={turned} onClose={jest.fn()} />);
+	const { formatReport } = mockDocument.mock.lastCall![0] as unknown as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
+// Revert: title it from the document the panel opened with.
+it('#4482: the panel’s title follows the document when the store’s page arrives', () => {
+	const closure = { ...superseded, ...sameId };
+	mockRemote = null;
+	const view = render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(screen.getByText('Closure 5')).toBeTruthy();
+	mockRemote = tenth;
+	view.rerender(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(screen.getByText('Closure 10')).toBeTruthy();
+	expect(screen.queryByText('Closure 5')).toBeNull();
+});
+
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {
 	const close = jest.fn();

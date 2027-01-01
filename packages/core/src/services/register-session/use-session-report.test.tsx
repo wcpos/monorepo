@@ -112,6 +112,77 @@ it('P4: the session card passes a known closure’s notice and clears it for an 
 	);
 });
 
+// Revert: leave out `formatReport` or the number line here, or build the function on every render.
+it('#4482 D12: a closure printed 5 and filed 6 prints with 5 and names both', () => {
+	const closure = {
+		id: 'c',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		sync_status: 'synced',
+	};
+	const { rerender } = renderHook(() => useSessionReport(null, true, closure as never));
+	const first = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	rerender();
+	const { formatReport, documentLine } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(formatReport).toBe(first.formatReport);
+	expect(documentLine).toBe('Closure #6 was printed as #5');
+	expect(formatReport!({ closure: { number: 6 }, fiscal: { receipt_number: '6' } })).toEqual({
+		closure: { number: 5 },
+		fiscal: { receipt_number: '5' },
+	});
+});
+
+// Revert: leave `sync_status` out of what `formatReport` passes on.
+it('#4482 T6: a superseded closure leaves the store’s document its number', () => {
+	const closure = { id: 'c', number: 9, printed_number: 5, sync_status: 'superseded' };
+	renderHook(() => useSessionReport(null, true, closure as never));
+	const { formatReport, documentLine } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(documentLine).toBeUndefined();
+	expect(formatReport!({ closure: { number: 3 } })).toEqual({ closure: { number: 3 } });
+});
+
+// Revert: give the `formatReport` callback `[]` as its dependency list.
+it('#4482 T6: the next closure does not get the number of the one before', () => {
+	const printed = {
+		id: 'c',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		sync_status: 'synced',
+	};
+	const next = { ...printed, id: 'd', number: 10, server_number: 10, printed_number: null };
+	const { rerender } = renderHook((closure) => useSessionReport(null, true, closure as never), {
+		initialProps: printed as object,
+	});
+	rerender(next);
+	const { document, formatReport } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(document).toBe('closure:d');
+	expect(formatReport!({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
+
+// Revert: leave `sync_status` out of the `formatReport` callback's dependency list.
+it('#4482: a closure superseded while its report is open gives the store’s number back', () => {
+	const synced = { id: 'c', number: 9, server_number: 9, printed_number: 5, sync_status: 'synced' };
+	const { rerender } = renderHook((closure) => useSessionReport(null, true, closure as never), {
+		initialProps: synced as object,
+	});
+	rerender({ ...synced, server_number: 10, sync_status: 'superseded' });
+	const { formatReport } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(formatReport!({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
+
+it.each(['xreport', 'handover'] as const)('#4482 D13: a %s has no number to keep', (variant) => {
+	renderHook(() => useSessionReport(undefined, false, undefined, true, variant));
+	expect(useReceiptDocument).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			document: `${variant}:s1`,
+			formatReport: undefined,
+			documentLine: undefined,
+		})
+	);
+});
+
 // Revert: build the X report on every render again (drop the useMemo in use-session-report.ts).
 it('builds the X report once across re-renders with unchanged inputs', () => {
 	const { rerender } = renderHook(() => useSessionReport());

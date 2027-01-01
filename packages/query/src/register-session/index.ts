@@ -45,6 +45,7 @@ export { CLOSURE_DOCUMENT_LIMIT } from '@wcpos/database/collections/schemas/clos
 
 export {
 	observeRegisterSessionAvailability,
+	observeClosure,
 	readClosure,
 	readSessionSales,
 	observeClosures,
@@ -62,6 +63,7 @@ export {
 	closureTotalsUnread,
 	countRecorded,
 	isLiveMovement,
+	ownClosure,
 	SESSION_SET_ASIDE,
 } from './drawer-rules';
 export { abandonCount, beginCount } from './count';

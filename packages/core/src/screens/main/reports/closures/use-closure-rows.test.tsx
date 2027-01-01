@@ -479,6 +479,25 @@ it('preserves the local cached document and printed number on the merged server 
 	expect([...result.current.unavailableIds]).toEqual([]);
 });
 
+// Revert: take the local row's printed number whatever its `sync_status`.
+it.each([null, 2])(
+	'#4482 T4: a superseded local row leaves the server’s printed number %s',
+	async (printed_number) => {
+		const lost = row('lost', {
+			number: 9,
+			printed_number: 5,
+			server_closure_id: 'other',
+			sync_status: 'superseded',
+		});
+		source.next([{ toMutableJSON: () => lost }]);
+		get.mockResolvedValue({ data: [row('other', { number: 3, printed_number })] });
+		const { result } = renderHook(() => useClosureRows(scope));
+		await waitFor(() => expect(result.current.status).toBe('ready'));
+		expect(result.current.rows).toHaveLength(1);
+		expect(result.current.rows[0]).toMatchObject({ id: 'other', number: 3, printed_number });
+	}
+);
+
 // Revert: find the persisted closure by row.id alone after the server row wins the merge.
 it('patches the local UUID document when refreshing its merged server row', async () => {
 	const persisted = row('local-uuid', { server_closure_id: '9', corrections_count: 0 });

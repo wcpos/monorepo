@@ -40,6 +40,7 @@ import {
 	closureIncomplete,
 	closureReleased,
 	countRecorded,
+	ownClosure,
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
 	sessionJoined,
@@ -427,11 +428,12 @@ async function drain(deps: Deps) {
 							...latest.toJSON(),
 							number_retried: true,
 						});
-						await closure.incrementalPatch({
+						await closure.incrementalModify((local) => ({
+							...local,
 							number,
 							number_retried: true,
-							printed_number: latest.printed_number ?? (latest.printed_at ? latest.number : null),
-						});
+							printed_number: local.printed_number ?? (local.printed_at ? local.number : null),
+						}));
 						await send(closure, endpoint, task);
 						return;
 					}
@@ -472,11 +474,15 @@ async function drain(deps: Deps) {
 			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
 			const reason = errorCode ?? body?.message ?? message ?? String(status);
 			const before = doc.getLatest();
-			// A closure is counted before its request; one marked synced had its count reset (#4400).
+			// A closure is counted before its request; one its own id's answer marked synced (#4400) or
+			// superseded (#4482) had its count reset.
+			const reset =
+				before.sync_status === 'synced' ||
+				('server_closure_id' in before &&
+					before.sync_status === 'superseded' &&
+					before.server_closure_id === before.id);
 			const attempts =
-				doc.collection === closures && before.sync_status !== 'synced'
-					? before.sync_attempts
-					: before.sync_attempts + 1;
+				doc.collection === closures && !reset ? before.sync_attempts : before.sync_attempts + 1;
 			// Before the refused session is marked, so an interrupted run repeats.
 			const taker = joined && (await closures.findOne(body.data?.session_id ?? '').exec());
 			if (taker) await heldForJoined(taker, [before]);
@@ -901,11 +907,17 @@ async function drain(deps: Deps) {
 				if (!answer) return;
 				const { current, server, repeated } = answer;
 				const floor = repeated ? await totalsOfNow(row) : null;
-				await row.incrementalPatch({
+				await row.incrementalModify((local) => ({
+					...local,
 					...synced,
 					server_number: server.number,
 					server_closure_id: server.id,
-					printed_number: server.printed_number ?? null,
+					// The till's own note first: the store knows the number it was sent, not the paper's (#4482).
+					printed_number: local.printed_number ?? server.printed_number ?? null,
+					// Another device's closure under this id: its number is not on this till's paper (#4482).
+					...(ownClosure(local, server)
+						? {}
+						: { sync_status: 'superseded' as const, printed_number: local.printed_number }),
 					server_findings: server.findings ?? null,
 					// Redacted for a cashier counting blind, the four totals too; keep the local figures
 					// rather than patching required fields with undefined.
@@ -924,8 +936,8 @@ async function drain(deps: Deps) {
 						? {}
 						: { perpetual_refunds_total: server.perpetual_refunds_total }),
 					// An offline print is not on the server yet; never lose it.
-					print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
-				});
+					print_count: Math.max(local.print_count ?? 0, server.print_count ?? 0),
+				}));
 				// After the row is synced, so no read of the totals in between counts it as unsent.
 				await adoptCounters(
 					userDB,
