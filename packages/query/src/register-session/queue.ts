@@ -361,11 +361,10 @@ async function drain(deps: Deps) {
 		};
 		const answer = await http.get(`sessions/${session.id}`).catch(giveUp);
 		const live = answer?.data as Partial<RegisterSessionRow> | null | undefined;
+		if (live?.id !== session.id) throw new Error('store_answer_unknown');
 		const own =
-			live?.status === 'open' ||
-			(live?.status === 'counting' &&
-				row.created_by != null &&
-				live.counting_by === row.created_by);
+			live.status === 'open' ||
+			(live.status === 'counting' && row.created_by != null && live.counting_by === row.created_by);
 		if (!own) throw refusal;
 		const body = { status: 'open', at: session.status_at };
 		await deliver(session.id, `sessions/${session.id}/status`, body).catch(giveUp);

@@ -17,8 +17,9 @@ addRxPlugin(RxDBLocalDocumentsPlugin);
 type Row = Record<string, unknown>;
 type Route = (body: Row) => Row;
 type Lost = 'request' | 'answer';
-/** What goes wrong with a request: it or its answer is lost, or it is refused with this status. */
-type Fault = Lost | number;
+/** What goes wrong with a request: it or its answer is lost, or it is refused with this status.
+ * `page`, only for `get`: something that is not the store answers, such as a Wi-Fi login page. */
+type Fault = Lost | 'page' | number;
 const NOT_OPEN = 'wcpos_session_not_open';
 const NOT_ALLOWED = 'wcpos_session_transition_refused';
 const ALREADY_OPEN = 'wcpos_session_already_open';
@@ -28,7 +29,7 @@ const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\
 const refusal = (status: number, code: string, data: Row = { status }) => ({
 	response: { status, data: { code, data } },
 });
-const failure = (fault: Fault) =>
+const failure = (fault: Exclude<Fault, 'page'>) =>
 	typeof fault === 'number' ? refusal(fault, 'rest_forbidden') : new Error('Network Error');
 const money = (amount: number) => ({ cash: amount.toFixed(4) });
 const clock = () => new Date().toISOString();
@@ -95,6 +96,8 @@ function createStore() {
 		const created_at_gmt = received(created_at);
 		if (session.status !== 'open' && !(created_at_gmt < String(session.counting_started_at_gmt)))
 			throw refusal(409, NOT_OPEN);
+		if (body.type !== 'void' && !String(body.reason ?? '').trim())
+			throw refusal(400, 'rest_invalid_param');
 		const target = movements.get(String(body.voids));
 		if (body.type === 'void') {
 			if (!target || target.voided_by || target.type === 'void') throw refusal(409, NOT_VOIDED);
@@ -125,6 +128,7 @@ function createStore() {
 			if (route === 'sessions') {
 				asked.push(id);
 				const fault = faults.get('get')?.shift();
+				if (fault === 'page') return { data: '<html></html>' };
 				if (fault) throw failure(fault);
 				rules.beforeAnswer?.();
 				return { data: { ...sessions.get(id), joined_sessions: [] } };
@@ -144,7 +148,7 @@ function createStore() {
 			const arrives = !fault || fault === 'answer';
 			const data = arrives ? { ...(id ? move(id, body) : routes[route](body)) } : {};
 			faults.get(step)?.shift();
-			if (fault) throw failure(fault);
+			if (fault && fault !== 'page') throw failure(fault);
 			return { data, status };
 		},
 	};
@@ -204,7 +208,7 @@ async function start() {
 }
 function cash(sessionId: string, amount: string, type: 'paid_in' | 'paid_out' = 'paid_in') {
 	later();
-	return cashier.recordMovement(db, { sessionId, type, amount, reason: '', actor: 7 });
+	return cashier.recordMovement(db, { sessionId, type, amount, reason: 'Change', actor: 7 });
 }
 function undo(movementId: string) {
 	later();
@@ -613,8 +617,8 @@ it('S20: another till went back to selling before the store answered: the cash g
 });
 
 // Red when `reopenForCash` gives the cash up although the store was not reached.
-it.each<Fault>(['request', 503])(
-	'S21: reading the session fails (%s): the cash waits',
+it.each<Fault>(['request', 503, 'page'])(
+	'S21: no answer from the store about the session (%s): the cash waits',
 	async (fault) => {
 		const id = await counted();
 		await sell(id);
@@ -654,7 +658,7 @@ it("limit: another till's refused cash arrives after the closure (seeds 31, 5069
 	await cash(id, '10');
 	await pass();
 	later();
-	const early = { id: 'elsewhere', session_id: id, type: 'paid_in', amount: '5' };
+	const early = { id: 'elsewhere', session_id: id, type: 'paid_in', amount: '5', reason: 'Change' };
 	const created_at = clock();
 	const second = await close(id, '115');
 	await pass(2);
