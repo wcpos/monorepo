@@ -751,6 +751,35 @@ it('S29: an Undo of the refused cash does not hold "back to selling" back', asyn
 	expect(await unsent()).toEqual([]);
 });
 
+// Red when the note that the store counts stays on cash the store later refuses for good.
+it('S30: cash the store later refuses for good (403) gets that refusal', async () => {
+	const { paid } = await countedElsewhere();
+	store.faults.set('get', ['request']);
+	await pass();
+	const refused = { sync_status: 'pending', sync_error: NOT_OPEN };
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	store.faults.set('movements', [403]);
+	await pass();
+	expect(store.sent).toEqual(['movements', 'open', 'movements']);
+	const final = { sync_status: 'failed', sync_error: 'rest_forbidden' };
+	expect(paid.getLatest().toJSON()).toMatchObject(final);
+});
+
+// Red when any waiting step, not only `open`, goes before cash the store refused because it counts.
+it('S31: a new count does not go before the refused cash', async () => {
+	const { id, paid } = await countedElsewhere();
+	store.faults.set('get', ['request']);
+	await pass();
+	const refused = { sync_status: 'pending', sync_error: NOT_OPEN };
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	await count(id);
+	await drain();
+	expect(store.sent).toEqual(['movements']);
+	await pass();
+	expect(store.sent.slice(0, 2)).toEqual(['movements', 'movements']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 8 });
+});
+
 // Red when `reopenForCash` takes only a store that counts, not one that is open again.
 it('S20: another till went back to selling before the store answered: the cash goes in', async () => {
 	const id = await counted();
