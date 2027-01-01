@@ -1,3 +1,5 @@
+import get from 'lodash/get';
+
 import {
 	closureIncomplete,
 	closureReleased,
@@ -16,6 +18,12 @@ export function printedAsLine(closure: Closure, t: Parameters<typeof incompleteL
 	if (printed_number == null || filed == null || filed === printed_number) return undefined;
 	const values = { number: String(filed), printed_number: String(printed_number) };
 	return t('health.registers.closure_conflict_row', values);
+}
+
+/** The number of the paper that is shown: a superseded row may show another device's closure (#4482). */
+export function titleNumber(row: ClosureRow, document: unknown): number {
+	const shown = row.sync_status === 'superseded' ? get(document, 'closure.number') : null;
+	return shown ?? row.printed_number ?? row.server_number ?? row.number;
 }
 
 export function incompleteLine(

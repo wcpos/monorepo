@@ -2433,13 +2433,14 @@ describe('#4482: the store holds a closure under the id this till sent', () => {
 		].map((key) => [key, undefined])
 	);
 
-	// Reverts, by row: take any answer as the till's own (1, 5); compare the times alone (2); compare
-	// the counts alone (3); read `closed_at_gmt` first (4, 9); compare only the till's tenders (6);
-	// compare only the store's tenders (7); compare the values as text (8); compare `expected` too,
-	// which a blind answer lacks (10).
+	// Reverts, by row: take any answer as the till's own (1, 6); compare the times alone (2); compare
+	// whole units only (3); compare the counts alone (4); read `closed_at_gmt` first (5, 10); compare
+	// only the till's tenders (7); compare only the store's tenders (8); compare the values as text
+	// (9); compare `expected` too, which a blind answer lacks (11).
 	it.each([
 		{ name: 'another count and time', number: 10, cash: '80.0000', closed: 60 },
 		{ name: 'another count, the same second', number: 10, cash: '80.0000' },
+		{ name: 'a count one cent apart, the same second', number: 10, cash: '100.0100' },
 		{ name: 'the same count, another time', number: 10, closed: 1 },
 		{ name: 'the same count, another till time', number: 10, till: 60 },
 		{ name: 'the number this till had picked', number: 6, cash: '80.0000', closed: 60 },

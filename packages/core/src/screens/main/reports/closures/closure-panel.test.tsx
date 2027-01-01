@@ -409,15 +409,20 @@ const superseded = {
 	sync_status: 'superseded' as const,
 };
 const others = { closure: { ...row, number: 3 }, fiscal: { receipt_number: '3' }, order: {} };
-// Revert: leave `sync_status` out of what `formatReport` passes on (the first two rows).
+const tenth = { closure: { ...row, number: 10 }, fiscal: { receipt_number: '10' }, order: {} };
+const sameId = { server_closure_id: 'c', server_number: 10 };
+// Reverts: leave `sync_status` out of what `formatReport` passes on, or title the row by its own
+// printed number (all but the third row); title it `server_number ?? number` (the first three).
 it.each([
 	['online', others, superseded, 3],
 	['offline, kept copy', null, { ...superseded, receipt_snapshot: JSON.stringify(others) }, 3],
 	['offline, no kept copy: the till’s own document', null, superseded, 5],
+	['online, under the same id', tenth, { ...superseded, ...sameId }, 10],
 ])('#4482 T5: a superseded row, %s', (_, remote, closure, number) => {
 	mockRemote = remote;
 	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
 	expect(shown()).toEqual([number, String(number), undefined]);
+	expect(screen.getByText(`Closure ${number}`)).toBeTruthy();
 });
 // Revert: leave `sync_status` out of the `formatReport` callback's dependency list.
 it('#4482: a closure superseded while its panel is open gives the store’s number back', () => {

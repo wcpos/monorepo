@@ -30,6 +30,7 @@ import { closureResult, resultWord } from '../../../../services/register-session
 import {
 	incompleteLine,
 	printedAsLine,
+	titleNumber,
 } from '../../../../services/register-session/incomplete-line';
 import {
 	countDecimals,
@@ -55,12 +56,14 @@ type HeadingProps = {
 	row: ClosureRow;
 	settled: RecordedFigures;
 	blind: boolean;
+	document?: unknown;
 	title?: string;
 	leading?: React.ReactNode;
 	testID?: string;
 };
 
-export function ClosureHeading({ row, settled, blind, title, leading, testID }: HeadingProps) {
+export function ClosureHeading(props: HeadingProps) {
+	const { row, settled, blind, document, title, leading, testID } = props;
 	const t = useT();
 	const store = useViewedStore(row.store_id ?? 0);
 	const storeName = useDocField(store, (value) => value.name);
@@ -76,7 +79,7 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 			: `${opened.date} ${opened.time} → ${closed.date} ${closed.time}`;
 	// The detail shows the SETTLED result: the closure after its corrections.
 	const result = closureResult({ settled }, countDecimals(context.store.price_num_decimals));
-	// The title is the number on the paper; the store may have filed it under another (#4482).
+	// The title has the number of the paper shown; the store may have filed it under another (#4482).
 	const printedAs = printedAsLine(row, t);
 	return (
 		<>
@@ -85,8 +88,7 @@ export function ClosureHeading({ row, settled, blind, title, leading, testID }: 
 			<View testID={testID} className="min-w-0 flex-1 gap-1">
 				<View className="flex-row items-center gap-2">
 					<DialogTitle>
-						{title ??
-							t('reports.closure_n', { n: row.printed_number ?? row.server_number ?? row.number })}
+						{title ?? t('reports.closure_n', { n: titleNumber(row, document) })}
 					</DialogTitle>
 					{row.reason === 'store_switch' && (
 						<Badge tinted variant="info" size="sm" testID="closure-carried-badge">

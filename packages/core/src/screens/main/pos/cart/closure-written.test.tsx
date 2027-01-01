@@ -34,6 +34,8 @@ const mockContext = {
 	formatMoney: (n: string) => `£${Number(n).toFixed(2)}`,
 };
 const mockPrint = jest.fn(async () => true);
+/** The document on the screen, when it is not the row's own. */
+let mockReceipt: { closure: object } | undefined;
 jest.mock('../../reports/closures/closure-panel', () => ({
 	useClosureView: jest.fn((row: typeof mockClosure) => {
 		const [error, setError] = React.useState('');
@@ -53,7 +55,7 @@ jest.mock('../../reports/closures/closure-panel', () => ({
 				resolvedPrinter: null,
 				mismatch: null,
 				previewProps: { renderedHtml: '', previewPaperWidth: 'a4' },
-				receiptData: { closure: row },
+				receiptData: mockReceipt ?? { closure: row },
 				isOffline: true,
 			},
 			context: mockContext,
@@ -295,6 +297,21 @@ it('#4482 S7: the title names the number on the paper, not the one the store fil
 	render(<ClosureWritten count={{ ...count(), closure }} onDone={jest.fn()} />);
 	expect(screen.getByTestId('closure-title').textContent).toContain('Closure 5 written');
 	expect(screen.getByTestId('closure-title').textContent).not.toContain('Closure 9 written');
+});
+// Reverts, by row: title it by its own printed number (1); by `server_number ?? number` (2).
+it.each([
+	['another device’s document', 10],
+	['the till’s own document', 5],
+])('#4482: the title of a superseded row has the number of %s', (_, number) => {
+	const numbers = { number: 9, printed_number: 5, server_number: 10 };
+	const closure = { ...mockClosure, ...numbers, sync_status: 'superseded' };
+	mockReceipt = { closure: { ...closure, number } };
+	try {
+		render(<ClosureWritten count={{ ...count(), closure: closure as never }} onDone={jest.fn()} />);
+		expect(screen.getByText(`Closure ${number} written`)).toBeTruthy();
+	} finally {
+		mockReceipt = undefined;
+	}
 });
 it('keeps blind figures and printing hidden, with a full-height Done', () => {
 	render(<ClosureWritten count={{ ...count(), blind: true }} onDone={jest.fn()} />);

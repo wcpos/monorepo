@@ -182,6 +182,7 @@ export function ClosurePanel({
 					row={row}
 					settled={settled}
 					blind={false}
+					document={doc.receiptData}
 					leading={
 						(onBack || phone) && (
 							<IconButton
