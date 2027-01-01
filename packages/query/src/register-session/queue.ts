@@ -50,6 +50,7 @@ import { answeredRows, type JoinedSession, setJoinedSessions } from './joined';
 import { retryMovement, withdrawClosurePeriod } from './session-store';
 
 const logger = getLogger(['wcpos', 'registerSession']);
+const NOT_OPEN = 'wcpos_session_not_open';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -353,12 +354,12 @@ async function drain(deps: Deps) {
 			(session?.server_status === 'counting' || row.sync_attempts > 0) &&
 			session?.counting_started_at_gmt;
 		const beforeCount = ownCount && row.created_at_gmt < ownCount;
-		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, 'wcpos_session_not_open'))
-			throw refusal;
+		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, NOT_OPEN)) throw refusal;
 		// Refused for good: the cash keeps its own refusal. Not answered: it waits for its next try.
 		const giveUp = (error: unknown) => {
 			throw retryable(failureFacts(error).status) ? error : refusal;
 		};
+		await row.incrementalPatch({ sync_error: NOT_OPEN });
 		const answer = await http.get(`sessions/${session.id}`).catch(giveUp);
 		const live = answer?.data as Partial<RegisterSessionRow> | null | undefined;
 		if (live?.id !== session.id) throw new Error('store_answer_unknown');
@@ -516,12 +517,13 @@ async function drain(deps: Deps) {
 			// A set aside made while this request was in flight wins over its reply (#3753).
 			await (doc as RegisterSessionDocument).incrementalModify((local) => {
 				if (local.sync_error === SESSION_SET_ASIDE) return local;
+				const kept = retry && local.sync_error === NOT_OPEN ? NOT_OPEN : reason;
 				return {
 					...local,
 					sync_status: retry ? 'pending' : 'failed',
 					sync_attempts: attempts,
 					sync_next_at: retry ? Date.now() + backoffMs(attempts) : null,
-					sync_error: joined ? SESSION_JOINED : reason,
+					sync_error: joined ? SESSION_JOINED : kept,
 				};
 			});
 			const code = refusalCode(endpoint, before, { status, errorCode });
@@ -667,10 +669,12 @@ async function drain(deps: Deps) {
 			if (named.length) continue;
 		}
 		// Counting closes the movement route. Flush this session's movements on this pass first.
-		if (
-			await movements.findOne({ selector: { session_id: row.id, sync_status: 'pending' } }).exec()
-		)
-			continue;
+		// Cash the store refused because it counts can only go in after a waiting `open` (#4474).
+		const cash = await movements
+			.find({ selector: { session_id: row.id, sync_status: 'pending' } })
+			.exec();
+		const first = row.pending_status === 'open' && cash.some((m) => m.sync_error === NOT_OPEN);
+		if (cash.length && !first) continue;
 		await send(
 			row,
 			STATUS_ENDPOINT,
