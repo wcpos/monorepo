@@ -361,6 +361,47 @@ async function drain(deps: Deps) {
 		if (!floor) logger.warn('Register totals could not be checked', { context: { closureId } });
 		return floor;
 	}
+	/** Writes the store's answer to the closure's row, then takes the register's totals. */
+	async function takeAnswer(
+		row: ClosureDocument,
+		{ current, server, repeated }: { current: ClosureDocument } & ReturnType<typeof closureAnswer>
+	) {
+		const floor = repeated ? await totalsOfNow(row) : null;
+		await row.incrementalPatch({
+			...synced,
+			server_number: server.number,
+			server_closure_id: server.id,
+			printed_number: server.printed_number ?? null,
+			server_findings: server.findings ?? null,
+			// Redacted for a cashier counting blind, the four totals too; keep the local figures
+			// rather than patching required fields with undefined.
+			...(server.expected === undefined ? {} : { expected: server.expected }),
+			...(server.variance === undefined ? {} : { variance: server.variance }),
+			...(server.period_sales_total === undefined
+				? {}
+				: { period_sales_total: server.period_sales_total }),
+			...(server.period_refunds_total === undefined
+				? {}
+				: { period_refunds_total: server.period_refunds_total }),
+			...(server.perpetual_sales_total === undefined
+				? {}
+				: { perpetual_sales_total: server.perpetual_sales_total }),
+			...(server.perpetual_refunds_total === undefined
+				? {}
+				: { perpetual_refunds_total: server.perpetual_refunds_total }),
+			// An offline print is not on the server yet; never lose it.
+			print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
+		});
+		// After the row is synced, so no read of the totals in between counts it as unsent.
+		await adoptCounters(
+			userDB,
+			siteUuid,
+			row.register_id,
+			floor ??
+				({ ...(!repeated && server), last_closure_number: server.number } as RegisterCounters),
+			{ storeDB, delivered: current }
+		);
+	}
 	/** Holds an unsent closure that lacks a session joined to its own, to be worked out again (#4376). */
 	async function heldForJoined(closure: ClosureDocument, joined: readonly { id: string }[]) {
 		const row = closure.getLatest();
@@ -832,15 +873,21 @@ async function drain(deps: Deps) {
 				}
 				if (await heldForJoined(row, joined)) return setJoinedSessions(row.session_id, joined);
 				// The totals count a closure sent without an answer as filed: ask if the store has it.
+				// If so, its answer and the store's totals of now are taken before this total is built.
 				// "Not here" holds for this send only, because the request may still arrive (#4495).
 				const absent: string[] = [];
 				const others = await closures.find({ selector: { register_id: row.register_id } }).exec();
-				for (const id of await unansweredIds(others, registerCollections(storeDB)))
-					await deliver(id, 'closures', { id }).catch((error) => {
+				for (const id of await unansweredIds(others, registerCollections(storeDB))) {
+					const response = await deliver(id, 'closures', { id }).catch((error) => {
 						const { status, errorCode } = failureFacts(error);
 						if (status === 404 && errorCode === 'wcpos_closure_not_found') absent.push(id);
 						else onReadError(error);
 					});
+					if (!response) continue;
+					const other = others.find((closure) => closure.id === id)!;
+					const { server } = closureAnswer(response);
+					await takeAnswer(other, { current: other.getLatest(), server, repeated: true });
+				}
 				const latest = row.getLatest();
 				if (!due(latest) || closureHeld(latest)) return;
 				// Never read: the till's own totals may lack what the store already holds. Asked again
@@ -909,43 +956,7 @@ async function drain(deps: Deps) {
 			await send(row, 'closures', async () => {
 				const tried = row.getLatest().sync_attempts;
 				const answer = (tried && (await ask(tried))) || (await firstSend(tried));
-				if (!answer) return;
-				const { current, server, repeated } = answer;
-				const floor = repeated ? await totalsOfNow(row) : null;
-				await row.incrementalPatch({
-					...synced,
-					server_number: server.number,
-					server_closure_id: server.id,
-					printed_number: server.printed_number ?? null,
-					server_findings: server.findings ?? null,
-					// Redacted for a cashier counting blind, the four totals too; keep the local figures
-					// rather than patching required fields with undefined.
-					...(server.expected === undefined ? {} : { expected: server.expected }),
-					...(server.variance === undefined ? {} : { variance: server.variance }),
-					...(server.period_sales_total === undefined
-						? {}
-						: { period_sales_total: server.period_sales_total }),
-					...(server.period_refunds_total === undefined
-						? {}
-						: { period_refunds_total: server.period_refunds_total }),
-					...(server.perpetual_sales_total === undefined
-						? {}
-						: { perpetual_sales_total: server.perpetual_sales_total }),
-					...(server.perpetual_refunds_total === undefined
-						? {}
-						: { perpetual_refunds_total: server.perpetual_refunds_total }),
-					// An offline print is not on the server yet; never lose it.
-					print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
-				});
-				// After the row is synced, so no read of the totals in between counts it as unsent.
-				await adoptCounters(
-					userDB,
-					siteUuid,
-					row.register_id,
-					floor ??
-						({ ...(!repeated && server), last_closure_number: server.number } as RegisterCounters),
-					{ storeDB, delivered: current }
-				);
+				if (answer) await takeAnswer(row, answer);
 			});
 		}
 		if (

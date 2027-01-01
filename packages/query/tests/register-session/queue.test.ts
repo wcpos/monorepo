@@ -28,6 +28,7 @@ import {
 } from '@wcpos/sync-engine/testing';
 
 import { type CloseContext, closeRegister } from '../../src/register-session/close';
+import { waitingMark } from '../../src/register-session/closure-wait';
 import { claimRoute, deferEntry } from '../../src/store-local/money-commands';
 import { resetCashierCollections } from '../../src/cashier-reset';
 import {
@@ -6407,11 +6408,10 @@ describe('sessions closed offline on one register (#4397)', () => {
 				await endsAt(numbers, ['647.0000', '34.0000']);
 			});
 
-			it('R2: it arrived: the next total has its period, and its own turn takes the answer', async () => {
+			it('R2: it arrived: the next total has its period, and it is not asked about again', async () => {
 				const { store, numbers } = await overtaken({ losesAnswer: [3] });
 				await rounds();
-				// Asked about again before `s2 10`, since it is still unanswered here.
-				const rest = ['s1 ?', 's2 7', 's1 ?', 's2 10', 's1 ?'];
+				const rest = ['s1 ?', 's2 7', 's2 10'];
 				expect(closureRequests(store)).toEqual([...before, ...rest]);
 				expect(filedAs(store)).toEqual(['s3 8', 's1 9', 's2 10']);
 				expectTotalsRight(store);
@@ -6514,14 +6514,14 @@ describe('sessions closed offline on one register (#4397)', () => {
 				expect(closureRequests(store)).toEqual([
 					...['c3 8', 'a1 6', 'a1 9'],
 					...['a1 ?', 'b2 7', 'a1 ?', 'b2 10'],
-					...['a1 ?', 'b2 ?', 'd4 11'],
+					...['b2 ?', 'd4 11'],
 				]);
 				expect(filedAs(store)).toEqual(['c3 8', 'a1 9', 'b2 10', 'd4 11']);
 				expectTotalsRight(store);
 				await endsAt(numbers, ['672.0000', '34.0000']);
 			});
 
-			it('R12: it arrives after the 404 while a third is unanswered: the next total has it', async () => {
+			it('R12: it arrives after the 404, a third was found by its question: the next total has both', async () => {
 				const late = { request: 'a1 9', before: 'b2 7' };
 				const options = { late, losesAnswer: [1], loses: [2, 3] };
 				const { store, numbers } = await start(['a1', 'b2'], options);
@@ -6534,9 +6534,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 				const last = store.requests.find(({ body }) => body.id === 'b2' && body.number === 10)!;
 				expect(totalsOf(last.body)).toEqual(['647.0000', '34.0000']);
 				expect(closureRequests(store).slice(3)).toEqual([
-					...['c3 ?', 'a1 6', 'c3 ?', 'a1 9'],
-					...['a1 ?', 'c3 ?', 'b2 7', 'a1 ?', 'c3 ?', 'b2 10'],
-					...['c3 ?', 'a1 ?'],
+					...['c3 ?', 'a1 6', 'a1 9'],
+					...['a1 ?', 'b2 7', 'a1 ?', 'b2 10'],
 				]);
 				expect(filedAs(store)).toEqual(['c3 8', 'a1 9', 'b2 10']);
 				expectTotalsRight(store);
@@ -6589,6 +6588,109 @@ describe('sessions closed offline on one register (#4397)', () => {
 				expect(await closureRow('s2')).toMatchObject({ sync_status: 'failed', sync_attempts: 0 });
 				expect(filedAs(store)).toEqual(['s3 8', 's1 9']);
 				expectTotalsRight(store);
+			});
+
+			it('R17: another till filed before the question was answered: the next total has its period', async () => {
+				const busy = failsWith(refusal(503, 'busy'));
+				const { store, numbers } = await overtaken({ losesAnswer: [3], answers: { 4: busy } });
+				await rounds(1);
+				expect(closureRequests(store)).toEqual([...before, 's1 ?']);
+				expect(totalsOf(numbers.registers.register)).toEqual(['607.0000', '30.0000']);
+				numbers.registers.register = {
+					last_closure_number: 10,
+					perpetual_sales_total: '639.0000',
+					perpetual_refunds_total: '34.0000',
+				};
+				await rounds();
+				const rest = ['s1 ?', 's1 ?', 's2 7', 's2 11'];
+				expect(closureRequests(store)).toEqual([...before, ...rest]);
+				expect(filedAs(store)).toEqual(['s3 8', 's1 9', 's2 11']);
+				expectTotalsRight(store);
+				await endsAt(numbers, ['679.0000', '38.0000']);
+			});
+
+			it('R18: the answer to the question is taken whole, before the next closure is sent', async () => {
+				await overtaken({ losesAnswer: [3] });
+				const first = (await db.closures.findOne('s1').exec())!;
+				await first.incrementalPatch({ print_count: 3 });
+				const made = withReads().length;
+				await rounds(1);
+				expect(withReads().slice(made)).toEqual([
+					...['read', 's1 ?', 'read', 's2 7', 'read'],
+					...['read', 's2 10'],
+				]);
+				expect(await closureRow('s1')).toMatchObject({
+					sync_status: 'synced',
+					sync_attempts: 0,
+					server_number: 9,
+					server_closure_id: 's1',
+					print_count: 3,
+				});
+			});
+
+			it('R19: the totals cannot be read after the answer: both wait for a later pass', async () => {
+				const { store, numbers } = await overtaken({ losesAnswer: [3] });
+				// The step of a question, which names no session.
+				numbers.busyAfter = 'closure undefined';
+				await rounds(1);
+				numbers.busyAfter = undefined;
+				expect(closureRequests(store)).toEqual([...before, 's1 ?']);
+				const waiting = { sync_status: 'pending' };
+				expect(await closureRow('s1')).toMatchObject({ ...waiting, sync_attempts: 1 });
+				expect(await closureRow('s2')).toMatchObject({ ...waiting, sync_attempts: 0 });
+				await rounds();
+				expect(closureRequests(store)).toEqual([...before, 's1 ?', 's1 ?', 's2 7', 's2 10']);
+				expect(filedAs(store)).toEqual(['s3 8', 's1 9', 's2 10']);
+				expectTotalsRight(store);
+				await endsAt(numbers, ['647.0000', '34.0000']);
+			});
+
+			const forbidden = failsWith(refusal(403, 'rest_forbidden'));
+			it.each<[string, ClosureNumbers['answers'], string[]]>([
+				['answered', {}, ['s3 12', 's1 ?', 's1 10', 's1 13']],
+				[
+					'refused',
+					{ 9: forbidden, 12: forbidden },
+					['s2 ?', 's3 12', 's1 ?', 's2 ?', 's1 10', 's1 13'],
+				],
+			])(
+				'R20: one never arrived, the question about the one that did is %s: the next total has that one only',
+				async (_, answers, rest) => {
+					const options = { loses: [3], losesAnswer: [7], answers };
+					const { store, numbers } = await start(['s1', 's2', 's3'], options);
+					await closedWithPeriod('s1', 's2', 's3', 's4');
+					await rounds();
+					await retry(store, 's1', 's2', 's3');
+					await rounds(2);
+					const waiting = { sync_status: 'pending', sync_attempts: 1 };
+					for (const id of ['s1', 's2']) expect(await closureRow(id)).toMatchObject(waiting);
+					await rounds();
+					expect(closureRequests(store)).toEqual([
+						...['s4 9', 's1 6', 's1 10', 's1 ?', 's2 7', 's1 ?', 's2 11'],
+						...['s1 ?', 's2 ?', 's3 8', 's1 ?', ...rest],
+					]);
+					const sent = store.requests.find(({ body }) => body.id === 's3' && body.number === 12)!;
+					expect(totalsOf(sent.body)).toEqual(['607.0000', '24.0000']);
+					expect(filedAs(store)).toEqual(['s4 9', 's2 11', 's3 12', 's1 13']);
+					expectTotalsRight(store);
+					await endsAt(numbers, ['707.0000', '34.0000']);
+				}
+			);
+
+			it('R21: a closure put on hold during the question stays unsent', async () => {
+				const hold = async () => {
+					const second = (await db.closures.findOne('s2').exec())!;
+					const incomplete = { ...waitingMark('sale', null), reason: 'no_answer' };
+					const { breakdowns } = second.toMutableJSON();
+					await second.incrementalPatch({ breakdowns: { ...breakdowns, incomplete } });
+					throw refusal(404, 'wcpos_closure_not_found');
+				};
+				const { store } = await overtaken({ loses: [3], answers: { 4: hold } });
+				await rounds(1);
+				// The first has the later number, so it waits for the one on hold.
+				expect(closureRequests(store)).toEqual([...before, 's1 ?']);
+				expect(await closureRow('s2')).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+				expect(filedAs(store)).toEqual(['s3 8']);
 			});
 		});
 	});
