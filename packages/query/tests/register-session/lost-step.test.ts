@@ -922,3 +922,46 @@ it("limit: one cashier at two tills, the other till's count is ended (seed 2579)
 	await pass();
 	expect(await unsent()).toEqual([]);
 });
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+// The cashier sees "1 movement refused by the store" with Retry, and "Refused" on the row.
+it("limit: cash taken after another till's count is refused for good (seed 732478)", async () => {
+	const id = await counted();
+	await sell(id);
+	await cash(id, '1', 'paid_out');
+	await pass(2);
+	expect(await unsent()).toEqual([]);
+	expect(amounts()).toEqual(['1']);
+	later();
+	const { closure } = closeElsewhere(id, clock(), '99');
+	expect(closure).toMatchObject({ expected: money(99), variance: money(0) });
+	later();
+	const late = await cash(id, '19');
+	for (const retried of [false, true]) {
+		if (retried) await cashier.retryMovement(db, late.id);
+		await pass(2);
+		expect(await unsent()).toEqual([`cash_movements failed ${NOT_OPEN}`]);
+		expect(amounts()).toEqual(['1']);
+		expect(store.closures.get(id)).toEqual(closure);
+	}
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+// The panel shows the closure as "Unsynced" with the refusal, and its counted cash.
+it("limit: both tills undo the same cash, this till's closure is not filed (seed 713205)", async () => {
+	const id = await start();
+	const paid = await cash(id, '17', 'paid_out');
+	await pass();
+	const first = { id: 'elsewhere', session_id: id, type: 'void', voids: paid.id, amount: '0' };
+	store.take({ ...first, reason: '', created_at: clock() });
+	await undo(paid.id);
+	await close(id, '100');
+	// As many runs as the closure has tries (`MAX_SEND_ATTEMPTS`).
+	await pass(6);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
+	expect(store.closures.size).toBe(0);
+	const left = [`cash_movements failed ${NOT_VOIDED}`, `closures failed ${NOT_VOIDED}`];
+	expect(await unsent()).toEqual(left);
+	const closure = (await db.closures.findOne(id).exec())!.toJSON();
+	expect(closure).toMatchObject({ synced_rows_at: null, counted: { cash: '100' } });
+});
