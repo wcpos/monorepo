@@ -2330,6 +2330,52 @@ it.each([
 	});
 });
 
+// Revert, by row: take the store's print count alone; take the till's alone.
+it.each([
+	{ till: 2, store: 1, kept: 2 },
+	{ till: 1, store: 3, kept: 3 },
+])('#4482 T8: printed $till here and $store at the store: $kept', async ({ till, store, kept }) => {
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ print_count: till, printed_at: '2026-09-11T17:00:00.000Z' });
+	http.post.mockImplementation(async (_url, body) => ({
+		status: 201,
+		data: { ...body, print_count: store },
+	}));
+	await drain();
+	expect(row.getLatest()).toMatchObject({ sync_status: 'synced', print_count: kept });
+});
+
+// Revert: clear the note, or take the other device's number, when the row is superseded.
+it('#4482 T9: a renumbered closure another device filed first keeps its own numbers', async () => {
+	await adoptCounters(userDB, 'site', 'register', { ...counters, last_closure_number: 4 });
+	const { session, row } = await closure();
+	await session.incrementalPatch({
+		sync_status: 'synced',
+		server_status: 'closed',
+		pending_status: null,
+	});
+	await row.incrementalPatch({ printed_at: '2026-09-11T17:00:00.000Z' });
+	http.get.mockResolvedValue({ data: { counters: { ...counters, last_closure_number: 5 } } });
+	const exists = { code: 'wcpos_closure_exists', data: { closure_id: 'other' } };
+	http.post.mockImplementation(async (_url, body) => {
+		const data = body.number === 5 ? { code: 'wcpos_closure_number_invalid' } : exists;
+		throw Object.assign(new Error('refused'), { response: { status: 409, data } });
+	});
+	await drain();
+	expect(http.post.mock.calls.map(([, body]) => body.number)).toEqual([5, 6]);
+	expect(row.getLatest()).toMatchObject({
+		sync_status: 'superseded',
+		server_closure_id: 'other',
+		number: 6,
+		printed_number: 5,
+	});
+});
+
 describe('#4482: a print is marked while the closure is being sent', () => {
 	const printedAt = () => '2026-09-11T17:00:00.000Z';
 	/** Closure #5, which the store refuses and files under the next number. */

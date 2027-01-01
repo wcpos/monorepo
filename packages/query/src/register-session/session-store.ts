@@ -1026,6 +1026,7 @@ export async function recordClosurePrint(
 		// A refusal may have renumbered the row while the paper printed (#4482). A note on a row not
 		// yet marked as printed is the store's, which only knows the number it was sent.
 		...(paperNumber != null &&
+			row.sync_status !== 'superseded' && // Its paper may be the other device's closure.
 			(row.printed_number == null || !row.printed_at) &&
 			paperNumber !== (row.server_number ?? row.number) && { printed_number: paperNumber }),
 	}));

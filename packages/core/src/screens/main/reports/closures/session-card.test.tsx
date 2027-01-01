@@ -352,6 +352,26 @@ it.each([
 	};
 	expect(formatReport({ closure: { number: 9 } })).toMatchObject({ closure: { number: 5 } });
 });
+// Revert: take the local row's number in `useLastClosure` whatever its `sync_status`.
+it('#4482 T3: a superseded row’s number stays off the store’s closure', async () => {
+	const local = { id: 'L', server_closure_id: 'own', number: 9, printed_number: 5 };
+	mockLocal.next({ ...local, sync_status: 'superseded' });
+	const closure = { id: 'own', number: 3 };
+	get.mockImplementation(async (url) => ({ data: url === 'sessions' ? [] : closure }));
+	render(<RemoteSessionCard register={{ id: 'front', name: 'Front' }} storeId={1} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({ document: 'closure:own' })
+		)
+	);
+	await act(async () => {});
+	const { documentLine, formatReport } = documentHook.mock.lastCall![0] as {
+		documentLine?: string;
+		formatReport: (data: object) => object;
+	};
+	expect(documentLine).toBeUndefined();
+	expect(formatReport({ closure: { number: 3 } })).toEqual({ closure: { number: 3 } });
+});
 
 // Revert: read the local last closure for a remote closed register.
 it.each([0, 2])(

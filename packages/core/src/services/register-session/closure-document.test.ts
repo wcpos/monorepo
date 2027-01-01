@@ -151,6 +151,16 @@ it.each([{ printed_number: null }, {}])('#4482 D2: %j keeps the same document', 
 	const document = buildClosureDocument({ ...row, number: 6 }, context);
 	expect(withPrintedNumber(document, closure)).toBe(document);
 });
+// Revert: put a superseded row's number into the store's document, or leave it out of the till's own.
+it('#4482 T1: a superseded row’s number is only for the till’s own document', () => {
+	const superseded = { printed_number: 5, sync_status: 'superseded' as const };
+	const document = buildClosureDocument({ ...row, number: 3 }, context);
+	expect(withPrintedNumber(document, superseded)).toBe(document);
+	expect(buildClosureDocument({ ...row, number: 9, ...superseded }, context)).toMatchObject({
+		closure: { number: 5 },
+		fiscal: { receipt_number: '5' },
+	});
+});
 // Revert: pass local maps/ISO dates directly to Mustache, omit money companions, or mutate recorded data.
 it('maps a local snapshot into the server closure envelope and display companions', () => {
 	const before = JSON.stringify(row);

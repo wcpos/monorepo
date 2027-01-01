@@ -261,9 +261,11 @@ export function buildClosureDocument(row: ClosureRow, context: ClosureContext) {
 		context
 	);
 }
-/** The store's document has the store's number; a reprint keeps the one on its paper (#4482). */
-export function withPrintedNumber(doc: Values, { printed_number }: Partial<ClosureRow>): Values {
-	if (printed_number == null) return doc;
+/** The store's document has the store's number; a reprint keeps the one on its paper (#4482).
+ * A superseded row's store document is another device's closure, so it stays as it came. */
+export function withPrintedNumber(doc: Values, row: Partial<ClosureRow>): Values {
+	const { printed_number } = row;
+	if (printed_number == null || row.sync_status === 'superseded') return doc;
 	const { closure, fiscal } = doc as { closure?: Values; fiscal?: Values };
 	return {
 		...doc,

@@ -133,6 +133,34 @@ it('#4482 D12: a closure printed 5 and filed 6 prints with 5 and names both', ()
 	});
 });
 
+// Revert: leave `sync_status` out of what `formatReport` passes on.
+it('#4482 T6: a superseded closure leaves the store’s document its number', () => {
+	const closure = { id: 'c', number: 9, printed_number: 5, sync_status: 'superseded' };
+	renderHook(() => useSessionReport(null, true, closure as never));
+	const { formatReport, documentLine } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(documentLine).toBeUndefined();
+	expect(formatReport!({ closure: { number: 3 } })).toEqual({ closure: { number: 3 } });
+});
+
+// Revert: give the `formatReport` callback `[]` as its dependency list.
+it('#4482 T6: the next closure does not get the number of the one before', () => {
+	const printed = {
+		id: 'c',
+		number: 6,
+		server_number: 6,
+		printed_number: 5,
+		sync_status: 'synced',
+	};
+	const next = { ...printed, id: 'd', number: 10, server_number: 10, printed_number: null };
+	const { rerender } = renderHook((closure) => useSessionReport(null, true, closure as never), {
+		initialProps: printed as object,
+	});
+	rerender(next);
+	const { document, formatReport } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(document).toBe('closure:d');
+	expect(formatReport!({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
+
 it.each(['xreport', 'handover'] as const)('#4482 D13: a %s has no number to keep', (variant) => {
 	renderHook(() => useSessionReport(undefined, false, undefined, true, variant));
 	expect(useReceiptDocument).toHaveBeenLastCalledWith(

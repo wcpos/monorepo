@@ -400,6 +400,25 @@ it.each([
 	const line = other && `Closure #${other} was printed as #${paper}`;
 	expect(shown()).toEqual([paper, String(paper), line]);
 });
+const superseded = {
+	...row,
+	number: 9,
+	printed_number: 5,
+	server_number: null,
+	server_closure_id: 'other',
+	sync_status: 'superseded' as const,
+};
+const others = { closure: { ...row, number: 3 }, fiscal: { receipt_number: '3' }, order: {} };
+// Revert: leave `sync_status` out of what `formatReport` passes on (the first two rows).
+it.each([
+	['online', others, superseded, 3],
+	['offline, kept copy', null, { ...superseded, receipt_snapshot: JSON.stringify(others) }, 3],
+	['offline, no kept copy: the till’s own document', null, superseded, 5],
+])('#4482 T5: a superseded row, %s', (_, remote, closure, number) => {
+	mockRemote = remote;
+	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(shown()).toEqual([number, String(number), undefined]);
+});
 
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {

@@ -87,10 +87,12 @@ export function useSessionReport(
 		]
 	);
 	const printed_number = snapshot?.printed_number;
+	const sync_status = snapshot?.sync_status;
 	// A reprint keeps the number on its paper, whatever the store filed it under (#4482).
 	const formatReport = React.useCallback(
-		(document: Record<string, unknown>) => withPrintedNumber(document, { printed_number }),
-		[printed_number]
+		(document: Record<string, unknown>) =>
+			withPrintedNumber(document, { printed_number, sync_status }),
+		[printed_number, sync_status]
 	);
 	const report = useReceiptDocument({
 		autoPrintAllowed: false,

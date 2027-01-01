@@ -54,8 +54,8 @@ export function useClosureView(
 	// The store's document, live or kept, has the store's number: show the paper's (#4482).
 	const formatReport = React.useCallback(
 		(doc: Record<string, unknown>) =>
-			withPrintedNumber(doc, { printed_number: row.printed_number }),
-		[row.printed_number]
+			withPrintedNumber(doc, { printed_number: row.printed_number, sync_status: row.sync_status }),
+		[row.printed_number, row.sync_status]
 	);
 	const local = React.useMemo(
 		() => (row.receipt_snapshot ? formatReport(JSON.parse(row.receipt_snapshot)) : null),

@@ -790,4 +790,15 @@ describe('#4482 the strip keeps the number on this till’s paper', () => {
 		expect(known()).toMatchObject({ id: 'B', number: 9 });
 		expect(known()).not.toHaveProperty('printed_number');
 	});
+	// Revert: take the local row's number whatever its `sync_status`.
+	it.each([
+		['none', { number: 3 }],
+		['2', { number: 3, printed_number: 2 }],
+	])('#4482 T2: over a superseded row the store’s note stays: %s', async (_, answer) => {
+		const local = { id: 'L', server_closure_id: 'B', number: 9, printed_number: 5 };
+		mockLocal.next({ ...local, sync_status: 'superseded' });
+		await showStore(answer);
+		expect(known()).toMatchObject({ id: 'B', ...answer });
+		if (!('printed_number' in answer)) expect(known()).not.toHaveProperty('printed_number');
+	});
 });
