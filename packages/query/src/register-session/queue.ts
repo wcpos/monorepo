@@ -37,6 +37,7 @@ import { recordRegisterFact } from './audit';
 import { SESSION_SET_ASIDE, sessionUnreachable } from './drawer-rules';
 
 const logger = getLogger(['wcpos', 'registerSession']);
+const NOT_OPEN = 'wcpos_session_not_open';
 
 /**
  * A cash movement as the server serves it (`Cash_Movement_Store`: `SELECT *`, and the POST
@@ -288,6 +289,39 @@ async function drain(deps: Deps) {
 		if (answer?.id !== id) throw new Error('store_answer_unknown');
 		return response;
 	}
+	const refusedAs = (error: unknown, code: string) => {
+		const { status, errorCode } = failureFacts(error);
+		return status === 409 && errorCode === code;
+	};
+	/** The store refused this cash because it is still counting (#4474): ends that count, or throws the
+	 * refusal. Only when this till went back to selling or the cash is older than its own count, and
+	 * only when the store says the count was made by the cashier who took the cash. Known limit: one
+	 * cashier signed in at two tills. */
+	async function reopenForCash(row: CashMovementDocument, refusal: unknown) {
+		const session = (await sessions.findOne(row.session_id).exec())?.getLatest();
+		const step = session?.pending_status;
+		// Tried before: this till's count may have reached the store without an answer.
+		const ownCount =
+			(session?.server_status === 'counting' || row.sync_attempts > 0) &&
+			session?.counting_started_at_gmt;
+		const beforeCount = ownCount && row.created_at_gmt < ownCount;
+		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, NOT_OPEN)) throw refusal;
+		// Refused for good: the cash keeps its own refusal. Not answered: it waits for its next try.
+		const giveUp = (error: unknown) => {
+			throw retryable(failureFacts(error).status) ? error : refusal;
+		};
+		await row.incrementalPatch({ sync_error: NOT_OPEN });
+		const answer = await http.get(`sessions/${session.id}`).catch(giveUp);
+		const live = answer?.data as Partial<RegisterSessionRow> | null | undefined;
+		if (live?.id !== session.id) throw new Error('store_answer_unknown');
+		const own =
+			live.status === 'open' ||
+			(live.status === 'counting' && row.created_by != null && live.counting_by === row.created_by);
+		if (!own) throw refusal;
+		const body = { status: 'open', at: session.status_at };
+		await deliver(session.id, `sessions/${session.id}/status`, body).catch(giveUp);
+		await session.incrementalPatch({ server_status: 'open' });
+	}
 	async function fetchFloor(registerId: string) {
 		const response = await http.get(`registers/${registerId}`);
 		return readCounters((response?.data as { counters?: unknown })?.counters);
@@ -385,6 +419,7 @@ async function drain(deps: Deps) {
 			}
 			// 4xx is permanent except the two throttle codes, which the server asks us to retry.
 			const retry = retryable(status);
+			const reason = errorCode ?? body?.message ?? message ?? String(status);
 			const before = doc.getLatest();
 			// A closure is counted before its request; one marked synced had its count reset (#4400).
 			const attempts =
@@ -394,12 +429,13 @@ async function drain(deps: Deps) {
 			// A set aside made while this request was in flight wins over its reply (#3753).
 			await (doc as RegisterSessionDocument).incrementalModify((local) => {
 				if (local.sync_error === SESSION_SET_ASIDE) return local;
+				const kept = retry && local.sync_error === NOT_OPEN ? NOT_OPEN : reason;
 				return {
 					...local,
 					sync_status: retry ? 'pending' : 'failed',
 					sync_attempts: attempts,
 					sync_next_at: retry ? Date.now() + backoffMs(attempts) : null,
-					sync_error: errorCode ?? body?.message ?? message ?? String(status),
+					sync_error: kept,
 				};
 			});
 			const code = refusalCode(endpoint, before, { status, errorCode });
@@ -505,10 +541,12 @@ async function drain(deps: Deps) {
 		// not attempted; the bridge finishes such a close at the next start.
 		if (row.pending_status === 'closed' && !(await closures.findOne(row.id).exec())) continue;
 		// Counting closes the movement route. Flush this session's movements on this pass first.
-		if (
-			await movements.findOne({ selector: { session_id: row.id, sync_status: 'pending' } }).exec()
-		)
-			continue;
+		// Cash the store refused because it counts can only go in after a waiting `open` (#4474).
+		const cash = await movements
+			.find({ selector: { session_id: row.id, sync_status: 'pending' } })
+			.exec();
+		const first = row.pending_status === 'open' && cash.some((m) => m.sync_error === NOT_OPEN);
+		if (cash.length && !first) continue;
 		await send(
 			row,
 			STATUS_ENDPOINT,
@@ -567,7 +605,7 @@ async function drain(deps: Deps) {
 			row,
 			'movements',
 			async () => {
-				const response = await deliver(row.id, 'movements', {
+				const body = {
 					id: row.id,
 					session_id: row.session_id,
 					type: row.type,
@@ -575,6 +613,11 @@ async function drain(deps: Deps) {
 					reason: row.reason,
 					created_at: row.created_at_gmt,
 					...(row.voids ? { voids: row.voids } : {}),
+				};
+				const post = () => deliver(row.id, 'movements', body);
+				const response = await post().catch(async (error) => {
+					await reopenForCash(row, error);
+					return post();
 				});
 				try {
 					const accepted = movementFromServer(response.data as ServerMovementRow);
