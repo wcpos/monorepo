@@ -1,3 +1,4 @@
+import { filter, firstValueFrom } from 'rxjs';
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
@@ -8,10 +9,16 @@ import { cashMovementsLiteral } from '@wcpos/database/collections/schemas/cash-m
 import { closuresLiteral } from '@wcpos/database/collections/schemas/closures';
 import { registerSessionsLiteral } from '@wcpos/database/collections/schemas/register-sessions';
 
+import { observeRegisterDrawer } from '../../src/register-session/drawer';
 import { SESSION_JOINED } from '../../src/register-session/drawer-rules';
-import { drainRegisterSessionQueue } from '../../src/register-session/queue';
+import {
+	adoptMovementRow,
+	adoptSessionRow,
+	drainRegisterSessionQueue,
+} from '../../src/register-session/queue';
 import { remintRegister } from '../../src/register-session/register-document';
 import * as cashier from '../../src/register-session/session-store';
+import { createEngineDatabase, createFakeEngine } from '../../src/testing';
 
 addRxPlugin(RxDBLocalDocumentsPlugin);
 type Row = Record<string, unknown>;
@@ -780,6 +787,62 @@ it('S31: a new count does not go before the refused cash', async () => {
 	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 8 });
 });
 
+// Red when a mark counts only on cash that was already tried.
+it('S32: the app stopped during the question: "back to selling" goes before the cash', async () => {
+	const id = await counted();
+	await sell(id);
+	const paid = await cash(id, '10');
+	// What an app stopped at the question leaves (S27): marked, without a try.
+	await paid.incrementalPatch({ sync_error: NOT_OPEN });
+	await pass();
+	expect(store.sent).toEqual(['open', 'movements']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'open' });
+	expect(amounts()).toEqual(['10']);
+	expect(await unsent()).toEqual([]);
+});
+
+// Red when the mark is kept at the first try only.
+it('S33: cash refused at its second try, the question lost: the step goes before the cash', async () => {
+	const id = await counted();
+	await sell(id);
+	const paid = await cash(id, '10');
+	store.faults.set('movements', [503]);
+	await pass();
+	store.faults.set('get', ['request']);
+	await pass();
+	const refused = { sync_status: 'pending', sync_error: NOT_OPEN };
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	expect(store.sent).toEqual(['movements', 'movements']);
+	// At once: the cash is not due yet.
+	await drain();
+	expect(store.sent).toEqual(['movements', 'movements', 'open']);
+	await pass();
+	expect(amounts()).toEqual(['10']);
+	expect(await unsent()).toEqual([]);
+});
+
+// Red when cash is marked only while "back to selling" waits.
+it('S34: cash refused under a new count, the question lost, then back to selling', async () => {
+	const id = await counted();
+	store.faults.set('open', ['request']);
+	await sell(id);
+	await drain();
+	const paid = await cash(id, '10');
+	await count(id);
+	store.faults.set('get', ['request']);
+	await pass();
+	const refused = { sync_status: 'pending', sync_error: NOT_OPEN };
+	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	await sell(id);
+	store.sent.length = 0;
+	await drain();
+	expect(store.sent).toEqual(['open']);
+	await pass();
+	expect(amounts()).toEqual(['10']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'open' });
+	expect(await unsent()).toEqual([]);
+});
+
 // Red when `reopenForCash` takes only a store that counts, not one that is open again.
 it('S20: another till went back to selling before the store answered: the cash goes in', async () => {
 	const id = await counted();
@@ -964,4 +1027,58 @@ it("limit: both tills undo the same cash, this till's closure is not filed (seed
 	expect(await unsent()).toEqual(left);
 	const closure = (await db.closures.findOne(id).exec())!.toJSON();
 	expect(closure).toMatchObject({ synced_rows_at: null, counted: { cash: '100' } });
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+// The cashier sees "The store refused this close. Your count is kept." with Retry.
+it('limit: another till went back to selling before this close: it is refused until a recount (seed 831703)', async () => {
+	const id = await counted();
+	later();
+	store.move(id, { status: 'open', at: clock() }, 8);
+	const paid = { id: 'elsewhere', session_id: id, type: 'paid_in', amount: '7', reason: 'Change' };
+	store.take({ ...paid, created_at: clock() });
+	await close(id, '107');
+	await pass(3);
+	// The remembered count is not sent again, and a refused close is not tried again.
+	expect(store.sent).toEqual(['closed']);
+	const left = [`register_sessions failed ${NOT_ALLOWED}`, 'closures pending null'];
+	expect(await unsent()).toEqual(left);
+	expect(store.closures.size).toBe(0);
+	const engineDB = await createEngineDatabase(['orders', 'refunds']);
+	try {
+		const ctx = { storeDB: db, userDB, siteUuid: 'site', engine: createFakeEngine(engineDB) };
+		/** What this till shows. */
+		const shows = () =>
+			firstValueFrom(
+				observeRegisterDrawer(ctx, 'register').pipe(filter((value) => value !== null))
+			);
+		const lastClosure = { synced_rows_at: null, counted: { cash: '107' } };
+		const notFiled = { refusedClose: true, lastClosure };
+		expect(await shows()).toMatchObject(notFiled);
+		// The next refresh brings the store's session and the other till's cash.
+		await adoptSessionRow(db.register_sessions, { ...store.sessions.get(id) } as never);
+		await adoptMovementRow(db.cash_movements, { ...store.movements.get('elsewhere') } as never);
+		expect(await till(id)).toMatchObject({ status: 'open', sync_status: 'synced' });
+		expect(await shows()).toMatchObject(notFiled);
+		// The recount, as `closeRegister` does it after a refused close.
+		await count(id);
+		later();
+		const input = { counted: { cash: '107' }, closedBy: 7 };
+		const session = (await cashier.closeSession(db, id, input)).toMutableJSON();
+		const movements = (await db.cash_movements.find().exec()).map((doc) => doc.toMutableJSON());
+		const drawer = { session, counted: '107', movements, otherTenders: {}, orders: [] };
+		const scope = { storeDB: db, userDB, siteUuid: 'site' };
+		await cashier.writeClosure({ ...scope, ...drawer, revise: true });
+		await cashier.requeueClose(db, id, session);
+		store.sent.length = 0;
+		await pass(2);
+		expect(store.sent).toEqual(['counting', 'closed', 'closures']);
+		const figures = { till_expected: money(107), expected: money(107), variance: money(0) };
+		expect(store.closures.get(id)).toMatchObject({ counted: { cash: '107' }, ...figures });
+		expect(await unsent()).toEqual([]);
+		const filed = { refusedClose: false, lastClosure: { synced_rows_at: expect.any(String) } };
+		expect(await shows()).toMatchObject(filed);
+	} finally {
+		await engineDB.close();
+	}
 });
