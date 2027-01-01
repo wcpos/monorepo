@@ -5584,8 +5584,8 @@ describe('sessions closed offline on one register (#4397)', () => {
 		loses?: number[];
 		/** These, counted or by name (`s1 9`), are filed, and only the answer is lost. */
 		losesAnswer?: (number | string)[];
-		/** This one gets no answer, and is filed right before the other, both by name. */
-		late?: { request: string; before: string };
+		/** This one, by name, gets no answer, and is filed right before the other, counted or by name. */
+		late?: { request: string; before: number | string };
 		/** These get this in place of the store's own answer, and file nothing. */
 		answers?: Record<number, () => unknown>;
 		refusesAll?: boolean;
@@ -5686,7 +5686,7 @@ describe('sessions closed offline on one register (#4397)', () => {
 		function fileClosure(kept: ClosureNumbers, body: Record<string, unknown>) {
 			const count = steps().filter((step) => step.startsWith('closure ')).length;
 			const name = `${body.id} ${body.number ?? '?'}`;
-			if (delayed && kept.late?.before === name) takeClosure(kept, delayed);
+			if (delayed && [name, count].includes(kept.late?.before ?? '')) takeClosure(kept, delayed);
 			if (!delayed && kept.late?.request === name) {
 				delayed = body;
 				throw new Error('Network Error');
@@ -6658,6 +6658,11 @@ describe('sessions closed offline on one register (#4397)', () => {
 					{ 9: forbidden, 12: forbidden },
 					['s2 ?', 's3 12', 's1 ?', 's2 ?', 's1 10', 's1 13'],
 				],
+				[
+					'refused once, then answered',
+					{ 9: forbidden },
+					['s2 ?', 's3 12', 's1 ?', 's1 10', 's1 13'],
+				],
 			])(
 				'R20: one never arrived, the question about the one that did is %s: the next total has that one only',
 				async (_, answers, rest) => {
@@ -6719,6 +6724,33 @@ describe('sessions closed offline on one register (#4397)', () => {
 				await closedWithPeriod('d4');
 				await rounds();
 				const d4 = store.requests.find(({ body }) => body.id === 'd4' && body.number === 11)!;
+				expect(totalsOf(d4.body)).toEqual(['672.0000', '34.0000']);
+				expect(totalsOf(store.filed.get('d4')!)).toEqual(['672.0000', '34.0000']);
+				await endsAt(numbers, ['672.0000', '34.0000']);
+			});
+
+			it('LIMIT (seed 810601): a newer closure is filed after "not here" and before A arrives: A is sent without its sales, the next closure is right', async () => {
+				const late = { request: 'a1 9', before: 6 };
+				const { store, numbers } = await start(['a1'], { late });
+				await closedWithPeriod('a1', 'b2');
+				await rounds();
+				await closedWithPeriod('c3');
+				await retry(store, 'a1');
+				await rounds();
+				expect(closureRequests(store)).toEqual(['b2 7', 'a1 6', 'a1 9', 'a1 ?', 'c3 8', 'a1 ?']);
+				expect(filedAs(store)).toEqual(['b2 7', 'c3 8', 'a1 9']);
+				const c3 = store.requests.find(({ body }) => body.id === 'c3' && body.number === 8)!;
+				expect(totalsOf(c3.body)).toEqual(['607.0000', '30.0000']);
+				expect(totalsOf(store.filed.get('c3')!)).toEqual(['607.0000', '30.0000']);
+				const a1 = store.requests.find(({ body }) => body.id === 'a1' && body.number === 9)!;
+				// The limit: low by the period of c3. A fix of it changes the first pair to the second.
+				expect(totalsOf(a1.body)).toEqual(['640.0000', '34.0000']);
+				expect(totalsOf(store.filed.get('a1')!)).toEqual(['647.0000', '34.0000']);
+				expect(totalsOf(await closureRow('a1'))).toEqual(['647.0000', '34.0000']);
+				await endsAt(numbers, ['647.0000', '34.0000']);
+				await closedWithPeriod('d4');
+				await rounds();
+				const d4 = store.requests.find(({ body }) => body.id === 'd4' && body.number === 10)!;
 				expect(totalsOf(d4.body)).toEqual(['672.0000', '34.0000']);
 				expect(totalsOf(store.filed.get('d4')!)).toEqual(['672.0000', '34.0000']);
 				await endsAt(numbers, ['672.0000', '34.0000']);
