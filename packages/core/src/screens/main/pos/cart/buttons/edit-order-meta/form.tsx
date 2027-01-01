@@ -425,6 +425,10 @@ export function EditOrderMetaForm({
 				// The 'Failed to save order' error below is the cashier's one report (and the
 				// Sentry event); a revert that also fails to send is recorded beside it at warn.
 				if (reverted) {
+					// A refusal that beats the hand-off's render leaves `values` as they were, so the form
+					// would never re-bind: drop the staged values to those last bound (the order's own in
+					// that case; a drawn hand-off re-binds through `values` when the rollback is drawn).
+					handOverForm.reset();
 					void pushDocument(order).catch((revertError: unknown) =>
 						cartLogger.warn('Failed to send the reverted order', {
 							code: pushFailureCode(revertError),

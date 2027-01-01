@@ -926,54 +926,77 @@ describe('the hand-over box', () => {
 	});
 
 	// The rollback moves the order's own store back under a form still holding the staged one: the
-	// one-register auto-pick for the staged store must not land B's register on store A.
-	it('a refused send to another store returns the store and register to the order and disables Send', async () => {
-		mockStores = [
-			{ id: 2, name: 'Main' },
-			{ id: 6, name: 'Kiosk' },
-		];
-		mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
-		mockPush.mockRejectedValueOnce(new Error('refused'));
-		const sheet = { rerender: () => {} };
-		const props = formProps({ ...payload, cashier_id: '7' });
-		// As the sheet: the hand-over follows the order's payload after every local write.
-		function Sheet() {
-			const [, rerender] = React.useReducer((count: number) => count + 1, 0);
-			React.useEffect(() => {
-				sheet.rerender = rerender;
-			}, []);
-			const identity = wooMetaCarrier.readIdentity(order.payload.meta_data);
-			const handOverData = {
-				status: order.payload.status,
-				cashier_id: identity.cashierId ?? '',
-				store_id: identity.storeId ?? '',
-				register_id: identity.registerId ?? '',
-			};
-			return <EditOrderMetaForm order={order as never} {...props} handOverData={handOverData} />;
-		}
-		const write = mockPatch.getMockImplementation()!;
-		mockPatch.mockImplementation(async (input) => {
-			const result = await write(input);
-			sheet.rerender();
-			// The push answers after the cart has rendered the hand-off, as a network push does.
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			return result;
-		});
-		render(<Sheet />);
-		await choose('order-meta-store-select', '6');
-		expect(selectProps('order-meta-register-select')!.value).toBe('r6');
-		await act(async () => fireEvent.click(send()));
-		await confirm();
-		await waitFor(() => {
-			expect(mockPatch).toHaveBeenCalledTimes(2);
-			expect(selectProps('order-meta-store-select')!.value).toBe('2');
-			expect(selectProps('order-meta-register-select')!.value).toBe('register');
-			expect(send().disabled).toBe(true);
-			expect(screen.getByTestId('order-meta-hand-over-summary').textContent).toBe(
-				'pos_cart.stays_in_this_cart'
+	// one-register auto-pick for the staged store must not land B's register on store A. A refusal
+	// that comes before the sheet draws the hand-off never changes what the form is bound to, so the
+	// rollback alone re-binds nothing: the staged store must still go.
+	it.each([
+		['after the sheet drew the hand-off', true],
+		['before the sheet drew the hand-off', false],
+	])(
+		'a send to another store refused %s returns the store and register to the order and disables Send',
+		async (_when, drawn) => {
+			mockStores = [
+				{ id: 2, name: 'Main' },
+				{ id: 6, name: 'Kiosk' },
+			];
+			mockDirectories = { ...mockDirectories, '6': [{ id: 'r6', name: 'Kiosk till' }] };
+			let refuse!: (error: Error) => void;
+			mockPush.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						refuse = reject;
+					})
 			);
-		});
-	});
+			const sheet = { rerender: () => {} };
+			const props = formProps({ ...payload, cashier_id: '7' });
+			// As the sheet: the hand-over follows the order's payload when a local write is drawn.
+			function Sheet() {
+				const [, rerender] = React.useReducer((count: number) => count + 1, 0);
+				React.useEffect(() => {
+					sheet.rerender = rerender;
+				}, []);
+				const identity = wooMetaCarrier.readIdentity(order.payload.meta_data);
+				const handOverData = {
+					status: order.payload.status,
+					cashier_id: identity.cashierId ?? '',
+					store_id: identity.storeId ?? '',
+					register_id: identity.registerId ?? '',
+				};
+				return <EditOrderMetaForm order={order as never} {...props} handOverData={handOverData} />;
+			}
+			const write = mockPatch.getMockImplementation()!;
+			mockPatch.mockImplementation(async (input) => {
+				const result = await write(input);
+				const rollback = mockPatch.mock.calls.length === 2;
+				if (drawn || rollback) sheet.rerender();
+				return result;
+			});
+			render(<Sheet />);
+			await choose('order-meta-store-select', '6');
+			expect(selectProps('order-meta-register-select')!.value).toBe('r6');
+			await act(async () => fireEvent.click(send()));
+			await confirm();
+			await waitFor(() => {
+				expect(mockPush).toHaveBeenCalledTimes(1);
+				// A staged store shows as a change only until the sheet binds the hand-off's own.
+				expect(selectProps('order-meta-store-select')!.tone).toBe(drawn ? undefined : 'attention');
+			});
+			await act(async () => refuse(new Error('refused')));
+			await waitFor(() => {
+				expect(mockPatch).toHaveBeenCalledTimes(2);
+				expect(selectProps('order-meta-store-select')!.value).toBe('2');
+				expect(selectProps('order-meta-register-select')!.value).toBe('register');
+				expect(send().disabled).toBe(true);
+				expect(screen.getByTestId('order-meta-hand-over-summary').textContent).toBe(
+					'pos_cart.stays_in_this_cart'
+				);
+			});
+			// The reset form is still a form: the same hand-over can be staged again.
+			await choose('order-meta-store-select', '6');
+			expect(selectProps('order-meta-register-select')!.value).toBe('r6');
+			expect(send().disabled).toBe(false);
+		}
+	);
 
 	it('a staged register that is not one of the target store’s own cannot be sent', async () => {
 		mockStores = [
