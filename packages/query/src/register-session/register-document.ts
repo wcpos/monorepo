@@ -11,6 +11,7 @@ import { registerCollections, type RegisterStoreDatabase } from './store-databas
 import type { DeepReadonly } from 'rxdb';
 
 const registerLogger = getLogger(['wcpos', 'app', 'hydration']);
+const TOTAL_REPLACED = "Register running total replaced by the store's";
 
 export type LiveSession = {
 	session_id: string;
@@ -493,7 +494,10 @@ export async function adoptCounters(
 	const { asked, delivered, storeDB } = options;
 	const deliveredId = delivered?.id ?? options.deliveredClosureId;
 	const store = storeDB && registerCollections(storeDB);
+	/** On the first read of the store's totals: the till's before it and after it, for the log. */
+	const first: Partial<PerpetualTotals>[] = [];
 	const updated = await doc.incrementalModify(async (data) => {
+		first.length = 0;
 		// Asked before the till learned the store has a closure: they may lack its period (#4420).
 		if (asked !== undefined && asked !== closuresDelivered(siteUuid, registerId)) return data;
 		const bucket = data.sites[siteUuid] ?? { sale_counter: 0 };
@@ -509,12 +513,15 @@ export async function adoptCounters(
 		const totals = runningTotals(
 			(total, period) =>
 				Math.max(
-					found.retake_totals
+					// Never read: app 2.0.0 to 2.0.7 may have left it too high, the store's wins once (#3526).
+					found.retake_totals || !found.totals_read
 						? 0
 						: toMinor(register[total] ?? '0', 4) - unsentPeriod(found, before, period, []),
 					toMinor(counters[total], 4)
 				) + unsentPeriod(found, before, period, deliveredId === undefined ? [] : [deliveredId])
 		);
+		if (!found.totals_read && !unanswered && counters.perpetual_sales_total != null)
+			first.push(found, totals);
 		// The store has a delivered closure, so its total holds the period: nothing is left to apply.
 		const applied = !!slot && (slot.applied || !!slot.delivered);
 		const raised = runningTotals(
@@ -544,6 +551,12 @@ export async function adoptCounters(
 		return { ...data, sites: { ...data.sites, [siteUuid]: { ...bucket, registers } } };
 	});
 	currentRegister = updated.toJSON(true).data;
+	const [before, after] = first.map(
+		({ perpetual_sales_total: sales, perpetual_refunds_total: refunds }) => ({ sales, refunds })
+	);
+	const fell = (key: 'sales' | 'refunds') => toMinor(after[key], 4) < toMinor(before[key], 4);
+	if (first.length && (fell('sales') || fell('refunds')))
+		registerLogger.info(TOTAL_REPLACED, { context: { registerId, before, after } });
 }
 /** The register with this closure's reservation marked delivered; any other register as it is. */
 function markDelivered<T extends { closure_reservation?: ClosureReservation }>(
