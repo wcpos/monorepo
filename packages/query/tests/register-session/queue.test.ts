@@ -3717,6 +3717,35 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		await thirdIsRight();
 	});
 
+	// Revert: count one more try for every superseded row in send's catch.
+	it('T33b: the totals cannot be saved after the 409: the closure is sent as a first one, not asked for', async () => {
+		const [row] = await offline(first);
+		filed.set(elsewhere.id, elsewhere);
+		http.post.mockRejectedValueOnce(exists);
+		refuseNextSend(exists);
+		let atAdoption: string | undefined;
+		let spy: { mockRestore(): void } | undefined;
+		http.get.mockImplementation(async () => {
+			if (!atAdoption && closurePosts().length === 1) {
+				spy = jest.spyOn(userDB, 'getLocal').mockImplementationOnce(async () => {
+					atAdoption = row.getLatest().sync_status;
+					throw new Error('register not saved');
+				});
+			}
+			return answers();
+		});
+		await drain();
+		spy?.mockRestore();
+		expect(atAdoption).toBe('superseded');
+		expect(row.getLatest()).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
+		await readStore();
+		await drainAgain(row);
+		expect(row.getLatest().sync_status).toBe('superseded');
+		expect(questions()).toEqual([]);
+		expect(sent()).toHaveLength(2);
+		expect(await till()).toEqual(at130);
+	});
+
 	it('T34: the register screen reads the store during the answer', async () => {
 		const rows = await offline(first, second);
 		filed.set(elsewhere.id, elsewhere);
@@ -7035,6 +7064,38 @@ describe('sessions closed offline on one register (#4397)', () => {
 				expect(await closureRow('s2')).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
 				expect(filedAs(store)).toEqual(['s3 8']);
 			});
+
+			// Reverts: take the store's printed number only (first row); take any answer as the till's own (second).
+			it.each<[string, object, string, string[]]>([
+				['its own', {}, 'synced', []],
+				[
+					"another device's count",
+					{ counted: { cash: '80.0000' } },
+					'superseded',
+					['closure s1 superseded'],
+				],
+			])(
+				"R22: it arrived, printed before it was renumbered, and the store has %s: the paper's number stays",
+				async (_, theirs, sync_status, remaining) => {
+					const { store, numbers } = await overtaken({ losesAnswer: [3] }, day(11));
+					Object.assign(store.filed.get('s1')!, theirs);
+					await rounds();
+					expect(closureRequests(store)).toEqual([...before, 's1 ?', 's2 7', 's2 10']);
+					expect(await closureRow('s1')).toMatchObject({
+						sync_status,
+						number: 9,
+						server_number: 9,
+						server_closure_id: 's1',
+						printed_number: 6,
+					});
+					expectTotalsRight(store);
+					expect(await unsent()).toEqual(remaining);
+					const totals = ['647.0000', '34.0000'];
+					expect(totalsOf(numbers.registers.register)).toEqual(totals);
+					const till = (await readRegister(userDB))!.sites.site.registers!.register;
+					expect(totalsOf(till)).toEqual(totals);
+				}
+			);
 
 			it('LIMIT (seed 500492): A arrives after "not here" and before B: B is sent without A\'s sales, the next closure is right', async () => {
 				const late = { request: 'a1 9', before: 'b2 10' };

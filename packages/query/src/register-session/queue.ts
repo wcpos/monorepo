@@ -368,11 +368,17 @@ async function drain(deps: Deps) {
 		{ current, server, repeated }: { current: ClosureDocument } & ReturnType<typeof closureAnswer>
 	) {
 		const floor = repeated ? await totalsOfNow(row) : null;
-		await row.incrementalPatch({
+		await row.incrementalModify((local) => ({
+			...local,
 			...synced,
 			server_number: server.number,
 			server_closure_id: server.id,
-			printed_number: server.printed_number ?? null,
+			// The till's own note first: the store knows the number it was sent, not the paper's (#4482).
+			printed_number: local.printed_number ?? server.printed_number ?? null,
+			// Another device's closure under this id: its number is not on this till's paper (#4482).
+			...(ownClosure(local, server)
+				? {}
+				: { sync_status: 'superseded' as const, printed_number: local.printed_number }),
 			server_findings: server.findings ?? null,
 			// Redacted for a cashier counting blind, the four totals too; keep the local figures
 			// rather than patching required fields with undefined.
@@ -391,8 +397,8 @@ async function drain(deps: Deps) {
 				? {}
 				: { perpetual_refunds_total: server.perpetual_refunds_total }),
 			// An offline print is not on the server yet; never lose it.
-			print_count: Math.max(row.getLatest().print_count ?? 0, server.print_count ?? 0),
-		});
+			print_count: Math.max(local.print_count ?? 0, server.print_count ?? 0),
+		}));
 		// After the row is synced, so no read of the totals in between counts it as unsent.
 		await adoptCounters(
 			userDB,
