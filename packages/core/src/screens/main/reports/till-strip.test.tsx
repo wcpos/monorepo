@@ -720,7 +720,12 @@ jest.mock('@wcpos/query/register-session', () => ({
 describe('#4482 the strip keeps the number on this till’s paper', () => {
 	beforeEach(() => mockLocal.next(null));
 	/** The strip online with the till closed, once the store has answered with closure B. */
-	const showStore = async (row: { number: number; printed_number?: number }) => {
+	const showStore = async (row: {
+		number: number;
+		printed_number?: number;
+		counted?: { cash: string };
+		closed_at_gmt?: string;
+	}) => {
 		data.session = null;
 		online = true;
 		const closure = { ...data.lastClosure, ...row, id: 'B', server_number: row.number };
@@ -739,9 +744,10 @@ describe('#4482 the strip keeps the number on this till’s paper', () => {
 
 	// Revert: return the store's answer from `useLastClosure` as it came, or take the whole local row.
 	it('#4482 S1: prints and opens the store’s closure with the number on the paper', async () => {
-		mockLocal.next({ id: 'B', number: 9, printed_number: 5, counted: { cash: '1' } });
+		const own = { id: 'B', number: 9, printed_number: 5, counted: { cash: '412' } };
+		mockLocal.next({ ...own, expected: { cash: '1' } });
 		const onOpenClosure = await showStore({ number: 9 });
-		const expected = { id: 'B', number: 9, printed_number: 5, counted: { cash: '412' } };
+		const expected = { ...own, expected: { cash: '422' } };
 		expect(known()).toMatchObject(expected);
 		expect(mockObserveClosure).toHaveBeenLastCalledWith(undefined, { serverClosureId: 'B' });
 		fireEvent.click(screen.getByTestId('till-last-closure'));
@@ -800,5 +806,20 @@ describe('#4482 the strip keeps the number on this till’s paper', () => {
 		await showStore(answer);
 		expect(known()).toMatchObject({ id: 'B', ...answer });
 		if (!('printed_number' in answer)) expect(known()).not.toHaveProperty('printed_number');
+	});
+	// Revert: match the local row to the store's closure on the id alone (80.0000), or compare the
+	// count or the time as text (100.0000).
+	it.each(
+		['pending', 'failed', 'synced'].flatMap((sync_status) => [
+			{ sync_status, cash: '80.0000', paper: undefined },
+			{ sync_status, cash: '100.0000', paper: 5 },
+		])
+	)('#4482 T14: $sync_status here, $cash in the store', async ({ sync_status, cash, paper }) => {
+		const local = { id: 'B', number: 9, printed_number: 5, counted: { cash: '100' } };
+		mockLocal.next({ ...local, closed_at: '2026-09-17T03:30:00.123Z', sync_status });
+		await showStore({ number: 10, counted: { cash }, closed_at_gmt: '2026-09-17 03:30:00' });
+		expect(known()).toMatchObject({ id: 'B', number: 10 });
+		if (paper) expect(known()).toMatchObject({ printed_number: paper });
+		else expect(known()).not.toHaveProperty('printed_number');
 	});
 });

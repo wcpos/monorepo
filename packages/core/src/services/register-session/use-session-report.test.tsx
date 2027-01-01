@@ -161,6 +161,17 @@ it('#4482 T6: the next closure does not get the number of the one before', () =>
 	expect(formatReport!({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
 });
 
+// Revert: leave `sync_status` out of the `formatReport` callback's dependency list.
+it('#4482: a closure superseded while its report is open gives the store’s number back', () => {
+	const synced = { id: 'c', number: 9, server_number: 9, printed_number: 5, sync_status: 'synced' };
+	const { rerender } = renderHook((closure) => useSessionReport(null, true, closure as never), {
+		initialProps: synced as object,
+	});
+	rerender({ ...synced, server_number: 10, sync_status: 'superseded' });
+	const { formatReport } = jest.mocked(useReceiptDocument).mock.lastCall![0];
+	expect(formatReport!({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
+
 it.each(['xreport', 'handover'] as const)('#4482 D13: a %s has no number to keep', (variant) => {
 	renderHook(() => useSessionReport(undefined, false, undefined, true, variant));
 	expect(useReceiptDocument).toHaveBeenLastCalledWith(

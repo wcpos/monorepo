@@ -8,6 +8,7 @@ import { useOnlineStatus } from '@wcpos/hooks/use-online-status';
 import {
 	type ClosureRow,
 	observeClosure,
+	ownClosure,
 	type RegisterSessionRow,
 } from '@wcpos/query/register-session';
 
@@ -61,8 +62,12 @@ export function useLastClosure(
 	);
 	const local = useObservableState(local$, null);
 	// For one render after a change the watched row may still be the previous closure's.
-	const own = (local?.server_closure_id ?? local?.id) === closureId;
-	const printed_number = own && local?.sync_status !== 'superseded' ? local?.printed_number : null;
+	const own =
+		!!local &&
+		!!answer.closure &&
+		(local.server_closure_id ?? local.id) === closureId &&
+		ownClosure(local, answer.closure);
+	const printed_number = own && local.sync_status !== 'superseded' ? local.printed_number : null;
 	const data = React.useMemo(
 		() =>
 			answer.closure && printed_number != null

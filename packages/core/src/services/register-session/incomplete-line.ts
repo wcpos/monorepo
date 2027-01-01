@@ -10,6 +10,8 @@ type Closure = Partial<ClosureRow> | null | undefined;
 /** Names both numbers once the store has filed it under another than its paper's (#4482). */
 export function printedAsLine(closure: Closure, t: Parameters<typeof incompleteLine>[1]) {
 	const { number, server_number, printed_number, sync_status = 'synced' } = closure ?? {};
+	// A superseded row's `server_number` is another device's closure, not this paper's.
+	if (sync_status === 'superseded') return undefined;
 	const filed = server_number ?? (sync_status === 'synced' ? number : null);
 	if (printed_number == null || filed == null || filed === printed_number) return undefined;
 	const values = { number: String(filed), printed_number: String(printed_number) };

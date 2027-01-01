@@ -80,7 +80,8 @@ it.each([
 	);
 });
 
-// Revert: drop the number line, put it after the notice, or show it when the two are the same.
+// Revert: drop the number line, put it after the notice, or show it when the two are the same
+// or when the row is superseded.
 const twoNumbers = 'Closure #6 was printed as #5';
 const notFinal = { incomplete: { reason: 'no_answer', final: false } };
 it.each([
@@ -97,6 +98,11 @@ it.each([
 		'D10: before the notice',
 		{ number: 6, server_number: 6, printed_number: 5, breakdowns: notFinal },
 		twoNumbers + ' The store has not confirmed these figures yet.',
+	],
+	[
+		'superseded: the store’s number is another device’s',
+		{ number: 6, server_number: 10, printed_number: 5, sync_status: 'superseded' },
+		undefined,
 	],
 ])('#4482 %s', (_, closure, expected) => {
 	expect(incompleteLine(closure as Partial<ClosureRow>, createTestT(), format)).toBe(expected);

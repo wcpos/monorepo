@@ -47,7 +47,8 @@ const base = {
 // Reverts, by row: leave `paperNumber` out of the modify; drop the comparison with the row's
 // number; drop the `printed_number == null` guard; drop the `paperNumber != null` guard;
 // compare with `number` alone instead of `server_number ?? number`; drop `row.printed_number == null ||`;
-// drop the `superseded` guard; drop both that guard and the one on a note already there.
+// drop the `superseded` guard; drop both that guard and the one on a note already there;
+// let only rows that are not `synced` take a number.
 const superseded = { number: 9, sync_status: 'superseded' as const, server_closure_id: 'other' };
 it.each([
 	['a renumbered row takes the paper’s number', { number: 9 }, 5, 5],
@@ -66,6 +67,12 @@ it.each([
 		'a superseded row keeps its note',
 		{ ...superseded, printed_number: 5, printed_at: 'then' },
 		3,
+		5,
+	],
+	[
+		'a synced row that has no note takes the number it was printed with',
+		{ number: 9, sync_status: 'synced' as const },
+		5,
 		5,
 	],
 ])('#4482 S8: %s', async (_, row, paper, note) => {

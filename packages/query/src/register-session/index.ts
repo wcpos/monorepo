@@ -63,6 +63,7 @@ export {
 	closureTotalsUnread,
 	countRecorded,
 	isLiveMovement,
+	ownClosure,
 	SESSION_SET_ASIDE,
 } from './drawer-rules';
 export { abandonCount, beginCount } from './count';

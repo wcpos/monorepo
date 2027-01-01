@@ -419,6 +419,17 @@ it.each([
 	render(<ClosurePanel row={closure} onClose={jest.fn()} />);
 	expect(shown()).toEqual([number, String(number), undefined]);
 });
+// Revert: leave `sync_status` out of the `formatReport` callback's dependency list.
+it('#4482: a closure superseded while its panel is open gives the store’s number back', () => {
+	const synced = { ...row, number: 9, server_number: 9, printed_number: 5 };
+	const view = render(<ClosurePanel row={synced} onClose={jest.fn()} />);
+	const turned = { ...synced, server_number: 10, sync_status: 'superseded' as const };
+	view.rerender(<ClosurePanel row={turned} onClose={jest.fn()} />);
+	const { formatReport } = mockDocument.mock.lastCall![0] as unknown as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
+});
 
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {
