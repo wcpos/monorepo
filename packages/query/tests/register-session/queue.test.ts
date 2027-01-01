@@ -7097,6 +7097,33 @@ describe('sessions closed offline on one register (#4397)', () => {
 				}
 			);
 
+			// Reverts, for the closure asked about: compare the counts only; keep the till's print count; take the store's printed number on a superseded row.
+			it("R23: it arrived unprinted, and the store has another device's closure with the same count: marked as not this till's, the higher print count stays", async () => {
+				const { store, numbers } = await overtaken({ losesAnswer: [3] });
+				Object.assign(store.filed.get('s1')!, {
+					till_closed_at_gmt: day(20),
+					printed_number: 4,
+					print_count: 5,
+				});
+				await rounds();
+				expect(closureRequests(store)).toEqual([...before, 's1 ?', 's2 7', 's2 10']);
+				const s1 = await closureRow('s1');
+				expect(s1).toMatchObject({
+					sync_status: 'superseded',
+					number: 9,
+					server_number: 9,
+					server_closure_id: 's1',
+					print_count: 5,
+				});
+				expect(s1.printed_number ?? null).toBeNull();
+				expectTotalsRight(store);
+				expect(await unsent()).toEqual(['closure s1 superseded']);
+				const totals = ['647.0000', '34.0000'];
+				expect(totalsOf(numbers.registers.register)).toEqual(totals);
+				const till = (await readRegister(userDB))!.sites.site.registers!.register;
+				expect(totalsOf(till)).toEqual(totals);
+			});
+
 			it('LIMIT (seed 500492): A arrives after "not here" and before B: B is sent without A\'s sales, the next closure is right', async () => {
 				const late = { request: 'a1 9', before: 'b2 10' };
 				const { store, numbers } = await start(['a1', 'b2'], { late });
