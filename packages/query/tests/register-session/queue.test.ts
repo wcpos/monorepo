@@ -2434,8 +2434,9 @@ describe('#4482: the store holds a closure under the id this till sent', () => {
 	);
 
 	// Reverts, by row: take any answer as the till's own (1, 5); compare the times alone (2); compare
-	// the counts alone (3); read `closed_at_gmt` first (4, 8); compare only the till's tenders (6);
-	// compare the values as text (7); compare `expected` too, which a blind answer lacks (9).
+	// the counts alone (3); read `closed_at_gmt` first (4, 9); compare only the till's tenders (6);
+	// compare only the store's tenders (7); compare the values as text (8); compare `expected` too,
+	// which a blind answer lacks (10).
 	it.each([
 		{ name: 'another count and time', number: 10, cash: '80.0000', closed: 60 },
 		{ name: 'another count, the same second', number: 10, cash: '80.0000' },
@@ -2443,13 +2444,18 @@ describe('#4482: the store holds a closure under the id this till sent', () => {
 		{ name: 'the same count, another till time', number: 10, till: 60 },
 		{ name: 'the number this till had picked', number: 6, cash: '80.0000', closed: 60 },
 		{ name: 'a second tender only the store has', number: 10, others: { card: '5.0000' } },
+		{ name: 'a second tender only this till has', number: 10, mine: { card: '5.0000' } },
 		{ name: 'the till’s own', number: 6, own: true },
 		{ name: 'the till’s own, closed first elsewhere', number: 6, closed: 60, till: 0, own: true },
 		{ name: 'the till’s own, counted blind', number: 6, hidden: blind, own: true },
 	])(
 		'#4482 T10: $name',
-		async ({ number, cash = '100.0000', others, closed = 0, till, hidden, own }) => {
+		async ({ number, cash = '100.0000', others, mine, closed = 0, till, hidden, own }) => {
 			const { row, at, finds } = await lost();
+			if (mine) {
+				const counted = { ...row.getLatest().toJSON().counted, ...mine };
+				await row.getLatest().incrementalPatch({ counted });
+			}
 			await finds({
 				number,
 				counted: { cash, ...others },
