@@ -14,6 +14,7 @@ import {
 
 import { useT } from '../../../../contexts/translations';
 import { formatClosureDate } from '../../../../services/register-session/closure-document';
+import { titleNumber } from '../../../../services/register-session/incomplete-line';
 import { ClosureBody, ClosureHeading } from '../../reports/closures/closure-body';
 import { useClosureView } from '../../reports/closures/closure-panel';
 import { PrintSheet } from '../../receipt/print-sheet';
@@ -40,7 +41,7 @@ export function ClosureWritten({ count, onDone }: { count: ClosureCount; onDone:
 	const names = useRegisterNames(row.store_id ?? undefined);
 	const printed = !!row.printed_at || printCount > 0;
 	const marked = closureIncomplete(row);
-	const n = row.server_number ?? row.number;
+	const n = titleNumber(row, doc.receiptData);
 	const title = marked
 		? closureHeld(row)
 			? t('register.register_closed')

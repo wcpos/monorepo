@@ -1016,11 +1016,18 @@ export async function recordClosurePrint(
 	closure: ReadonlyClosureDocument,
 	count: number,
 	printedAt: () => string,
-	server = false
+	server = false,
+	paperNumber?: number
 ) {
 	await (closure as ClosureDocument).incrementalModify((row) => ({
 		...row,
 		print_count: Math.max(row.print_count + (server ? 1 : 0), count),
 		printed_at: row.printed_at ?? printedAt(),
+		// A refusal may have renumbered the row while the paper printed (#4482). A note on a row not
+		// yet marked as printed is the store's, which only knows the number it was sent.
+		...(paperNumber != null &&
+			row.sync_status !== 'superseded' && // Its paper may be the other device's closure.
+			(row.printed_number == null || !row.printed_at) &&
+			paperNumber !== (row.server_number ?? row.number) && { printed_number: paperNumber }),
 	}));
 }

@@ -41,6 +41,7 @@ import {
 	closureIncomplete,
 	closureReleased,
 	countRecorded,
+	ownClosure,
 	SESSION_JOINED,
 	SESSION_SET_ASIDE,
 	sessionJoined,
@@ -469,11 +470,12 @@ async function drain(deps: Deps) {
 							...latest.toJSON(),
 							number_retried: true,
 						});
-						await closure.incrementalPatch({
+						await closure.incrementalModify((local) => ({
+							...local,
 							number,
 							number_retried: true,
-							printed_number: latest.printed_number ?? (latest.printed_at ? latest.number : null),
-						});
+							printed_number: local.printed_number ?? (local.printed_at ? local.number : null),
+						}));
 						await send(closure, endpoint, task);
 						return;
 					}
@@ -514,11 +516,15 @@ async function drain(deps: Deps) {
 			const joined = refused && !!body.data && 'joined' in body.data && body.data.joined === true;
 			const reason = errorCode ?? body?.message ?? message ?? String(status);
 			const before = doc.getLatest();
-			// A closure is counted before its request; one marked synced had its count reset (#4400).
+			// A closure is counted before its request; one its own id's answer marked synced (#4400) or
+			// superseded (#4482) had its count reset.
+			const reset =
+				before.sync_status === 'synced' ||
+				('server_closure_id' in before &&
+					before.sync_status === 'superseded' &&
+					before.server_closure_id === before.id);
 			const attempts =
-				doc.collection === closures && before.sync_status !== 'synced'
-					? before.sync_attempts
-					: before.sync_attempts + 1;
+				doc.collection === closures && !reset ? before.sync_attempts : before.sync_attempts + 1;
 			// Before the refused session is marked, so an interrupted run repeats.
 			const taker = joined && (await closures.findOne(body.data?.session_id ?? '').exec());
 			if (taker) await heldForJoined(taker, [before]);

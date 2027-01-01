@@ -281,6 +281,33 @@ it('names the closer in bold and the opener beside Float in the store zone', () 
 	expect(screen.getByText('Visa')).toBeTruthy();
 });
 
+// Revert: leave the line off the heading, or show it for one number or a closure not filed yet.
+it('#4482 D11: the heading names the store’s number under the one on the paper', () => {
+	const heading = (closure: ClosureRow) => (
+		<ClosureHeading row={closure} settled={closure} blind={false} />
+	);
+	const view = render(heading(row));
+	expect(screen.getByText('Closure 8')).toBeTruthy();
+	expect(screen.getByTestId('closure-printed-as').textContent).toBe('Closure #7 was printed as #8');
+	view.rerender(heading({ ...row, number: 7, printed_number: null }));
+	expect(screen.queryByTestId('closure-printed-as')).toBeNull();
+	view.rerender(heading({ ...row, server_number: null, sync_status: 'pending' }));
+	expect(screen.queryByTestId('closure-printed-as')).toBeNull();
+});
+
+// Revert: pass the row with its printed number, so the warning box repeats the heading's line.
+it('#4482: the warning box leaves the paper’s number to the heading', () => {
+	const props = { doc, ...deriveSettled(row, []), corrections: [], blind: false, context };
+	const view = render(<ClosureBody row={row} {...props} />);
+	expect(screen.queryByTestId('closure-incomplete')).toBeNull();
+	const incomplete = { reason: 'no_answer', final: false };
+	const marked = { ...row, breakdowns: { ...row.breakdowns, incomplete } };
+	view.rerender(<ClosureBody row={marked} {...props} />);
+	const box = screen.getByTestId('closure-incomplete').textContent;
+	expect(box).toContain('The store has not confirmed these figures yet.');
+	expect(box).not.toContain('was printed as');
+});
+
 it('keeps both dates when the session crosses midnight in the store zone', () => {
 	render(
 		<ClosureHeading

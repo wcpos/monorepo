@@ -323,7 +323,12 @@ export function useReceiptDocument({
 					if (!closure) throw new Error('Local closure unavailable');
 					const count = closure.getLatest().print_count + 1;
 					commit = async () => {
-						await recordClosurePrint(closure, count, () => new Date().toISOString());
+						const printedAt = () => new Date().toISOString();
+						// The document's number, not the row's: a refusal may have renumbered the row (#4482).
+						const paper = prepared.receiptData as { closure?: { number?: unknown } };
+						const number = paper.closure?.number;
+						const paperNumber = typeof number === 'number' ? number : undefined;
+						await recordClosurePrint(closure, count, printedAt, false, paperNumber);
 					};
 					return count;
 				}

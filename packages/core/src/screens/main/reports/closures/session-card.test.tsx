@@ -2,7 +2,7 @@
 import * as React from 'react';
 
 import { act, fireEvent, render as renderTree, screen, waitFor } from '@testing-library/react';
-import { of } from 'rxjs';
+import { BehaviorSubject, of } from 'rxjs';
 
 import { RemoteSessionCard, SessionCard, type SessionCardData } from './session-card';
 import { Closures } from './index';
@@ -291,6 +291,106 @@ it('P4: the remote session card passes the last closure’s notice to the docume
 			})
 		)
 	);
+});
+
+// Revert: leave out `formatReport` or the number line on the remote card, or pass it for an X report.
+it('#4482 D12: the remote card prints a closure printed 5 and filed 6 with 5, and names both', async () => {
+	get.mockImplementation(async (url) => ({
+		data: url === 'sessions' ? [] : { id: 'remote', number: 6, printed_number: 5 },
+	}));
+	render(<RemoteSessionCard register={{ id: 'back', name: 'Back' }} storeId={2} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				document: 'closure:remote',
+				documentLine: 'Closure #6 was printed as #5',
+			})
+		)
+	);
+	const { formatReport } = documentHook.mock.lastCall![0] as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 6 }, fiscal: { receipt_number: '6' } })).toEqual({
+		closure: { number: 5 },
+		fiscal: { receipt_number: '5' },
+	});
+});
+
+/** This till's own row, as `observeClosure` emits it. */
+const mockLocal = new BehaviorSubject<object | null>(null);
+jest.mock('@wcpos/query/register-session', () => ({
+	...jest.requireActual('@wcpos/query/register-session'),
+	observeClosure: () => mockLocal,
+}));
+afterEach(() => mockLocal.next(null));
+// Revert: return the store's answer, or the batch `summary`, from `useLastClosure` as it came.
+it.each([
+	['with', true],
+	['without', false],
+])('#4482 S6: this till’s card %s a summary keeps the number on its paper', async (_, batched) => {
+	mockLocal.next({ id: 'own', number: 9, printed_number: 5 });
+	const closure = { id: 'own', number: 9 };
+	get.mockImplementation(async (url) => ({ data: url === 'sessions' ? [] : closure }));
+	const summary = { session: null, closure, status: 'ready' } as unknown as SessionCardData;
+	render(
+		<RemoteSessionCard
+			register={{ id: 'front', name: 'Front' }}
+			storeId={1}
+			summary={batched ? summary : undefined}
+		/>
+	);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				document: 'closure:own',
+				documentLine: 'Closure #9 was printed as #5',
+			})
+		)
+	);
+	const { formatReport } = documentHook.mock.lastCall![0] as {
+		formatReport: (data: object) => object;
+	};
+	expect(formatReport({ closure: { number: 9 } })).toMatchObject({ closure: { number: 5 } });
+});
+// Revert: take the local row's number in `useLastClosure` whatever its `sync_status`.
+it('#4482 T3: a superseded row’s number stays off the store’s closure', async () => {
+	const local = { id: 'L', server_closure_id: 'own', number: 9, printed_number: 5 };
+	mockLocal.next({ ...local, sync_status: 'superseded' });
+	const closure = { id: 'own', number: 3 };
+	get.mockImplementation(async (url) => ({ data: url === 'sessions' ? [] : closure }));
+	render(<RemoteSessionCard register={{ id: 'front', name: 'Front' }} storeId={1} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({ document: 'closure:own' })
+		)
+	);
+	await act(async () => {});
+	const { documentLine, formatReport } = documentHook.mock.lastCall![0] as {
+		documentLine?: string;
+		formatReport: (data: object) => object;
+	};
+	expect(documentLine).toBeUndefined();
+	expect(formatReport({ closure: { number: 3 } })).toEqual({ closure: { number: 3 } });
+});
+// Revert: match the local row to the store's closure on the id alone.
+it('#4482: another device’s closure under the same id does not get this till’s number', async () => {
+	const local = { id: 'own', number: 9, printed_number: 5, counted: { cash: '100' } };
+	mockLocal.next({ ...local, sync_status: 'failed' });
+	const closure = { id: 'own', number: 10, counted: { cash: '80.0000' } };
+	get.mockImplementation(async (url) => ({ data: url === 'sessions' ? [] : closure }));
+	render(<RemoteSessionCard register={{ id: 'front', name: 'Front' }} storeId={1} />);
+	await waitFor(() =>
+		expect(documentHook).toHaveBeenLastCalledWith(
+			expect.objectContaining({ document: 'closure:own' })
+		)
+	);
+	await act(async () => {});
+	const { documentLine, formatReport } = documentHook.mock.lastCall![0] as {
+		documentLine?: string;
+		formatReport: (data: object) => object;
+	};
+	expect(documentLine).toBeUndefined();
+	expect(formatReport({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
 });
 
 // Revert: read the local last closure for a remote closed register.

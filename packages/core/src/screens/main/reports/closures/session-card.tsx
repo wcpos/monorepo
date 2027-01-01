@@ -17,6 +17,7 @@ import { useT } from '../../../../contexts/translations';
 import { useStoreDay, useViewedStore, zoneOptions } from '../../../../hooks/use-store-day';
 import { useRegisterSession } from '../../../../services/register-session/use-register-session';
 import { useClosureDocumentContext } from '../../../../services/register-session/use-closure-document-context';
+import { withPrintedNumber } from '../../../../services/register-session/closure-document';
 import { incompleteLine } from '../../../../services/register-session/incomplete-line';
 import { useSessionReport } from '../../../../services/register-session/use-session-report';
 import { useReceiptDocument } from '../../receipt/use-receipt-document';
@@ -256,7 +257,14 @@ export function RemoteSessionCard({
 			? `closure:${closureId}`
 			: undefined;
 	const [sheetOpen, setSheetOpen] = React.useState(false);
+	const printed_number = data.closure?.printed_number;
+	// A reprint keeps the number on its paper, whatever the store filed it under (#4482).
+	const formatReport = React.useCallback(
+		(document: Record<string, unknown>) => withPrintedNumber(document, { printed_number }),
+		[printed_number]
+	);
 	const report = useReceiptDocument({
+		formatReport: data.closure ? formatReport : undefined,
 		document,
 		documentLine: incompleteLine(data.closure, t, formatMoney),
 		getLocalClosure,

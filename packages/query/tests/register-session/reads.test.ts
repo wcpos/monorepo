@@ -2,6 +2,7 @@ import { BehaviorSubject, of, Subject } from 'rxjs';
 
 import {
 	observeCashMovements,
+	observeClosure,
 	observeClosureRegisterNames,
 	observeClosures,
 	observeOpenSessionPresence,
@@ -115,6 +116,23 @@ it('readClosure waits for an answered query of the collection that is current', 
 	await expect(answer).resolves.toMatchObject({ id: 'closure', from: 'replacement' });
 	expect(original.findOne).toHaveBeenCalledWith('closure');
 	expect(replacement.findOne).toHaveBeenCalledWith('closure');
+});
+
+// Revert: answer `of(null)` for good when the collection is not there at the start.
+it('#4482 O5: observeClosure follows a closures collection that comes later', () => {
+	const reset$ = new Subject<never>();
+	const storeDB = { collections: {} as Record<string, unknown>, reset$ };
+	const values: unknown[] = [];
+	const sub = observeClosure(storeDB as never, { id: 'closure' }).subscribe((value) =>
+		values.push(value)
+	);
+	expect(values).toEqual([null]);
+	const findOne = () => ({ $: of({ id: 'closure' }) });
+	const closures = { name: 'closures', database: storeDB, findOne };
+	storeDB.collections.closures = closures;
+	reset$.next(closures as never);
+	expect(values).toEqual([null, { id: 'closure' }]);
+	sub.unsubscribe();
 });
 
 describe('observeClosureRegisterNames', () => {
