@@ -118,6 +118,8 @@ type Intent = {
 	failure: string;
 	context: Record<string, unknown>;
 	applied?: (payload: OrderPayload) => boolean;
+	/** Drops the refused pick once the revert is written. */
+	resetPick?: () => void;
 };
 
 /**
@@ -256,6 +258,7 @@ function EditOrderFormFields({ order }: Props) {
 				success: t('orders.status_updated'),
 				failure: 'Failed to update order status',
 				context: { status: data.status },
+				resetPick: () => statusForm.reset(),
 			};
 		})
 	);
@@ -264,7 +267,7 @@ function EditOrderFormFields({ order }: Props) {
 	 * Cashier and Store are intents like status (Paul, 2026-11-20): each writes its own identity
 	 * row alone, onto the order's meta as it stands, and the register, till and the other row stay.
 	 */
-	function updateIdentity(field: 'cashier' | 'store', next: string) {
+	function updateIdentity(field: 'cashier' | 'store', next: string, resetPick: () => void) {
 		const key = field === 'cashier' ? POS_META_KEYS.user : POS_META_KEYS.store;
 		const valueOf = (meta: OrderPayload['meta_data']) => {
 			const identity = wooMetaCarrier.readIdentity(meta);
@@ -292,6 +295,7 @@ function EditOrderFormFields({ order }: Props) {
 				failure:
 					field === 'cashier' ? 'Failed to update order cashier' : 'Failed to update order store',
 				context: { [field]: next },
+				resetPick,
 			};
 		});
 	}
@@ -365,6 +369,10 @@ function EditOrderFormFields({ order }: Props) {
 			) {
 				const reverted = await saveOrderFields(order, intent.revert);
 				if (reverted) {
+					// A refusal that beats the write's render leaves the picker's `values` as they were, so
+					// its form would never re-bind: drop the refused pick, and only that one, here (a drawn
+					// write re-binds through `values` once the rollback is drawn; the reset is then a no-op).
+					intent.resetPick?.();
 					void pushDocument(order).catch((revertError) =>
 						mutationLogger.warn('Failed to send the reverted order', {
 							code: pushFailureCode(revertError),
@@ -614,7 +622,9 @@ function EditOrderFormFields({ order }: Props) {
 											disabled={
 												loading || storageDegraded || !cashierPick || cashierPick === currentCashier
 											}
-											onPress={() => void updateIdentity('cashier', cashierPick)}
+											onPress={() =>
+												void updateIdentity('cashier', cashierPick, () => cashierForm.reset())
+											}
 										>
 											{t('orders.update_cashier')}
 										</Button>
@@ -648,7 +658,7 @@ function EditOrderFormFields({ order }: Props) {
 							editable={canReassignSales}
 							busy={loading || storageDegraded}
 							locked={lockedAtSale}
-							onUpdate={(pick) => void updateIdentity('store', pick)}
+							onUpdate={(pick, resetPick) => void updateIdentity('store', pick, resetPick)}
 						/>
 					</Suspense>
 					<PaidOn payload={payload} busy={loading || storageDegraded} onMove={moveSaleDay} />
@@ -735,7 +745,7 @@ function StoreRow(props: {
 	editable: boolean;
 	busy: boolean;
 	locked: { where: string };
-	onUpdate: (pick: string) => void;
+	onUpdate: (pick: string, resetPick: () => void) => void;
 }) {
 	const t = useT();
 	const { wpCredentials } = useStoreSession();
@@ -756,7 +766,7 @@ function StoreRow(props: {
 							variant="outline"
 							testID="order-edit-update-store"
 							disabled={props.busy || !pick || pick === props.current}
-							onPress={() => props.onUpdate(pick)}
+							onPress={() => props.onUpdate(pick, () => storeForm.reset())}
 						>
 							{t('orders.update_store')}
 						</Button>

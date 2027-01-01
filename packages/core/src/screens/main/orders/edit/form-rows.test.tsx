@@ -22,6 +22,7 @@ type Autosave = { persist: (data: Record<string, unknown>) => Promise<unknown> }
 const mockHarness: { autosave?: Autosave } = {};
 type Fields = object | ((payload: Record<string, unknown>) => object);
 const mockSaveOrderFields = jest.fn(async (_record: unknown, _data: Fields) => true);
+const mockPush = jest.fn();
 const mockStore = { currency: 'USD', store_country: 'US' };
 let mockCanReassign = false;
 let mockStoresPending = false;
@@ -162,7 +163,7 @@ jest.mock('../../components/use-record-autosave', () => ({
 jest.mock('../commands/use-order-record', () => ({
 	useOrderRecord: () => ({ saveOrderFields: mockSaveOrderFields }),
 }));
-jest.mock('../../contexts/use-push-document', () => ({ usePushDocument: () => jest.fn() }));
+jest.mock('../../contexts/use-push-document', () => ({ usePushDocument: () => mockPush }));
 jest.mock('../../hooks/use-customer-name-format', () => ({
 	useCustomerNameFormat: () => ({ format: () => 'Ada' }),
 }));
@@ -199,11 +200,22 @@ function order(overrides: Record<string, unknown> = {}) {
 	};
 	return record as unknown as EngineRecord<'orders'>;
 }
+/** The write lands on the record, as the engine's would. */
+async function landWrite(record: unknown, data: Fields) {
+	const target = record as EngineRecord<'orders'>;
+	// A resolver write is applied to the payload it lands on.
+	const changes = typeof data === 'function' ? data(target.payload) : data;
+	const payload = { ...target.payload, ...changes };
+	Object.assign(target, { payload });
+	(target.$ as BehaviorSubject<unknown>).next({ toJSON: () => ({ payload }) });
+	return true;
+}
 const row = (id: string) => screen.queryByTestId(`order-row-${id}`);
 const offered = () => screen.getAllByTestId(/^order-add-/).map((add) => add.textContent);
 
 beforeEach(() => {
 	mockSaveOrderFields.mockClear();
+	mockPush.mockReset();
 	mockCanReassign = false;
 	mockStoresPending = false;
 	mockPickers.clear();
@@ -313,16 +325,7 @@ it('a store update keeps the cashier picked but not yet sent', async () => {
 			{ key: '_pos_store', value: '3' },
 		],
 	});
-	// The write lands on the record, as the engine's would.
-	mockSaveOrderFields.mockImplementationOnce(async (record, data) => {
-		const target = record as EngineRecord<'orders'>;
-		// A resolver write is applied to the payload it lands on.
-		const changes = typeof data === 'function' ? data(target.payload) : data;
-		const payload = { ...target.payload, ...changes };
-		Object.assign(target, { payload });
-		(target.$ as BehaviorSubject<unknown>).next({ toJSON: () => ({ payload }) });
-		return true;
-	});
+	mockSaveOrderFields.mockImplementationOnce(landWrite);
 	render(<EditOrderForm order={sale} />);
 	await act(async () => mockPickers.get('cashier_id')!.onChange('9'));
 	await act(async () => mockPickers.get('store_id')!.onChange('4'));
@@ -335,4 +338,64 @@ it('a store update keeps the cashier picked but not yet sent', async () => {
 	expect(mockPickers.get('cashier_id')!.value).toEqual(expect.objectContaining({ value: '9' }));
 	expect(screen.getByTestId('order-edit-update-cashier')).toHaveProperty('disabled', false);
 	expect(screen.getByTestId('order-edit-update-store')).toHaveProperty('disabled', true);
+});
+
+// A refusal that comes before the form draws the write never changes what the picker is bound to,
+// so the rollback alone re-binds nothing: the refused pick must still go, and only that one.
+describe.each([
+	['status', 'status', 'pending', 'on-hold'],
+	['cashier', 'cashier_id', '7', '9'],
+	['store', 'store_id', '3', '4'],
+])('a refused %s update', (id, name, own, pick) => {
+	const picked = (field: string) => {
+		const { value } = mockPickers.get(field)!;
+		return typeof value === 'object' ? (value as { value: string }).value : value;
+	};
+
+	it.each([
+		['after the form drew the write', true],
+		['before the form drew the write', false],
+	])('%s returns the picker to the order and keeps the other picks', async (_when, drawn) => {
+		mockCanReassign = true;
+		mockSaveOrderFields.mockImplementationOnce(landWrite).mockImplementationOnce(landWrite);
+		let refuse = () => {};
+		const refused = new Promise<void>((resolve) => (refuse = resolve));
+		mockPush.mockImplementationOnce(async () => {
+			await refused;
+			throw new Error('HTTP 500');
+		});
+		const revertPushed = new Promise<void>((resolve) =>
+			mockPush.mockImplementationOnce(async () => resolve())
+		);
+		const sale = order({
+			status: 'pending',
+			meta_data: [
+				{ key: '_pos_user', value: '7' },
+				{ key: '_pos_store', value: '3' },
+			],
+		});
+		render(<EditOrderForm order={sale} />);
+		const update = () => screen.getByTestId(`order-edit-update-${id}`);
+		const [other, otherPick] = name === 'store_id' ? ['cashier_id', '9'] : ['store_id', '4'];
+		await act(async () => mockPickers.get(name)!.onChange(pick));
+		await act(async () => mockPickers.get(other)!.onChange(otherPick));
+		expect(picked(name)).toBe(pick);
+		expect(update()).toHaveProperty('disabled', false);
+
+		if (drawn) await act(async () => void fireEvent.click(update()));
+		// React draws nothing until an act ends, so here the write and its rollback share one draw.
+		await act(async () => {
+			if (!drawn) fireEvent.click(update());
+			refuse();
+			await revertPushed;
+		});
+
+		expect(mockSaveOrderFields).toHaveBeenCalledTimes(2);
+		expect(picked(name)).toBe(own);
+		expect(update()).toHaveProperty('disabled', true);
+		expect(picked(other)).toBe(otherPick);
+		// The reset picker is still a picker: the same update can be staged again.
+		await act(async () => mockPickers.get(name)!.onChange(pick));
+		expect(update()).toHaveProperty('disabled', false);
+	});
 });

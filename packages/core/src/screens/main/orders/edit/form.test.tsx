@@ -84,7 +84,7 @@ const statusForm = {
 	handleSubmit: (callback: (data: { status: string }) => unknown) => () =>
 		callback({ status: mockStatus }),
 };
-const identityForm = { control: {} };
+const identityForm = { control: {}, reset: jest.fn() };
 
 let mockEngineListener: ((event: object) => void) | undefined;
 const mockRuntime = {
