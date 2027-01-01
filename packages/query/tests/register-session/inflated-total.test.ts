@@ -414,6 +414,15 @@ describe('a running total left too high by app 2.0.0 to 2.0.7 (#3526)', () => {
 		const after = { sales: '150.0000', refunds: '15.0000' };
 		expect(logged()).toEqual([[LOWERED, { context: { registerId: 'register', before, after } }]]);
 	});
+	it('L4: a later read that lowers the total is not logged again', async () => {
+		await inflateAndUpdate();
+		await read(pat);
+		expect(logged()).toHaveLength(1);
+		await rewrite((found) => Object.assign(found, running(200, 20), { retake_totals: true }));
+		await read(pat);
+		expect(await register()).toMatchObject(running(150, 15));
+		expect(logged()).toHaveLength(1);
+	});
 	it.each(Array.from({ length: 40 }, (_, index) => index + 1))('R, seed %i', async (seed) => {
 		const { upTo, pick } = generator(seed);
 		const steps: string[] = [];

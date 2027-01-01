@@ -6697,6 +6697,32 @@ describe('sessions closed offline on one register (#4397)', () => {
 				expect(await closureRow('s2')).toMatchObject({ sync_status: 'pending', sync_attempts: 0 });
 				expect(filedAs(store)).toEqual(['s3 8']);
 			});
+
+			it('LIMIT (seed 500492): A arrives after "not here" and before B: B is sent without A\'s sales, the next closure is right', async () => {
+				const late = { request: 'a1 9', before: 'b2 10' };
+				const { store, numbers } = await start(['a1', 'b2'], { late });
+				await closedWithPeriod('a1', 'b2', 'c3');
+				await rounds();
+				await retry(store, 'a1', 'b2');
+				await rounds();
+				expect(closureRequests(store)).toEqual([
+					...['c3 8', 'a1 6', 'a1 9'],
+					...['a1 ?', 'b2 7', 'a1 ?', 'b2 10', 'a1 ?'],
+				]);
+				expect(filedAs(store)).toEqual(['c3 8', 'a1 9', 'b2 10']);
+				const b2 = store.requests.find(({ body }) => body.id === 'b2' && body.number === 10)!;
+				// The limit: low by the period of a1. A fix of it changes the first pair to the second.
+				expect(totalsOf(b2.body)).toEqual(['607.0000', '30.0000']);
+				expect(totalsOf(store.filed.get('b2')!)).toEqual(['647.0000', '34.0000']);
+				expect(totalsOf(await closureRow('b2'))).toEqual(['647.0000', '34.0000']);
+				await endsAt(numbers, ['647.0000', '34.0000']);
+				await closedWithPeriod('d4');
+				await rounds();
+				const d4 = store.requests.find(({ body }) => body.id === 'd4' && body.number === 11)!;
+				expect(totalsOf(d4.body)).toEqual(['672.0000', '34.0000']);
+				expect(totalsOf(store.filed.get('d4')!)).toEqual(['672.0000', '34.0000']);
+				await endsAt(numbers, ['672.0000', '34.0000']);
+			});
 		});
 	});
 
