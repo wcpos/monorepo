@@ -811,6 +811,38 @@ it('S34: cash refused under a new count, the question lost, then back to selling
 	expect(await unsent()).toEqual([]);
 });
 
+// Red when only the first or only the last cash in the list is looked at for the mark.
+it.each([0, 1])(
+	'S35: two payments wait and only number %i in the list is marked: "back to selling" goes first',
+	async (marked) => {
+		const id = await counted();
+		await sell(id);
+		await cash(id, '10');
+		await cash(id, '5');
+		const selector = { session_id: id, sync_status: 'pending' } as const;
+		const rows = await db.cash_movements.find({ selector }).exec();
+		expect(rows).toHaveLength(2);
+		await rows[marked].incrementalPatch({ sync_error: NOT_OPEN });
+		await pass();
+		expect(store.sent).toEqual(['open', 'movements', 'movements']);
+		expect(amounts().sort()).toEqual(['10', '5']);
+		expect(await unsent()).toEqual([]);
+	}
+);
+
+// Red when cash taken at the very moment of the count is taken for older cash.
+it('S36: cash of the same moment as the count that waits does not undo a count', async () => {
+	const id = await counted();
+	await sell(id);
+	const { counting_started_at_gmt } = await count(id);
+	later(-1000);
+	const paid = await cash(id, '10');
+	expect(paid.created_at_gmt).toBe(counting_started_at_gmt);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
+});
+
 // Red when `reopenForCash` takes only a store that counts, not one that is open again.
 it('S20: another till went back to selling before the store answered: the cash goes in', async () => {
 	const id = await counted();
