@@ -341,22 +341,34 @@ async function drain(deps: Deps) {
 		const { status, errorCode } = failureFacts(error);
 		return status === 409 && errorCode === code;
 	};
-	/** The store refused this cash for want of this till's "back to selling" (#4474): send it, or throw.
-	 * Unless that step still waits here, this till must have seen the store at `counting`: a count it
-	 * never heard of may be another till's. Known limit: a count of its own on top of another till's
-	 * count, which it did see, still passes this check. */
+	/** The store refused this cash because it is still counting (#4474): ends that count, or throws the
+	 * refusal. Only when this till went back to selling or the cash is older than its own count, and
+	 * only when the store says the count was made by the cashier who took the cash. Known limit: one
+	 * cashier signed in at two tills. */
 	async function reopenForCash(row: CashMovementDocument, refusal: unknown) {
 		const session = (await sessions.findOne(row.session_id).exec())?.getLatest();
 		const step = session && !sessionJoined(session) && session.pending_status;
-		const ownCount = session?.server_status === 'counting' && session.counting_started_at_gmt;
+		// Tried before: this till's count may have reached the store without an answer.
+		const ownCount =
+			(session?.server_status === 'counting' || row.sync_attempts > 0) &&
+			session?.counting_started_at_gmt;
 		const beforeCount = ownCount && row.created_at_gmt < ownCount;
 		if (!step || !(step === 'open' || beforeCount) || !refusedAs(refusal, 'wcpos_session_not_open'))
 			throw refusal;
-		const body = { status: 'open', at: session.status_at };
-		await deliver(session.id, `sessions/${session.id}/status`, body).catch((error) => {
-			// Refused for good: the cash keeps its own refusal. Not answered: it waits for its next try.
+		// Refused for good: the cash keeps its own refusal. Not answered: it waits for its next try.
+		const giveUp = (error: unknown) => {
 			throw retryable(failureFacts(error).status) ? error : refusal;
-		});
+		};
+		const answer = await http.get(`sessions/${session.id}`).catch(giveUp);
+		const live = answer?.data as Partial<RegisterSessionRow> | null | undefined;
+		const own =
+			live?.status === 'open' ||
+			(live?.status === 'counting' &&
+				row.created_by != null &&
+				live.counting_by === row.created_by);
+		if (!own) throw refusal;
+		const body = { status: 'open', at: session.status_at };
+		await deliver(session.id, `sessions/${session.id}/status`, body).catch(giveUp);
 		await session.incrementalPatch({ server_status: 'open' });
 	}
 	async function fetchFloor(registerId: string) {
@@ -664,14 +676,14 @@ async function drain(deps: Deps) {
 			row,
 			STATUS_ENDPOINT,
 			async () => {
-				const count = async () => {
+				if (row.pending_status === 'closed' && row.server_status === 'open') {
 					await deliver(row.id, `sessions/${row.id}/status`, {
 						status: 'counting',
 						at: row.counting_started_at_gmt,
 					});
 					await row.incrementalPatch({ server_status: 'counting' });
-				};
-				const step = {
+				}
+				const response = await deliver(row.id, `sessions/${row.id}/status`, {
 					status: row.pending_status,
 					at: row.status_at,
 					...(row.pending_status === 'closed'
@@ -679,15 +691,6 @@ async function drain(deps: Deps) {
 								counted: row.counted,
 							}
 						: {}),
-				};
-				const closing = row.pending_status === 'closed';
-				if (closing && row.server_status === 'open') await count();
-				const post = () => deliver(row.id, `sessions/${row.id}/status`, step);
-				const response = await post().catch(async (error) => {
-					if (!closing || !refusedAs(error, 'wcpos_session_transition_refused')) throw error;
-					// The store took a "back to selling" whose answer was lost, so it is open (#4475).
-					await count();
-					return post();
 				});
 				await acknowledge(row, response.data as RegisterSessionRow, row.status_at);
 			},

@@ -17,60 +17,90 @@ addRxPlugin(RxDBLocalDocumentsPlugin);
 type Row = Record<string, unknown>;
 type Route = (body: Row) => Row;
 type Lost = 'request' | 'answer';
+/** What goes wrong with a request: it or its answer is lost, or it is refused with this status. */
+type Fault = Lost | number;
 const NOT_OPEN = 'wcpos_session_not_open';
 const NOT_ALLOWED = 'wcpos_session_transition_refused';
+const ALREADY_OPEN = 'wcpos_session_already_open';
+const NOT_VOIDED = 'wcpos_movement_void_refused';
 const NEXT: Record<string, string[]> = { open: ['counting'], counting: ['open', 'closed'] };
-const refusal = (status: number, code: string) => ({ response: { status, data: { code } } });
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const refusal = (status: number, code: string, data: Row = { status }) => ({
+	response: { status, data: { code, data } },
+});
+const failure = (fault: Fault) =>
+	typeof fault === 'number' ? refusal(fault, 'rest_forbidden') : new Error('Network Error');
 const money = (amount: number) => ({ cash: amount.toFixed(4) });
+const clock = () => new Date().toISOString();
 /** The store keeps whole seconds, in its own form. */
 const gmt = (at: unknown) => String(at).slice(0, 19).replace('T', ' ');
+/** The store refuses a time it is sent without a zone. */
+function received(at: unknown) {
+	if (!TIME.test(String(at))) throw refusal(400, 'rest_invalid_param');
+	return gmt(at);
+}
 
-/** The store as plugin 2.0.0 to 2.0.12 answers: its own rows, and every request it was sent. */
+/** The store as plugin 2.0.12 answers: its own rows, and every request it was sent. */
 function createStore() {
 	const sessions = new Map<string, Row>();
 	const movements = new Map<string, Row>();
 	const closures = new Map<string, Row>();
-	const faults = new Map<string, Lost>();
-	/** Movement ids another session already holds as late movements. */
-	const reused = new Set<string>();
+	/** By step, or `get` for reading a session: what goes wrong with the next requests. */
+	const faults = new Map<string, Fault[]>();
 	const sent: string[] = [];
-	/** `joins`: until it is rolled back, the plugin is a later one, which joins a second session. */
-	const rules = { needsApproval: false, joins: false };
+	/** The sessions that were read, and the time each `open` step was sent with. */
+	const asked: string[] = [];
+	const opens: unknown[] = [];
+	/**
+	 * `joins`: until it is rolled back, the plugin is a later one, which joins a second session.
+	 * `beforeAnswer`: what another till does before the store answers a read.
+	 */
+	const rules: { joins: boolean; beforeAnswer?: () => void } = { joins: false };
 	function open({ opened_at, ...body }: Row) {
 		const empty = { counted: null, counting_by: null, counting_started_at_gmt: null };
-		const times = { opened_at_gmt: gmt(opened_at), closed_at_gmt: null, closure_id: null };
+		const times = { opened_at_gmt: received(opened_at), closed_at_gmt: null, closure_id: null };
 		const id = String(body.id);
 		const first = [...sessions.values()].find((row) => row.id !== id && row.status !== 'closed');
+		const taken = { status: 409, session_id: first?.id };
+		if (first && !rules.joins) throw refusal(409, ALREADY_OPEN, taken);
 		if (!sessions.has(id)) sessions.set(id, { ...body, ...empty, ...times, status: 'open' });
-		if (rules.joins && first) {
+		if (first) {
 			// Kept as closed, counted at the moment it joined.
-			const at = gmt(new Date().toISOString());
+			const at = gmt(clock());
 			const joined = { status: 'closed', counting_started_at_gmt: at, closed_at_gmt: at };
 			Object.assign(sessions.get(id)!, joined);
-			const data = { status: 409, session_id: first.id, joined: true };
-			throw { response: { status: 409, data: { code: 'wcpos_session_already_open', data } } };
+			throw refusal(409, ALREADY_OPEN, { ...taken, joined: true });
 		}
 		return sessions.get(id)!;
 	}
-	function move(id: string, { status, at, counted }: Row) {
+	function move(id: string, { status, at, counted }: Row, by = 7) {
 		const session = sessions.get(id)!;
 		if (session.status === status) return session;
 		if (!NEXT[String(session.status)]?.includes(String(status))) throw refusal(409, NOT_ALLOWED);
-		const closed = { status, counted, closed_at_gmt: gmt(at) };
-		const counting_started_at_gmt = status === 'counting' ? gmt(at) : null;
-		if (status !== 'closed') return Object.assign(session, { status, counting_started_at_gmt });
-		if (rules.needsApproval) throw refusal(403, 'wcpos_override_refused');
-		return Object.assign(session, closed);
+		const time = received(at);
+		const closed = { status, counted, closed_at_gmt: time };
+		if (status === 'closed') return Object.assign(session, closed);
+		const counts = status === 'counting';
+		const counting_started_at_gmt = counts ? time : null;
+		return Object.assign(session, {
+			status,
+			counting_started_at_gmt,
+			counting_by: counts ? by : null,
+		});
 	}
 	function take({ created_at, ...body }: Row) {
 		const id = String(body.id);
 		if (movements.has(id)) return movements.get(id)!;
 		const session = sessions.get(String(body.session_id))!;
-		const created_at_gmt = gmt(created_at);
+		const created_at_gmt = received(created_at);
 		if (session.status !== 'open' && !(created_at_gmt < String(session.counting_started_at_gmt)))
 			throw refusal(409, NOT_OPEN);
-		if (reused.has(id)) throw refusal(409, 'wcpos_movement_id_reused');
-		movements.set(id, { ...body, created_at_gmt, actor: 7, voids: null, voided_by: null });
+		const target = movements.get(String(body.voids));
+		if (body.type === 'void') {
+			if (!target || target.voided_by || target.type === 'void') throw refusal(409, NOT_VOIDED);
+			target.voided_by = id;
+		}
+		movements.set(id, { voids: null, ...body, created_at_gmt, actor: 7, voided_by: null });
 		return movements.get(id)!;
 	}
 	/** Works out the drawer from its own cash, not from what the till says. */
@@ -81,7 +111,7 @@ function createStore() {
 		const session = sessions.get(String(body.session_id))!;
 		if (session.status !== 'closed') throw refusal(409, 'wcpos_session_not_closed');
 		const expected = [...movements.values()]
-			.filter((row) => row.session_id === session.id)
+			.filter((row) => row.session_id === session.id && !row.voided_by)
 			.map((row) => Number(row.amount) * (row.type === 'paid_out' ? -1 : 1))
 			.reduce((sum, amount) => sum + amount, Number(session.counted_float));
 		const variance = money(Number((session.counted as Row).cash) - expected);
@@ -92,7 +122,13 @@ function createStore() {
 	const http = {
 		get: async (url: string) => {
 			const [route, id] = url.split('/');
-			if (route === 'sessions') return { data: { ...sessions.get(id), joined_sessions: [] } };
+			if (route === 'sessions') {
+				asked.push(id);
+				const fault = faults.get('get')?.shift();
+				if (fault) throw failure(fault);
+				rules.beforeAnswer?.();
+				return { data: { ...sessions.get(id), joined_sessions: [] } };
+			}
 			const totals = { perpetual_sales_total: '0', perpetual_refunds_total: '0' };
 			return { data: { counters: { last_closure_number: closures.size, ...totals } } };
 		},
@@ -101,16 +137,19 @@ function createStore() {
 			const [route, id] = url.split('/');
 			const step = id ? String(body.status) : route;
 			sent.push(step);
+			if (step === 'open') opens.push(body.at);
 			const status = closures.has(String(body.id)) ? 200 : 201;
-			const lost = faults.get(step);
+			const fault = faults.get(step)?.[0];
 			// Only a request that took effect can lose its answer: a refusal always arrives.
-			const data = lost === 'request' ? {} : { ...(id ? move(id, body) : routes[route](body)) };
-			faults.delete(step);
-			if (lost) throw new Error('Network Error');
+			const arrives = !fault || fault === 'answer';
+			const data = arrives ? { ...(id ? move(id, body) : routes[route](body)) } : {};
+			faults.get(step)?.shift();
+			if (fault) throw failure(fault);
 			return { data, status };
 		},
 	};
-	return { sessions, movements, closures, faults, reused, sent, rules, move, http };
+	const seen = { faults, sent, asked, opens, rules };
+	return { sessions, movements, closures, ...seen, move, take, file, http };
 }
 
 /** Only the clock is a stand-in; the database needs its timers. */
@@ -167,6 +206,10 @@ function cash(sessionId: string, amount: string, type: 'paid_in' | 'paid_out' = 
 	later();
 	return cashier.recordMovement(db, { sessionId, type, amount, reason: '', actor: 7 });
 }
+function undo(movementId: string) {
+	later();
+	return cashier.voidMovement(db, movementId, 7);
+}
 function count(id: string) {
 	later();
 	return cashier.startCounting(db, id);
@@ -196,27 +239,60 @@ async function unsent() {
 	const rows = [...sessions, ...movements, ...closures];
 	return rows.map((row) => `${row.collection.name} ${row.sync_status} ${row.sync_error}`);
 }
+/** The cash the store holds. */
+const amounts = () => [...store.movements.values()].map((row) => row.amount);
 /** The first count reached the store. */
 async function counted() {
 	const id = await start();
 	await count(id);
 	await pass();
-	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 7 });
 	store.sent.length = 0;
 	return id;
 }
-/** The store took "back to selling" and its answer was lost. */
+/** The store took the count and its answer was lost. */
+async function lostCount(id: string) {
+	store.faults.set('counting', ['answer']);
+	await count(id);
+	await pass();
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 7 });
+	expect(await till(id)).toMatchObject({ server_status: 'open' });
+	store.sent.length = 0;
+}
+/** The store took "back to selling" and its answer was lost, so the step waits for its next try. */
 async function lostOpen() {
 	const id = await counted();
-	store.faults.set('open', 'answer');
+	store.faults.set('open', ['answer']);
 	await sell(id);
 	await pass();
 	expect(store.sessions.get(id)).toMatchObject({ status: 'open' });
 	expect(await till(id)).toMatchObject({ pending_status: 'open', server_status: 'counting' });
+	expect((await till(id)).sync_next_at).toBeGreaterThan(Date.now());
 	return id;
 }
+/** Another till has the register open; this till, offline, opens it too and takes cash. */
+async function openSecond(amount: string) {
+	const other = { id: 'other', register_id: 'register', opened_at: clock(), counted_float: '100' };
+	await store.http.post('sessions', other);
+	store.faults.set('sessions', ['request']);
+	const id = await start();
+	return { id, paid: await cash(id, amount) };
+}
+/** The count cashier 8 made at `at` on another till reaches the store, with its close. */
+function closeElsewhere(id: string, at: string, amount: string) {
+	store.move(id, { status: 'counting', at }, 8);
+	store.move(id, { status: 'closed', at: clock(), counted: { cash: amount } }, 8);
+	store.file({ id, session_id: id });
+	return { session: { ...store.sessions.get(id) }, closure: { ...store.closures.get(id) } };
+}
 /** Closed at the store, with one closure whose figures the till and the store agree on. */
-async function expectClosed(id: string, at: unknown, expected: number, variance = 0) {
+async function expectClosed(
+	id: string,
+	at: unknown,
+	expected: number,
+	variance = 0,
+	left: string[] = []
+) {
 	const session = { status: 'closed', counting_started_at_gmt: gmt(at) };
 	expect(store.sessions.get(id)).toMatchObject(session);
 	const filed = [...store.closures.values()].filter((row) => row.session_id === id);
@@ -225,7 +301,7 @@ async function expectClosed(id: string, at: unknown, expected: number, variance 
 	const period = { period_sales_total: '0.0000', period_refunds_total: '0.0000' };
 	const total = { perpetual_sales_total: '0.0000', perpetual_refunds_total: '0.0000' };
 	expect(filed[0]).toMatchObject({ ...drawer, variance: money(variance), ...period, ...total });
-	expect(await unsent()).toEqual([]);
+	expect(await unsent()).toEqual(left);
 }
 
 it.each([
@@ -237,15 +313,18 @@ it.each([
 	await cash(id, '10');
 	if (out !== '0') await cash(id, out, 'paid_out');
 	const second = await close(id, '106');
+	const { status_at } = await till(id);
 	await pass(2);
 	expect(store.sent).toEqual(['movements', 'open', ...taken, 'counting', 'closed', 'closures']);
+	// The time the till's row has for its step, not the time of sending.
+	expect(store.opens).toEqual([status_at]);
 	expect(store.movements.size).toBe(taken.length);
 	await expectClosed(id, second, expected, 106 - expected);
 });
 
 it.each<Lost>(['request', 'answer'])('S3: cash while the step waits, its %s lost', async (what) => {
 	const id = await counted();
-	store.faults.set('open', what);
+	store.faults.set('open', [what]);
 	await sell(id);
 	await drain();
 	const paid = await cash(id, '10');
@@ -261,35 +340,9 @@ it.each<Lost>(['request', 'answer'])('S3: cash while the step waits, its %s lost
 	expect(await unsent()).toEqual([]);
 });
 
-it.each([
-	['S4: a close', 0, false],
-	['S6: cash and a close', 10, false],
-	['S12: Retry of a close refused for good', 0, true],
-])('%s after a "back to selling" whose answer was lost', async (_, paid, refused) => {
-	const id = await lostOpen();
-	if (paid) await cash(id, String(paid));
-	const second = await close(id, '110');
-	if (refused) {
-		const row = await db.register_sessions.findOne(id).exec();
-		await row!.incrementalPatch({ sync_status: 'failed', sync_error: NOT_ALLOWED });
-		await cashier.requeueClose(db, id);
-	}
-	await drain();
-	await drain();
-	const taken = paid ? ['movements'] : [];
-	const closing = ['closed', 'counting', 'closed', 'closures'];
-	expect(store.sent).toEqual(['open', ...taken, ...closing]);
-	await expectClosed(id, second, 100 + paid, 10 - paid);
-	const following = await start();
-	await cash(following, '5');
-	const at = await close(following, '105');
-	await pass(2);
-	await expectClosed(following, at, 105);
-});
-
 it('S5: earlier cash is stored once, movements lost', async () => {
 	const id = await start();
-	store.faults.set('movements', 'answer');
+	store.faults.set('movements', ['answer']);
 	await cash(id, '5');
 	await pass();
 	await count(id);
@@ -300,13 +353,13 @@ it('S5: earlier cash is stored once, movements lost', async () => {
 	await cash(id, '10');
 	const second = await close(id, '115');
 	await pass(2);
-	expect([...store.movements.values()].map((row) => row.amount)).toEqual(['5', '10']);
+	expect(amounts()).toEqual(['5', '10']);
 	await expectClosed(id, second, 115);
 });
 
 it('S7: a count another till made is never undone', async () => {
 	const id = await start();
-	store.move(id, { status: 'counting', at: new Date().toISOString() });
+	store.move(id, { status: 'counting', at: clock() }, 8);
 	const counting = { ...store.sessions.get(id) };
 	await cash(id, '10');
 	await pass(2);
@@ -328,7 +381,7 @@ it('S7: cash from after the count that waits does not undo a count', async () =>
 it('S8: a session closed at the store stays closed, and the cash keeps its own refusal', async () => {
 	const id = await counted();
 	await sell(id);
-	store.move(id, { status: 'closed', at: new Date().toISOString(), counted: { cash: '100' } });
+	store.move(id, { status: 'closed', at: clock(), counted: { cash: '100' } });
 	const closed = { ...store.sessions.get(id) };
 	const paid = await cash(id, '10');
 	await pass(2);
@@ -337,56 +390,58 @@ it('S8: a session closed at the store stays closed, and the cash keeps its own r
 	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
 });
 
-it.each([
-	['a plain close', counted, ['closed']],
-	['a repaired close', lostOpen, ['open', 'closed', 'counting', 'closed']],
-])('S9: the answer to %s was lost: asked again, without a count', async (_, begin, sent) => {
-	const id = await begin();
+it('S9: the answer to a plain close was lost: asked again, without a count', async () => {
+	const id = await counted();
 	await close(id, '100');
-	store.faults.set('closed', 'answer');
+	store.faults.set('closed', ['answer']);
 	await pass();
-	expect(store.sent).toEqual(sent);
+	expect(store.sent).toEqual(['closed']);
 	const { status, counting_started_at_gmt } = store.sessions.get(id)!;
 	expect(status).toBe('closed');
 	await pass();
-	expect(store.sent).toEqual([...sent, 'closed', 'closures']);
+	expect(store.sent).toEqual(['closed', 'closed', 'closures']);
 	await expectClosed(id, counting_started_at_gmt, 100);
 });
 
-it.each<Lost>(['request', 'answer'])('S10: the repair itself loses its %s', async (what) => {
+/** Cash and a close behind a "back to selling" whose repair loses its request or its answer. */
+async function lostRepair(what: Lost) {
 	const id = await counted();
 	await sell(id);
 	const paid = await cash(id, '10');
 	const second = await close(id, '110');
-	store.faults.set('open', what);
+	store.faults.set('open', [what]);
 	await pass();
 	expect(store.sent).toEqual(['movements', 'open']);
 	expect(paid.getLatest().sync_status).toBe('pending');
 	expect(paid.getLatest().sync_next_at).toBeGreaterThan(Date.now());
 	await pass(2);
 	expect([...store.movements.keys()]).toEqual([paid.id]);
+	return { id, second };
+}
+
+it('S10: the repair itself loses its request', async () => {
+	const { id, second } = await lostRepair('request');
 	await expectClosed(id, second, 110);
 });
 
-it('S11: the repeated close needs an approval: back at counting', async () => {
-	const id = await lostOpen();
-	store.rules.needsApproval = true;
-	await close(id, '50');
-	await pass();
-	expect(store.sent).toEqual(['open', 'closed', 'counting', 'closed']);
-	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
-	const recount = { status: 'counting', pending_status: null, approval_required: true };
-	expect(await till(id)).toMatchObject(recount);
+it('S10: the repair itself loses its answer: the cash goes in, the close is refused (#4475)', async () => {
+	const { id } = await lostRepair('answer');
+	expect(store.sent).toEqual(['movements', 'open', 'movements', 'closed']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'open' });
 	expect(store.closures.size).toBe(0);
+	const left = [`register_sessions failed ${NOT_ALLOWED}`, 'closures pending null'];
+	expect(await unsent()).toEqual(left);
 });
 
-// Red when `reopenForCash` no longer asks for `server_status` `counting` before it sends `open`.
+// Red in the first two rows when the till asks without a sign that its own count reached the store,
+// and in the third when it no longer compares `counting_by`.
 it.each([
-	['the outbox runs once', false],
-	['after Retry', true],
-])('S13: a count here does not undo the count another till made: %s', async (_, retried) => {
+	['the outbox runs once', false, false],
+	['after Retry', true, false],
+	['a refresh showed that count here', false, true],
+])('S13: a count here does not undo the count another till made: %s', async (_, retried, seen) => {
 	const id = await start();
-	store.move(id, { status: 'counting', at: new Date().toISOString() });
+	store.move(id, { status: 'counting', at: clock() }, 8);
 	const counting = { ...store.sessions.get(id) };
 	const paid = await cash(id, '10');
 	const refused = { sync_status: 'failed', sync_error: NOT_OPEN };
@@ -394,13 +449,18 @@ it.each([
 		await pass();
 		expect(paid.getLatest().toJSON()).toMatchObject(refused);
 	}
+	if (seen) {
+		const row = await db.register_sessions.findOne(id).exec();
+		await row!.incrementalPatch({ status: 'counting', server_status: 'counting' });
+	}
 	await count(id);
 	if (retried) await cashier.retryMovement(db, paid.id);
 	await pass(2);
+	expect(store.asked).toEqual(seen ? [id] : []);
 	expect(store.sent).not.toContain('open');
 	expect(store.sessions.get(id)).toEqual(counting);
-	expect(counting).toMatchObject({ status: 'counting' });
-	store.move(id, { status: 'closed', at: new Date().toISOString(), counted: { cash: '100' } });
+	expect(counting).toMatchObject({ status: 'counting', counting_by: 8 });
+	store.move(id, { status: 'closed', at: clock(), counted: { cash: '100' } }, 8);
 	expect(store.sessions.get(id)).toMatchObject({ status: 'closed', counted: { cash: '100' } });
 	expect(store.movements.size).toBe(0);
 	expect(paid.getLatest().toJSON()).toMatchObject(refused);
@@ -411,7 +471,7 @@ it('S14: the answer to the first count was lost too: the cash stays refused', as
 	const id = await start();
 	await cash(id, '5');
 	await pass();
-	store.faults.set('counting', 'answer');
+	store.faults.set('counting', ['answer']);
 	await count(id);
 	await pass();
 	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
@@ -422,19 +482,13 @@ it('S14: the answer to the first count was lost too: the cash stays refused', as
 	await pass(2);
 	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
 	expect(store.sent).not.toContain('open');
-	expect([...store.movements.values()].map((row) => row.amount)).toEqual(['5']);
+	expect(amounts()).toEqual(['5']);
 	expect(store.closures.size).toBe(0);
 });
 
 // Red when `reopenForCash` no longer leaves out a joined session before it sends `open`.
 it('S15: cash of a joined session sends no step of its own', async () => {
-	const opened_at = new Date().toISOString();
-	const other = { id: 'other', register_id: 'register', opened_at, counted_float: '100' };
-	await store.http.post('sessions', other);
-	// Offline, this till opens too, takes cash, counts and goes back to selling.
-	store.faults.set('sessions', 'request');
-	const id = await start();
-	const paid = await cash(id, '10');
+	const { id, paid } = await openSecond('10');
 	await count(id);
 	await sell(id);
 	store.rules.joins = true;
@@ -445,33 +499,243 @@ it('S15: cash of a joined session sends no step of its own', async () => {
 	// The plugin is rolled back. New cash goes to the other session; an Undo stays with this one.
 	store.rules.joins = false;
 	store.sent.length = 0;
-	later();
-	const undo = await cashier.voidMovement(db, paid.id, 7);
+	const undone = await undo(paid.id);
 	await pass();
 	expect(store.sent).toEqual(['movements']);
-	expect(undo.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
+	const refused = { sync_status: 'failed', sync_error: NOT_OPEN };
+	expect(undone.getLatest().toJSON()).toMatchObject(refused);
 	expect(await till(id)).toMatchObject(joined);
 });
 
 // Red when `reopenForCash` takes any 409 for the refusal of a store that still counts.
-it('S16: cash refused for another reason does not send "back to selling"', async () => {
+it('S16: an Undo refused for another reason does not send "back to selling"', async () => {
 	const id = await start();
-	// From before the count, so the store looks past the count and refuses the id.
 	const paid = await cash(id, '10');
-	const refused = { sync_status: 'failed', sync_error: 'wcpos_movement_id_reused' };
-	store.reused.add(paid.id);
 	await pass();
-	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	// Another till undid this cash first. Both are from before the count, so the store looks past it.
+	later();
+	const first = { id: 'undo', session_id: id, type: 'void', amount: '0', voids: paid.id };
+	store.take({ ...first, created_at: clock() });
+	const undone = await undo(paid.id);
+	await pass();
+	const refused = { sync_status: 'failed', sync_error: NOT_VOIDED };
+	expect(undone.getLatest().toJSON()).toMatchObject(refused);
 	await count(id);
 	await pass();
 	const counting = { ...store.sessions.get(id) };
 	expect(counting).toMatchObject({ status: 'counting' });
 	store.sent.length = 0;
 	await sell(id);
-	await cashier.retryMovement(db, paid.id);
+	await cashier.retryMovement(db, undone.id);
 	await pass();
 	expect(store.sent).toEqual(['movements']);
+	expect(store.asked).toEqual([]);
 	expect(store.sessions.get(id)).toEqual(counting);
+	expect(undone.getLatest().toJSON()).toMatchObject(refused);
+	expect([...store.movements.keys()]).toEqual([paid.id, 'undo']);
+});
+
+// Red without `|| row.sync_attempts > 0`: no answer ever told this till that its count arrived.
+it('S17: the answer to the count and the repair are lost, then a close: all is filed', async () => {
+	const id = await start();
+	await lostCount(id);
+	await sell(id);
+	const paid = await cash(id, '10');
+	// Every `open` of this run. The step itself waits for the cash, so only the repair sends one.
+	store.faults.set('open', ['request', 'request']);
+	await pass();
+	store.faults.clear();
+	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'pending', sync_attempts: 1 });
+	const second = await close(id, '110');
+	await pass(2);
+	const repair = ['movements', 'open'];
+	const closing = ['movements', 'counting', 'closed', 'closures'];
+	expect(store.sent).toEqual([...repair, ...repair, ...closing]);
+	expect([...store.movements.keys()]).toEqual([paid.id]);
+	await expectClosed(id, second, 110);
+});
+
+// Red when a waiting `open` no longer lets the cash through by itself: Retry set its attempts to 0.
+it('S18: cash given up because the store did not say whose count it is goes in on Retry', async () => {
+	const id = await start();
+	await lostCount(id);
+	const { status_at } = await sell(id);
+	const paid = await cash(id, '10');
+	store.faults.set('get', [403]);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	const refused = { sync_status: 'failed', sync_error: NOT_OPEN };
 	expect(paid.getLatest().toJSON()).toMatchObject(refused);
+	store.faults.set('open', ['request']);
+	await drain();
+	expect((await till(id)).sync_next_at).toBeGreaterThan(Date.now());
+	await cashier.retryMovement(db, paid.id);
+	await drain();
+	const repaired = ['movements', 'open', 'movements', 'open', 'movements'];
+	expect(store.sent).toEqual(repaired);
+	expect(store.opens).toEqual([status_at, status_at]);
+	expect([...store.movements.keys()]).toEqual([paid.id]);
+	const second = await close(id, '110');
+	await pass(2);
+	expect(store.sent).toEqual([...repaired, 'counting', 'closed', 'closures']);
+	await expectClosed(id, second, 110);
+});
+
+// Red when `reopenForCash` no longer compares `counting_by` with the cashier of the cash.
+it('S19: a waiting "back to selling" does not undo the count of another cashier', async () => {
+	const id = await lostOpen();
+	later();
+	store.move(id, { status: 'counting', at: clock() }, 8);
+	const counting = { ...store.sessions.get(id) };
+	await cash(id, '10');
+	await drain();
+	expect(store.sent).toEqual(['open', 'movements']);
+	expect(store.asked).toEqual([id]);
+	expect(store.sessions.get(id)).toEqual(counting);
 	expect(store.movements.size).toBe(0);
+	const left = ['register_sessions pending Network Error', `cash_movements failed ${NOT_OPEN}`];
+	expect(await unsent()).toEqual(left);
+});
+
+// Red when `reopenForCash` takes only a store that counts, not one that is open again.
+it('S20: another till went back to selling before the store answered: the cash goes in', async () => {
+	const id = await counted();
+	await sell(id);
+	const paid = await cash(id, '10');
+	store.rules.beforeAnswer = () => store.move(id, { status: 'open', at: clock() }, 8);
+	await pass();
+	expect(store.asked).toEqual([id]);
+	expect([...store.movements.keys()]).toEqual([paid.id]);
+	await pass();
+	expect(store.sent).toEqual(['movements', 'open', 'movements', 'open']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'open', counting_by: null });
+	expect(await unsent()).toEqual([]);
+});
+
+// Red when `reopenForCash` gives the cash up although the store was not reached.
+it.each<Fault>(['request', 503])(
+	'S21: reading the session fails (%s): the cash waits',
+	async (fault) => {
+		const id = await counted();
+		await sell(id);
+		const paid = await cash(id, '10');
+		store.faults.set('get', [fault]);
+		await pass();
+		expect(store.sent).toEqual(['movements']);
+		expect(paid.getLatest().sync_status).toBe('pending');
+		expect(paid.getLatest().sync_next_at).toBeGreaterThan(Date.now());
+		await pass();
+		expect(store.sent).toEqual(['movements', 'movements', 'open', 'movements']);
+		expect([...store.movements.keys()]).toEqual([paid.id]);
+		await pass();
+		expect(store.sessions.get(id)).toMatchObject({ status: 'open' });
+		expect(await unsent()).toEqual([]);
+	}
+);
+
+// Red when the cash takes over the refusal of the read, or when `open` is sent without an answer.
+it('S21: reading the session is refused (403): the cash keeps its own refusal', async () => {
+	const id = await counted();
+	await sell(id);
+	await cash(id, '10');
+	store.faults.set('get', [403]);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 7 });
+	expect(store.movements.size).toBe(0);
+	const left = ['register_sessions pending null', `cash_movements failed ${NOT_OPEN}`];
+	expect(await unsent()).toEqual(left);
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+it("limit: another till's refused cash arrives after the closure (seeds 31, 5069, 505675)", async () => {
+	const id = await counted();
+	await sell(id);
+	await cash(id, '10');
+	await pass();
+	later();
+	const early = { id: 'elsewhere', session_id: id, type: 'paid_in', amount: '5' };
+	const created_at = clock();
+	const second = await close(id, '115');
+	await pass(2);
+	await expectClosed(id, second, 110, 5);
+	const filed = { ...store.closures.get(id) };
+	store.take({ ...early, created_at });
+	expect(amounts()).toEqual(['10', '5']);
+	expect(store.closures.get(id)).toEqual(filed);
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+it('limit: another till files a count older than the repaired cash (seed 3390)', async () => {
+	const id = await start();
+	await cash(id, '17');
+	await count(id);
+	await pass(2);
+	await sell(id);
+	later();
+	const at = clock();
+	await cash(id, '19');
+	await pass(2);
+	expect(await unsent()).toEqual([]);
+	const { closure } = closeElsewhere(id, at, '117');
+	expect(closure).toMatchObject({ expected: money(136), variance: money(-19) });
+	expect(store.sessions.get(id)).toMatchObject({ status: 'closed', counting_by: 8 });
+	expect(amounts()).toEqual(['17', '19']);
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+it('limit: an older count is filed over a repaired payment, and its Undo is refused (seed 187)', async () => {
+	const id = await counted();
+	await sell(id);
+	later();
+	const at = clock();
+	const paid = await cash(id, '17', 'paid_out');
+	await pass(2);
+	expect(await unsent()).toEqual([]);
+	const { session, closure } = closeElsewhere(id, at, '100');
+	expect(closure).toMatchObject({ expected: money(83), variance: money(17) });
+	await undo(paid.id);
+	await pass();
+	expect(await unsent()).toEqual([`cash_movements failed ${NOT_OPEN}`]);
+	expect(store.sessions.get(id)).toEqual(session);
+	expect(store.closures.get(id)).toEqual(closure);
+	expect([...store.movements.keys()]).toEqual([paid.id]);
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+it('limit: cash taken in a session the store refused is missing from the closure (seed 505568)', async () => {
+	await openSecond('12');
+	// The refusal names the other session, and the till takes over its row.
+	await pass();
+	expect(await till('other')).toMatchObject({ sync_status: 'synced', server_status: 'open' });
+	await lostCount('other');
+	await sell('other');
+	await cash('other', '16');
+	store.faults.set('open', ['request']);
+	await pass();
+	expect(store.sent).toEqual(['movements', 'open']);
+	const second = await close('other', '128');
+	await pass(2);
+	expect(amounts()).toEqual(['16']);
+	// The refused session and its 12.
+	const refused = `failed ${ALREADY_OPEN}`;
+	const left = [`register_sessions ${refused}`, `cash_movements ${refused}`];
+	await expectClosed('other', second, 116, 12, left);
+});
+
+// Pins a limit, not a wish: a repair that covers it may change it.
+it("limit: one cashier at two tills, the other till's count is ended (seed 2579)", async () => {
+	const id = await lostOpen();
+	const { status_at } = await till(id);
+	later();
+	store.move(id, { status: 'counting', at: clock() }, 7);
+	const paid = await cash(id, '10');
+	await drain();
+	expect(store.sent).toEqual(['open', 'movements', 'open', 'movements']);
+	expect(store.opens).toEqual([status_at, status_at]);
+	const open = { status: 'open', counting_by: null, counting_started_at_gmt: null };
+	expect(store.sessions.get(id)).toMatchObject(open);
+	expect([...store.movements.keys()]).toEqual([paid.id]);
+	await pass();
+	expect(await unsent()).toEqual([]);
 });
