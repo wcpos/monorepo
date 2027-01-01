@@ -18,7 +18,7 @@ type Row = Record<string, unknown>;
 type Route = (body: Row) => Row;
 type Lost = 'request' | 'answer';
 /** What goes wrong with a request: it or its answer is lost, or it is refused with this status.
- * `page`, only for `get`: something that is not the store answers, such as a Wi-Fi login page. */
+ * `page`: something that is not the store answers, such as a Wi-Fi login page. */
 type Fault = Lost | 'page' | number;
 const NOT_OPEN = 'wcpos_session_not_open';
 const NOT_ALLOWED = 'wcpos_session_transition_refused';
@@ -407,8 +407,8 @@ it('S9: the answer to a plain close was lost: asked again, without a count', asy
 	await expectClosed(id, counting_started_at_gmt, 100);
 });
 
-/** Cash and a close behind a "back to selling" whose repair loses its request or its answer. */
-async function lostRepair(what: Lost) {
+/** Cash and a close behind a "back to selling" whose repair is lost or gets a login page. */
+async function lostRepair(what: Lost | 'page') {
 	const id = await counted();
 	await sell(id);
 	const paid = await cash(id, '10');
@@ -423,8 +423,12 @@ async function lostRepair(what: Lost) {
 	return { id, second };
 }
 
-it('S10: the repair itself loses its request', async () => {
-	const { id, second } = await lostRepair('request');
+// Red in the second row when the repair takes any answer to its `open` for the store's.
+it.each<[string, Lost | 'page']>([
+	['loses its request', 'request'],
+	['is answered by a login page', 'page'],
+])('S10: the repair itself %s', async (_, what) => {
+	const { id, second } = await lostRepair(what);
 	await expectClosed(id, second, 110);
 });
 
@@ -503,9 +507,11 @@ it('S15: cash of a joined session sends no step of its own', async () => {
 	// The plugin is rolled back. New cash goes to the other session; an Undo stays with this one.
 	store.rules.joins = false;
 	store.sent.length = 0;
+	store.asked.length = 0;
 	const undone = await undo(paid.id);
 	await pass();
 	expect(store.sent).toEqual(['movements']);
+	expect(store.asked).toEqual([]);
 	const refused = { sync_status: 'failed', sync_error: NOT_OPEN };
 	expect(undone.getLatest().toJSON()).toMatchObject(refused);
 	expect(await till(id)).toMatchObject(joined);
@@ -599,6 +605,45 @@ it('S19: a waiting "back to selling" does not undo the count of another cashier'
 	expect(store.movements.size).toBe(0);
 	const left = ['register_sessions pending Network Error', `cash_movements failed ${NOT_OPEN}`];
 	expect(await unsent()).toEqual(left);
+});
+
+// Red when `reopenForCash` sends `open` although this till has no step waiting.
+it('S22: cash retried after the count arrived does not undo a count', async () => {
+	const id = await start();
+	store.faults.set('movements', [403]);
+	const paid = await cash(id, '10');
+	await pass();
+	expect(paid.getLatest().sync_status).toBe('failed');
+	// A day, because the store's form of a time sorts before every ISO time of the same day.
+	later(24 * 3600_000);
+	await count(id);
+	await pass();
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting', counting_by: 7 });
+	expect(await till(id)).toMatchObject({ pending_status: null, server_status: 'counting' });
+	// The same cashier, on another till, sold again and counted at a time before this cash.
+	store.move(id, { status: 'open', at: clock() });
+	const at = new Date(Date.parse(paid.created_at_gmt) - 1000).toISOString();
+	const counting = { ...store.move(id, { status: 'counting', at }) };
+	store.sent.length = 0;
+	await cashier.retryMovement(db, paid.id);
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(store.sessions.get(id)).toEqual(counting);
+	expect(store.movements.size).toBe(0);
+	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
+});
+
+// Red when `reopenForCash` takes two unknown cashiers for the same one.
+it('S23: cash with no known cashier does not undo a count', async () => {
+	const id = await counted();
+	await sell(id);
+	const paid = await cash(id, '10');
+	await paid.incrementalPatch({ created_by: null });
+	store.sessions.get(id)!.counting_by = null;
+	await pass();
+	expect(store.sent).toEqual(['movements']);
+	expect(store.sessions.get(id)).toMatchObject({ status: 'counting' });
+	expect(paid.getLatest().toJSON()).toMatchObject({ sync_status: 'failed', sync_error: NOT_OPEN });
 });
 
 // Red when `reopenForCash` takes only a store that counts, not one that is open again.
