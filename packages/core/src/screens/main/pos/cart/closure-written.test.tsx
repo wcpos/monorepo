@@ -313,6 +313,40 @@ it.each([
 		mockReceipt = undefined;
 	}
 });
+// Revert: title it from the document the screen opened with.
+it('#4482: the closing screen’s title follows the document when the store’s page arrives', () => {
+	const numbers = { number: 9, printed_number: 5, server_number: 10 };
+	const closure = { ...mockClosure, ...numbers, sync_status: 'superseded' };
+	const props = { count: { ...count(), closure: closure as never }, onDone: jest.fn() };
+	mockReceipt = { closure: { ...closure, number: 5 } };
+	try {
+		const view = render(<ClosureWritten {...props} />);
+		expect(screen.getByText('Closure 5 written')).toBeTruthy();
+		mockReceipt = { closure: { ...closure, number: 10 } };
+		view.rerender(<ClosureWritten {...props} />);
+		expect(screen.getByText('Closure 10 written')).toBeTruthy();
+	} finally {
+		mockReceipt = undefined;
+	}
+});
+// Revert: number the incomplete title from the row alone.
+it('#4482: an incomplete closure’s title has the number of the document shown', () => {
+	const closure = {
+		...mockClosure,
+		number: 9,
+		printed_number: 5,
+		server_number: null,
+		sync_status: 'superseded',
+		breakdowns: { incomplete: { reason: 'missing', final: true } },
+	};
+	mockReceipt = { closure: { ...closure, number: 10 } };
+	try {
+		render(<ClosureWritten count={{ ...count(), closure: closure as never }} onDone={jest.fn()} />);
+		expect(screen.getByTestId('closure-title').textContent).toContain('Closure 10 · incomplete');
+	} finally {
+		mockReceipt = undefined;
+	}
+});
 it('keeps blind figures and printing hidden, with a full-height Done', () => {
 	render(<ClosureWritten count={{ ...count(), blind: true }} onDone={jest.fn()} />);
 	expect(screen.getByTestId('closure-figure-counted')).toBeTruthy();

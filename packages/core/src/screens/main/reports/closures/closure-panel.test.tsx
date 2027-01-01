@@ -435,6 +435,17 @@ it('#4482: a closure superseded while its panel is open gives the store’s numb
 	};
 	expect(formatReport({ closure: { number: 10 } })).toEqual({ closure: { number: 10 } });
 });
+// Revert: title it from the document the panel opened with.
+it('#4482: the panel’s title follows the document when the store’s page arrives', () => {
+	const closure = { ...superseded, ...sameId };
+	mockRemote = null;
+	const view = render(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(screen.getByText('Closure 5')).toBeTruthy();
+	mockRemote = tenth;
+	view.rerender(<ClosurePanel row={closure} onClose={jest.fn()} />);
+	expect(screen.getByText('Closure 10')).toBeTruthy();
+	expect(screen.queryByText('Closure 5')).toBeNull();
+});
 
 // Revert: use an order/report renderer, hide the sole template, or omit phone navigation.
 it('opens a template-backed phone page with its single selector and available reprint action', () => {
