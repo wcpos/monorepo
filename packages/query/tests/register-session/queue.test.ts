@@ -3018,8 +3018,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			expect(statuses(rows)).toEqual(['pending', 'pending']);
 			expect(sent()).toEqual([at130, at130]);
 			await drain();
-			expect(statuses(rows)).toEqual(['pending', 'synced']);
-			await drainAgain(rows[0]);
+			expect(statuses(rows)).toEqual(['synced', 'synced']);
 			expect(sent()).toEqual([at130, at130, at140]);
 			expect(await till()).toEqual(at140);
 		});
@@ -3434,8 +3433,6 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		await rows[0].getLatest().incrementalPatch(pending);
 		refuseNextSend(exists);
 		await drain();
-		expect(statuses(rows)).toEqual(['superseded', 'pending']);
-		await drainAgain(rows[1]);
 		expect(statuses(rows)).toEqual(['superseded', 'synced']);
 		expect(await till()).toEqual(at140);
 		await thirdIsRight();
@@ -3457,6 +3454,8 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		filed.set(other.id, other);
 		await rows[0].getLatest().incrementalPatch(pending);
 		refuseNextSend(exists);
+		// The question about `first`, before that send.
+		http.post.mockRejectedValueOnce(refuse(403, 'rest_forbidden'));
 		await drain();
 		expect(statuses(rows)).toEqual(['superseded', 'pending']);
 		return rows;
@@ -3544,7 +3543,7 @@ describe('#4400: every unsent closure is in the running total once', () => {
 		loseAnswer();
 		await drain();
 		await drain();
-		expect(rows.map((row) => row.getLatest().sync_attempts)).toEqual([1, 1]);
+		expect(rows.map((row) => row.getLatest().sync_attempts)).toEqual([0, 1]);
 		await readStore();
 		const [last] = await offline(third);
 		expect(printed(last)).toEqual(at145);
@@ -4088,12 +4087,14 @@ describe('#4400: every unsent closure is in the running total once', () => {
 			await b.getLatest().incrementalPatch(unanswered);
 			const [period_sales_total, period_refunds_total] = second;
 			filed.set(b.id, { id: b.id, number: 2, period_sales_total, period_refunds_total });
+			// The question about B, before A is sent.
+			http.post.mockRejectedValueOnce(refuse(403, 'rest_forbidden'));
 			await drain();
 			expect((await register()).totals_read).toBeUndefined();
 			expect(statuses([a, b])).toEqual(['synced', 'pending']);
 			const sends = closurePosts().filter((body) => body.session_id);
 			expect(sends.map(flagged)).toEqual([false]);
-			// The store has B, so it is counted; the 100 / 10 before both is not taken yet.
+			// The store has B, this till does not know it yet: the 100 / 10 before both is not taken.
 			expect(mismatches.splice(0)).toEqual([{ sent: ['40.0000', '4.0000'], store: at140 }]);
 		});
 
@@ -6521,9 +6522,12 @@ describe('sessions closed offline on one register (#4397)', () => {
 				await endsAt(numbers, ['672.0000', '34.0000']);
 			});
 
-			it('R12: it arrives after the 404, a third was found by its question: the next total has both', async () => {
+			it('R12: it arrives after the 404 while a third is unanswered: the next total has it', async () => {
 				const late = { request: 'a1 9', before: 'b2 7' };
-				const options = { late, losesAnswer: [1], loses: [2, 3] };
+				// Every question about `c3` before another closure's send; its own turn is answered.
+				const refused = failsWith(refusal(403, 'rest_forbidden'));
+				const answers = { 4: refused, 6: refused, 9: refused, 12: refused };
+				const options = { late, losesAnswer: [1], loses: [2, 3], answers };
 				const { store, numbers } = await start(['a1', 'b2'], options);
 				await closedWithPeriod('a1', 'b2', 'c3');
 				await rounds(3);
@@ -6534,8 +6538,9 @@ describe('sessions closed offline on one register (#4397)', () => {
 				const last = store.requests.find(({ body }) => body.id === 'b2' && body.number === 10)!;
 				expect(totalsOf(last.body)).toEqual(['647.0000', '34.0000']);
 				expect(closureRequests(store).slice(3)).toEqual([
-					...['c3 ?', 'a1 6', 'a1 9'],
-					...['a1 ?', 'b2 7', 'a1 ?', 'b2 10'],
+					...['c3 ?', 'a1 6', 'c3 ?', 'a1 9'],
+					...['a1 ?', 'c3 ?', 'b2 7', 'a1 ?', 'c3 ?', 'b2 10'],
+					'c3 ?',
 				]);
 				expect(filedAs(store)).toEqual(['c3 8', 'a1 9', 'b2 10']);
 				expectTotalsRight(store);
