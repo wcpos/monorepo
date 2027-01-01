@@ -1585,8 +1585,24 @@ test('native E2E routes next-target PRs to the next store', () => {
 	// rather than the old default of dev-pro — see the deploy.yml lane test.
 	assert.equal(
 		workflow.env.E2E_STORE_URL,
-		"${{ (github.base_ref == 'next' || (github.event_name == 'push' && github.ref_name == 'next') || (github.event_name == 'workflow_dispatch' && inputs.ref == 'next')) && 'https://dev-next.wcpos.com' || (github.base_ref == 'main' || (github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'workflow_dispatch' && inputs.ref == 'main')) && 'https://dev-pro.wcpos.com' || '' }}"
+		"${{ (github.base_ref == 'next' || (github.event_name == 'push' && github.ref_name == 'next') || (github.event_name == 'workflow_dispatch' && inputs.ref == 'next')) && 'https://dev-next.wcpos.com' || (github.base_ref == 'main' || github.base_ref == '2.0.x' || (github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'workflow_dispatch' && inputs.ref == 'main')) && 'https://dev-pro.wcpos.com' || '' }}"
 	);
+	for (const [event, base, ref, input, store] of [
+		['pull_request', 'main', '', '', 'https://dev-pro.wcpos.com'],
+		['pull_request', '2.0.x', '', '', 'https://dev-pro.wcpos.com'],
+		['pull_request', 'next', '', '', 'https://dev-next.wcpos.com'],
+		['pull_request', 'fix/some-feature', '', '', ''],
+		['push', '', '2.0.x', '', ''],
+		['workflow_dispatch', '', 'main', '2.0.x', ''],
+	]) {
+		const actual = evaluateExpression(workflow.env.E2E_STORE_URL, {
+			'github.event_name': event,
+			'github.base_ref': base,
+			'github.ref_name': ref,
+			'inputs.ref': input,
+		});
+		assert.equal(actual, store, `${event} ${base || input || ref}`);
+	}
 	const checkout = workflow.jobs.build.steps.find((step) => step.with && 'ref' in step.with);
 	assert.equal(
 		checkout && checkout.with.ref,
