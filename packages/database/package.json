@@ -30,12 +30,12 @@
   "dependencies": {
     "@wcpos/sync-core": "workspace:*",
     "@wcpos/utils": "workspace:*",
-    "ajv": "^8.20.0",
+    "ajv": "^8.21.0",
     "expo-sqlite": "~58.0.15",
     "lodash": "^4.18.1",
     "observable-hooks": "4.2.4",
     "rxdb": "17.6.0",
-    "rxdb-premium": "17.6.0",
+    "rxdb-premium": "17.8.0",
     "rxjs": "7.8.2",
     "uuid": "^14.0.3"
   },
