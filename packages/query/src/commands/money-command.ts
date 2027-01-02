@@ -35,6 +35,7 @@ import {
 	phaseOf,
 	readMoneyJournal,
 	readOrderCommands,
+	recoveryActivity,
 	refuseEntry,
 	releaseClaim,
 	retireChain,
@@ -616,13 +617,23 @@ export async function recoverMoneyCommands(
 ): Promise<RecoveredOrder[]> {
 	const recovered: RecoveredOrder[] = [];
 	const scope = await activeScopeId(runtime);
-	for (const [orderUuid, { entries }] of Object.entries(await readMoneyJournal(storeDB))) {
+	const journal = Object.entries(await readMoneyJournal(storeDB));
+	// `recoveryActivity`: the order whose send is out is covered while it is out; an order the run
+	// took over stays covered until it is attempted.
+	const cover = (orderUuid: string, sending: boolean) => {
+		const orders = new Set(recoveryActivity.value.orders);
+		if (sending) orders.add(orderUuid);
+		else orders.delete(orderUuid);
+		recoveryActivity.next({ ...recoveryActivity.value, orders });
+	};
+	for (const [orderUuid, { entries }] of journal) {
 		const sent = entries.filter((entry) => phaseOf(entry) !== 'unsent' && inScope(entry, scope));
 		if (sent.length === 0) {
 			// Only crash leftovers: nothing to re-send. Housekeeping never fails the run.
 			await dropLeftovers(storeDB, orderUuid, scope, entries).catch(() => undefined);
 			continue;
 		}
+		cover(orderUuid, true);
 		try {
 			const answers = await resendOpenCommands(runtime, storeDB, orderUuid, deps);
 			if (sent.some(owesAnswer)) recovered.push({ orderUuid, answers });
@@ -654,6 +665,7 @@ export async function recoverMoneyCommands(
 			if (refused || answers.length > 0)
 				recovered.push({ orderUuid, answers, ...(refused ? { refused } : {}) });
 		}
+		cover(orderUuid, false);
 	}
 	// Housekeeping bounded by CHAIN_RETENTION_MS; the next run retries it; never fail a replay.
 	await retireSettledChains(runtime, storeDB).catch(() => undefined);

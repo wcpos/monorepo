@@ -1,4 +1,5 @@
-import { distinctUntilChanged, map } from 'rxjs/operators';
+import { BehaviorSubject, combineLatest, concat, of, timer } from 'rxjs';
+import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 
 import type { PaymentRow } from '@wcpos/order-math';
 
@@ -508,6 +509,44 @@ export function observeTenderGate(
 ): Observable<boolean> {
 	return observeOrderCommands(storeDB, orderUuid).pipe(
 		map((entries) => entries.some((entry) => phaseOf(entry) === 'unanswered')),
+		distinctUntilChanged()
+	);
+}
+
+/**
+ * This process's money command recovery (one store session at a time), by order: `owed`, the
+ * orders a queued run takes over (their claims lapsed under this till's own send); `orders`, a
+ * running run's: those it took over, until it attempts them, and the one whose send is out. The
+ * gate reads an order either covers as sending; one only waiting its turn is not.
+ */
+const none: ReadonlySet<string> = new Set();
+export const recoveryActivity = new BehaviorSubject({ owed: none, orders: none });
+
+/**
+ * The gate's commands are all still on their way: every unanswered one is in flight under a live
+ * claim (a reconnect re-send, a Try again). The gate then says the payment is still sending, and
+ * offers Try again only once a claim is released, or lapses, with no answer (Paul, 2026-12-28).
+ */
+export function observeGateSending(
+	storeDB: StoreLocalDatabase,
+	orderUuid: string
+): Observable<boolean> {
+	return observeOrderCommands(storeDB, orderUuid).pipe(
+		switchMap((entries) => {
+			const states = entries
+				.filter((entry) => phaseOf(entry) === 'unanswered')
+				.map((entry) => commandState(entry));
+			if (states.length === 0) return of(false);
+			// The earliest lease lapsing ends "every one in flight", written or not: one timer,
+			// replaced by the next journal emission and cleared on unsubscribe.
+			const lapse = Math.min(...states.map((state) => ('lapsesAt' in state ? state.lapsesAt : 0)));
+			const claimed = !states.every((state) => state.kind === 'in-flight')
+				? of(false)
+				: concat(of(true), timer(Math.max(0, lapse - Date.now())).pipe(map(() => false)));
+			return combineLatest([claimed, recoveryActivity]).pipe(
+				map(([live, { owed, orders }]) => live || owed.has(orderUuid) || orders.has(orderUuid))
+			);
+		}),
 		distinctUntilChanged()
 	);
 }

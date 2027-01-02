@@ -4,6 +4,7 @@
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { firstValueFrom } from 'rxjs';
 
 import { derive, readLedger, withLedger } from '@wcpos/order-math';
 import type { PaymentRow } from '@wcpos/order-math';
@@ -23,6 +24,7 @@ import {
 	sendMoneyCommand,
 	settleMoneyCommand,
 } from '../src/commands/money-command';
+import { moneyCommandRecovery } from '../src/commands/money-command-recovery';
 import { forgetVetoAnswers, readVetoAnswer } from '../src/commands/veto-answers';
 import { pushRecord } from '../src/mutations/push-record';
 import * as residents from '../src/mutations/resident';
@@ -2311,4 +2313,50 @@ describe('the store-session recovery drops crash leftovers', () => {
 		expect(await recover()).toEqual([]);
 		expect(await entries()).toEqual([expect.objectContaining({ id: 'theirs' })]);
 	});
+});
+
+// Codex 5076493135 / Greptile 5076527321 on #4406: the recovery's activity is per order. While its
+// run waits on order B's POST, order A, already attempted and released, is owed Try again.
+it("the gate gives Try again back for an order the recovery's run has passed, while another hangs", async () => {
+	const journalSent = async (orderUuid: string) => {
+		const entry: MoneyCommandEntry = {
+			orderUuid,
+			kind: 'close',
+			path: 'orders/5/close',
+			target: null,
+			id: `close-${orderUuid}`,
+			body: {},
+			approval,
+			sentAt: null,
+			sentRevision: null,
+			scope: 'test-scope',
+		};
+		await claimRoute(storeDB, { orderUuid, kind: 'close', target: null, rowId: null }, 'p', entry);
+		await markSent(storeDB, orderUuid, entry.id, store.revision, 'p');
+		await journal.releaseClaim(storeDB, orderUuid, entry.id, 'p');
+	};
+	// Order A has no resident: its re-send fails before it posts, and releases its claim.
+	await journalSent('order-a');
+	await journalSent('order');
+	let drop!: () => void;
+	store.post.mockImplementationOnce(
+		() => new Promise((_resolve, reject) => (drop = () => reject(new Error('Network Error'))))
+	);
+	const recovery = moneyCommandRecovery({
+		runtime,
+		storeDB,
+		client: () => ({ post: store.post }),
+		online: () => true,
+		due: () => undefined,
+	});
+	const run = recovery.recover();
+	for (let i = 0; i < 100 && store.post.mock.calls.length === 0; i++)
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(store.post).toHaveBeenCalledTimes(1);
+	expect(await firstValueFrom(journal.observeTenderGate(storeDB, 'order-a'))).toBe(true);
+	expect(await firstValueFrom(journal.observeGateSending(storeDB, 'order-a'))).toBe(false);
+	expect(await firstValueFrom(journal.observeGateSending(storeDB, 'order'))).toBe(true);
+	drop();
+	await run;
+	recovery.suspend();
 });

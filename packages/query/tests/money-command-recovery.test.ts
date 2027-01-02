@@ -4,6 +4,7 @@
 import { addRxPlugin, createRxDatabase } from 'rxdb';
 import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { firstValueFrom } from 'rxjs';
 
 import type { StoreDatabase } from '@wcpos/database';
 
@@ -18,6 +19,9 @@ import {
 	deferEntry,
 	markSent,
 	type MoneyCommandEntry,
+	observeGateSending,
+	observeTenderGate,
+	recoveryActivity,
 	refuseEntry,
 	releaseClaim,
 } from '../src/store-local/money-commands';
@@ -465,6 +469,79 @@ it.each<[string, DeferredRow]>([
 // the reconnect re-runs the recovery. The ladder stays on its step.
 // A crash between an offline record's journal and its mirror: the session re-mirrors once, when the
 // journal snapshot the mirror re-checks inside its write has its first emission.
+// Live, #4406 on dev-pro: order A, sent and released with no answer, read "still sending" for ~13 s
+// while the run hung on order B's send, because the run B's lapse queued covered every order. A
+// queued run covers only the orders whose claims it takes over; a run, the order whose send is out.
+it("a queued run covers only the orders it takes over: A is not sending while B's send hangs", async () => {
+	await claimRoute(storeDB, closeRoute('order-a'), 'p', command('order-a', 'close-a'));
+	await markSent(storeDB, 'order-a', 'close-a', 'sha256:r1', 'p');
+	await releaseClaim(storeDB, 'order-a', 'close-a', 'p');
+	// B's send is out under this till's run; its lease lapses in 30 ms, which queues the next run.
+	const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - CLAIM_LEASE_MS + 30);
+	await claimRoute(storeDB, closeRoute('order-b'), 'run-1', command('order-b', 'close-b'));
+	await markSent(storeDB, 'order-b', 'close-b', 'sha256:r1', 'run-1');
+	now.mockRestore();
+	const runs: (() => void)[] = [];
+	mockRecover.mockImplementation(async () => {
+		// As the real loop does: the order whose send is out is covered while it is out.
+		const sending = runs.length === 0 ? 'order-b' : 'order-a';
+		const orders = new Set([...(recoveryActivity.value.orders ?? []), sending]);
+		recoveryActivity.next({ ...recoveryActivity.value, orders });
+		await new Promise<void>((resolve) => runs.push(resolve));
+		return [];
+	});
+	const a: boolean[] = [];
+	const b: boolean[] = [];
+	const watching = [
+		observeGateSending(storeDB, 'order-a').subscribe((value) => a.push(value)),
+		observeGateSending(storeDB, 'order-b').subscribe((value) => b.push(value)),
+	];
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		await drain();
+		expect(a.at(-1)).toBe(false);
+		expect(b.at(-1)).toBe(true);
+		runs[0]();
+		await until(() => runs.length === 2);
+		expect(a.at(-1)).toBe(true);
+		expect(b.at(-1)).toBe(true);
+	} finally {
+		for (const subscription of watching) subscription.unsubscribe();
+		runs.forEach((end) => end());
+	}
+});
+
+// Greptile on #4406: one lapse timer, at the EARLIEST claim's expiry. An order whose claim lapses
+// later is not handed to the queued run then: if its own send fails meanwhile, it reads not
+// answered (Try again) at once, not "sending" until the queued run gets to it.
+it('a lapse hands the queued run only the orders whose claims lapse at that deadline', async () => {
+	const claimed = async (order: string, claimant: string, lapsesInMs: number) => {
+		const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - CLAIM_LEASE_MS + lapsesInMs);
+		await claimRoute(storeDB, closeRoute(order), claimant, command(order, `close-${order}`));
+		await markSent(storeDB, order, `close-${order}`, 'sha256:r1', claimant);
+		now.mockRestore();
+	};
+	await claimed('order-b', 'crashed-tab', 30);
+	await claimed('order-c', 'tender', 10_000);
+	mockRecover.mockImplementation(() => new Promise(() => {}));
+	const c: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order-c').subscribe((value) => c.push(value));
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		expect(c.at(-1)).toBe(true);
+		// C's own send fails before its lease lapses: nothing of C's is out any more.
+		await releaseClaim(storeDB, 'order-c', 'close-order-c', 'tender');
+		await drain();
+		expect(c.at(-1)).toBe(false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
 it('re-mirrors payments taken offline once, on the session journal watch first emission', async () => {
 	const remirror = jest.mocked(remirrorTakenOffline);
 	remirror.mockClear();
@@ -499,3 +576,132 @@ it('offline, a ladder step that comes due fires nothing and does not advance the
 		timers.restore();
 	}
 });
+
+// Live, #4406 on dev-pro: an unanswered payments POST is aborted at 30 s, just after its claim's
+// lease lapses, and this till's queued recovery re-claims it ~15 ms later. The gate must never
+// say "not answered" in between: this till's own recovery running or owed a run is sending.
+it("the gate keeps saying sending across a lapse this till's own recovery takes over", async () => {
+	const T = 1_000_000;
+	const now = jest.spyOn(Date, 'now').mockReturnValue(T);
+	jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'queueMicrotask', 'setImmediate'] });
+	const advance = async (ms: number) => {
+		now.mockReturnValue(Date.now() + ms);
+		await jest.advanceTimersByTimeAsync(ms);
+	};
+	const claimAndSend = async (claimant: string) => {
+		await claimRoute(storeDB, closeRoute('order'), claimant, command('order', 'c-1'));
+		await markSent(storeDB, 'order', 'c-1', 'sha256:r1', claimant);
+	};
+	// Each run claims and posts; the post hangs until the test answers it.
+	const runs: (() => void)[] = [];
+	// As `recoverMoneyCommands` does: the run publishes the order it has yet to attempt, then passes it.
+	mockRecover.mockImplementation(async () => {
+		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set(['order']) });
+		await claimAndSend(`run-${runs.length + 1}`);
+		await new Promise<void>((resolve) => runs.push(resolve));
+		recoveryActivity.next({ ...recoveryActivity.value, orders: new Set() });
+		return [];
+	});
+	const seen: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
+	try {
+		const { mount, due } = session();
+		mount();
+		await advance(0);
+		expect(seen).toEqual([false, true]);
+		// The lease lapses while run 1's post is still out; its lapse timer queues run 2.
+		await advance(CLAIM_LEASE_MS + 1);
+		expect(due).toHaveBeenCalledTimes(1);
+		// The post is aborted: run 1 releases its claim and ends; run 2 re-claims and re-sends.
+		await releaseClaim(storeDB, 'order', 'c-1', 'run-1');
+		runs[0]();
+		await advance(0);
+		expect(runs).toHaveLength(2);
+		expect(await firstValueFrom(observeTenderGate(storeDB, 'order'))).toBe(true);
+		expect(seen).toEqual([false, true]);
+		// Run 2 ends with no answer and nothing queued: Try again is back.
+		await releaseClaim(storeDB, 'order', 'c-1', 'run-2');
+		runs[1]();
+		await advance(0);
+		expect(seen).toEqual([false, true, false]);
+	} finally {
+		subscription.unsubscribe();
+		jest.useRealTimers();
+	}
+});
+
+// Greptile 5076695317 on #4406: a queued run is consumed when it starts, so a run whose first reads
+// reject (the active scope, the journal) ends with nothing covered: Try again is back.
+it('a queued run whose reads reject gives Try again back', async () => {
+	await claimLapsingIn(30);
+	mockRecover.mockRejectedValue(new Error('storage unavailable'));
+	const seen: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
+	try {
+		const { recovery } = session();
+		recovery.resume();
+		await until(() => mockRecover.mock.calls.length === 1);
+		await drain();
+		expect(seen.at(-1)).toBe(false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
+// A run requested while one runs is honoured: the order stays covered until that run ends.
+it('a run requested during recovery is still honoured, and the gate never flashes meanwhile', async () => {
+	await claimLapsingIn(30);
+	const runs: (() => void)[] = [];
+	mockRecover.mockImplementation(() => new Promise((resolve) => runs.push(() => resolve([]))));
+	const seen: boolean[] = [];
+	const subscription = observeGateSending(storeDB, 'order').subscribe((value) => seen.push(value));
+	try {
+		const { mount, due } = session();
+		mount();
+		await until(() => due.mock.calls.length === 1);
+		runs[0]();
+		await until(() => runs.length === 2);
+		expect(seen).not.toContain(false);
+		runs[1]();
+		await until(() => seen.at(-1) === false);
+	} finally {
+		subscription.unsubscribe();
+	}
+});
+
+// The run's other exits leave nothing covered: a throw out of its per-order loop (after it read the
+// journal and named its orders), and the session suspended mid-run (a store switch, unmount).
+it.each(['throws mid-loop', 'is suspended mid-run'] as const)(
+	'a run that %s leaves the order uncovered: Try again is back',
+	async (exit) => {
+		await claimRoute(storeDB, closeRoute('order'), 'p', command('order', 'close-1'));
+		await markSent(storeDB, 'order', 'close-1', 'sha256:r1', 'p');
+		await releaseClaim(storeDB, 'order', 'close-1', 'p');
+		let end!: () => void;
+		mockRecover.mockImplementation(async () => {
+			recoveryActivity.next({ ...recoveryActivity.value, orders: new Set(['order']) });
+			await new Promise<void>((resolve) => (end = resolve));
+			if (exit === 'throws mid-loop') throw new Error('journal unreadable mid-run');
+			return [];
+		});
+		const seen: boolean[] = [];
+		const subscription = observeGateSending(storeDB, 'order').subscribe((value) =>
+			seen.push(value)
+		);
+		try {
+			const { recovery, mount } = session();
+			mount();
+			await until(() => end !== undefined);
+			expect(seen.at(-1)).toBe(true);
+			if (exit === 'is suspended mid-run') recovery.suspend();
+			else end();
+			await drain();
+			expect(seen.at(-1)).toBe(false);
+			end();
+			await drain();
+			expect(seen.at(-1)).toBe(false);
+		} finally {
+			subscription.unsubscribe();
+		}
+	}
+);

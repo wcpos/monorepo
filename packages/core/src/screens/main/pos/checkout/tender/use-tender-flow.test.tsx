@@ -124,6 +124,8 @@ const mockReaderState = {
 };
 // The money command journal's tender gate (ADR 0040): a command dispatched and not answered.
 const mockGate$ = new BehaviorSubject(false);
+// Every gating command is still in flight under a live claim (query `observeGateSending`).
+const mockGateSending$ = new BehaviorSubject(false);
 const mockResend = jest.fn(
 	async (
 		..._args: Parameters<typeof import('@wcpos/query').resendOpenCommands>
@@ -144,6 +146,7 @@ beforeEach(() => {
 	mockWritten.length = 0;
 	jest.mocked(pendingCompletions).mockImplementation(async () => ({}));
 	mockGate$.next(false);
+	mockGateSending$.next(false);
 	for (const key of Object.keys(mockReaderPreferences)) delete mockReaderPreferences[key];
 	mockReadersInUse.clear();
 });
@@ -1099,11 +1102,32 @@ describe('useTenderFlow', () => {
 		});
 		expect(result.current.busy).toBe(true);
 		expect(result.current.unansweredCommand).toBe(true);
+		// Before its claim is observed, this till's own Try again already says it is sending.
+		expect(result.current.commandSending).toBe(true);
 		expect(result.current.tiles).toEqual([]);
 		await act(async () => {
 			answer([]);
 			await retried;
 		});
+	});
+
+	// Paul, 2026-12-28: a reconnect re-send of an offline record keeps the gate, saying it is
+	// still sending; Try again only once the claim is released with no answer.
+	it('a gating command still in flight keeps the gate and says it is sending', () => {
+		const { result } = renderHook(() => useTenderFlow(order, hostAtWidth()));
+		act(() => {
+			mockGate$.next(true);
+			mockGateSending$.next(true);
+		});
+		expect(result.current.unansweredCommand).toBe(true);
+		expect(result.current.commandSending).toBe(true);
+		expect(result.current.tiles).toEqual([]);
+		act(() => mockGateSending$.next(false));
+		expect(result.current.unansweredCommand).toBe(true);
+		expect(result.current.commandSending).toBe(false);
+		act(() => mockGate$.next(false));
+		expect(result.current.unansweredCommand).toBe(false);
+		expect(result.current.tiles.length).toBeGreaterThan(0);
 	});
 
 	// The poster journals a void as sent before it posts: the cashier's own cancel in flight is not
@@ -6057,6 +6081,7 @@ jest.mock('../hooks/use-sale-context', () => ({
 // Journal storage is exercised against RxDB in the owner/journal suites.
 jest.mock('@wcpos/query/store-local', () => ({
 	...jest.requireActual('@wcpos/query/store-local'),
+	observeGateSending: () => mockGateSending$,
 	recordCompletionAttempt: jest.fn(async () => {}),
 	resolveCompletionAttempt: jest.fn(async () => {}),
 	awaitAdoption: jest.fn(async () => {}),

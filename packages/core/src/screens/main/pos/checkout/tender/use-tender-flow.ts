@@ -33,6 +33,7 @@ import {
 	useRecordField,
 } from '@wcpos/query';
 import {
+	observeGateSending,
 	observeStoredValueSales,
 	observeTenderGate,
 	readAwaitingAnswer,
@@ -214,6 +215,8 @@ export interface TenderFlow extends LedgerView {
 	unansweredAttempt: (GatewayAttempt & { title: string | null }) | null;
 	/** A money command was sent and its answer never arrived: only Try again (ADR 0040). */
 	unansweredCommand: boolean;
+	/** The gating command is still in flight: the gate says it is sending, with no Try again. */
+	commandSending: boolean;
 	saveState: OrderSaveState | null;
 	/** The one confirmation (the offline tender, the Clear attempt); the host renders it. */
 	confirmDialog: React.ReactNode;
@@ -273,6 +276,7 @@ export function useTenderFlow(
 	const { store, wpCredentials, storeDB } = useStoreSession();
 	const http = useRestHttpClient();
 	const [gated, setGated] = React.useState(false);
+	const [sending, setSending] = React.useState(false);
 	// The command journal is an external store: a command sent and never answered gates the
 	// tender to Try again across restarts, until a re-send settles it (ADR 0040 §1.3). A deferred
 	// offline record does not gate: it would block an offline split's next leg (Decided 1 rule 3).
@@ -281,6 +285,12 @@ export function useTenderFlow(
 			next: setGated,
 			error: () => undefined,
 		});
+		subscription.add(
+			observeGateSending(storeDB, order.uuid).subscribe({
+				next: setSending,
+				error: () => undefined,
+			})
+		);
 		return () => subscription.unsubscribe();
 	}, [storeDB, order.uuid]);
 	// While this till's own press or void is in flight its entry is sent too; that is not
@@ -288,6 +298,8 @@ export function useTenderFlow(
 	// 4346454764).
 	const [pressing, setPressing] = React.useState(false);
 	const unansweredCommand = gated && !pressing;
+	// This till's own Try again is sending from the press, before its claim reaches the journal.
+	const commandSending = unansweredCommand && (sending || running === 'retryCommand');
 	const actor = React.useMemo(
 		() => ({
 			id: String(wpCredentials.id ?? ''),
@@ -1887,6 +1899,7 @@ export function useTenderFlow(
 			invoiceSent,
 			unansweredAttempt,
 			unansweredCommand,
+			commandSending,
 			confirmDialog,
 		}),
 		[
@@ -1943,6 +1956,7 @@ export function useTenderFlow(
 			unansweredAttempt,
 			clearAttempt,
 			unansweredCommand,
+			commandSending,
 			retryCommand,
 			confirmDialog,
 		]

@@ -12,6 +12,7 @@ export {
 	retainCompletionAttempt,
 } from './completion-journal';
 export {
+	observeGateSending,
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
 	readAwaitingAnswer,

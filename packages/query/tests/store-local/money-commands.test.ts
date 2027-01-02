@@ -8,6 +8,7 @@ import { firstValueFrom } from 'rxjs';
 import type { StoreDatabase } from '@wcpos/database';
 
 import {
+	observeGateSending,
 	observeOrdersAwaitingAnswer,
 	observeTenderGate,
 	readAwaitingAnswer,
@@ -588,6 +589,67 @@ describe('the entry state and the reads over it', () => {
 		expect(!!entry && isDeferred(entry)).toBe(mark);
 		// The session owes a re-send for the candidate's scope (`test-scope`), whoever reads it.
 		expect(!!entry && owedResend(entry, 'test-scope')).toBe(owed);
+	});
+
+	// What the gate says (Paul, 2026-12-28): while every unanswered command is still in flight
+	// under a live claim the payment is still sending; Try again only once a claim is released.
+	it.each<[string, (db: Db) => Promise<unknown>, boolean, boolean]>([
+		['the deferred record re-claimed: no gate', reclaimed, false, false],
+		['the re-send marked sent and in flight', resent, true, true],
+		['its claim released with no answer', released, true, false],
+		[
+			'its claim lapsed with no answer',
+			async (db) => {
+				await resent(db);
+				now.mockReturnValue(T + CLAIM_LEASE_MS);
+			},
+			true,
+			false,
+		],
+		[
+			'settled by the answer',
+			async (db) => {
+				await resent(db);
+				await settleCommand(db, 'order', 'row-1');
+			},
+			false,
+			false,
+		],
+	])('gate sending: %s', async (_name, build, gate, sending) => {
+		const db = await open();
+		await build(db);
+		expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(gate);
+		expect(await firstValueFrom(observeGateSending(db, 'order'))).toBe(sending);
+	});
+
+	// CodeRabbit on #4406: a mounted checkout gets Try again back when the claim's lease lapses,
+	// even if nothing writes the journal; one timer for the earliest lapse, no polling.
+	it('gate sending turns false when the claim lapses with no journal write', async () => {
+		const db = await open();
+		// One clock: this describe's spy pins Date.now() to T, so the claim is stamped T and the
+		// timer is armed for exactly CLAIM_LEASE_MS. Date stays out of the fake timers so the spy
+		// keeps owning it, and `advance` moves it with them.
+		await resent(db);
+		expect((await readOrderCommands(db, 'order')).entries[0]?.claimedAt).toBe(T);
+		jest.useFakeTimers({ doNotFake: ['Date', 'nextTick', 'queueMicrotask', 'setImmediate'] });
+		const advance = async (ms: number) => {
+			now.mockReturnValue(Date.now() + ms);
+			await jest.advanceTimersByTimeAsync(ms);
+		};
+		const seen: boolean[] = [];
+		const subscription = observeGateSending(db, 'order').subscribe((value) => seen.push(value));
+		try {
+			await advance(0);
+			expect(seen).toEqual([true]);
+			await advance(CLAIM_LEASE_MS - 1);
+			expect(seen).toEqual([true]);
+			await advance(1);
+			expect(seen).toEqual([true, false]);
+			expect(await firstValueFrom(observeTenderGate(db, 'order'))).toBe(true);
+		} finally {
+			subscription.unsubscribe();
+			jest.useRealTimers();
+		}
 	});
 });
 
