@@ -16,6 +16,12 @@ import { parsePosData } from '../../hooks/utils';
 type Payload = EngineRecord<'orders'>['payload'];
 
 /**
+ * The sweep's write is explicit: nothing else pushes it, and an open cart's hold would keep the
+ * fee the payment's pre-flight pushed on the store, with no money behind it, until the next press.
+ */
+const SWEEP_WRITE = { explicit: true } as const;
+
+/**
  * The one answer to "may a sweep take rounding off now" (#4313), read in the order the money clears
  * them: the sale's attempt (journaled before its command is sent, ended once the sale is finished or
  * definitely refused), the commands owed an answer, the resident. Any still open: the store may hold
@@ -39,7 +45,7 @@ export async function sweepDeadRounding(
 	storeDB: StoreLocalDatabase,
 	order: { uuid: string; payload: Payload; getLatest?: () => { payload: Payload } },
 	dp: number,
-	write: (resolve: PayloadChanges) => Promise<unknown>
+	write: (resolve: PayloadChanges, options: typeof SWEEP_WRITE) => Promise<unknown>
 ): Promise<void> {
 	const refOf = (fee: object) =>
 		(parsePosData(fee)?.rounding as { payment_ref?: unknown } | undefined)?.payment_ref;
@@ -64,5 +70,5 @@ export async function sweepDeadRounding(
 	// moved since they were read, is left as it is (CodeRabbit on #4313).
 	const unchanged = (now: Payload) =>
 		isEqual(now.fee_lines, latest.fee_lines) && now.total === latest.total && !isPaidSale(now);
-	if (dropped) await write((now) => (unchanged(now as Payload) ? changes : {}));
+	if (dropped) await write((now) => (unchanged(now as Payload) ? changes : {}), SWEEP_WRITE);
 }

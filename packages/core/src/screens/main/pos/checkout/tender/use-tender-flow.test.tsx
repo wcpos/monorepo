@@ -8268,6 +8268,12 @@ describe('cash rounding (#66, #84)', () => {
 		expect(fee.total).toBe('10.05');
 		expect(unround).toEqual({ fee_lines: [], total: '10.03' });
 		expect(mockCompleteOrderFlow).not.toHaveBeenCalled();
+		// The fee rides the payment's pre-flight push; its removal is explicit, so the open cart's
+		// hold never keeps it from the store until the next press.
+		expect(mockLocalPatch.mock.calls.map(([, options]) => options)).toEqual([
+			{ collectionName: 'orders' },
+			{ collectionName: 'orders', explicit: true },
+		]);
 	});
 
 	// Greptile 5075021385 on #4313: a completing cash press the store refuses took no money and its
@@ -8398,6 +8404,12 @@ describe('cash rounding (#66, #84)', () => {
 		});
 		await act(async () => result.current.commands.retryCommand());
 		expect(mockPayload).toMatchObject({ total: '10.03' });
+		// The sweep's own write is explicit: the open cart's hold never keeps it from the store.
+		const unround = patches().findIndex(({ total }) => total === '10.03');
+		expect(mockLocalPatch.mock.calls[unround][1]).toEqual({
+			collectionName: 'orders',
+			explicit: true,
+		});
 	});
 
 	// CodeRabbit 6492269751 on #4313: a record re-sent by Try again that completes the sale paid the

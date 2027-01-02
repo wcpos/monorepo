@@ -784,6 +784,43 @@ it('an explicit order patch queues an explicit row, so the open-cart hold never 
  * the cart still has to display it, and an offline till still has to run on
  * it.
  */
+it('an explicit resolved patch queues an explicit row too', async () => {
+	const stored: Record<string, unknown> = {
+		uuid: 'order-uuid',
+		remoteId: '42',
+		remoteKey: '42',
+		status: 'pos-open',
+		payload: { id: 42, status: 'pos-open', fee_lines: [{ id: 7, name: 'Rounding' }] },
+	};
+	const resident = {
+		incrementalModify: async (
+			modifier: (old: Record<string, unknown>) => Record<string, unknown>
+		) => {
+			Object.assign(stored, modifier(stored));
+			return resident;
+		},
+		toJSON: () => JSON.parse(JSON.stringify(stored)),
+		getLatest: () => resident,
+	};
+	mockFindOneExec.mockResolvedValue(resident);
+	const document = { uuid: 'order-uuid', id: 42, collection: { name: 'orders' } };
+	// The rounding sweep's removal resolves on the order as it lands, and must not sit held.
+	await act(() =>
+		applyLocalPatch(
+			manager as never,
+			{
+				document: document as never,
+				changes: () => ({ fee_lines: [{ id: 7, name: null }], total: '10.03' }),
+			},
+			{ explicit: true }
+		)
+	);
+	expect(mockWrite).toHaveBeenCalledWith(
+		expect.objectContaining({ collection: 'orders', operation: 'update', explicit: true })
+	);
+	expect(mockWrite.mock.calls[0][0].payload).not.toHaveProperty('status');
+});
+
 it('register attribution starts with resident metadata and retains a simultaneous meta edit', async () => {
 	const { patchAndEnqueueEngineResident } = await import('../../src/mutations');
 	activeScopeId = 'scope-1';

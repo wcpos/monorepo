@@ -799,7 +799,9 @@ export function useTenderFlow(
 			if (voided.length > 0)
 				await enqueueOrderMutation(order.uuid, async () => {
 					if (deferred && !(await saleStillOpen(storeDB, order))) return;
-					await sweepDeadRounding(storeDB, order, dp, (edit) => writeLedgerChanges(order, edit));
+					await sweepDeadRounding(storeDB, order, dp, (edit, how) =>
+						writeLedgerChanges(order, edit, how)
+					);
 				}).catch(() => undefined);
 			if (!untouched) return;
 			for (const { id } of voided) await splitting.legVoided(id, replans);
@@ -942,8 +944,8 @@ export function useTenderFlow(
 			// off (Codex 4346411073, 4346556717), unless a re-send paid the sale (#4313). A failed sweep
 			// is finished by the next settle's.
 			if (await saleStillOpen(storeDB, order).catch(() => false))
-				await sweepDeadRounding(storeDB, order, dp, (edit) =>
-					writeLedgerChanges(order, edit)
+				await sweepDeadRounding(storeDB, order, dp, (edit, how) =>
+					writeLedgerChanges(order, edit, how)
 				).catch(() => undefined);
 			// Re-planned over the total without the voided legs' rounding, as the press's void is.
 			for (const paymentId of voided) await paymentCancelled(paymentId);
@@ -1064,7 +1066,7 @@ export function useTenderFlow(
 				rounding: method?.defaults.rounding,
 				cartConfig,
 				t,
-				write: (resolve) => writeLedgerChanges(target, resolve),
+				write: (resolve, how) => writeLedgerChanges(target, resolve, how),
 			});
 			// Journaled only once a press can move money: a pre-flight refusal leaves no pending entry.
 			const attempt: Parameters<typeof recordSaleAttempt>[1] = {

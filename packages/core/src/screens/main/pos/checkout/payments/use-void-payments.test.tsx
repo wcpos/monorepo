@@ -162,6 +162,8 @@ describe('the rounding fee of a voided cash leg (#66, #84)', () => {
 			mockLocalPatch.mock.invocationCallOrder[0]
 		);
 		expect(sweep()).toMatchObject({ total: '12.04' });
+		// An explicit row: the open cart's hold never keeps the removal from the store.
+		expect(mockLocalPatch.mock.calls[0][1]).toEqual({ collectionName: 'orders', explicit: true });
 	});
 
 	// CodeRabbit on #4166: the sweep runs in the order's mutation slot, as the tender flow's does, so a

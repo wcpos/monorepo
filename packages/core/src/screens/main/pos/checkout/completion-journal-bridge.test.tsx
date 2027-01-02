@@ -1648,6 +1648,8 @@ it('a command the recovery answers takes off the rounding of a leg with no live 
 	render(<SaleCompletionBridge />);
 	await waitFor(() => expect(mockRecordLedger).toHaveBeenCalledTimes(1));
 	expect(ledgerWrites()).toEqual([{ fee_lines: [{ ...deadFee, name: null }], total: '10.00' }]);
+	// Explicit: the open cart's hold never keeps the removal from the store.
+	expect(mockRecordLedger.mock.calls[0][2]).toEqual({ explicit: true });
 });
 
 it('a command the recovery answers on a sale whose attempt is still open keeps its rounding', async () => {

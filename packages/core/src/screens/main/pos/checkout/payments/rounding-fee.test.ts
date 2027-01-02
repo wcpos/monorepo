@@ -31,12 +31,14 @@ function setup({ roundingMinor = 2, writes = true } = {}) {
 	const target = { uuid: 'order-1', payload, getLatest: () => ({ payload }) };
 	const calls: string[] = [];
 	// Resolved on the order as it is at the write, as the ledger writer does.
-	const write = jest.fn(async (resolve: (latest: Record<string, unknown>) => object) => {
-		const changes = resolve(payload as unknown as Record<string, unknown>) as { total: string };
-		calls.push(`write ${changes.total}`);
-		payload = { ...payload, ...changes } as Payload;
-		return writes;
-	});
+	const write = jest.fn(
+		async (resolve: (latest: Record<string, unknown>) => object, _?: object) => {
+			const changes = resolve(payload as unknown as Record<string, unknown>) as { total: string };
+			calls.push(`write ${changes.total}`);
+			payload = { ...payload, ...changes } as Payload;
+			return writes;
+		}
+	);
 	const rounding = roundingFee({
 		storeDB: {} as Press['storeDB'],
 		target,
@@ -98,6 +100,17 @@ describe('roundingFee', () => {
 		await rounding.record('pay-1', send({ kind: 'refused' }));
 		expect(calls).toEqual(['write 10.05', 'send', 'write 10.03']);
 		expect(latest().fee_lines).toEqual([]);
+	});
+
+	// The payment's pre-flight pushes the fee; nothing pushes its removal, so an open cart's hold
+	// would keep it from the store until the next press. The removal is the explicit write.
+	it.each([
+		['refused', { kind: 'refused' }],
+		['thrown', new Error('boom')],
+	] as const)('a %s record writes its fee unreleased and its removal explicit', async (_, out) => {
+		const { rounding, write, send } = setup();
+		await rounding.record('pay-1', send(out)).catch(() => undefined);
+		expect(write.mock.calls.map(([, options]) => options)).toEqual([undefined, { explicit: true }]);
 	});
 
 	it('a thrown record takes its fee back off and rethrows', async () => {

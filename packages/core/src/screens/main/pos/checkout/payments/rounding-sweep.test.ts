@@ -42,8 +42,12 @@ describe('sweepDeadRounding', () => {
 
 		await sweepDeadRounding({} as never, { uuid: 'order-1', payload }, 2, write);
 
-		const [[resolve]] = write.mock.calls as unknown as [[(latest: object) => object]];
+		const [[resolve, options]] = write.mock.calls as unknown as [
+			[(latest: object) => object, object],
+		];
 		expect(resolve(payload)).toEqual({ fee_lines: [], total: '10.03' });
+		// Explicit: the open cart's hold never keeps the removal from the store.
+		expect(options).toEqual({ explicit: true });
 	});
 
 	// CodeRabbit on #4313: the order slot does not hold back the engine's adoption of the store's

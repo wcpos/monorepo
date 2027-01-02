@@ -278,8 +278,8 @@ export function SaleCompletionBridge(): null {
 			await enqueueOrderMutation(uuid, async () => {
 				if (!(await saleStillOpen(storeDB, order))) return;
 				// A stopped session writes nothing: the next one judges its own order (CodeRabbit).
-				await sweepDeadRounding(storeDB, order, current.ctx.dp, async (resolve) =>
-					current.stopped ? undefined : writeRef.current(order, resolve)
+				await sweepDeadRounding(storeDB, order, current.ctx.dp, async (resolve, how) =>
+					current.stopped ? undefined : writeRef.current(order, resolve, how)
 				);
 			});
 		};
