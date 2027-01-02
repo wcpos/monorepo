@@ -1339,7 +1339,10 @@ jobs:
             # scripts/ci-workflows.test.mjs, whose command line carries the
             # pattern itself (Codex on #4517).
             pgrep -x xcodebuild 2>/dev/null | while read -r xpid; do
-              if ps -o command= -p "$xpid" 2>/dev/null | grep -- test-without-building | grep -q -- "$MAESTRO_UDID"; then
+              # The simulator destination itself (`-destination id=<udid>`), not the
+              # UDID anywhere in the arguments (CodeRabbit on #4517: a path
+              # containing the test's `fake` would otherwise match).
+              if ps -o command= -p "$xpid" 2>/dev/null | grep -- test-without-building | grep -q -- "id=$MAESTRO_UDID"; then
                 kill -TERM "$xpid" 2>/dev/null || true
               fi
             done
