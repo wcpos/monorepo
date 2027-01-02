@@ -1326,6 +1326,28 @@ jobs:
             fi
             return "$rc"
           }
+          reap_driver() {
+            # The first attempt's `xcodebuild test-without-building` outlives its
+            # failed driver: it relaunches the XCTest runner ("Restarting after
+            # unexpected exit") and that runner takes the retry's driver port
+            # with it (run 53128455820, 2027-01-01: the retry's driver was
+            # healthy for 18 s, then refused every connection). Reap it before a
+            # retry. Matched on this simulator's UDID, so a developer's own
+            # xcodebuild is untouched when the step script runs in a test.
+            # `pgrep -x`: the process NAME, never the arguments — `pgrep -f` also
+            # matched the `bash -c` shell that runs this script in
+            # scripts/ci-workflows.test.mjs, whose command line carries the
+            # pattern itself (Codex on #4517).
+            pgrep -x xcodebuild 2>/dev/null | while read -r xpid; do
+              # The full destination argument (`-destination id=<udid>`), not the
+              # UDID anywhere in the arguments (CodeRabbit on #4517: a path
+              # containing `id=<udid>` would otherwise match).
+              if ps -o command= -p "$xpid" 2>/dev/null | grep -- test-without-building | grep -qE -- "-destination id=$MAESTRO_UDID( |\$)"; then
+                kill -TERM "$xpid" 2>/dev/null || true
+              fi
+            done
+            xcrun simctl terminate "$MAESTRO_UDID" dev.mobile.maestro-driver-iosUITests.xctrunner >/dev/null 2>&1 || true
+          }
           run_flow() {
             local flow="$1" log rc
             log=$(mktemp)
@@ -1345,6 +1367,7 @@ jobs:
             fi
             if grep -q "driver not ready in time" "$log"; then
               echo "↻ driver startup flake — retrying ${flow} once"
+              reap_driver
               with_deadline maestro --udid "$MAESTRO_UDID" test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi
@@ -1367,6 +1390,7 @@ jobs:
             refusals=$(cat "$latest_maestro_log" "$log" 2>/dev/null | grep -c "xcTestDriverStatusCheck: \[Failed\]" || true)
             if [[ "$flow" == *01-clean-launch-connect* ]] && [ "${refusals:-0}" -ge 10 ]; then
               echo "↻ driver went blind mid-flow (${refusals} status-check refusals) — retrying ${flow} once"
+              reap_driver
               with_deadline maestro --udid "$MAESTRO_UDID" test -e STORE_URL="${E2E_STORE_URL}" -e VARIABLE_PRODUCT_ID="${VARIABLE_PRODUCT_ID:-.*}" -e DEVICE_CLASS="${DEVICE_CLASS}" "$flow"
               return
             fi

@@ -3768,6 +3768,64 @@ test('the iOS step still retries the driver-startup flake', () => {
 	}
 });
 
+test('the driver-startup retry reaps only the xcodebuild whose destination is this simulator', () => {
+	const step = findStep(readWorkflow('e2e-native.yml'), 'ios', '📱 Run Maestro suite on simulator');
+
+	const dir = mkdtempSync(path.join(tmpdir(), 'maestro-reap-'));
+	try {
+		mkdirSync(path.join(dir, 'apps/main/.maestro/flows'), { recursive: true });
+		writeFileSync(path.join(dir, 'apps/main/.maestro/flows/01-fake.yml'), '');
+		mkdirSync(path.join(dir, 'bin'));
+		const killLog = path.join(dir, 'kill.log');
+		const stubs = {
+			maestro: [
+				'if [ -f "$TMPDIR_COUNTER" ]; then exit 0; fi',
+				'touch "$TMPDIR_COUNTER"',
+				'echo "iOS driver not ready in time"',
+				'exit 1',
+			],
+			pgrep: ["printf '11111\\n22222\\n33333\\n'"],
+			ps: [
+				'while [ "$1" != "-p" ]; do shift; done',
+				'case "$2" in',
+				'11111) echo "xcodebuild test-without-building -xctestrun /tmp/x.xctestrun -destination id=fake" ;;',
+				'22222) echo "xcodebuild test-without-building -destination id=REAL-UDID -xctestrun /tmp/id=fake/tests.xctestrun" ;;',
+				'33333) echo "xcodebuild build -destination id=fake" ;;',
+				'esac',
+			],
+			// The step's own watchdog still needs a real kill; the fake pids never get one.
+			kill: [
+				'echo "$@" >> "$KILL_LOG"',
+				'case "$2" in 11111|22222|33333) exit 0 ;; esac',
+				'exec /bin/kill "$@"',
+			],
+			xcrun: ['exit 0'],
+		};
+		for (const [name, lines] of Object.entries(stubs)) {
+			writeFileSync(path.join(dir, 'bin', name), ['#!/bin/sh', ...lines, ''].join('\n'));
+			spawnSync('chmod', ['+x', path.join(dir, 'bin', name)]);
+		}
+
+		// `kill` is a bash builtin, which PATH cannot shadow until it is disabled.
+		const result = runShell(`enable -n kill\n${step.run}`, {
+			cwd: dir,
+			env: {
+				PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`,
+				MAESTRO_UDID: 'fake',
+				TMPDIR_COUNTER: path.join(dir, 'called-once'),
+				KILL_LOG: killLog,
+			},
+		});
+
+		assert.equal(result.status, 0, `the retry failed: ${result.stdout}${result.stderr}`);
+		const killed = readFileSync(killLog, 'utf8');
+		assert.equal(killed.match(/\b11111\b/g)?.length, 1, `this simulator's driver: ${killed}`);
+		assert.doesNotMatch(killed, /\b(22222|33333)\b/, 'an unrelated xcodebuild was killed');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('a watchdog kill is never retried, even when the log carries the startup-flake text', () => {
 	// `with_deadline` returns 124 after killing a hung maestro. `run_flow`'s
 	// only retry greps the captured log for "driver not ready in time" — a hung
