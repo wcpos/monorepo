@@ -367,6 +367,7 @@ export function recalculateCoupons(input: RecalculateInput): RecalculateResult {
 				return {
 					lineIndex,
 					product_id: item.product_id!,
+					variation_id: item.variation_id,
 					quantity: qty,
 					price: qty > 0 ? basePrice / qty : 0,
 					subtotal: item.subtotal || '0',
