@@ -1334,8 +1334,12 @@ jobs:
             # healthy for 18 s, then refused every connection). Reap it before a
             # retry. Matched on this simulator's UDID, so a developer's own
             # xcodebuild is untouched when the step script runs in a test.
-            pgrep -f "xcodebuild.*test-without-building" 2>/dev/null | while read -r xpid; do
-              if ps -o command= -p "$xpid" 2>/dev/null | grep -q -- "$MAESTRO_UDID"; then
+            # `pgrep -x`: the process NAME, never the arguments — `pgrep -f` also
+            # matched the `bash -c` shell that runs this script in
+            # scripts/ci-workflows.test.mjs, whose command line carries the
+            # pattern itself (Codex on #4517).
+            pgrep -x xcodebuild 2>/dev/null | while read -r xpid; do
+              if ps -o command= -p "$xpid" 2>/dev/null | grep -- test-without-building | grep -q -- "$MAESTRO_UDID"; then
                 kill -TERM "$xpid" 2>/dev/null || true
               fi
             done
